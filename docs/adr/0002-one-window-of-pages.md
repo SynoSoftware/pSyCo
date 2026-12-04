@@ -1,8 +1,9 @@
 # One main window of pages
 
 The product has one main window. Search, Multi-Rename, File operations and
-Settings are pages in it with a Back arrow, not separate windows; only viewers
-and editors open other windows (owner rulings, 2026-11-01). Total Commander
+Settings are pages in it with a Back arrow (owner rulings, 2026-11-01).
+Viewers and editors open document windows. The Compare by content window
+is a document window under [B23](../../PRODUCT.md#baseline-inventory). Total Commander
 opens its search, rename and transfer tools as windows, but the owner wants a
 Fluent 2 experience in one window. One window also means one engine session,
 so two windows never compete for one recovery record.

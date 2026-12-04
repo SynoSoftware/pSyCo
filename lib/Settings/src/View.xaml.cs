@@ -30,7 +30,7 @@ public sealed partial class View : UserControl
     public View()
     {
         InitializeComponent();
-        Advanced.Icon = Icon(Lucide.Square, 24);
+        Advanced.Icon = Icon(Segoe.Square, 24);
         AutomationProperties.SetItemStatus(Advanced, "Off");
         PageHost.SizeChanged += Controls.Motion.Clip;
         Loaded += (_, _) => Attach();
@@ -215,7 +215,7 @@ public sealed partial class View : UserControl
                     transactionLayout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
                     transactionLayout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                     transactionLayout.Children.Add(Subject(transaction.Icon, transactionHeading));
-                    var edit = RowView.Button("Edit", Lucide.Pencil, "Edit " + transaction.Title.ToLowerInvariant() + ".");
+                    var edit = RowView.Button("Edit", Segoe.Pencil, "Edit " + transaction.Title.ToLowerInvariant() + ".");
                     AutomationProperties.SetAutomationId(edit, block.Key + ".edit");
                     edit.Click += async (_, _) => await Edit(transaction);
                     Grid.SetColumn(edit, 1);
@@ -290,7 +290,7 @@ public sealed partial class View : UserControl
 
     private static FontIcon Icon(string glyph, double size)
     {
-        var icon = new FontIcon { FontFamily = Lucide.Font, Glyph = glyph, FontSize = size, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new FontIcon { FontFamily = Segoe.Font, Glyph = glyph, FontSize = size, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         return icon;
     }
@@ -322,7 +322,7 @@ public sealed partial class View : UserControl
             foreach (var row in _rows)
                 row.Commit();
         _advanced = show;
-        ((FontIcon)Advanced.Icon).Glyph = show ? Lucide.SquareCheck : Lucide.Square;
+        ((FontIcon)Advanced.Icon).Glyph = show ? Segoe.SquareCheck : Segoe.Square;
         AutomationProperties.SetItemStatus(Advanced, show ? "On" : "Off");
         UpdateDisclosure();
     }

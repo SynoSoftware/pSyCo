@@ -55,7 +55,7 @@ type system enforces one commit policy for every application.
 
 The library chooses no filename and performs no settings-file I/O. Production
 SynapseCommander uses its own local application-data directory for personal
-preferences; Rust owns operation recovery, and the index service owns its own
+preferences. `Syno.Files` owns operation recovery, and the index service owns its own
 administrative configuration. Windows registrations remain observed OS state.
 Do not copy service settings or registrations into a second authoritative store.
 The sample has a separate store documented in its README. Credentials require
@@ -143,8 +143,8 @@ prove that a paraphrase is useful or that the chosen grouping matches a task.
 
 ### Icons, geometry and states
 
-Adopt TinyTorrent's neutral Lucide subject/action language. Icons are supplied
-by semantic glyph names, not local FontIcon objects. The renderer owns font,
+Use TinyTorrent2's shared Glyphs library for subject and action icons. The
+catalog supplies semantic `Segoe` glyphs. The renderer owns font,
 size, alignment, color and automation treatment. Category color artwork/icon
 assets need an appropriate high-contrast fallback in the complete component.
 

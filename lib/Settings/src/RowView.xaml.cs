@@ -32,7 +32,7 @@ internal sealed partial class RowView : UserControl
         Layout.MinHeight = Description.Visibility == Visibility.Visible ? 64 : 52;
         if (icon is not null)
         {
-            Identity.FontFamily = Lucide.Font;
+            Identity.FontFamily = Segoe.Font;
             Identity.Glyph = icon;
             Identity.Visibility = Visibility.Visible;
             Identity.Margin = new Thickness(0, 0, 12, 0);
@@ -92,7 +92,7 @@ internal sealed partial class RowView : UserControl
                 break;
             case Folder folder:
                 Input(() => folder.Value.Current, input => { _ = folder.Value.Submit(input); return folder.Value.Error; }, 240);
-                var browse = Button("Browse", Lucide.FolderOpen, "Choose a folder.");
+                var browse = Button("Browse", Segoe.FolderOpen, "Choose a folder.");
                 browse.Click += async (_, _) =>
                 {
                     try
@@ -201,7 +201,7 @@ internal sealed partial class RowView : UserControl
     internal static Button Button(string caption, string glyph, string tooltip)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        content.Children.Add(new FontIcon { FontFamily = Lucide.Font, Glyph = glyph, FontSize = 16 });
+        content.Children.Add(new FontIcon { FontFamily = Segoe.Font, Glyph = glyph, FontSize = 16 });
         content.Children.Add(new TextBlock { Text = caption });
         var button = new Button { Content = content };
         ToolTipService.SetToolTip(button, tooltip);

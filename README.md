@@ -13,10 +13,12 @@ responsible for indexing and search.
 
 Open [SynapseCommander.sln](SynapseCommander.sln), select **Debug | x64**, and
 set **SettingsSample** as the startup project. The solution contains the
-settings prototype, its library and model checks; the file manager is planned.
+Settings sample and the file manager's window-free presentation foundation
+and checks. The Commander shell prototype is ready for review as a standalone
+[preview](app/prototypes/commander.html).
 See the [sample setup](lib/Settings/README.md#visual-studio) for shared dependencies.
 
-## Plans
+## Start here
 
 - [Product and feature inventory](PRODUCT.md): existing capabilities, additions
   and the scope of parity.
@@ -26,15 +28,18 @@ See the [sample setup](lib/Settings/README.md#visual-studio) for shared dependen
 - [Glossary](CONTEXT.md) and [decision records](docs/adr): the product's words
   and the decisions that are hard to reverse.
 - [Implementation plan](docs/plans/synapsecommander.md): ordered stages,
-  dependencies and completion criteria.
+  dependencies and completion criteria. Start with the
+  [first implementation task](docs/plans/synapsecommander.md#first-implementation-task).
 - [Contributor guidance](AGENTS.md): coding, naming and verification.
 - [Settings component](lib/Settings/README.md): the current WinUI library trial,
   its shared presentation language, sample and TableView integration.
+- [Total Commander command reference](docs/total-commander-commands.md):
+  command-by-command decisions. The feature research in `docs/specs` supplies
+  interaction cases. Product scope and the architecture govern what ships.
 
-These documents describe planned work, not an implemented WinUI application.
-The superseded Rust extraction and inherited tooling and documents have been
-removed. The reusable Settings component and sample are being developed here;
-the complete WinUI file manager and its engine libraries remain pending.
+The reusable Settings component and sample are being developed here. Stage 0
+has started on the C# presentation foundation. The WinUI product window and
+engine libraries follow the implementation plan.
 
 gozler-ui's design, research and measurements in the separate goz working
 folder, `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, are the specification for

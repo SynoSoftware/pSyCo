@@ -26,7 +26,7 @@ it through its existing pipe protocol, with a C# client.
 ```text
 SynapseCommander process, all C#
     WinUI application --> Presentation --> Syno.Files: operations, queue, recovery,
-                                           listings, watching, viewer reads, archives
+                                           listings, watching, viewers, comparison, archives
                                        --> Syno.Index: query parsing, pipe protocol
 Syno.Files --> filesystem, with the person's token
 Syno.Index --> the installed gozlerd service, unchanged
@@ -49,7 +49,7 @@ document wins.
 | Owner | Responsibilities |
 | --- | --- |
 | `Syno.Files`: file operations | Preparation, validation, conflicts, destination rules, copy/move/delete/rename/new folder, Sync and Mirror, scheduling in two lanes, progress, reports, recovery and speed values |
-| `Syno.Files`: listings and viewers | Folder and archive enumeration, watching, file identity and folder sizes; viewer reads, decoding and byte navigation |
+| `Syno.Files`: listings and document reads | Folder and archive enumeration, watching, file identity and folder sizes; bounded viewer and compare reads, decoding, text/hex comparison and explicit compare saves |
 | `Syno.Files`: archives | The archive interface and its format modules |
 | `Syno.Index` | gozler's query syntax, request construction, the pipe protocol and its trust checks, result snapshots, matching metadata, export semantics and service diagnostics |
 | C# presentation | Windows, panels/tabs, navigation history, focus/selection, command routing, dialogs, localized text, view state and accessibility |
@@ -73,24 +73,23 @@ built from goz's query tests and the query help's examples. Changing gozlerd
 to parse query text would keep one parser, but it needs Rust work, which the
 owner ruled out (lead decision, 2026-11-01).
 
-gozlerd serves only its own protocol version (goz `PROTO_VERSION` in
-`crates/gozler-core/src/proto/types.rs`, DESIGN "The version gate"), and each
-change to a request or a reply raises it by one. gozler and gozlerd install
-together, but SynapseCommander does not, so each such goz change stops search
-here until `Syno.Index` follows it. Folder browsing and file operations keep
-working. gozlerd gives its own version only in the text of its refusal, so
-B20 shows SynapseCommander's protocol version and gozlerd's message.
+The daemon accepts its own wire version at `Hello`. In that version, optional
+reply fields can be absent, and the daemon can report skipped query terms or
+requested values or refuse a request it cannot interpret. `Syno.Index` exposes
+those outcomes with the affected result or request. Missing optional data is
+unknown, and skipped terms stay visible in search and in the export outcome.
+Destructive commands keep the exact captured scope and never retry with a
+wider query. On a version refusal B20 shows the client version and the
+daemon's diagnostic. Folder browsing and local operations remain available.
 
-The installed gozlerd comes from a goz release, not from goz's working tree,
-so `Syno.Index` follows the newest release tag in the goz checkout that the
-build names, as the Settings build names TinyTorrent2 with `ComponentsRoot`.
-`IndexChecks` reads that tag's `PROTO_VERSION` with `git show` and compares
-it with the port's. goz keeps its query cases as Rust tests inside the
-parser's files and as the query help's examples, so the check also records
-the blob hashes of those files at the tag the port follows. A different
-version or hash fails the check, so the first build after a goz release
-shows the difference, and porting it is the next SynapseCommander work (lead
-decision, 2026-11-01).
+`Syno.Index` targets the released gozler line for the installed service. Use
+the latest release on that line when reviewing compatibility and name its tag
+and commit explicitly. A repository-wide tag sort can select another line.
+`IndexChecks` records the targeted release's `PROTO_VERSION` and hashes for
+the parser/query examples it uses. Keep fake-pipe fixtures in this repository
+for ordinary builds and use the explicitly selected release for the source
+drift check. Review query and optional-field changes even when the protocol
+number is unchanged.
 
 **Archives are format modules behind one archive interface** (owner ruling,
 2026-11-01; [ADR 0004](adr/0004-archive-format-modules.md)). The interface is
@@ -153,10 +152,12 @@ Their API follows these rules:
 gozler-ui and TinyTorrent2 restructured their engine boundaries several times.
 These rules keep what those changes established:
 
-- **A range-read list reads an engine-held result set.** The engine keeps an
-  immutable result for each search or listing, and the UI reads pages of it
-  through a handle with a defined release. A row whose file is gone keeps its
-  place and reads as gone; a result the engine dropped makes the UI ask again.
+- **A range-read list reads an engine-held result set.** The engine keeps a
+  result generation for each search or listing, and the UI reads pages from
+  that generation through a handle with a defined release. A row whose file
+  is gone keeps its place and reads as gone. A refresh publishes a new
+  generation, and the consumer rejects pages from the previous generation.
+  A result the engine dropped makes the UI ask again.
   Without a held result, rows of different pages came from different moments
   and the list stopped at 100,000 rows (goz `result-snapshot.md`, `b2bca38`,
   `4f670e2`).
@@ -169,6 +170,10 @@ These rules keep what those changes established:
   identity. A list whose snapshot was dropped runs its query again. It keeps the
   focused entry and the marks by path where they are still in the new result,
   and it says how many marks it could not keep (lead decision, 2026-11-01).
+  For live search, `Syno.Index` follows the released snapshot change and
+  update contract. The Search owner accepts a replacement generation only
+  for its current query and restores focus, marks and scroll by identity
+  where possible. It preserves the last usable rows while the refresh runs.
 - **A location that does not answer stops only its own work** (goz
   `docs/plans/locations-that-do-not-answer.md`, which is not yet in goz
   DESIGN.md, so these rules are written out here). A location is the drive
@@ -280,10 +285,10 @@ Stage 1 settles the concrete engine API with the first operation slice.
 
 ## WinUI application structure
 
-Status: planned skeleton, 2026-11-01. No product project exists yet. This
-section owns the C# project layout, the main window's composition and the
-presentation owners. [Product scope](../PRODUCT.md) owns what each region must
-do.
+Stage 0 has started with the Presentation project and its window-free checks.
+This section owns the C# project layout, the main window's composition and
+the presentation owners. [Product scope](../PRODUCT.md) owns what each region
+must do.
 
 The feature areas and MVVM style copy TinyTorrent2's WinUI application,
 because both products share TableView, the settings language and an
@@ -300,18 +305,17 @@ snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 
 | Project | Location | Role | Depends on |
 | --- | --- | --- | --- |
-| SynapseCommander | `app/src/SynapseCommander.csproj` | The WinUI application: `App`, windows, XAML views, the Settings catalogue and Windows integration (`Shared.Desktop`) | Presentation, Settings, Controls, TableView, Glyphs, WinUI, .NET |
+| SynapseCommander | `app/src/SynapseCommander.csproj` | The WinUI application: `App`, windows, XAML views, the Settings catalogue and Windows integration (`Shared.Desktop`) | Presentation, Settings, TableView, Glyphs, WinUI, .NET |
 | Presentation | `app/presentation/Presentation.csproj` | The presentation owners: view models, commands, panels, search results, operations state, the inspector's state, `Shared.Engine`, `Shared.Work` and `Shared.Storage` | Files, Index, .NET; no WinUI |
 | PresentationChecks | `app/tests/PresentationChecks.csproj` | Console checks of the presentation owners, without a window | Presentation |
-| Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs (Lucide until stage 0 moves it) |
+| Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs |
 | SettingsSample, SettingsChecks | `lib/Settings/sample`, `lib/Settings/tests` | Settings development host and model checks | Settings |
-| Controls | `lib/Controls/src` | `Syno.Controls`: generic window controls with no product rules. It starts with `Pane`, `Splitter` and `MenuItems`, copied from TinyTorrent2's application | WinUI, Glyphs |
-| TableView | TinyTorrent2 `lib/TableView/src` | The only table control | WinUI, Glyphs |
+| TableView | TinyTorrent2 `lib/TableView/src` | The only table control | WinUI |
 | Glyphs | TinyTorrent2 `lib/Glyphs/src` | Names for the glyphs of Windows' icon font | WinUI |
-| Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads and archives ([engine libraries](#engine-libraries)) | .NET, SharpCompress; Windows through P/Invoke |
+| Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads, content comparison and archives ([engine libraries](#engine-libraries)) | .NET, SharpCompress; Windows through P/Invoke |
 | FilesChecks | `lib/Files/tests` | Checks of `Syno.Files` on real temporary folders, written from goz `docs/DESIGN.md`, and the speed measurements against goz `docs/BENCHMARKS.md` | Files |
 | Index | `lib/Index/src` | `Syno.Index`: the gozlerd client, its query parser and pipe protocol | .NET |
-| IndexChecks | `lib/Index/tests` | Parser and protocol checks built from goz's query tests, with a fake pipe server; no running service. A comparison with the protocol version and query files of goz's newest release tag ([query parser](#responsibility-map)) | Index |
+| IndexChecks | `lib/Index/tests` | Parser and protocol checks with a fake pipe server and source drift checks against the selected gozler release ([query parser](#responsibility-map)) | Index |
 
 Settings presentation belongs to `Syno.Settings`, whose
 [contract](../lib/Settings/docs/contract.md) owns declarations, layout and commit
@@ -321,12 +325,8 @@ work such as speed testing uses a registered workflow in the shared shell. Its
 development [plan](plans/settings-component.md) precedes main application
 integration.
 
-TableView and Glyphs are project references through `ComponentsRoot`, as the
-Settings sample already does. TinyTorrent2 replaced its Lucide library with
-Glyphs in commit `201577b`. The Settings projects and the solution still name
-`lib/Lucide`, so they do not build against the current TinyTorrent2 checkout.
-Glyphs uses Segoe Fluent Icons, which is also gozler-ui's icon source, so one
-icon per command stays the same in both products.
+TableView and Glyphs are project references through `ComponentsRoot`, as in the
+Settings sample. Glyphs owns the Segoe icon vocabulary and its platform fallback.
 
 `ComponentsRoot` names TinyTorrent2's working tree, which can hold another
 session's uncommitted TableView or Glyphs changes. So each stage's completion
@@ -377,7 +377,7 @@ bounded check in the running application, not a permanent suite.
 | `Panels/` | The Commander page: both panels, tabs, folder and archive listings as presented, focus and marks, history and favorites, quick search and quick filter, Quick View's place, drives, the command line, the key bar and panel drag/drop. |
 | `Search/` | `Search.Results`, the one owner of a search's query, match modes, filters, result pages, highlights and selection snapshot, and the Search page that hosts it (stage 4). |
 | `Operations/` | The presented queue, the File operations page, the status bar items of operations, reports, recovery prompts, the Mirror question, the Multi-Rename page and the drafts of Copy, Move, Delete, New folder, Sync, Mirror and Multi-Rename. |
-| `Viewers/` | Text and Hex viewer windows (stage 5). |
+| `Viewers/` | Text and Hex viewer windows (stage 5), and Compare by content windows (stage 7). |
 | `Settings/` | The typed preferences and configured shortcuts, in Presentation, and the `Syno.Settings` catalogue declarations that bind them, in the WinUI application. |
 | `Shared/` | Common dialogs, text formatting and `Work`, the owner of UI background work. `Engine/` holds the engine instance and its delivery. `Desktop/` holds clipboard, drag/drop, shell launch, the notification area, activation, global shortcuts and taskbar progress. `Storage/` holds settings and view-state files. `Desktop` keeps one retained thread with an initialized OLE single-threaded apartment for the clipboard, because .NET pool threads are multithreaded and the OLE clipboard refuses them, and reads drop data through an agile reference, as gozler-ui's retained clipboard and drop workers do (goz `win/clipboard/work.rs`, `win/drop_target/work.rs`). `Shared.Work` tracks each such call as a task. |
 
@@ -395,9 +395,9 @@ planned owners. Implementation may refine them under the
 **Owner rulings, 2026-11-01:** one main window shows one page at a time
 ([ADR 0002](adr/0002-one-window-of-pages.md)). The Commander page is home.
 The Search page (`Alt+F7`), the Multi-Rename page (`Ctrl+M`), the File
-operations page and Settings are secondary pages. Only viewers (F3) are other
-windows of ours; F4 starts the external editor. The window always opens on
-the Commander page.
+operations page and Settings are secondary pages. Viewer and Compare by
+content windows have their own document lifetime. F4 starts the external
+editor. The window always opens on the Commander page.
 
 ```text
 +----------------------------------------------------------------------+
@@ -411,14 +411,21 @@ the Commander page.
 +----------------------------------+-----------------------------------+
 | Command line: C:\Work>  [                                          ] |
 | Key bar: F3 View  F4 Edit  F5 Copy  F6 Move  F7 New folder  F8 Delete|
-| Status bar: active panel | Copying 42 % [x] | Deleting [x] | 3 ops v  |
+| Status bar: Copying 42 % [x] | Deleting [x] | 3 operations [v]         |
 +----------------------------------------------------------------------+
 ```
 
 The Search page replaces the panels with the search strip, the filter pane,
 the results table and the inspector below the results. It has the key bar
-and no command line. The title bar and the status bar are the same on every
-page.
+and no command line. The caption and operation status are shared across pages.
+
+**Owner direction, 2026-12-04.** Everyday chrome is for navigation, commands,
+and useful state. Start the caption with Back when available and the menus.
+Keep the application name in the window title used by Windows and assistive
+technology. Leave the visible drag area free of the product name and branding.
+Let focus and the active panel show where commands act, and keep the status
+bar for actual work and actionable messages. Give each control one useful
+label and preserve its accessible name.
 
 | Region | WinUI composition |
 | --- | --- |
@@ -432,9 +439,9 @@ page.
 | Search inspector | A pane below the results behind a horizontal splitter, with remembered visibility and height. |
 | Command line | An editor with the working folder as its visible label (PRODUCT.md, Command line behavior). |
 | Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. |
-| Status bar | TinyTorrent2's design (`docs/contracts/ui/feedback.md`, Status bar): one item per operation and per `Shared.Work` task, in a stable order, each with a label, a stock `ProgressBar` and its own Stop button. The items are display only; a click on the progress does nothing. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation and has "Open File operations"; it also holds the items that do not fit. |
+| Status bar | One item per operation and per `Shared.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
 | Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point, as TinyTorrent2's `Shared.Dialog` and `Interact` do. |
-| Viewer windows | One `Window` per viewer. Each viewer has its own placement (B17). |
+| Viewer and comparison windows | One `Window` per viewer or comparison, with its own state, commands and placement (B17, B23). |
 
 Page navigation follows TinyTorrent2's `Shell.Navigation`:
 
@@ -460,15 +467,12 @@ measured minimum. gozler-ui calculates its Commander minimum at about 833 DIP
 wide in English; that figure is not measured. After the first start, the
 window uses its saved placement.
 
-TinyTorrent2's `Controls.Pane`, `Controls.Splitter` and `Controls.MenuItems`
-already do what the Search page's inspector pane, both splitters and the
-menus need.
-**Owner decision, 2026-11-01:** copy them into a new library here,
-`lib/Controls`, and leave TinyTorrent2 unchanged. TableView stays a thin
-table component, and Settings stays a settings library. Like those libraries,
-Controls owns its templates and English text and has no application
-dependency. The copy is a second implementation until TinyTorrent2 adopts
-Controls; that adoption is a later, separate decision.
+TinyTorrent2's pane, splitter and menu behavior are references for the approved
+window direction. Start the prototype with stock WinUI controls and the existing
+shared components. Keep each pane's state with its presentation owner and build
+menus from `Shell.Commands`. If an approved surface needs a control both apps
+use, identify its shared source owner before taking the dependency. Extracting
+and migrating a shared control requires coordinated changes to TinyTorrent2.
 
 ### Tables
 
@@ -498,15 +502,11 @@ Column widths follow TableView's owner ruling (contract §10): each table fits
 and fills its width, a manual resize lasts for that table's lifetime, and
 widths are never saved. gozler-ui behaves the same way.
 
-TableView's scale work belongs to the owner's
-`tableview-performance-plan.md` in TinyTorrent2 (open, `8c1aa93`). It targets
-10,000 to 100,000 rows that change often, which covers folder listings: a
-publish where nothing moved, selection, sorting and membership changes cost
-the change, not the row count. The plan keeps one key read per row per publish
-and one notification per arriving or leaving row (its "Limits that remain").
-Stage 2 measures a large folder against those limits. The plan lists millions
-of rows (its F6) under "Not planned" because no host had such a source; this
-product's search is that host.
+TinyTorrent2's `lib/TableView/docs/tableview-contract.md` owns table performance
+and source behavior. Its current `ItemsSource` contract enumerates the source,
+even though the control virtualizes visuals. Stage 2 measures a large folder
+against that contract. Stage 4 needs range reads with bounded materialization
+and selection, including selecting every match.
 
 The product needs three things that `Table` does not have and that the
 performance plan does not cover. Each is changed in TableView's own
@@ -514,9 +514,9 @@ repository, so there is still one table implementation.
 
 | Gap | Product requirement | Needed by | Recommended change |
 | --- | --- | --- | --- |
-| Millions of rows (performance plan F6). Rows on screen are virtualised (contract §20), but every publish reads every row. | B08: millions of search results with bounded memory. gozler-ui keeps at most 32,768 rows in memory for any match count. | Stage 4 | The performance plan's F6 shape: a source whose indexer creates rows on demand from a bounded cache, `SortMode.External`, and a selection stored as index ranges. The last part changes the public `Selection` type, so it is a TableView contract decision. |
-| In `Extended` mode the arrow keys select rows, and Insert does nothing. | B04: the cursor keys move focus only; Insert, Space and the selection keys change the marks. | Stage 2 | A marks mode in TableView. `Table/Input.cs` already moves focus without selecting when Ctrl is held, so plain arrows can take that path. Insert marks the focused row and moves down, and a plain click moves focus only. A host key filter would duplicate the table's navigation, such as page size and skipped rows. |
-| No drag source and no drop target. | B11 drag-out and A06 drops onto a folder or a panel. | Stage 2 | Row drag-out and drop-target hit testing in TableView. The host keeps the data package and the copy or move intent. The contract (§14) already decides a gesture by what the press lands on: with drag-out on, a press on a row drags, and a marquee starts from empty space, as in File Explorer. |
+| `ItemsSource` enumerates the source. | B08: every row in a large result with bounded memory, including selection and external sorting. | Stage 4 | Agree a range-read source and a compact selection with the TableView owner. Reuse its existing `SortMode.External`. Prove an earlier stage's local-table callers still behave as before. |
+| `Extended` mode uses Windows selection keys. | B04: cursor keys move focus, and Insert, Space and selection keys change the marks. | Stage 2 | Extend TableView's input owner. Cover a click on an unmarked row, a click on a marked row, a drag of the marked set and distinct Search mouse behavior. Reuse the table's focus, range and accessibility behavior. |
+| Reordering is local to a table. | B11 drag-out and A06 drops onto a folder or a panel. | Stage 2 | Row drag-out and target hit testing belong to TableView. The host owns the data package and the copy or move intent. Preserve the marked set until a pointer gesture resolves to a click or a drag. |
 
 ### Delivery to the window
 
@@ -643,6 +643,11 @@ record.
      Interrupted, as after any Exit.
 - **A viewer window** holds only `Viewers.Viewer`. Closing it ends its
   deliveries and reads; it never keeps the process alive.
+- **A comparison window** owns its own document session, including the active
+  request and unsaved changes. The shell coordinates Exit through that owner
+  before tearing down windows. Both command launch and `--compare` use the
+  same comparison session and save rules. An external handoff uses the same
+  captured targets and the existing shell launch owner.
 
 ### Keyboard input
 
@@ -789,10 +794,11 @@ because XAML owns rendering.
 The plan's main finding was that nothing enforced these rules. Here they are
 enforced from the first commit of the product:
 
-- **At build time:** analyzers report synchronous waits and `async void` outside
-  event handlers, and a banned-symbols list covers `Thread.Sleep`,
-  `Task.Wait` and `Task.Result` in the app project. Stage 0 chooses the
-  analyzer packages and rules.
+- **At build time:** [WindowRules.props](../app/WindowRules.props) installs the
+  threading and banned API analyzers for the two product presentation projects.
+  Presentation imports it now. The WinUI project imports the same rules when
+  added. `VSTHRD002`, `VSTHRD100` and `RS0030` are errors. Keep exceptions for
+  required framework event signatures at the handler boundary.
 - **At run time:** a Debug-build stall detector, like gozler-ui's watchdog. A
   background thread records each time the UI dispatcher does not answer
   within 200 ms, with the work that was running.

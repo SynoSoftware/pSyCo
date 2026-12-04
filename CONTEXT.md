@@ -7,8 +7,8 @@ use.
 ## Window and pages
 
 **Main window**:
-The one window that holds every page. Only viewers and editors open other
-windows.
+The one window that holds every page. Viewers, Compare by content and editors
+use their own windows.
 _Avoid_: Commander window, second window
 
 **Page**:
@@ -35,8 +35,14 @@ scheduling.
 _Avoid_: Transfer manager, operations window, File transfers pane
 
 **Viewer**:
-A separate window that shows one file as text or hex.
+A separate window that shows a file as text or hex. From a captured set of
+marks, the Viewer can step through the files one at a time.
 _Avoid_: Lister
+
+**Compare by content**:
+The command that compares two captured files in their own window or opens
+the configured external tool. Mark differences compares the two folder
+listings and changes their marks.
 
 ## Panels
 

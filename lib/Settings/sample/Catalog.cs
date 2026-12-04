@@ -33,37 +33,37 @@ internal static class Examples
         });
 
         return new([
-            new Category("general", "General", Lucide.Settings,
+            new Category("general", "General", Segoe.Settings,
                 "ms-appx:///Assets/Settings/general.png",
-                [new("Closing", Lucide.PanelTop, () => keepRunning.Confirmed ? "Keep running" : "Exit"),
-                 new("Search", Lucide.Search, () => search.Confirmed ? "As you type" : "Press Enter")],
+                [new("Closing", Segoe.PanelTop, () => keepRunning.Confirmed ? "Keep running" : "Exit"),
+                 new("Search", Segoe.Search, () => search.Confirmed ? "As you type" : "Press Enter")],
                 [
                     new Group("general.startup", "Startup and closing", [
                         new Toggle(keepRunning, "Keep running in the notification area")
                             { Description = "Closing the window keeps accepted operations running." },
                         new Toggle(showIcons, "Show file icons")]),
-                    new Card("general.search", Lucide.Search, new Toggle(search, "Search as you type")),
-                    new Transaction<Proxy>("general.proxy", "Proxy server", Lucide.Globe, proxy,
+                    new Card("general.search", Segoe.Search, new Toggle(search, "Search as you type")),
+                    new Transaction<Proxy>("general.proxy", "Proxy server", Segoe.Globe, proxy,
                         value => value.Type == "None" ? "Off" : $"{value.Type} · {value.Address}:{value.Port}", proxyForm),
-                    new Workflow("general.keyboard", "Keyboard shortcuts", Lucide.Keyboard, "shortcuts")
+                    new Workflow("general.keyboard", "Keyboard shortcuts", Segoe.KeyRound, "shortcuts")
                 ]),
-            new Category("transfers", "File operations", Lucide.Files,
+            new Category("transfers", "File operations", Segoe.Files,
                 "ms-appx:///Assets/Settings/transfers.png",
-                [new("Existing files", Lucide.Copy, () => policy.Confirmed == "changed" ? "Update changed files" : "Keep both"),
-                 new("Per device", Lucide.Gauge, () => transfers.Confirmed.ToString())],
+                [new("Existing files", Segoe.Copy, () => policy.Confirmed == "changed" ? "Update changed files" : "Keep both"),
+                 new("Per device", Segoe.Gauge, () => transfers.Confirmed.ToString())],
                 [
-                    new Syno.Settings.Expander("copy.options", "Copying", Lucide.Copy,
+                    new Syno.Settings.Expander("copy.options", "Copying", Segoe.Copy,
                         new Detail.Summary(() => $"{(policy.Confirmed == "changed" ? "Update changed files" : "Keep both")} · {transfers.Confirmed} per device"),
                         [new Choice<string>(policy, "Existing files", [new("Update changed files", "changed"), new("Keep both", "both")]),
                          new Number(transfers, "Transfers per device")]),
-                    new Card("copy.diagnostics", Lucide.Activity,
+                    new Card("copy.diagnostics", Segoe.Activity,
                         new Toggle(diagnostics, "Record diagnostic details")) { IsAdvanced = true }
                 ]),
-            new Category("appearance", "Appearance", Lucide.Palette,
+            new Category("appearance", "Appearance", Segoe.Palette,
                 "ms-appx:///Assets/Settings/appearance.png",
-                [new("Theme", Lucide.Palette, () => theme.Confirmed switch { "light" => "Light", "dark" => "Dark", _ => "Windows default" }),
-                 new("Language", Lucide.Languages, () => "English")],
-                [new Card("appearance.theme", Lucide.Palette,
+                [new("Theme", Segoe.Palette, () => theme.Confirmed switch { "light" => "Light", "dark" => "Dark", _ => "Windows default" }),
+                 new("Language", Segoe.Languages, () => "English")],
+                [new Card("appearance.theme", Segoe.Palette,
                     new Choice<string>(theme, "Theme", [new("Windows default", "system"), new("Light", "light"), new("Dark", "dark")]))])
         ]);
     }

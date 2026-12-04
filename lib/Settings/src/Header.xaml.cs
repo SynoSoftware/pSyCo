@@ -36,7 +36,7 @@ public sealed partial class Header : UserControl
             layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             var icon = new TextBlock
             {
-                FontFamily = Lucide.Font, Text = fact.Icon, FontSize = 24,
+                FontFamily = Segoe.Font, Text = fact.Icon, FontSize = 24,
                 TextLineBounds = TextLineBounds.TrimToBaseline, IsTextScaleFactorEnabled = false,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]

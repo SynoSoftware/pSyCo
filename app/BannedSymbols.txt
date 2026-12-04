@@ -1,0 +1,5 @@
+M:System.Threading.Thread.Sleep; Use an asynchronous wait.
+M:System.Threading.Tasks.Task.Wait; Await the task.
+M:System.Threading.Tasks.Task.WaitAll; Await Task.WhenAll.
+M:System.Threading.Tasks.Task.WaitAny; Await Task.WhenAny.
+P:System.Threading.Tasks.Task`1.Result; Await the task to read its result.

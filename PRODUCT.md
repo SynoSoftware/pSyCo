@@ -36,7 +36,8 @@ copy, fast delete, Mirror and Sync (owner rulings, 2026-11-01).
 
 - **One main window of pages.** The Commander page is home. Search, the
   Multi-Rename page, the File operations page and Settings are secondary
-  pages with a Back arrow. Only viewers and editors open other windows.
+  pages with a Back arrow. Viewers, Compare by content and editors use their
+  own windows.
 - **Operations never move the person.** Starting Copy, Move, Sync, Mirror or
   Delete keeps the current page. Each operation shows as its own status bar
   item with progress and Stop. The File operations page is where operations
@@ -53,11 +54,11 @@ decisions rather than silently dropping a feature.
 | B01 | Application lifetime | Page navigation, activation, single-instance handoff to the one main window, notification-area behavior, global activation shortcuts, startup preference, own-product update checking and About |
 | B02 | Two panels | Independent folders, active side, editable paths, parent/root navigation, drive and recent-folder menus, remembered folders and view state |
 | B03 | Live folder views | Async enumeration, watching and refresh, rename/change handling, inaccessible or removed drives, safe removable-drive release and retry |
-| B04 | Selection | Focus separate from marks, mouse and keyboard ranges, select/clear all, selection masks, counts and sizes, stable captured command targets |
-| B05 | File presentation | Icons, sortable columns, order and visibility, fitting, full-value tooltips, regional sizes/dates, known folder sizes and truthful unknown values |
-| B06 | Indexed search | Search as you type or explicit submission, case/path matching, word-start/name-start/anywhere/whole-word/regex modes, existing query functions and errors |
+| B04 | Selection | Focus separate from marks, mouse and keyboard ranges, select/clear all, masks, file/folder and name/extension/folder rules, mark-and-move, save/restore marks and import/export marks, counts and sizes, stable captured command targets |
+| B05 | File presentation | Icons and link overlays, sortable columns, order and visibility, fitting, full-value tooltips, regional sizes/dates, indexed folder sizes and file/folder counts with truthful unknown values |
+| B06 | Indexed search | Search as you type or explicit submission, case/path matching, word-start/name-start/anywhere/whole-word/regex modes, plus the query functions and syntax errors of the supported gozler release |
 | B07 | Search filters | Kind, location/direct-child scope, modified date and custom ranges, size and custom ranges, attributes, clear filters and syntax help |
-| B08 | Large search results | Virtualized/paged results, match highlighting, sorting and refresh, retained snapshot selection, bounded memory, truthful incomplete/indexing/unavailable state |
+| B08 | Large search results | Virtualized/paged results, match highlighting, sorting and live refresh with retained focus, marks and scroll position, bounded memory, truthful incomplete/indexing/unavailable state including skipped query parts |
 | B09 | Inspector | Single-entry metadata, multi-selection totals, copyable names/paths/folders and direct file actions; shown as Quick View in the other panel on the Commander page and below the results on the Search page, with remembered visibility |
 | B10 | Open and shell actions | Open, locate, show in Commander, Explorer and Properties; configured external open commands; captured targets and reported launch failures |
 | B11 | Existing clipboard and drag/drop | Search Cut/Copy/Paste and text copies, drag-out, drop onto supported Search folder targets, source lifetime and copy/move intent |
@@ -66,16 +67,18 @@ decisions rather than silently dropping a feature.
 | B14 | Synchronization | One-way Sync and Mirror started from the Copy dialog, conflict refusal, a Mirror question with counts before any deletion, verified Mirror deletions and fresh comparison on recovery |
 | B15 | Operation control | Device scheduling with Transfers per device and Deletes per device settings, queue order including placing an operation ahead of a running one, pause/resume, Stop, Cancel all copies and Cancel all deletes, byte/item progress, current file, rates and taskbar progress |
 | B16 | Reports and recovery | Durable started work (waiting operations are listed at Exit and not saved), interrupted-operation Continue/Dismiss, recovery before new submissions, retained reports, skipped/failed/successful distinctions, panel refresh after completion |
-| B17 | Text and Hex viewers | Separate windows, large-file random access, bounded reading/cache, encoding detection, wrap/navigation, select-all/copy limits, retry/removal handling and remembered placement |
+| B17 | Text and Hex viewers | Independent windows, marked-file navigation, focused-file and external viewing, bounded large-file reads, encoding choice, reload, text caret and selection, copy limits, wrap, zoom, retry/removal handling and remembered placement. Text and hex find share the A17 delivery |
 | B18 | Export | All matching results to CSV/TSV/TXT, shared query/output semantics, background execution, cancellation and write failures |
-| B19 | Personal settings | Searchable settings pages, individual ordinary commits, atomic transaction dialogs and reset; General, Search, Context menu, Keyboard and File operations; persistence and shortcut conflict handling |
-| B20 | Index administration | Drives/service status, diagnostic report, supported repair actions, Include/Visibility settings with proper permissions, creation-date availability and missing/version-mismatched service handling |
+| B19 | Personal settings | Searchable settings pages, individual ordinary commits, atomic transaction dialogs and reset; General, Search, Context menu, Keyboard and File operations; persistence, Commander key bar visibility and shortcut conflict handling |
+| B20 | Index administration | Drives/service status, diagnostic report, supported repair actions, Include/Visibility settings with proper permissions, date-created availability, optional memory figures and NTFS memory notices, missing/version-mismatched service handling |
 | B21 | Language and help | English, Dutch, Spanish and Turkish coverage, language switching, Windows language fallback, regional formatting, search syntax and accessible messages |
 | B22 | Responsiveness and access | No blocking UI work, bounded large collections, keyboard and pointer access, light/dark/high contrast, DPI scaling, focus restoration and clear errors |
+| B23 | Compare by content | Built-in text and binary comparison with difference navigation, edit/merge and explicit saves, cancellable large-file handling, and direct launch with two paths. The same command can use the configured external tool (A13) |
+| B24 | Disk health and writes | Read-only drive health and index-backed write figures, live Writes/Written where supported, and notices for sustained writes or a transfer into its own source tree. Browse and operate on files when data is unavailable |
 
 ### Command coverage checkpoint
 
-The source command table contains 43 identifiers at the research snapshot.
+The source command table contains 77 identifiers at the current snapshot.
 The following mapping accounts for each, including commands reached outside the
 menu. It is a coverage checkpoint, not a promise to preserve Rust identifiers
 or shortcut conflicts in the C# product.
@@ -100,6 +103,13 @@ or shortcut conflicts in the C# product.
 | Synchronize | B14 |
 | View | B17 |
 | Edit | A08; disabled in the baseline source |
+| DarkMode | B19, B22 |
+| Compare | B23, A13 |
+| MultiRename | A12; working parity at the current snapshot |
+| RestoreSelection, InvertSelection, SelectSameExtension, UnselectSameExtension | B04, A11 |
+| SelectOnlyFiles, SelectOnlyFolders, SelectFilesAndFolders, UnselectOnlyFiles, UnselectOnlyFolders, SelectByExtension, UnselectByExtension, SelectAllFiles, SelectAllFolders, UnselectAllFiles, UnselectAllFolders, InvertOnlyFiles, InvertOnlyFolders, InvertFilesAndFolders | B04 |
+| SelectSameName, UnselectSameName, SelectSameNameAndExtension, UnselectSameNameAndExtension, SelectSameFolder, UnselectSameFolder, SelectAndMoveDown, UnselectAndMoveDown, ToggleAndMoveDown | B04 |
+| SaveSelection, SaveSelectionToFile, LoadSelectionFromFile, LoadSelectionFromClipboard | B04 |
 
 Settings, viewers, queue actions and list gestures expose behavior beyond this
 table. Stage 0 checks their coverage too; counting commands alone cannot prove
@@ -137,8 +147,8 @@ criteria refine implementation scope without reducing the baseline.
 | A22 | Use the key bar | The function-key bar on the Commander page, below the command line, and on the Search page, with one key map for every page |
 
 A09 changes no existing archive: copying into an archive, or deleting or
-renaming inside one, is later work. A13 is an external tool handoff, not an
-embedded diff editor. A18 does not require hosting arbitrary shell preview
+renaming inside one, is later work. A13 covers the external handoff for Compare
+by content (B23). A18 does not require hosting arbitrary shell preview
 extensions. Search uses the gozler index only: it never looks inside files or
 archives. FTP is not planned. Archive formats are format modules built into
 the engine, not runtime plugins. Cloud-provider abstractions, full Total
@@ -196,13 +206,11 @@ prerequisite without disabling unrelated tasks.
 
 ## Evidence and parity tracking
 
-Research snapshot: 2026-10-30, working folder
-`C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, origin
-`https://github.com/SynoSoftware/gozler.git`, HEAD
-`451fccfae60516ddd272321653d7707adc29eea1`.
-The checkout has uncommitted UI and documentation changes; HEAD alone does not
-describe this snapshot. This is a source/document review, not a completed
-runtime or accessibility audit.
+Source review on 2026-12-04: `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`,
+`main` at `a19349b66dc138bec791483fda3b86e86b934c18`, tagged `v0.6.3`,
+with a clean working tree. The original 43-command inventory was reviewed on
+2026-10-30 at `451fccf` with local changes. This review used source and
+documentation. Runtime and accessibility checks belong to their delivery stages.
 
 Key source anchors:
 
@@ -211,13 +219,16 @@ Key source anchors:
 - `crates/gozler-ui/src/core/commands.rs`: command identifiers and availability.
 - `crates/gozler-ui/resources/en.json`: dialogs and settings beyond menus.
 - `crates/gozler-fileops/src/lib.rs` and `queue.rs`: actual engine ownership.
+- `docs/WHATS-NEW.md` for 0.6.1–0.6.3 and `docs/DESIGN.md` sections on wire
+  compatibility, result snapshots, disk health, selection, Viewer, Compare by
+  content and Multi-Rename for the updated coverage.
 - Existing `docs/plans/commander-features.md` in that checkout: earlier task
   research transferred to goz.
 
 SHA-256 at review: commands.rs
-`ACBAE1FA5BE65DB44E9D48DFDE83AEEB54BC0D6FADFFE080A59D9E73514FEA3C`;
+`3D7F467300F976931F5AD4F6C38761F5E3C2F0699C8631CB13EECDB906898B85`;
 DESIGN.md
-`5B560A4432B3145065B007273F2D6DF65C32ABD81A4DDF0182866005C964C2F0`.
+`EF537131FB277B9FC523BED6A05A85821FD344FEA82FE6B34B0578FA841393D2`.
 
 Before each baseline stage, check the corresponding current source surfaces.
 Record any source changes separately from this baseline; do not silently expand
