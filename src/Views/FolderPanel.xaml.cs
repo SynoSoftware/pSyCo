@@ -1,0 +1,298 @@
+using System.ComponentModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Syno.Files;
+using Syno.SynapseCommander.Models;
+using Syno.SynapseCommander.Services;
+using Syno.SynapseCommander.ViewModels;
+using Windows.System;
+using ItemInvokedEventArgs = Syno.TableView.ItemInvokedEventArgs;
+
+namespace Syno.SynapseCommander.Views;
+
+public sealed partial class FolderPanel : UserControl
+{
+    private readonly Tab _tab;
+    private bool _isShown = true;
+    private MenuFlyoutItem? _driveStatus;
+    private MenuFlyout? _placesMenu;
+
+    public FolderPanel(Tab tab)
+    {
+        _tab = tab;
+        InitializeComponent();
+        PathBox.Text = tab.Path;
+        Listing.Schema<EntryRow>().Key(row => row.Name)
+            .SortKey(Listing.Columns[0], row => row.Name, StringComparer.OrdinalIgnoreCase)
+            .SortKey(Listing.Columns[1], row => row.Extension, StringComparer.OrdinalIgnoreCase)
+            .SortKey(Listing.Columns[2], row => row.Size)
+            .SortKey(Listing.Columns[3], row => row.Modified);
+        tab.PropertyChanged += OnTabChanged;
+        tab.HistoryChanged += (_, _) => ShowDrive();
+        tab.SizesChanged += OnSizesChanged;
+        tab.RevealRequested += OnRevealRequested;
+        tab.MarksRequested += (_, marks) => Listing.Selection = new(marks, Listing.Selection.Current);
+        PathBox.QuerySubmitted += SubmitPath;
+        Listing.ItemInvoked += OpenEntry;
+        Listing.SelectionChanged += (_, selection) => tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
+        StopSizing.Click += (_, _) => tab.StopMeasuring();
+        Listing.RealizedItemsChanged += (_, items) => ObserveVisibleRows(items);
+        Listing.PreviewKeyDown += OnListKeyDown;
+        DriveMenu.Opening += (_, _) => OpenDriveMenu();
+        DriveMenu.Closed += (_, _) => _driveStatus = null;
+    }
+
+    private void ShowDrive()
+    {
+        if (_tab.Root is not { } root)
+            return;
+
+        var caption = root.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\" : root.TrimEnd('\\');
+        if (!Equals(Locations.Content, caption))
+            Locations.Content = caption;
+    }
+
+    internal event EventHandler<KeyRoutedEventArgs>? ListKeyDown;
+    internal Tab Tab => _tab;
+
+    internal void SetSide(Side side)
+    {
+        AutomationProperties.SetName(Locations, $"{side} drives and recent folders");
+        AutomationProperties.SetName(PathBox, $"{side} folder path");
+        AutomationProperties.SetName(Listing, $"{side} folder listing");
+        AutomationProperties.SetName(StopSizing,
+            $"Stop calculating folder sizes in the {side.ToString().ToLowerInvariant()} panel");
+    }
+
+    internal Task LoadAsync() => _tab.NavigateAsync(_tab.Path);
+
+    internal bool FocusListing() => Listing.Focus(FocusState.Programmatic) || PathBox.Focus(FocusState.Programmatic);
+
+    internal void SetShown(bool shown)
+    {
+        _isShown = shown;
+        if (!shown)
+        {
+            _tab.StopMeasuring();
+            _driveStatus = null;
+            DriveMenu.Hide();
+            _placesMenu?.Hide();
+        }
+        ObserveVisibleRows(Listing.RealizedItems);
+    }
+
+    internal void ShowActive(bool isActive)
+    {
+        ActiveOutline.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetItemStatus(Listing, isActive ? "Active panel" : string.Empty);
+    }
+
+    private void SubmitPath(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
+        _ = Work.ObserveAsync(_tab.NavigateAsync(args.QueryText));
+
+    private void OpenEntry(object? sender, ItemInvokedEventArgs args)
+    {
+        if (args.Item is EntryRow row && _tab.ChildPath(row) is { } path)
+            _ = Work.ObserveAsync(_tab.NavigateAsync(path));
+    }
+
+    private void OnListKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key == VirtualKey.Back && _tab.Parent is { Length: > 0 })
+        {
+            args.Handled = true;
+            _ = Work.ObserveAsync(_tab.UpAsync());
+            return;
+        }
+        ListKeyDown?.Invoke(this, args);
+    }
+
+    private void OnTabChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        switch (args.PropertyName)
+        {
+            case nameof(Tab.Path):
+                PathBox.Text = _tab.Path;
+                break;
+            case nameof(Tab.Rows):
+                Listing.ItemsSource = _tab.Rows;
+                break;
+            case nameof(Tab.Message):
+                Status.Text = _tab.Message ?? string.Empty;
+                Status.Visibility = _tab.Message is null ? Visibility.Collapsed : Visibility.Visible;
+                break;
+            case nameof(Tab.IsMeasuring):
+                if (!_tab.IsMeasuring && _isShown && StopSizing.FocusState != FocusState.Unfocused)
+                    FocusListing();
+                Sizing.Visibility = _tab.IsMeasuring ? Visibility.Visible : Visibility.Collapsed;
+                break;
+        }
+    }
+
+    private void OnRevealRequested(object? sender, EntryRow row)
+    {
+        if (!_isShown)
+            return;
+
+        Listing.ScrollIntoView(row);
+        Listing.Selection = new(Listing.Selection.Items, row);
+    }
+
+    internal void ShowLocations(FolderMenu kind, Commander commander)
+    {
+        _placesMenu?.Hide();
+        if (kind == FolderMenu.Drives)
+        {
+            DriveMenu.ShowAt(Locations);
+            return;
+        }
+
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        _placesMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            if (_placesMenu == menu)
+                _placesMenu = null;
+        };
+        if (kind == FolderMenu.History)
+        {
+            var history = _tab.History;
+            for (var index = history.Length - 1; index >= 0; index--)
+            {
+                var entry = index;
+                var item = ActionItem(history[index], () =>
+                {
+                    if (_tab.History == history)
+                        _ = Work.ObserveAsync(_tab.GoToHistoryAsync(entry));
+                });
+                if (index == _tab.HistoryIndex)
+                {
+                    item.Icon = new SymbolIcon(Symbol.Accept);
+                    AutomationProperties.SetItemStatus(item, "Current folder");
+                }
+                menu.Items.Add(item);
+            }
+            if (menu.Items.Count == 0)
+                menu.Items.Add(new MenuFlyoutItem { Text = "No folder history yet", IsEnabled = false });
+        }
+        else
+        {
+            var path = _tab.HasFolder ? _tab.Path : null;
+            var favorites = commander.Favorites;
+            var isFavorite = path is not null && favorites.Contains(path);
+            var action = path is null ? "Open a folder to add it" : isFavorite ? "Remove current folder" : "Add current folder";
+            var toggle = ActionItem(action, () =>
+            {
+                if (path is not null)
+                    commander.ToggleFavorite(path);
+            });
+            toggle.IsEnabled = path is not null && (isFavorite || favorites.Length < ViewState.FavoriteLimit);
+            if (!toggle.IsEnabled && path is not null)
+                toggle.Text = "Favorites is full";
+            menu.Items.Add(toggle);
+            if (!favorites.IsEmpty)
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+                foreach (var favorite in favorites)
+                    menu.Items.Add(FolderItem(favorite));
+            }
+        }
+        menu.ShowAt(Locations);
+    }
+
+    private void OpenDriveMenu()
+    {
+        DriveMenu.Items.Clear();
+        var status = new MenuFlyoutItem { Text = "Finding drives…", IsEnabled = false };
+        _driveStatus = status;
+        DriveMenu.Items.Add(status);
+        var accessKey = 1;
+        foreach (var path in _tab.Recent)
+        {
+            if (_tab.HasFolder && path == _tab.Path)
+                continue;
+            if (accessKey == 1)
+                DriveMenu.Items.Add(new MenuFlyoutSeparator());
+            var item = FolderItem(path);
+            item.AccessKey = (accessKey % 10).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            DriveMenu.Items.Add(item);
+            if (accessKey++ == ViewState.RecentLimit)
+                break;
+        }
+        _ = Work.ObserveAsync(FillDrivesAsync(status));
+    }
+
+    private async Task FillDrivesAsync(MenuFlyoutItem status)
+    {
+        string[] drives;
+        try
+        {
+            drives = await Task.Run(Directory.GetLogicalDrives);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (_driveStatus == status)
+                status.Text = "Couldn’t list drives";
+            return;
+        }
+        if (_driveStatus != status)
+            return;
+        if (drives.Length == 0)
+        {
+            status.Text = "No drives available";
+            return;
+        }
+
+        var root = _tab.Root;
+        for (var index = 0; index < drives.Length; index++)
+        {
+            var drive = drives[index];
+            var item = FolderItem(drive);
+            item.AccessKey = drive[..1];
+            if (string.Equals(root, drive, StringComparison.OrdinalIgnoreCase))
+            {
+                item.Icon = new SymbolIcon(Symbol.Accept);
+                AutomationProperties.SetItemStatus(item, "Current drive");
+            }
+            DriveMenu.Items.Insert(index, item);
+        }
+        DriveMenu.Items.Remove(status);
+    }
+
+    private MenuFlyoutItem FolderItem(string path) =>
+        ActionItem(path, () => _ = Work.ObserveAsync(_tab.NavigateAsync(path)));
+
+    private static MenuFlyoutItem ActionItem(string caption, Action action)
+    {
+        var item = new MenuFlyoutItem { Text = caption };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private void ObserveVisibleRows(IReadOnlyList<object> rows)
+    {
+        if (!_isShown)
+        {
+            _tab.SetVisibleFolders([]);
+            return;
+        }
+        var names = new List<string>(Math.Min(rows.Count, Folders.VisibleSizeLimit));
+        foreach (var item in rows)
+        {
+            if (item is EntryRow { Entry.IsDirectory: true } row)
+                names.Add(row.Name);
+            if (names.Count == Folders.VisibleSizeLimit)
+                break;
+        }
+        _tab.SetVisibleFolders(names);
+    }
+
+    private void OnSizesChanged(object? sender, IReadOnlyList<EntryRow> rows)
+    {
+        if (ReferenceEquals(Listing.Sort?.Column, Listing.Columns[2]))
+            Listing.RefreshView(rows);
+    }
+}

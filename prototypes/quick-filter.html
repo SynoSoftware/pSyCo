@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Commander quick filter prototype</title>
+  <link rel="icon" href="../src/Assets/pSyCo.ico">
+  <style>
+    :root {
+      font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      color-scheme: light dark;
+      --desk: light-dark(#e8edf2, #10151c);
+      --chrome: light-dark(#f2f5f8, #202731);
+      --surface: light-dark(#fff, #1a2028);
+      --text: light-dark(#202832, #e6ebf0);
+      --muted: light-dark(#505f6f, #b0bdca);
+      --edge: light-dark(#c6d0dc, #536071);
+      --accent: light-dark(#005fb8, #8ac6fd);
+      --highlight: light-dark(#e5f1fc, #283f55);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { background: var(--desk); color: var(--text); margin: 28px auto; max-width: 1080px; padding: 0 14px; }
+    h1 { font-size: 19px; margin: 0 0 4px; }
+    p { color: var(--muted); margin: 0 0 12px; }
+    button, input, select { font: inherit; color: inherit; }
+    button, input, select { border: 1px solid var(--edge); border-radius: 4px; min-height: 32px; background: var(--surface); }
+    button, select { cursor: pointer; padding: 0 10px; }
+    button:hover { background: var(--highlight); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .preview, .chrome, .path, .filter { display: flex; align-items: center; gap: 8px; }
+    .preview { justify-content: space-between; flex-wrap: wrap; margin-bottom: 10px; }
+    .window { background: var(--chrome); border: 1px solid var(--edge); border-radius: 6px; padding: 10px; }
+    .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; height: clamp(300px, 54vh, 610px); }
+    .panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 6px; min-width: 0; min-height: 0; }
+    .panel:has(.filter[hidden]) { grid-template-rows: auto minmax(0, 1fr) auto; }
+    .panel[data-active="true"] .listing { border-color: var(--accent); }
+    .path { border: 1px solid var(--edge); background: var(--surface); border-radius: 4px; min-height: 32px; padding: 0 8px; }
+    .filter input { flex: 1; min-width: 0; padding: 0 8px; }
+    .panel[data-position="status"] .filter { grid-row: 3; }
+    .panel[data-position="status"] .listing { grid-row: 2; }
+    .panel[data-position="status"]:not(:has(.filter[hidden])) { grid-template-rows: auto minmax(0, 1fr) auto auto; }
+    .listing { border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 5px 8px; }
+    thead { background: var(--chrome); }
+    th:last-child, td:last-child { text-align: right; }
+    tbody tr:focus-visible { outline-offset: -2px; }
+    tbody tr[data-marked="true"] { background: var(--highlight); }
+    td:first-child { width: 28px; color: var(--accent); }
+    footer, output { color: var(--muted); min-height: 24px; padding: 0 4px; }
+    output { display: block; padding-top: 8px; }
+    @media (max-width: 640px) {
+      .panels { grid-template-columns: 1fr; height: auto; }
+      .panel { height: clamp(245px, 43vh, 410px); }
+    }
+  </style>
+</head>
+<body>
+  <h1>Quick filter prototype</h1>
+  <p>Mark two files, then filter one out. Check which files a command would use, and press Esc to restore the folder.</p>
+  <div class="preview">
+    <label>Filter placement <select id="placement"><option value="top">Under the path</option><option value="status">Above the status line</option></select></label>
+    <button type="button" id="example">Try hidden marks</button>
+  </div>
+  <main class="window" aria-label="Commander sample folders">
+    <div class="chrome">
+      <button type="button" id="open">Quick filter <kbd>Ctrl+S</kbd></button>
+      <button type="button" id="targets">Preview command targets</button>
+    </div>
+    <div class="panels"></div>
+    <output id="result" role="status"></output>
+  </main>
+  <template id="panel">
+    <section class="panel">
+      <div class="path"></div>
+      <div class="filter" hidden>
+        <input type="search" placeholder="Filter this folder">
+        <button type="button" class="close">Close filter</button>
+      </div>
+      <div class="listing">
+        <table>
+          <thead><tr><th aria-label="Mark"></th><th>Name</th><th>Size</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <footer role="status"></footer>
+    </section>
+  </template>
+  <script>
+    const data = [
+      { side: 'Left', path: 'C:\\Work\\Reports', entries: [['Drafts', 'Folder'], ['Invoices', 'Folder'],
+        ['Budget.xlsx', '84 KB'], ['Client report.docx', '31 KB'], ['Report notes.txt', '4 KB'], ['Travel receipts.pdf', '510 KB']] },
+      { side: 'Right', path: 'D:\\Archive', entries: [['2024', 'Folder'], ['2025', 'Folder'],
+        ['Client report (final).pdf', '188 KB'], ['Handover.txt', '5 KB'], ['Receipts.zip', '2.1 MB']] }
+    ];
+    const template = document.querySelector('#panel');
+    const result = document.querySelector('#result');
+    let active;
+
+    function visibleRows(panel) {
+      return panel.rows.filter(row => !row.hidden);
+    }
+
+    function show(info) {
+      const node = template.content.firstElementChild.cloneNode(true);
+      const panel = { node, filter: node.querySelector('.filter'), input: node.querySelector('input'),
+        summary: node.querySelector('footer'), marks: new Set(), rows: [], focused: null, restore: null };
+      node.setAttribute('aria-label', `${info.side} panel`);
+      node.querySelector('.path').textContent = info.path;
+      node.querySelector('table').setAttribute('aria-label', `${info.side} folder listing`);
+      panel.input.setAttribute('aria-label', `Filter this folder in the ${info.side.toLowerCase()} panel`);
+      const body = node.querySelector('tbody');
+      for (const [name, size] of info.entries) {
+        const row = body.insertRow();
+        row.dataset.name = name;
+        row.tabIndex = 0;
+        row.insertCell();
+        row.insertCell().textContent = name;
+        row.insertCell().textContent = size;
+        row.addEventListener('click', () => row.focus());
+        row.addEventListener('focus', () => panel.focused = row);
+        row.addEventListener('keydown', event => {
+          if (event.key === 'Insert' || event.key === ' ') {
+            event.preventDefault();
+            toggleMark(panel, row);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const visible = visibleRows(panel);
+            visible[visible.indexOf(row) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
+          }
+        });
+        row.cells[0].addEventListener('click', event => {
+          event.stopPropagation();
+          row.focus();
+          toggleMark(panel, row);
+        });
+        panel.rows.push(row);
+      }
+      panel.focused = panel.rows[0];
+      node.addEventListener('focusin', () => activate(panel));
+      panel.input.addEventListener('input', () => render(panel));
+      panel.input.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown' || event.key === 'Enter') {
+          event.preventDefault();
+          (panel.focused?.hidden ? visibleRows(panel)[0] : panel.focused)?.focus();
+        }
+      });
+      node.querySelector('.close').addEventListener('click', () => close(panel));
+      document.querySelector('.panels').append(node);
+      render(panel);
+      return panel;
+    }
+
+    function activate(panel) {
+      if (active) active.node.dataset.active = 'false';
+      panel.node.dataset.active = 'true';
+      active = panel;
+    }
+
+    function render(panel) {
+      const query = panel.input.value.toLowerCase();
+      for (const row of panel.rows) {
+        row.hidden = !row.dataset.name.toLowerCase().includes(query);
+        row.dataset.marked = String(panel.marks.has(row));
+        row.cells[0].textContent = panel.marks.has(row) ? '✓' : '';
+        row.setAttribute('aria-label', `${row.dataset.name}${panel.marks.has(row) ? ', marked' : ''}`);
+      }
+      const visible = visibleRows(panel);
+      const marks = visible.filter(row => panel.marks.has(row)).length;
+      const hidden = panel.marks.size - marks;
+      panel.summary.textContent = `${visible.length} of ${panel.rows.length} entries` +
+        (panel.marks.size ? ` · ${marks} marked and visible` : '') + (hidden ? ` · ${hidden} marked and hidden` : '');
+      result.textContent = '';
+    }
+
+    function toggleMark(panel, row) {
+      if (!panel.marks.delete(row)) panel.marks.add(row);
+      render(panel);
+    }
+
+    function open(panel) {
+      if (panel.filter.hidden) panel.restore = panel.focused;
+      panel.filter.hidden = false;
+      panel.input.focus();
+    }
+
+    function close(panel) {
+      panel.input.value = '';
+      panel.filter.hidden = true;
+      render(panel);
+      (panel.restore ?? panel.rows[0]).focus();
+      panel.restore = null;
+    }
+
+    const panels = data.map(show);
+    activate(panels[0]);
+    document.querySelector('#open').addEventListener('click', () => open(active));
+    document.querySelector('#targets').addEventListener('click', () => {
+      const targets = visibleRows(active).filter(row => active.marks.size ? active.marks.has(row) : row === active.focused);
+      result.textContent = targets.length ? `Would act on ${targets.map(row => row.dataset.name).join(', ')}.` :
+        active.marks.size ? 'No marked entries are visible. Clear the filter to see them.' : 'Focus a visible entry.';
+    });
+    document.querySelector('#placement').addEventListener('change', event => {
+      for (const panel of panels) panel.node.dataset.position = event.target.value;
+    });
+    document.querySelector('#example').addEventListener('click', () => {
+      const panel = panels[0];
+      panel.marks = new Set([panel.rows[2], panel.rows[5]]);
+      panel.rows[2].focus();
+      open(panel);
+      panel.input.value = 'report';
+      render(panel);
+    });
+    document.addEventListener('keydown', event => {
+      if (event.ctrlKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        open(active);
+      } else if (event.key === 'Escape' && !active.filter.hidden) {
+        event.preventDefault();
+        close(active);
+      }
+    });
+  </script>
+</body>
+</html>

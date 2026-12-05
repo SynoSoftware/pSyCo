@@ -1,6 +1,6 @@
 # Syno.Settings
 
-A reusable WinUI 3 settings presentation library, developed in SynapseCommander
+A reusable WinUI 3 settings presentation library, developed in pSyCo
 before possible adoption by TinyTorrent2. The
 [contract](docs/contract.md) owns the common language and presentation rules;
 [source research](../../docs/research/tinytorrent-settings.md) records their origin.

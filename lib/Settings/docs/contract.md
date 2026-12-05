@@ -54,7 +54,7 @@ type system enforces one commit policy for every application.
 | Registered workflow | Rich task content and its operation-specific state, within the shared shell |
 
 The library chooses no filename and performs no settings-file I/O. Production
-SynapseCommander uses its own local application-data directory for personal
+pSyCo uses its own local application-data directory for personal
 preferences. `Syno.Files` owns operation recovery, and the index service owns its own
 administrative configuration. Windows registrations remain observed OS state.
 Do not copy service settings or registrations into a second authoritative store.

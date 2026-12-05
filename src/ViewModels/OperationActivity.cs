@@ -1,0 +1,401 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
+using Syno.Files;
+
+namespace Syno.SynapseCommander.ViewModels;
+
+internal readonly record struct OperationAmount(ProgressUnit Unit, UInt128 Done, UInt128 Total)
+{
+    internal double Fraction => (double)Done / (double)Total;
+
+    internal static OperationAmount? Read(ProgressUnit unit, UInt128 done, UInt128 total) =>
+        done < total ? new(unit, done, total) : null;
+}
+
+internal abstract class OperationActivity(FileOperationKind kind, OperationId id, Func<Task> stop) : INotifyPropertyChanged
+{
+    private const int ProgressIntervalMilliseconds = 100;
+
+    internal FileOperationKind Kind { get; } = kind;
+    internal OperationId Id { get; } = id;
+    internal bool HasEnded { get; private set; }
+    internal OperationTurn? Turn { get; private set; }
+    internal bool IsRunning => Turn is { Mode: TurnMode.Running, IsPaused: false };
+    internal OperationAmount? Overall => HasEnded ? null : Amount;
+    internal double? OverallFraction => Overall?.Fraction;
+    public string Message { get; private set; } = $"Preparing {kind}…";
+    public string Action => HasEnded ? HasDetails ? "Details" : "Dismiss" : "Stop";
+    public bool CanAct { get; private set; } = true;
+
+    protected abstract string Running { get; }
+    protected abstract string? ProgressText { get; }
+    protected abstract bool HasDetails { get; }
+    protected abstract OperationAmount? Amount { get; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal abstract Task ObserveAsync(CancellationToken token);
+    internal abstract Task<TakenEntries?> DetachTakenAsync();
+
+    internal async Task StopAsync()
+    {
+        if (CanAct && !HasEnded)
+        {
+            SetCanAct(false);
+            await stop();
+        }
+    }
+
+    internal void PublishTurn(OperationTurn? turn)
+    {
+        if (!HasEnded && Turn != turn)
+        {
+            Turn = turn;
+            OnTurnChanged();
+            PublishMessage();
+            Notify(nameof(Turn));
+        }
+    }
+
+    protected async Task ObserveAsync<TProgress, TReport>(Operation<TProgress, TReport> operation,
+        Action<TProgress> publish, Action<TReport> complete, CancellationToken token) where TProgress : struct
+    {
+        try
+        {
+            var snapshot = await Task.Run(operation.ReadProgress, token);
+            while (!snapshot.Ended && !token.IsCancellationRequested)
+            {
+                publish(snapshot.Progress);
+                var observed = snapshot;
+                snapshot = await Task.Run(async () =>
+                {
+                    await operation.WaitForProgressAsync(observed, token).ConfigureAwait(false);
+                    await Task.Delay(ProgressIntervalMilliseconds, token).ConfigureAwait(false);
+                    return operation.ReadProgress();
+                }, token);
+            }
+
+            var report = await operation.Completion.WaitAsync(token);
+            if (!token.IsCancellationRequested)
+            {
+                publish(snapshot.Progress);
+                complete(report);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            if (!token.IsCancellationRequested)
+                End($"{Kind} could not finish");
+            throw;
+        }
+    }
+
+    protected virtual void OnTurnChanged() { }
+
+    protected virtual void OnEnded() { }
+
+    protected void End(string message)
+    {
+        var amount = Overall;
+        HasEnded = true;
+        var wasQueued = Turn is not null;
+        Turn = null;
+        SetMessage(message);
+        SetCanAct(true);
+        if (wasQueued)
+            Notify(nameof(Turn));
+        NotifyProgress(amount);
+        Notify(nameof(Action));
+        OnEnded();
+    }
+
+    protected void PublishMessage()
+    {
+        var progress = ProgressText;
+        var state = Turn switch
+        {
+            { Mode: TurnMode.WaitingForTransfer } => "Waiting for transfer",
+            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => $"Stopping {Kind}",
+            { IsPaused: true } => $"{Kind} paused",
+            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => $"{Kind} queued",
+            { Mode: TurnMode.SetAside, StalledTransfer: not null } => "Waiting for folder access",
+            { Mode: TurnMode.SetAside } => "Waiting for your answer",
+            { Mode: TurnMode.Running } => Running,
+            _ when progress is not null => Running,
+            _ => $"Preparing {Kind}…"
+        };
+        SetMessage(progress is null ? state : $"{state} · {progress}");
+    }
+
+    protected void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
+
+    protected void NotifyProgress(OperationAmount? previous)
+    {
+        var current = Overall;
+        if (previous == current)
+            return;
+        Notify(nameof(Overall));
+        if (previous?.Fraction != current?.Fraction)
+            Notify(nameof(OverallFraction));
+    }
+
+    private void SetMessage(string value)
+    {
+        if (Message != value)
+        {
+            Message = value;
+            Notify(nameof(Message));
+        }
+    }
+
+    private void SetCanAct(bool value)
+    {
+        if (CanAct != value)
+        {
+            CanAct = value;
+            Notify(nameof(CanAct));
+        }
+    }
+}
+
+internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> operation)
+    : OperationActivity(FileOperationKind.Delete, operation.Id, operation.StopAsync)
+{
+    private readonly OperationRate _rate = new(TimeProvider.System);
+
+    internal DeleteProgress Progress { get; private set; }
+    internal DeleteReport? Report { get; private set; }
+    protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
+        ? OperationAmount.Read(ProgressUnit.Items, Progress.Items, total) : null;
+    protected override string Running => "Deleting";
+    protected override string? ProgressText
+    {
+        get
+        {
+            if (Progress.Items == 0)
+                return null;
+            var count = $"{Progress.Items:N0} removed";
+            return _rate.PerSecond is { } rate ? $"{count} · {rate:N0} items/s" : count;
+        }
+    }
+    protected override bool HasDetails => Report is { } report && (report.Failure is not null || report.Issues.Count != 0);
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override void OnTurnChanged()
+    {
+        if (!IsRunning)
+            _rate.Reset();
+    }
+
+    protected override void OnEnded() => _rate.Reset();
+
+    private void Publish(DeleteProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        var amount = Overall;
+        var itemsChanged = Progress.Items != progress.Items;
+        Progress = progress;
+        if (itemsChanged)
+        {
+            if (Turn is null || IsRunning)
+                _rate.Observe(progress.Items);
+            PublishMessage();
+        }
+        NotifyProgress(amount);
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(DeleteReport report)
+    {
+        Report = report;
+        var message = report.Failure is not null ? "Delete could not finish"
+            : report.Stopped ? $"Delete stopped · {report.Items:N0} removed"
+            : $"Deleted {report.Items:N0} {(report.Items == 1 ? "item" : "items")}";
+        if (report.Issues.Count != 0)
+            message += $" · {report.Issues.Count:N0} need attention";
+        End(message);
+    }
+}
+
+internal sealed class TransferActivity(TransferRun operation, FileOperationKind kind,
+    TransferDestination destination)
+    : OperationActivity(kind, operation.Id, operation.StopAsync)
+{
+    private readonly OperationRate _rate = new(TimeProvider.System);
+
+    internal TransferProgress Progress { get; private set; }
+    internal TransferReport? Report { get; private set; }
+    internal TransferFileProgress? CurrentFile => HasEnded ? null : Progress.CurrentFile;
+    protected override OperationAmount? Amount => ReadAmount(Progress);
+    internal ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
+        ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
+    internal MirrorQuestion? MirrorQuestion => HasEnded ? null : Progress.MirrorQuestion;
+
+    protected override string Running => Kind switch
+    {
+        FileOperationKind.Copy => "Copying",
+        FileOperationKind.Move => "Moving",
+        FileOperationKind.Mirror when Progress.MirrorCleanup is not null => "Cleaning up",
+        _ => "Synchronizing"
+    };
+    protected override string? ProgressText
+    {
+        get
+        {
+            if (Progress.MirrorCleanup is { } cleanup)
+                return $"{cleanup.Processed:N0} of {cleanup.Planned:N0} checked · {cleanup.Removed:N0} removed";
+
+            var count = Progress.Counts.Completed == 0 ? null : $"{Progress.Counts.Completed:N0} completed";
+            var work = (CurrentFile?.Name, count) switch
+            {
+                ({ } file, { } completed) => $"{file} · {completed}",
+                ({ } file, null) => file,
+                _ => count
+            };
+            if (_rate.PerSecond is not { } rate)
+                return work;
+
+            var speed = rate switch
+            {
+                >= 1 << 30 => $"{rate / (1 << 30):N1} GiB/s",
+                >= 1 << 20 => $"{rate / (1 << 20):N1} MiB/s",
+                >= 1 << 10 => $"{rate / (1 << 10):N1} KiB/s",
+                _ => $"{rate:N0} B/s"
+            };
+            return work is null ? speed : $"{work} · {speed}";
+        }
+    }
+    protected override bool HasDetails => Report is { } report &&
+        (report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror is not null || !report.Details.IsEmpty);
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    internal bool Affects(string folder) => StringComparer.OrdinalIgnoreCase.Equals(folder, destination.Path) ||
+        destination is TransferDestination.Typed && StringComparer.OrdinalIgnoreCase.Equals(folder, Path.GetDirectoryName(destination.Path));
+
+    internal Task<bool> AnswerAsync(TransferQuestionId question, TransferDecision decision) =>
+        Task.Run(() => operation.Answer(question, decision));
+
+    internal Task<bool> AnswerAsync(MirrorDecision decision) =>
+        operation is MirrorOperation mirror ? Task.Run(() => mirror.Answer(decision)) : Task.FromResult(false);
+
+    protected override void OnTurnChanged()
+    {
+        if (!IsRunning)
+            _rate.Reset();
+    }
+
+    protected override void OnEnded()
+    {
+        _rate.Reset();
+        if (Progress.CurrentFile is not null)
+            Notify(nameof(CurrentFile));
+        if (!Progress.Questions.IsEmpty)
+            Notify(nameof(Questions));
+        if (Progress.MirrorQuestion is not null)
+            Notify(nameof(MirrorQuestion));
+    }
+
+    private void Publish(TransferProgress progress)
+    {
+        if (Progress == progress)
+            return;
+
+        var amount = Overall;
+        var previous = Progress;
+        Progress = progress;
+        var previousRate = _rate.PerSecond;
+        if (previous.BytesTransferred != progress.BytesTransferred && (Turn is null || IsRunning))
+            _rate.Observe(progress.BytesTransferred);
+        var fileChanged = previous.CurrentFile != progress.CurrentFile;
+        if (previous.MirrorCleanup != progress.MirrorCleanup ||
+            previous.Counts.Completed != progress.Counts.Completed || previousRate != _rate.PerSecond ||
+            previous.CurrentFile?.Name != progress.CurrentFile?.Name)
+            PublishMessage();
+        if (fileChanged)
+            Notify(nameof(CurrentFile));
+        NotifyProgress(amount);
+        if (!ReferenceEquals(previous.Questions, progress.Questions))
+            Notify(nameof(Questions));
+        if (previous.MirrorQuestion != progress.MirrorQuestion)
+            Notify(nameof(MirrorQuestion));
+        Notify(nameof(Progress));
+    }
+
+    private OperationAmount? ReadAmount(TransferProgress progress)
+    {
+        var counts = progress.Counts;
+        var settled = (UInt128)(ulong)counts.Completed + (ulong)counts.AlreadyCurrent + (ulong)counts.Skipped;
+        if (Kind == FileOperationKind.Mirror)
+        {
+            return progress.MirrorCleanup is { } cleanup
+                ? OperationAmount.Read(ProgressUnit.Items, settled + (ulong)cleanup.Processed, settled + (ulong)cleanup.Planned)
+                : null;
+        }
+
+        if (progress.Estimate is not { } estimate)
+            return null;
+        if (Kind == FileOperationKind.Sync || estimate.Bytes == 0)
+            return OperationAmount.Read(ProgressUnit.Items, settled, estimate.Items);
+
+        var bytes = (UInt128)progress.BytesSettled + (progress.CurrentFile?.BytesReady ?? 0);
+        return OperationAmount.Read(ProgressUnit.Bytes, bytes, estimate.Bytes);
+    }
+
+    private void Complete(TransferReport report)
+    {
+        Report = report;
+        var message = report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror?.Failure is not null
+            ? $"{Kind} could not finish"
+            : report.Stopped ? $"{Kind} stopped" : $"{Kind} finished";
+        message += $" · {report.Counts.Completed:N0} completed";
+        if (report.Counts.Skipped != 0)
+            message += $" · {report.Counts.Skipped:N0} skipped";
+        if (report.Mirror is { } mirror)
+        {
+            if (mirror.Removed != 0)
+                message += $" · {mirror.Removed:N0} removed";
+            if (!mirror.Refusals.IsEmpty)
+                message += $" · {mirror.Refusals.Length:N0} need attention";
+        }
+        End(message);
+    }
+}
+
+internal sealed class OperationRate(TimeProvider clock)
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
+    private (ulong Total, long Timestamp)? _sample;
+
+    internal double? PerSecond { get; private set; }
+
+    internal void Observe(ulong total)
+    {
+        var now = clock.GetTimestamp();
+        if (_sample is not { } previous)
+        {
+            _sample = (total, now);
+            return;
+        }
+
+        var elapsed = clock.GetElapsedTime(previous.Timestamp, now);
+        if (elapsed < Interval)
+            return;
+
+        PerSecond = (total - previous.Total) / elapsed.TotalSeconds;
+        _sample = (total, now);
+    }
+
+    internal void Reset()
+    {
+        _sample = null;
+        PerSecond = null;
+    }
+}

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>pSyCo</AssemblyName>
+    <Product>Parallel Synapse Commander</Product>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Syno.SynapseCommander</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\pSyCo.ico</ApplicationIcon>
+    <UseWinUI>true</UseWinUI>
+    <WinUISDKReferences>false</WinUISDKReferences>
+    <WindowsPackageType>None</WindowsPackageType>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+    <Content Remove="Assets\pSyCo Logo.png;Assets\pSyCo.ico;Assets\pSyCo.Mark.png" />
+    <Content Include="Assets\pSyCo.ico;Assets\pSyCo.Mark.png" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="PresentationChecks" />
+    <ProjectReference Include="..\lib\Files\src\Files.csproj" />
+    <ProjectReference Include="$(ComponentsRoot)\lib\TableView\src\TableView.csproj" />
+    <ProjectReference Include="$(ComponentsRoot)\lib\Glyphs\src\Glyphs.csproj" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.7.1" />
+  </ItemGroup>
+  <Import Project="..\WindowRules.props" />
+</Project>

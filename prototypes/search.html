@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pSyCo Search prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo%20Logo.png">
+<style>
+  :root {
+    font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color-scheme: light;
+    --desk: #e8edf2; --chrome: #f2f5f8; --surface: #fff; --subtle: #f7f9fb;
+    --ink: #202832; --muted: #505f6f; --edge: #d5dde5; --control: #a4afba;
+    --accent: #005fb8; --on-accent: #fff; --current: #e5f1fc; --match: #f6e8b9;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --desk: #10151c; --chrome: #202731; --surface: #1a2028; --subtle: #242c35;
+    --ink: #e6ebf0; --muted: #b0bdca; --edge: #3b4653; --control: #687785;
+    --accent: #8ac6fd; --on-accent: #122034; --current: #283f55; --match: #594b29;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: dark;
+    --desk: #000; --chrome: #000; --surface: #000; --subtle: #000;
+    --ink: #fff; --muted: #fff; --edge: #fff; --control: #fff;
+    --accent: #ffff00; --on-accent: #000; --current: #123953; --match: #265446;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--desk); color: var(--ink); }
+  button, input, select, summary { font: inherit; color: inherit; }
+  button, input, select { min-width: 0; min-height: 32px; border: 1px solid var(--control); border-radius: 4px; background: var(--surface); padding: 0 9px; }
+  button, select, summary { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .65; }
+  button:not(:disabled):hover, summary:hover { background: var(--current); }
+  input[type=checkbox] { min-height: auto; margin: 0; accent-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  label { display: flex; align-items: center; gap: 7px; }
+  kbd { font: inherit; color: var(--muted); }
+  .preview { max-width: 1280px; margin: auto; padding: 18px 22px; }
+  .preview-tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; color: var(--muted); }
+  .preview-title { margin-inline-end: auto; font-weight: 600; color: var(--ink); }
+  .window { display: grid; grid-template-rows: 43px auto auto minmax(0, 1fr) auto auto; height: clamp(635px, 81vh, 790px); border: 1px solid var(--edge); border-radius: 8px; background: var(--chrome); box-shadow: 0 16px 40px #091b3926; }
+  .caption, .search-strip, .command-strip, .key-bar, .status { display: flex; align-items: center; gap: 8px; min-width: 0; padding-inline: 10px; }
+  .caption { gap: 5px; position: relative; z-index: 5; }
+  .caption details { position: relative; }
+  .caption summary { list-style: none; padding: 6px 8px; border-radius: 4px; }
+  .caption summary::-webkit-details-marker { display: none; }
+  .menu { position: absolute; top: 35px; left: 0; z-index: 6; padding: 4px; min-width: 195px; border: 1px solid var(--edge); border-radius: 5px; background: var(--surface); box-shadow: 0 6px 18px #091b3930; }
+  .menu button { display: flex; width: 100%; border: 0; align-items: center; justify-content: space-between; gap: 10px; text-align: left; white-space: nowrap; }
+  .caption .flat { border-color: transparent; background: transparent; }
+  .caption-push { margin-inline-start: auto; }
+  .caption-icons { white-space: nowrap; padding-inline: 8px; color: var(--muted); word-spacing: 11px; }
+  .search-strip { flex-wrap: wrap; padding-block: 7px 5px; }
+  .query { flex: 1 1 280px; font-weight: 600; }
+  .query input { flex: 1; font-weight: 400; }
+  .primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  button.primary:not(:disabled):hover { background: var(--accent); filter: brightness(.92); }
+  .command-strip { flex-wrap: wrap; padding-block: 3px 8px; }
+  .command-strip button { background: transparent; border-color: transparent; }
+  .command-strip [aria-expanded=true], .command-strip [aria-pressed=true] { background: var(--current); border-color: var(--edge); }
+  .source-scope { margin-inline-start: auto; color: var(--muted); white-space: nowrap; }
+  .work { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; position: relative; margin-inline: 10px; }
+  .work.docked:has(.filters:not([hidden])) { grid-template-columns: 222px minmax(0, 1fr); gap: 8px; }
+  .filters, .results, .inspector { background: var(--surface); border: 1px solid var(--edge); border-radius: 5px; min-width: 0; }
+  .filters { overflow: auto; padding: 10px; }
+  .work.flyout .filters { position: absolute; width: min(268px, 90vw); inset: 0 auto auto 0; z-index: 4; max-height: 100%; box-shadow: 0 8px 24px #091b3930; }
+  .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+  .icon-button { border-color: transparent; min-height: 28px; padding-inline: 8px; }
+  .filters form { display: grid; gap: 8px; margin-top: 7px; }
+  .field { display: grid; align-items: start; gap: 4px; }
+  .filters form > label.field { grid-template-columns: 56px minmax(0, 1fr); align-items: center; }
+  .field input, .field select { width: 100%; }
+  .field label.check { display: flex; }
+  .field label.check input { width: auto; }
+  .attrs summary { width: fit-content; color: var(--accent); }
+  .attrs label { margin-block: 6px; }
+  .filter-footer { padding-top: 7px; border-top: 1px solid var(--edge); }
+  .results { display: flex; flex-direction: column; overflow: hidden; }
+  .notice { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; background: var(--subtle); border-bottom: 1px solid var(--edge); font-size: 13px; }
+  .notice button { flex: none; }
+  .result-table { --columns: 29px minmax(90px, 1fr) minmax(100px, 1.25fr) 79px 124px; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .table-header, .result-row { display: grid; grid-template-columns: var(--columns); align-items: center; min-width: 0; }
+  .table-header { background: var(--subtle); border-bottom: 1px solid var(--edge); padding-inline-end: 15px; }
+  .table-header button { width: 100%; border: 0; background: transparent; text-align: left; font-weight: 600; white-space: nowrap; }
+  .marked-cell { text-align: center; }
+  .list-scroll { position: relative; flex: 1; overflow: auto; scrollbar-gutter: stable; }
+  .extent { position: relative; }
+  .list-window { position: absolute; top: 0; inset-inline: 0; }
+  .result-row { height: 31px; border-bottom: 1px solid var(--edge); }
+  .result-row:hover { background: var(--subtle); }
+  .result-row[aria-selected=true] { background: var(--current); }
+  .result-row.current { box-shadow: inset 3px 0 var(--accent); }
+  .result-row:focus-visible { outline-offset: -2px; }
+  .result-row span[role=gridcell] { padding-inline: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+  .result-row span[role=gridcell]:first-child { padding: 0; }
+  .number { text-align: right; font-variant-numeric: tabular-nums; }
+  .file-icon { color: var(--muted); margin-inline-end: 7px; font-family: "Segoe MDL2 Assets", "Segoe UI Symbol", sans-serif; }
+  mark { background: var(--match); color: inherit; border-radius: 2px; }
+  .empty { margin: auto; padding: 18px; text-align: center; color: var(--muted); }
+  .inspector { position: relative; margin-inline: 10px; min-width: 0; }
+  .inspector-split { position: absolute; z-index: 1; inset: -8px 5px auto; height: 8px; border-radius: 3px; cursor: ns-resize; touch-action: none; }
+  .inspector-split:hover, .inspector-split:focus-visible { background: var(--edge); }
+  .inspector-content { height: 100%; overflow: auto; }
+  .work:has(+ .inspector:not([hidden])) { margin-bottom: 8px; }
+  .inspector header { display: flex; align-items: center; justify-content: space-between; padding: 3px 9px; border-bottom: 1px solid var(--edge); }
+  .inspector-body { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(120px, auto); gap: 8px 16px; padding: 8px 10px; align-items: start; }
+  .subject { display: grid; gap: 2px; min-width: 0; }
+  .subject > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .subject-path { color: var(--muted); }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 0; }
+  .facts div { display: flex; gap: 6px; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; }
+  .inspector-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: end; }
+  .key-bar { flex-wrap: wrap; padding-block: 6px 3px; }
+  .key-bar button { min-height: 26px; border-color: transparent; background: transparent; white-space: nowrap; }
+  .key-bar kbd { margin-inline-end: 5px; }
+  .status { min-height: 31px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+  .status .feedback { margin-inline-start: auto; }
+  dialog { width: min(calc(100% - 28px), 430px); border: 1px solid var(--edge); color: var(--ink); border-radius: 8px; background: var(--surface); padding: 16px; }
+  dialog::backdrop { background: #111a2850; }
+  dialog h2 { font: 600 20px/1.3 "Segoe UI", sans-serif; margin: 0 0 10px; }
+  dialog form { display: grid; gap: 12px; }
+  dialog footer { display: flex; gap: 8px; justify-content: end; margin-top: 6px; }
+  .context { position: fixed; inset: auto; }
+  @media (max-width: 820px) {
+    .preview { padding: 10px; }
+    .work.docked:has(.filters:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+    .work.docked .filters { position: absolute; inset: 0 auto auto 0; width: min(230px, 90vw); z-index: 4; max-height: 100%; box-shadow: 0 8px 24px #091b3930; }
+  }
+  @media (max-width: 610px) {
+    .result-table { --columns: 29px minmax(110px, 1fr) minmax(56px, 1fr) 66px; }
+    .table-header > :last-child, .result-row > :last-child { display: none; }
+    .inspector-body { grid-template-columns: 1fr; }
+    .inspector-actions { justify-content: start; }
+    .caption summary { padding-inline: 5px; }
+    .preview-tools label { font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<main class="preview">
+  <div class="preview-tools">
+    <span class="preview-title">Search prototype</span>
+    <label>Filters <select id="variant"><option value="docked">Docked</option><option value="flyout">Flyout</option></select></label>
+    <label>Sample data <select id="scenario">
+      <option value="ready">Index ready</option><option value="large">Large result</option>
+      <option value="partial">Index updating</option><option value="local">Folder search</option>
+      <option value="unavailable">Index unavailable</option>
+    </select></label>
+    <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+  </div>
+  <section class="window" aria-label="pSyCo Search page">
+    <header class="caption">
+      <button class="flat" data-action="back" aria-label="Back to Commander" title="Back to Commander (Alt+Left)">←</button>
+      <details><summary>File</summary><div class="menu">
+        <button data-action="open">Open <kbd>Enter</kbd></button>
+        <button data-action="commander">Show in Commander</button>
+        <button data-action="properties">Properties <kbd>Alt+Enter</kbd></button>
+        <button data-action="export">Export results</button>
+      </div></details>
+      <details><summary>Edit</summary><div class="menu">
+        <button data-action="copy-path">Copy path</button>
+        <button data-action="copy-name">Copy name</button>
+        <button data-action="copy-folder">Copy folder</button>
+        <button data-action="mark-all">Mark all <kbd>Ctrl+A</kbd></button>
+        <button data-action="clear-marks">Clear marks</button>
+      </div></details>
+      <details><summary>View</summary><div class="menu">
+        <button data-action="filters">Filters</button>
+        <button data-action="inspector">Inspector</button>
+        <button data-action="refresh">Refresh <kbd>Ctrl+R</kbd></button>
+      </div></details>
+      <details><summary>Search</summary><div class="menu">
+        <button data-action="focus-query">Find <kbd>Ctrl+F</kbd></button>
+        <button data-action="search-folder">Search in this folder</button>
+        <button data-action="clear-filters">Clear filters</button>
+      </div></details>
+      <details><summary>Help</summary><div class="menu">
+        <button data-action="syntax">Search syntax</button>
+      </div></details>
+      <button class="flat caption-push" data-action="theme" aria-label="Switch theme" title="Switch theme">◐</button>
+      <span class="caption-icons" aria-hidden="true">— □ ×</span>
+    </header>
+
+    <form class="search-strip" id="search-form">
+      <label class="query">Search <input id="query" type="search" value="report" spellcheck="false" autocomplete="off"></label>
+      <label>Match <select id="match">
+        <option value="word">Word start</option><option value="anywhere">Anywhere</option>
+        <option value="start">Name start</option><option value="whole">Whole words</option><option value="regex">Regular expression</option>
+      </select></label>
+      <button class="primary">Search</button>
+    </form>
+
+    <nav class="command-strip" aria-label="Search commands">
+      <button id="show-filters" data-action="filters" aria-controls="filters" aria-expanded="true">Filters</button>
+      <button id="show-inspector" data-action="inspector" aria-controls="inspector" aria-pressed="true">Inspector</button>
+      <button data-action="export">Export…</button>
+      <button data-action="refresh">Refresh</button>
+      <span class="source-scope" id="source-scope"></span>
+    </nav>
+
+    <div class="work docked" id="work">
+      <aside class="filters" id="filters" aria-labelledby="filters-label">
+        <div class="panel-heading"><span id="filters-label">Filters</span>
+          <button class="icon-button" data-action="filters" aria-label="Close filters">×</button>
+        </div>
+        <form id="filter-form">
+          <label class="field">Search in <select id="scope"><option value="everywhere">Everywhere</option><option value="folder">Folder</option></select></label>
+          <div class="field" id="scoped" hidden>
+            <label class="field">Folder path <input id="folder" value="C:\Work" spellcheck="false"></label>
+            <label class="check"><input type="checkbox" id="children" checked> Include subfolders</label>
+          </div>
+          <label class="field">Kind <select id="kind"><option value="any">Files and folders</option><option value="file">Files</option><option value="folder">Folders</option></select></label>
+          <label class="field">Modified <select id="modified"><option value="any">Any date</option><option value="day">Today</option><option value="week">Last 7 days</option><option value="custom">Custom range</option></select></label>
+          <div id="dates" class="field" hidden>
+            <label class="field">From <input type="date" id="after"></label>
+            <label class="field">Through <input type="date" id="before"></label>
+          </div>
+          <label class="field">Size <select id="sizes"><option value="any">Any size</option><option value="large">1 MB or larger</option><option value="small">Under 1 MB</option><option value="custom">Custom range</option></select></label>
+          <div id="size-range" class="field" hidden>
+            <label class="field">Minimum (KB) <input id="min-size" type="number" min="0"></label>
+            <label class="field">Maximum (KB) <input id="max-size" type="number" min="0"></label>
+          </div>
+          <details class="attrs"><summary>Attributes</summary>
+            <label><input type="checkbox" value="Read-only" name="attribute"> Read-only</label>
+            <label><input type="checkbox" value="Hidden" name="attribute"> Hidden</label>
+            <label><input type="checkbox" value="System" name="attribute"> System</label>
+            <label><input type="checkbox" value="Archive" name="attribute"> Archive</label>
+            <label><input type="checkbox" value="Compressed" name="attribute"> Compressed</label>
+            <label><input type="checkbox" value="Encrypted" name="attribute"> Encrypted</label>
+            <label><input type="checkbox" value="Link" name="attribute"> Link</label>
+          </details>
+          <label><input type="checkbox" id="match-path"> Match path</label>
+          <label><input type="checkbox" id="match-case"> Match case</label>
+          <label><input type="checkbox" id="live" checked> Search as you type</label>
+          <div class="filter-footer"><button type="button" data-action="clear-filters">Clear filters</button></div>
+        </form>
+      </aside>
+
+      <section class="results" aria-label="Search results">
+        <div class="notice" id="notice" role="status" hidden><span id="notice-text"></span><button data-action="retry" id="retry">Retry</button></div>
+        <div class="result-table" id="result-table" role="grid" aria-label="Search results" aria-multiselectable="true">
+          <div class="table-header" role="row">
+            <span role="columnheader" class="marked-cell"><input type="checkbox" id="all" aria-label="Mark all results"></span>
+            <span role="columnheader" aria-sort="ascending"><button data-sort="name">Name <span aria-hidden="true">↑</span></button></span>
+            <span role="columnheader"><button data-sort="folder">Folder <span aria-hidden="true"></span></button></span>
+            <span role="columnheader"><button data-sort="bytes" class="number">Size <span aria-hidden="true"></span></button></span>
+            <span role="columnheader"><button data-sort="date">Modified <span aria-hidden="true"></span></button></span>
+          </div>
+          <div id="list-scroll" class="list-scroll" role="rowgroup">
+            <div id="extent" class="extent">
+              <div id="list-window" class="list-window"></div>
+            </div>
+          </div>
+        </div>
+        <p class="empty" id="empty" hidden></p>
+      </section>
+    </div>
+
+    <section class="inspector" id="inspector" aria-labelledby="inspector-label">
+      <div class="inspector-split" id="inspector-split" role="separator" aria-label="Resize inspector" aria-orientation="horizontal"
+           aria-controls="inspector" aria-valuemin="120" aria-valuemax="280" aria-valuenow="120" tabindex="0"></div>
+      <div class="inspector-content">
+        <header><strong id="inspector-label">Inspector</strong><button class="icon-button" data-action="inspector" aria-label="Close inspector">×</button></header>
+        <div class="inspector-body">
+          <div class="subject" id="subject"></div>
+          <div class="inspector-actions">
+            <button data-action="open">Open</button>
+            <button data-action="commander">Show in Commander</button>
+            <button data-action="copy-path">Copy path</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <nav class="key-bar" aria-label="File commands">
+      <button data-action="view"><kbd>F3</kbd> View</button><button data-action="edit"><kbd>F4</kbd> Edit</button>
+      <button data-action="copy"><kbd>F5</kbd> Copy</button><button data-action="move"><kbd>F6</kbd> Move</button>
+      <button data-action="delete"><kbd>F8</kbd> Delete</button>
+    </nav>
+    <footer class="status"><span id="counts"></span><span id="marks"></span><span class="feedback" id="feedback" role="status"></span></footer>
+  </section>
+</main>
+
+<div class="menu context" id="context" aria-label="Result actions" hidden>
+  <button data-action="open">Open <kbd>Enter</kbd></button>
+  <button data-action="commander">Show in Commander</button>
+  <button data-action="search-folder">Search in this folder</button>
+  <button data-action="copy-path">Copy path</button>
+  <button data-action="properties">Properties</button>
+</div>
+<dialog id="export-dialog">
+  <form method="dialog">
+    <h2>Export results</h2>
+    <span id="export-count"></span>
+    <label class="field">Format <select id="format"><option value="csv">CSV</option><option value="tsv">TSV</option><option value="txt">Text paths</option></select></label>
+    <label class="field">Save as <input id="export-path" required value="search-results.csv"></label>
+    <footer><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="save">Save</button></footer>
+  </form>
+</dialog>
+<dialog id="details-dialog">
+  <form method="dialog">
+    <h2 id="details-title"></h2><div id="details-content"></div>
+    <footer><button class="primary">Close</button></footer>
+  </form>
+</dialog>
+<script>
+  const byId = id => document.getElementById(id);
+  const value = id => byId(id).value;
+  const checked = id => byId(id).checked;
+  const countText = count => count.toLocaleString();
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+  const sample = [
+    ["Budget report 2026.xlsx", "C:\\Work\\Finance\\Planning", 1472346],
+    ["Consolidated report.pdf", "C:\\Work\\Finance\\Reporting", 6019000],
+    ["Daily report.md", "C:\\Work\\Operations", 14372],
+    ["Delivery report.csv", "C:\\Work\\Distribution\\Metrics", 184819],
+    ["Field report – North.pdf", "C:\\Work\\Projects\\North site", 3575798],
+    ["Incident report.docx", "C:\\Work\\Operations\\Records", 62128],
+    ["Inventory report.csv", "D:\\Shared\\Warehouse", 88421],
+    ["Monthly report.xlsx", "D:\\Shared\\Finance", 790434],
+    ["Performance report.html", "C:\\Work\\Diagnostics\\Nightly", 4931092],
+    ["Project status report.docx", "C:\\Work\\Projects\\Harbour", 112850],
+    ["Quarterly report.pdf", "D:\\Shared\\Finance\\2026", 10710938],
+    ["Report archive", "C:\\Work\\Finance", null],
+    ["Report drafts", "C:\\Work\\Projects", null],
+    ["Report template.dotx", "D:\\Shared\\Templates", 77471],
+    ["Risk report.xlsx", "C:\\Work\\Projects\\Harbour", 96961],
+    ["Sales report.csv", "D:\\Shared\\Sales", 3225285],
+    ["Site report.pdf", "C:\\Work\\Projects\\North site", 624395],
+    ["Support report.json", "C:\\Work\\Operations\\Support", 592018],
+    ["Training report.docx", "C:\\Work\\People", 93925],
+    ["Weekly report", "C:\\Work\\Operations", null],
+    ["Work plan.xlsx", "C:\\Work\\Projects\\Harbour", 422451],
+    ["Release notes.md", "C:\\Work\\Projects\\Harbour", 23201],
+    ["Packing list.csv", "D:\\Shared\\Warehouse", 6501],
+    ["Templates", "D:\\Shared", null]
+  ].map(([name, folder, bytes], i) => ({
+    name, folder, bytes, date: Date.now() - i * 33_000_000,
+    attributes: i % 11 === 0 ? ["Read-only"] : i % 7 === 0 ? ["Hidden"] : bytes === null ? [] : ["Archive"]
+  }));
+
+  const scroll = byId("list-scroll");
+  const rows = byId("list-window");
+  const stride = 31;
+  const heightLimit = 8_000_000;
+  let matches = [], total = 0, cursor = 0, offset = 0, anchor = 0;
+  let matchSet = new Set(), allMarked = false;
+  let compareBy = "name", descending = false, matchPattern = null, queryTimer = 0;
+  let queryNotice = "", files = "ready", filtersOpen = true;
+
+  const escape = text => String(text).replace(/[&<>"']/g, ch =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  const safeRegex = text => text.replace(/[.*+?^$\x7B\x7D()|[\]\\]/g, "\\$&");
+  const pathOf = row => row.folder + "\\" + row.name;
+  const rowAt = index => {
+    const row = matches[index % matches.length];
+    if (index < matches.length) return row;
+    const extension = row.bytes === null ? -1 : row.name.lastIndexOf(".");
+    const suffix = " (" + countText(Math.floor(index / matches.length) + 1) + ")";
+    const name = extension === -1 ? row.name + suffix : row.name.slice(0, extension) + suffix + row.name.slice(extension);
+    return { ...row, name };
+  };
+  const sizeText = bytes => bytes === null ? "—" : bytes >= 1_000_000
+    ? (bytes / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB"
+    : Math.ceil(bytes / 1000).toLocaleString() + " KB";
+  const numberMarked = () => allMarked ? total - matchSet.size : matchSet.size;
+  const marked = index => allMarked !== matchSet.has(index);
+  const capacity = () => Math.max(1, Math.floor(scroll.clientHeight / stride));
+  const maxScroll = () => Math.max(0, byId("extent").offsetHeight - scroll.clientHeight);
+  const scaled = () => total * stride > heightLimit;
+
+  function filterFields() {
+    byId("scoped").hidden = value("scope") !== "folder";
+    byId("dates").hidden = value("modified") !== "custom";
+    byId("size-range").hidden = value("sizes") !== "custom";
+  }
+
+  function run({ retain = false } = {}) {
+    clearTimeout(queryTimer);
+    filterFields();
+    byId("feedback").textContent = "";
+    const oldOffset = offset;
+    const identify = index => [pathOf(matches[index % matches.length]), Math.floor(index / matches.length)];
+    const oldCursor = retain && matches.length ? identify(cursor) : null;
+    const oldMarks = retain && matches.length ? [...matchSet].map(identify) : [];
+    const local = files === "local" || (files === "unavailable" && value("scope") === "folder");
+    const offline = files === "unavailable" && !local;
+    const input = value("query").trim();
+    const mode = value("match");
+    const extension = mode === "regex" ? null : /(?:^|\s)ext:([\w-]+)(?=\s|$)/i.exec(input);
+    const query = extension ? input.replace(extension[0], " ").trim() : input;
+    const scope = value("scope") === "folder" ? value("folder").trim().replace(/\\+$/, "") : "";
+    const flags = checked("match-case") ? "u" : "iu";
+    const term = safeRegex(query);
+    const pattern = mode === "regex" ? query : mode === "start" ? "^" + term :
+      mode === "word" ? "(?<![\\p{L}\\p{N}])" + term : mode === "whole" ?
+        "(?<![\\p{L}\\p{N}])" + term + "(?![\\p{L}\\p{N}])" : term;
+    const attributes = [...document.querySelectorAll('[name="attribute"]:checked')].map(input => input.value);
+    const after = value("after") ? new Date(value("after") + "T00:00:00").valueOf() : -Infinity;
+    const before = value("before") ? new Date(value("before") + "T23:59:59").valueOf() : Infinity;
+    queryNotice = "";
+    let invalidQuery = false;
+    try { matchPattern = query ? new RegExp(pattern, flags) : null; }
+    catch { invalidQuery = true; queryNotice = "Check the regular expression."; matchPattern = null; }
+    if (local && mode === "regex") queryNotice = "Regular expressions require the index. Choose another match mode.";
+    if (files === "partial" && !queryNotice) queryNotice = "Results may be incomplete while the index updates.";
+    if (local && !queryNotice) queryNotice = "Searching the chosen folder directly. Index data is unavailable.";
+    if (offline) queryNotice = "The index is unavailable. Choose a folder to search directly.";
+
+    matches = (offline || invalidQuery || (local && mode === "regex") ? [] : sample).filter(row => {
+      const path = pathOf(row);
+      const kind = row.bytes === null ? "folder" : "file";
+      if (scope && !(checked("children") ?
+        row.folder.toLowerCase() === scope.toLowerCase() || row.folder.toLowerCase().startsWith(scope.toLowerCase() + "\\") :
+        row.folder.toLowerCase() === scope.toLowerCase())) return false;
+      if (value("kind") !== "any" && value("kind") !== kind) return false;
+      if (extension && (kind === "folder" || !row.name.toLowerCase().endsWith("." + extension[1].toLowerCase()))) return false;
+      if (attributes.some(attribute => !row.attributes.includes(attribute))) return false;
+      if (matchPattern && !matchPattern.test(checked("match-path") ? path : row.name)) return false;
+      if (value("modified") === "day" && new Date(row.date).toDateString() !== new Date().toDateString()) return false;
+      if (value("modified") === "week" && row.date < Date.now() - 7 * 86_400_000) return false;
+      if (value("modified") === "custom" && (row.date < after || row.date > before)) return false;
+      if (value("sizes") !== "any" && row.bytes === null) return false;
+      if (value("sizes") === "large" && row.bytes < 1_000_000) return false;
+      if (value("sizes") === "small" && row.bytes >= 1_000_000) return false;
+      return value("sizes") !== "custom" ||
+        row.bytes >= Number(value("min-size")) * 1000 && (!value("max-size") || row.bytes <= Number(value("max-size")) * 1000);
+    });
+    matches.sort((a, b) => {
+      const x = a[compareBy], y = b[compareBy];
+      const order = typeof x === "string" ? x.localeCompare(y) : (x ?? -1) - (y ?? -1);
+      return order * (descending ? -1 : 1);
+    });
+
+    total = files === "large" && matches.length ? 5_000_000 : matches.length;
+    if (retain) {
+      const positions = new Map(matches.map((row, i) => [pathOf(row), i]));
+      const locate = ([path, group]) => positions.has(path) ? positions.get(path) + group * matches.length : -1;
+      const same = oldCursor ? locate(oldCursor) : -1;
+      cursor = Math.min(same >= 0 ? same : cursor, Math.max(0, total - 1));
+      matchSet = new Set(oldMarks.map(locate).filter(index => index >= 0 && index < total));
+    } else {
+      cursor = 0;
+      matchSet.clear();
+      allMarked = false;
+    }
+    anchor = cursor;
+    byId("source-scope").textContent = scope || "Everywhere";
+    byId("notice").hidden = !queryNotice;
+    byId("notice-text").textContent = queryNotice;
+    byId("retry").hidden = files === "ready" || local;
+    byId("result-table").hidden = !total;
+    byId("result-table").setAttribute("aria-rowcount", total + 1);
+    byId("empty").hidden = !!total;
+    byId("empty").textContent = offline ? "Choose a folder in Filters to continue." :
+      invalidQuery ? "Edit the search text." : "No matches.";
+    byId("extent").style.height = Math.min(total * stride, heightLimit) + "px";
+    byId("counts").textContent = total ? countText(total) + (total === 1 ? " match" : " matches") : "0 matches";
+    jump(retain ? oldOffset : 0);
+    render();
+  }
+
+  function highlight(text) {
+    const match = matchPattern?.exec(text);
+    if (!match?.[0].length) return escape(text);
+    return escape(text.slice(0, match.index)) + "<mark>" + escape(match[0]) + "</mark>" + escape(text.slice(match.index + match[0].length));
+  }
+
+  function jump(position) {
+    const last = Math.max(0, total - capacity());
+    const top = Math.max(0, Math.min(last, position));
+    scroll.scrollTop = scaled() && last ? top * maxScroll() / last : top * stride;
+  }
+
+  function render() {
+    const hadFocus = rows.contains(document.activeElement);
+    const top = scroll.scrollTop;
+    offset = scaled() && maxScroll() ? Math.round(top / maxScroll() * Math.max(0, total - capacity())) : Math.floor(top / stride);
+    rows.style.top = (scaled() ? top : offset * stride) + "px";
+    const end = Math.min(total, offset + Math.ceil(scroll.clientHeight / stride) + 1);
+    const tabStop = cursor >= offset && cursor < end ? cursor : offset;
+    rows.innerHTML = Array.from({ length: Math.max(0, end - offset) }, (_, i) => {
+      const index = offset + i;
+      const row = rowAt(index);
+      const selected = marked(index);
+      const time = date.format(row.date);
+      const icon = row.bytes === null ? "&#xE8B7;" : "&#xE7C3;";
+      return '<div class="result-row' + (cursor === index ? ' current' : '') + '" role="row" aria-rowindex="' + (index + 2) +
+        '" data-row="' + index + '" aria-selected="' + selected + '" tabindex="' + (tabStop === index ? 0 : -1) + '">' +
+        '<span role="gridcell" class="marked-cell"><input type="checkbox" data-mark="' + index + '" tabindex="-1" aria-label="Mark ' + escape(row.name) + '"' +
+        (selected ? " checked" : "") + '></span><span role="gridcell" title="' + escape(row.name) + '"><span class="file-icon" aria-hidden="true">' +
+        icon + '</span>' + highlight(row.name) + '</span><span role="gridcell" title="' + escape(row.folder) + '">' +
+        (checked("match-path") ? highlight(row.folder) : escape(row.folder)) + '</span><span role="gridcell" class="number">' +
+        sizeText(row.bytes) + '</span><span role="gridcell">' + time + '</span></div>';
+    }).join("");
+    if (hadFocus) rows.querySelector('[tabindex="0"]')?.focus({ preventScroll: true });
+    renderInspector();
+  }
+
+  function renderInspector() {
+    const markedCount = numberMarked();
+    byId("marks").textContent = markedCount ? countText(markedCount) + " marked" : "";
+    byId("all").checked = total > 0 && markedCount === total;
+    byId("all").indeterminate = markedCount > 0 && markedCount < total;
+    const details = byId("subject");
+    const single = markedCount === 1 && !allMarked ? rowAt(matchSet.values().next().value) :
+      !markedCount && total ? rowAt(cursor) : null;
+    if (single) {
+      const path = escape(pathOf(single));
+      details.innerHTML = '<strong title="' + escape(single.name) + '">' + escape(single.name) + '</strong><span class="subject-path" title="' +
+        path + '">' + path + '</span><dl class="facts"><div><dt>Size</dt><dd>' + sizeText(single.bytes) +
+        '</dd></div><div><dt>Modified</dt><dd>' + date.format(single.date) + '</dd></div><div><dt>Attributes</dt><dd>' +
+        escape(single.attributes.join(", ") || "—") + '</dd></div></dl>';
+    } else if (markedCount) {
+      details.textContent = countText(markedCount) + " marked";
+      if (!allMarked) {
+        const markedRows = [...matchSet].map(rowAt);
+        const folders = markedRows.filter(row => row.bytes === null).length;
+        details.textContent += " · " + (markedCount - folders) + " files · " + folders + " folders";
+      }
+    } else details.textContent = "Focus a result to view its details.";
+    document.querySelectorAll('[data-action="export"]').forEach(button => button.disabled = !total);
+    document.querySelectorAll('#inspector button:not([data-action="inspector"]), .key-bar button').forEach(button => button.disabled = !total);
+  }
+
+  function showFilters(open) {
+    filtersOpen = open;
+    byId("filters").hidden = !open;
+    byId("show-filters").setAttribute("aria-expanded", open);
+  }
+
+  function showVariant(variant, updateAddress) {
+    byId("variant").value = variant;
+    byId("work").className = "work " + variant;
+    showFilters(variant === "docked");
+    if (updateAddress) {
+      const url = new URL(location.href);
+      url.searchParams.set("variant", variant);
+      history.replaceState(null, "", url);
+    }
+  }
+
+  function showScenario(scenario) {
+    files = scenario;
+    if (scenario === "local") {
+      byId("scope").value = "folder";
+      byId("folder").value = "C:\\Work";
+    } else byId("scope").value = "everywhere";
+    run();
+  }
+
+  function focusRow(index, focus = true) {
+    if (!total) return;
+    cursor = Math.min(total - 1, Math.max(0, index));
+    if (cursor < offset || cursor >= offset + capacity()) {
+      jump(cursor < offset ? cursor : cursor - capacity() + 1);
+      render();
+    }
+    const row = rows.querySelector('[data-row="' + cursor + '"]');
+    rows.querySelector(".current")?.classList.remove("current");
+    const previous = rows.querySelector('.result-row[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
+    if (row) {
+      row.classList.add("current");
+      row.tabIndex = 0;
+      if (focus) row.focus({ preventScroll: true });
+    }
+    renderInspector();
+  }
+
+  function toggleMark(index) {
+    if (matchSet.has(index)) matchSet.delete(index);
+    else matchSet.add(index);
+    anchor = index;
+  }
+
+  function setAll(mark) {
+    allMarked = mark;
+    matchSet.clear();
+    render();
+  }
+
+  function showDetails(title, text) {
+    byId("details-title").textContent = title;
+    byId("details-content").textContent = text;
+    byId("details-dialog").showModal();
+  }
+
+  const actions = {
+    back: () => location.href = "commander.html",
+    theme: () => {
+      byId("theme").value = value("theme") === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = value("theme");
+    },
+    filters: () => {
+      showFilters(!filtersOpen);
+      if (filtersOpen) byId("scope").focus();
+      else byId("show-filters").focus();
+    },
+    inspector: () => {
+      const inspector = byId("inspector");
+      inspector.hidden = !inspector.hidden;
+      byId("show-inspector").setAttribute("aria-pressed", !inspector.hidden);
+      byId("show-inspector").focus();
+    },
+    refresh: () => run({ retain: true }),
+    retry: () => {
+      byId("scenario").value = "ready";
+      files = "ready";
+      run({ retain: true });
+    },
+    "clear-filters": () => {
+      byId("filter-form").reset();
+      run();
+    },
+    "mark-all": () => setAll(true),
+    "clear-marks": () => setAll(false),
+    "focus-query": () => {
+      byId("query").focus();
+      byId("query").select();
+    },
+    "search-folder": () => {
+      if (!total) return;
+      const row = rowAt(cursor);
+      byId("scope").value = "folder";
+      byId("folder").value = row.bytes === null ? pathOf(row) : row.folder;
+      showFilters(true);
+      run();
+    },
+    export: () => {
+      if (!total) return;
+      byId("export-count").textContent = "Save all " + countText(total) + (total === 1 ? " match." : " matches.");
+      const dialog = byId("export-dialog");
+      dialog.returnValue = "";
+      dialog.showModal();
+    },
+    syntax: () => showDetails("Search syntax", "Try report ext:pdf, or choose Regular expression in Match."),
+    properties: () => {
+      if (total) showDetails("Properties", pathOf(rowAt(cursor)));
+    },
+    open: () => previewAction("Open"),
+    commander: () => previewAction("Show in Commander"),
+    view: () => previewAction("View"),
+    edit: () => previewAction("Edit"),
+    copy: () => previewAction("Copy"),
+    move: () => previewAction("Move"),
+    delete: () => previewAction("Delete"),
+    "copy-path": () => previewAction("Copy path"),
+    "copy-name": () => previewAction("Copy name"),
+    "copy-folder": () => previewAction("Copy folder")
+  };
+
+  function previewAction(label) {
+    if (!total) return;
+    const count = numberMarked();
+    const index = count === 1 && !allMarked ? matchSet.values().next().value : cursor;
+    const target = count > 1 ? countText(count) + " marked" : rowAt(index).name;
+    byId("feedback").textContent = "Preview · " + label + " · " + target;
+  }
+
+  byId("search-form").addEventListener("submit", event => {
+    event.preventDefault();
+    run();
+  });
+  byId("filter-form").addEventListener("submit", event => {
+    event.preventDefault();
+    run();
+  });
+  byId("query").addEventListener("input", () => {
+    clearTimeout(queryTimer);
+    if (checked("live")) queryTimer = setTimeout(run, 150);
+  });
+  byId("match").addEventListener("change", () => run());
+  byId("filter-form").addEventListener("change", () => run());
+  byId("all").addEventListener("change", () => setAll(checked("all")));
+  byId("scenario").addEventListener("change", () => showScenario(value("scenario")));
+  byId("variant").addEventListener("change", () => showVariant(value("variant"), true));
+  byId("theme").addEventListener("change", () => document.documentElement.dataset.theme = value("theme"));
+  byId("format").addEventListener("change", () => {
+    byId("export-path").value = value("export-path").replace(/\.[^.]+$/, "") + "." + value("format");
+  });
+  byId("export-dialog").addEventListener("close", event => {
+    if (event.currentTarget.returnValue === "save")
+      byId("feedback").textContent = "Preview · Export to " + value("export-path");
+  });
+
+  const inspector = byId("inspector");
+  const splitter = byId("inspector-split");
+  function resizeInspector(pixels) {
+    const size = Math.min(280, Math.max(120, Math.round(pixels)));
+    inspector.style.height = size + "px";
+    splitter.setAttribute("aria-valuenow", size);
+  }
+  let dragY = 0, dragHeight = 0;
+  splitter.addEventListener("pointerdown", event => {
+    dragY = event.clientY;
+    dragHeight = inspector.offsetHeight;
+    splitter.setPointerCapture(event.pointerId);
+  });
+  splitter.addEventListener("pointermove", event => {
+    if (splitter.hasPointerCapture(event.pointerId)) resizeInspector(dragHeight + dragY - event.clientY);
+  });
+  splitter.addEventListener("keydown", event => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    resizeInspector(inspector.offsetHeight + (event.key === "ArrowUp" ? 12 : -12));
+  });
+
+  scroll.addEventListener("scroll", render, { passive: true });
+  scroll.addEventListener("wheel", event => {
+    if (!scaled()) return;
+    event.preventDefault();
+    jump(offset + Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / stride)));
+  }, { passive: false });
+  new ResizeObserver(render).observe(scroll);
+
+  rows.addEventListener("click", event => {
+    const row = event.target.closest("[data-row]");
+    if (!row) return;
+    const index = Number(row.dataset.row);
+    if (event.target.matches("[data-mark]") || event.ctrlKey) {
+      toggleMark(index);
+      render();
+    }
+    else if (event.shiftKey) {
+      const first = Math.min(anchor, index), last = Math.max(anchor, index);
+      if (last - first <= 256) {
+        for (let at = first; at <= last; at++) {
+          if (allMarked) matchSet.delete(at);
+          else matchSet.add(at);
+        }
+      } else byId("feedback").textContent = "Preview · Use Mark all for the entire result.";
+      render();
+    } else anchor = index;
+    focusRow(index);
+  });
+  rows.addEventListener("dblclick", () => actions.open());
+  rows.addEventListener("contextmenu", event => {
+    const row = event.target.closest("[data-row]");
+    if (!row) return;
+    event.preventDefault();
+    focusRow(Number(row.dataset.row));
+    const menu = byId("context");
+    menu.hidden = false;
+    menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4)) + "px";
+    menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4)) + "px";
+    menu.querySelector("button").focus();
+  });
+  rows.addEventListener("keydown", event => {
+    const target = event.target.closest("[data-row]");
+    if (!target) return;
+    const at = Number(target.dataset.row);
+    const key = event.key;
+    const steps = { ArrowDown: at + 1, ArrowUp: at - 1, PageDown: at + capacity(),
+      PageUp: at - capacity(), Home: 0, End: total - 1 };
+    if (Object.hasOwn(steps, key)) {
+      event.preventDefault();
+      focusRow(steps[key]);
+    } else if (key === " " || key === "Insert") {
+      event.preventDefault();
+      toggleMark(at);
+      render();
+      focusRow(at);
+    } else if (key === "Enter") {
+      event.preventDefault();
+      actions[event.altKey ? "properties" : "open"]();
+    } else if (key.toLowerCase() === "a" && event.ctrlKey) {
+      event.preventDefault();
+      actions["mark-all"]();
+    }
+  });
+
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    const action = button?.dataset.action;
+    const sort = button?.dataset.sort;
+    if (action) actions[action]();
+    if (sort) {
+      descending = compareBy === sort && !descending;
+      compareBy = sort;
+      document.querySelectorAll("[data-sort]").forEach(header => {
+        header.closest('[role="columnheader"]').setAttribute("aria-sort", header === button ? (descending ? "descending" : "ascending") : "none");
+        header.querySelector("span").textContent = header === button ? (descending ? "↓" : "↑") : "";
+      });
+      run({ retain: true });
+    }
+    document.querySelectorAll(".caption details[open]").forEach(menu => {
+      if (action || !menu.contains(event.target)) menu.open = false;
+    });
+    if (filtersOpen && value("variant") === "flyout" && action !== "filters" && action !== "search-folder" && !event.target.closest("#filters"))
+      showFilters(false);
+    if (action || !event.target.closest("#context")) byId("context").hidden = true;
+  });
+
+  document.addEventListener("keydown", event => {
+    const key = event.key.toLowerCase();
+    const fileActions = { f3: "view", f4: "edit", f5: "copy", f6: "move", f8: "delete" };
+    if (total && !document.querySelector("dialog[open]") && Object.hasOwn(fileActions, key)) {
+      event.preventDefault();
+      actions[fileActions[key]]();
+      return;
+    }
+    if (key === "escape" && !byId("context").hidden) {
+      byId("context").hidden = true;
+      focusRow(cursor);
+    } else if (key === "escape" && filtersOpen && value("variant") === "flyout") {
+      actions.filters();
+    } else if (key === "escape" && event.target === byId("query")) {
+      byId("query").value = "";
+      run();
+    } else if (event.ctrlKey && (key === "f" || key === "r")) {
+      event.preventDefault();
+      actions[key === "f" ? "focus-query" : "refresh"]();
+    } else if (event.altKey && key === "arrowleft") {
+      event.preventDefault();
+      actions.back();
+    }
+  });
+
+  const variant = new URLSearchParams(location.search).get("variant");
+  showVariant(variant === "flyout" ? "flyout" : "docked", false);
+  run();
+</script>
+</body>
+</html>

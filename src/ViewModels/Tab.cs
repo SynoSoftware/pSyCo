@@ -1,0 +1,748 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
+using Syno.Files;
+using Syno.SynapseCommander.Models;
+using Syno.SynapseCommander.Services;
+
+namespace Syno.SynapseCommander.ViewModels;
+
+internal sealed record EntryNamePrompt(string Parent, FolderEntry? Source);
+
+public sealed class Tab(Engine engine, string path, ImmutableArray<string> recent, Func<bool> showHiddenFiles) : INotifyPropertyChanged
+{
+    private static readonly TimeSpan ChangeDelay = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan VisibleRefresh = TimeSpan.FromSeconds(3);
+    private const int SizeBatch = 128;
+    private const int HistoryLimit = 50;
+    private ReadCancellation? _request;
+    private Visit? _visit;
+    private Operations? _operations;
+    private ImmutableDictionary<OperationId, EndedWork> _ended = ImmutableDictionary<OperationId, EndedWork>.Empty;
+    private long _operationVersion;
+    private EntryRow? _current;
+    private IReadOnlyList<object> _marks = [];
+    private IReadOnlyList<string> _visibleFolders = [];
+    private string? _listingMessage;
+    private string? _editMessage;
+    private string? _sizeMessage;
+    private bool _isClosed;
+
+    public string Path { get; private set; } = path;
+    public IReadOnlyList<EntryRow> Rows => _visit?.View.Rows(showHiddenFiles()) ?? [];
+    public string? Message => _editMessage ?? _sizeMessage ?? _listingMessage;
+    internal ImmutableArray<string> Recent { get; private set; } = recent;
+    internal ImmutableArray<string> History { get; private set; } = [];
+    internal int HistoryIndex { get; private set; } = -1;
+    internal bool CanGoBack => HistoryIndex > 0;
+    internal bool CanGoForward => HistoryIndex + 1 < History.Length;
+    internal bool HasFolder => _visit is not null;
+    internal bool IsMeasuring => _visit?.Measurement is not null;
+    internal bool CanCompare => _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
+    internal bool HasSelection => _visit is { IsAvailable: true } && (_marks.Count != 0 || Current is not null);
+    internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
+    internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
+    internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal event EventHandler? HistoryChanged;
+    internal event EventHandler<IReadOnlyList<EntryRow>>? SizesChanged;
+    internal event EventHandler<EntryRow>? RevealRequested;
+    internal event EventHandler<IReadOnlyList<EntryRow>>? MarksRequested;
+
+    internal Task<bool> NavigateAsync(string requested, string? relativeTo = null) =>
+        NavigateAsync(new FolderLocation(requested, relativeTo), historyIndex: null);
+
+    internal Task GoToHistoryAsync(int index) => index >= 0 && index < History.Length && index != HistoryIndex
+        ? NavigateAsync(new FolderLocation(History[index]), index) : Task.CompletedTask;
+
+    internal Task UpAsync() => Parent is { Length: > 0 } parent ? NavigateAsync(parent) : Task.CompletedTask;
+
+    internal void Refresh() => _visit?.RequestRefresh();
+
+    internal void ObserveOperations(Operations operations)
+    {
+        _operations = operations;
+        operations.EntriesTaken += OnEntriesTaken;
+        operations.Ended += OnOperationEnded;
+        if (_visit is { } visit && operations.Taken.Values.Any(item => item.IsSource(visit.Folder.Listing.Reference)))
+            ProjectTaken(visit);
+    }
+
+    private void OnEntriesTaken(OperationFolders folders)
+    {
+        if (_visit is { Projecting: false } visit && folders.IsSource(visit.Folder.Listing.Reference))
+            ProjectTaken(visit);
+    }
+
+    private void ProjectTaken(Visit visit)
+    {
+        visit.Projecting = true;
+        _ = Work.ObserveAsync(UpdateTakenAsync(visit));
+    }
+
+    private void OnOperationEnded(OperationFolders folders)
+    {
+        var ended = ++_operationVersion;
+        var affectsVisit = _visit is { } current && folders.Affects(current.Folder.Listing.Reference);
+        if (affectsVisit || _request is not null)
+            _ended = _ended.Add(folders.Activity.Id, new(folders, ended));
+
+        if (affectsVisit)
+            Refresh();
+    }
+
+    internal void PublishVisibility()
+    {
+        if (_visit is { } visit && !ReferenceEquals(visit.View.Rows(true), visit.View.Rows(false)))
+            PropertyChanged?.Invoke(this, new(nameof(Rows)));
+    }
+
+    internal void SetMarksAndFocus(IReadOnlyList<object> marks, EntryRow? row)
+    {
+        var hadSelection = HasSelection;
+        _marks = marks;
+        if (!ReferenceEquals(_current, row))
+        {
+            _current = row;
+            PropertyChanged?.Invoke(this, new(nameof(Current)));
+        }
+        if (hadSelection != HasSelection)
+            PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
+    }
+
+    internal PanelSnapshot? CaptureSelection() => _visit is { IsAvailable: true } visit
+        ? new PanelSnapshot(visit.View, showHiddenFiles(), _marks, Current) : null;
+
+    internal PanelSnapshot? CaptureComparison() => CanCompare ? CaptureSelection() : null;
+
+    internal bool Matches(PanelSnapshot snapshot) => CanCompare && ReferenceEquals(Rows, snapshot.Visible) &&
+        ReferenceEquals(_marks, snapshot.Marks) && ReferenceEquals(Current, snapshot.Focus);
+
+    internal void RequestMarks(IReadOnlyList<EntryRow> marks) => MarksRequested?.Invoke(this, marks);
+
+    internal async Task MeasureSizesAsync(FolderSizeScope scope)
+    {
+        if (_visit is not { Measurement: null } visit)
+            return;
+
+        var showHidden = showHiddenFiles();
+        IReadOnlyList<object> targets = scope == FolderSizeScope.Panel ? Rows
+            : _marks.Count > 0 ? _marks : Current is { } row ? [row] : [];
+        await using var request = new ReadCancellation();
+        var view = visit.View;
+        var measured = false;
+        var partial = false;
+        var unavailable = false;
+        try
+        {
+            SetMeasurement(visit, request);
+            if (!IsCurrent())
+                return;
+            SetStatus(ref _sizeMessage, null);
+            await foreach (var result in engine.MeasureSizesAsync(view, targets, showHidden, request.Token))
+            {
+                if (!IsCurrent())
+                    return;
+                var entry = result.Row;
+                if (entry.HasIndexedSize || !visit.View.Contains(entry, showHidden: true))
+                    continue;
+
+                measured = true;
+                switch (result.Measurement)
+                {
+                    case FolderMeasurement.Complete complete:
+                        Apply(entry, complete.Tally, FolderSizeSource.Disk);
+                        break;
+                    case FolderMeasurement.Partial incomplete:
+                        partial = true;
+                        Apply(entry, incomplete.Tally, FolderSizeSource.PartialDisk);
+                        break;
+                    case FolderMeasurement.Unavailable:
+                        unavailable = true;
+                        break;
+                }
+            }
+            if (IsCurrent())
+                SetStatus(ref _sizeMessage, (measured, partial, unavailable) switch
+                {
+                    (false, _, _) => "No folder sizes to calculate.",
+                    (_, true, true) => "Some folder sizes are partial or unavailable.",
+                    (_, true, _) => "Some folder sizes are partial.",
+                    (_, _, true) => "Some folder sizes couldn’t be read.",
+                    _ => null
+                });
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (IsCurrent())
+                SetMeasurement(visit, null);
+        }
+
+        bool IsCurrent() => _visit == visit && visit.Measurement == request;
+
+        void Apply(EntryRow entry, FolderTally tally, FolderSizeSource source)
+        {
+            if (entry.ApplySize(new FolderTotals(tally.Bytes, tally.Files, tally.Folders, source)) && IsCurrent())
+                SizesChanged?.Invoke(this, [entry]);
+        }
+    }
+
+    internal void StopMeasuring()
+    {
+        if (_visit is not { Measurement: { } request } visit)
+            return;
+
+        request.Cancel();
+        SetMeasurement(visit, null);
+        if (_visit == visit && visit.Measurement is null)
+            SetStatus(ref _sizeMessage, "Folder size calculation stopped.");
+    }
+
+    private void SetMeasurement(Visit visit, ReadCancellation? request)
+    {
+        visit.Measurement = request;
+        PropertyChanged?.Invoke(this, new(nameof(IsMeasuring)));
+    }
+
+    internal async Task EditNameAsync(EntryNameAction action, Func<EntryNamePrompt, Task<string?>> requestName)
+    {
+        if (_visit is not { } visit)
+            return;
+
+        var parent = visit.Folder.Listing.Folder;
+        var source = action == EntryNameAction.Rename ? Current?.Entry : null;
+        if (action == EntryNameAction.Rename && source is null)
+            return;
+
+        var prompt = new EntryNamePrompt(parent, source);
+        visit.Edit = prompt;
+        EntryEdits.PreparedRename? capture = null;
+        if (source is { Identity: null } selected)
+        {
+            var result = await EntryEdits.PrepareRenameAsync(parent, selected.Name);
+            if (result is RenamePreparation.Failed failure)
+            {
+                ReportEdit(visit, prompt, failure.Outcome);
+                return;
+            }
+            capture = ((RenamePreparation.Ready)result).Rename;
+        }
+
+        await using var rename = capture;
+        if (_visit != visit || !ReferenceEquals(visit.Edit, prompt))
+            return;
+
+        var name = await requestName(prompt);
+        if (name is null || _isClosed)
+            return;
+
+        if (_visit == visit && ReferenceEquals(visit.Edit, prompt))
+        {
+            visit.Reveal = null;
+            SetStatus(ref _editMessage, null);
+        }
+        EntryEditOutcome outcome;
+        if (rename is not null)
+            outcome = await rename.ApplyAsync(name);
+        else
+        {
+            EntryEdit edit = source is { } entry ? new EntryEdit.Rename(parent, entry.Name, name, entry.Identity)
+                : new EntryEdit.CreateFolder(parent, name);
+            outcome = await EntryEdits.ApplyAsync(edit);
+        }
+        ReportEdit(visit, prompt, outcome);
+    }
+
+    private void ReportEdit(Visit visit, EntryNamePrompt prompt, EntryEditOutcome outcome)
+    {
+        if (_visit != visit || !ReferenceEquals(visit.Edit, prompt))
+            return;
+
+        switch (outcome)
+        {
+            case EntryEditOutcome.Applied applied:
+                visit.Reveal = new(System.IO.Path.GetFileName(applied.Path));
+                if (!TryReveal(visit))
+                    visit.Folder.Listing.RequestRefresh();
+                break;
+            case EntryEditOutcome.NameInUse collision:
+                SetStatus(ref _editMessage, $"“{System.IO.Path.GetFileName(collision.Path)}” already exists. Choose another name.");
+                break;
+            case EntryEditOutcome.InvalidName:
+                SetStatus(ref _editMessage, "Enter a valid name.");
+                break;
+            case EntryEditOutcome.SourceChanged changed:
+                SetStatus(ref _editMessage, $"“{System.IO.Path.GetFileName(changed.Path)}” was moved or replaced. Select it again.");
+                break;
+            case EntryEditOutcome.UnresolvedPath:
+                SetStatus(ref _editMessage, "The selected entry could not be verified. Select it again.");
+                break;
+            case EntryEditOutcome.InvalidParent or EntryEditOutcome.Refused { WindowsError: 3 }:
+                SetStatus(ref _editMessage, "The destination folder is unavailable.");
+                break;
+            case EntryEditOutcome.Refused { WindowsError: 5 }:
+                SetStatus(ref _editMessage, "Access denied.");
+                break;
+            case EntryEditOutcome.Refused failure:
+                var action = prompt.Source is null ? "New folder" : "Rename";
+                SetStatus(ref _editMessage, $"{action} failed (Windows error {failure.WindowsError}).");
+                break;
+        }
+    }
+
+    private bool TryReveal(Visit visit)
+    {
+        if (_visit != visit || visit.Reveal is not { } target ||
+            visit.Folder.Find(target.Name) is not { } row || !CanAddress(row))
+            return false;
+
+        visit.Reveal = null;
+        RevealRequested?.Invoke(this, row);
+        return true;
+    }
+
+    private async Task<bool> NavigateAsync(FolderLocation requested, int? historyIndex)
+    {
+        if (_isClosed)
+            return false;
+
+        var previous = _request;
+        await using var request = new ReadCancellation();
+        _request = request;
+        previous?.Cancel();
+        SetStatus(ref _listingMessage, null);
+        SetStatus(ref _editMessage, null);
+
+        try
+        {
+            var started = _operationVersion;
+            var folder = await engine.ReadFolderAsync(requested, _visit?.Folder, changedOnDisk: false, request.Token);
+            if (_request != request)
+            {
+                if (folder is not null)
+                    await folder.DisposeAsync();
+                return false;
+            }
+
+            if (folder is null)
+            {
+                SetStatus(ref _listingMessage, $"Couldn’t open {requested.Path}");
+                return false;
+            }
+
+            var accepted = false;
+            try
+            {
+                return await ApplyViewAsync(folder, started, request.Token, view =>
+                {
+                    if (_request != request)
+                        return false;
+
+                    accepted = true;
+                    Accept(view, historyIndex, started);
+                    return true;
+                });
+            }
+            finally
+            {
+                if (!accepted)
+                    await folder.DisposeAsync();
+            }
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+            return false;
+        }
+        finally
+        {
+            if (_request == request)
+            {
+                _request = null;
+                var current = _visit?.Folder.Listing.Reference;
+                _ended = _ended.RemoveRange(_ended.Where(item => current is null || !item.Value.Folders.Affects(current.Value))
+                    .Select(item => item.Key));
+            }
+        }
+    }
+
+    internal void Close()
+    {
+        _isClosed = true;
+        if (_operations is { } operations)
+        {
+            operations.EntriesTaken -= OnEntriesTaken;
+            operations.Ended -= OnOperationEnded;
+            _operations = null;
+        }
+        _ended = _ended.Clear();
+        var request = _request;
+        _request = null;
+        request?.Cancel();
+        var visit = _visit;
+        _visit = null;
+        visit?.Measurement?.Cancel();
+        visit?.Stop.Cancel();
+    }
+
+    internal void SetVisibleFolders(IReadOnlyList<string> names) => _visibleFolders = names;
+
+    internal string? ChildPath(EntryRow row) =>
+        row.Entry.IsDirectory && CanAddress(row) ? System.IO.Path.Combine(Path, row.Name) : null;
+
+    private bool CanAddress(EntryRow row) => _visit?.View.Contains(row, showHiddenFiles()) == true;
+
+    private void Accept(FolderView view, int? historyIndex, long started)
+    {
+        var previous = _visit;
+        var visit = new Visit(view);
+        _visit = visit;
+        previous?.Measurement?.Cancel();
+        previous?.Stop.Cancel();
+
+        var location = view.Folder.Listing.Folder;
+        var pathChanged = !StringComparer.Ordinal.Equals(Path, location);
+        Path = location;
+        var historyChanged = RecordVisit(location, historyIndex);
+        if (pathChanged)
+        {
+            _visibleFolders = [];
+            SetMarksAndFocus([], null);
+        }
+        PublishRows(visit);
+        if (_visit == visit)
+        {
+            SetStatus(ref _sizeMessage, null);
+            if (_visit == visit && previous?.Measurement is not null)
+                PropertyChanged?.Invoke(this, new(nameof(IsMeasuring)));
+        }
+        if (pathChanged && _visit == visit)
+            PropertyChanged?.Invoke(this, new(nameof(Path)));
+        if (historyChanged && _visit == visit)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+
+        var listing = view.Folder.Listing;
+        if (_ended.Values.Any(item => (item.Version > started || listing.Source == ListingSource.Index) &&
+            item.Folders.Affects(listing.Reference)))
+            visit.RequestRefresh();
+        _ = Work.ObserveAsync(ObserveAsync(visit));
+    }
+
+    private void PublishRows(Visit visit)
+    {
+        PropertyChanged?.Invoke(this, new(nameof(Rows)));
+        if (_visit == visit)
+            SetStatus(ref _listingMessage, visit.Folder.Listing.Completeness == ListingCompleteness.Incomplete
+                ? "Some entries could not be read." : null);
+    }
+
+    private bool RecordVisit(string location, int? historyIndex)
+    {
+        if (historyIndex is int index)
+            HistoryIndex = index;
+        else
+        {
+            if (HistoryIndex >= 0 && History[HistoryIndex] == location)
+                return false;
+
+            var entries = History.RemoveRange(HistoryIndex + 1, History.Length - HistoryIndex - 1);
+            if (entries.Length == HistoryLimit)
+                entries = entries.RemoveAt(0);
+            History = entries.Add(location);
+            HistoryIndex = History.Length - 1;
+        }
+
+        var previous = Recent.IndexOf(location);
+        var recent = previous >= 0 ? Recent.RemoveAt(previous) : Recent;
+        Recent = recent.Length == ViewState.SavedRecentLimit
+            ? recent.RemoveAt(recent.Length - 1).Insert(0, location) : recent.Insert(0, location);
+        return true;
+    }
+
+    private async Task ObserveAsync(Visit visit)
+    {
+        await using var stop = visit.Stop;
+        using var sizesRequested = visit.SizesRequested;
+        try
+        {
+            await Task.WhenAll(WatchAsync(visit), UpdateSizesAsync(visit));
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            await visit.Folder.DisposeAsync();
+        }
+    }
+
+    private async Task UpdateTakenAsync(Visit visit)
+    {
+        var token = visit.Stop.Token;
+        var folder = visit.Folder;
+        try
+        {
+            await ApplyViewAsync(folder, null, token, view =>
+            {
+                if (_visit != visit || visit.Folder != folder)
+                    return false;
+
+                var previous = Rows;
+                var focus = Current;
+                visit.View = view;
+                if (!ReferenceEquals(previous, Rows))
+                    PublishRows(visit);
+                if (_visit == visit && focus != Current)
+                {
+                    PropertyChanged?.Invoke(this, new(nameof(Current)));
+                    PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
+                }
+                return true;
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            visit.Projecting = false;
+        }
+    }
+
+    private async Task<bool> ApplyViewAsync(FolderRows folder, long? started, CancellationToken token,
+        Func<FolderView, bool> accept)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var active = _operations?.Taken;
+            var ended = _ended;
+            if ((active is null || active.IsEmpty) && ended.IsEmpty)
+                return accept(new(folder));
+
+            var reference = folder.Listing.Reference;
+            OperationId[] released = started is long version && folder.Listing is
+                { Completeness: ListingCompleteness.Complete, Source: ListingSource.Filesystem }
+                ? ended.Where(item => item.Value.Version <= version && item.Value.Folders.Affects(reference))
+                    .Select(item => item.Key).ToArray()
+                : [];
+            var sources = (active?.Values ?? []).Concat(ended.RemoveRange(released).Values.Select(item => item.Folders))
+                .Where(item => item.Taken is not null && item.IsSource(reference)).ToArray();
+            var view = sources.Length == 0 ? new FolderView(folder) : await Task.Run(() =>
+                FolderView.Exclude(folder, sources.SelectMany(item => item.Taken ?? []), token), token);
+
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(active, _operations?.Taken) || !ReferenceEquals(ended, _ended))
+                continue;
+            if (!accept(view))
+                return false;
+
+            _ended = _ended.RemoveRange(released);
+            return true;
+        }
+    }
+
+    private async Task WatchAsync(Visit visit)
+    {
+        var token = visit.Stop.Token;
+        long appliedRefresh = 0;
+        while (_visit == visit)
+        {
+            var previous = visit.Folder;
+            var change = await previous.Listing.WaitForChangeAsync(token);
+            await Task.Delay(change.WatchFailure is null ? ChangeDelay : RetryDelay, token);
+            while (_visit == visit)
+            {
+                var reveal = visit.Reveal;
+                var requestedRefresh = visit.RefreshVersion;
+                var operationVersion = _operationVersion;
+                var refreshed = await engine.ReadFolderAsync(new FolderLocation(previous.Listing.Folder), previous,
+                    changedOnDisk: true, token);
+                if (refreshed is null)
+                {
+                    if (_visit == visit)
+                    {
+                        var wasComparable = CanCompare;
+                        visit.IsAvailable = false;
+                        if (wasComparable)
+                            PropertyChanged?.Invoke(this, new(nameof(CanCompare)));
+                        if (_visit == visit && _request is null)
+                            SetStatus(ref _listingMessage, "The folder is unavailable. Showing the last listing.");
+                    }
+                    await Task.Delay(RetryDelay, token);
+                    continue;
+                }
+
+                var accepted = false;
+                try
+                {
+                    accepted = await ApplyViewAsync(refreshed, operationVersion, token, view =>
+                    {
+                        if (_visit != visit)
+                            return false;
+                        visit.View = view;
+                        visit.IsAvailable = true;
+                        return true;
+                    });
+                }
+                finally
+                {
+                    if (!accepted)
+                        await refreshed.DisposeAsync();
+                }
+                if (!accepted)
+                    return;
+
+                await using var retired = previous;
+                PublishRows(visit);
+                if (_visit != visit)
+                    return;
+
+                if (visit.Reveal is { } pending && !TryReveal(visit) && ReferenceEquals(pending, reveal))
+                    visit.Reveal = null;
+                if (_visit != visit)
+                    return;
+
+                if (requestedRefresh != appliedRefresh)
+                {
+                    appliedRefresh = requestedRefresh;
+                    visit.QueueAllSizes();
+                }
+                else
+                    visit.QueueSizes(refreshed.ChangedDirectories);
+
+                if (visit.RefreshVersion != requestedRefresh || visit.Reveal is not null)
+                    refreshed.Listing.RequestRefresh();
+                break;
+            }
+        }
+    }
+
+    private async Task UpdateSizesAsync(Visit visit)
+    {
+        if (visit.Folder.FoldedNames.Count > 0)
+            await ApplySizesAsync(visit, names: null);
+
+        var token = visit.Stop.Token;
+        while (_visit == visit)
+        {
+            var hasChangedDirectories = await visit.SizesRequested.WaitAsync(VisibleRefresh, token);
+            if (_visit != visit)
+                return;
+
+            var names = hasChangedDirectories ? visit.TakeNames(_visibleFolders) : _visibleFolders;
+            if (names is null || names.Count > 0)
+                await ApplySizesAsync(visit, names);
+        }
+    }
+
+    private async Task ApplySizesAsync(Visit visit, IReadOnlyList<string>? names)
+    {
+        var folder = visit.Folder;
+        var changes = await engine.ReadSizesAsync(folder, names, visit.Stop.Token);
+        List<EntryRow>? resized = null;
+        for (var start = 0; start < changes.Count; start += SizeBatch)
+        {
+            if (_visit != visit)
+                return;
+
+            var end = Math.Min(start + SizeBatch, changes.Count);
+            for (var index = start; index < end && _visit == visit; index++)
+            {
+                var change = changes[index];
+                if (folder != visit.Folder &&
+                    !ReferenceEquals(visit.Folder.Find(change.Row.Name), change.Row))
+                    continue;
+                if (change.Row.ApplySize(change.Totals))
+                    (resized ??= []).Add(change.Row);
+            }
+            if (end < changes.Count)
+                await Task.Yield();
+        }
+        if (_visit == visit && resized is not null)
+            SizesChanged?.Invoke(this, resized);
+    }
+
+    private void SetStatus(ref string? message, string? value)
+    {
+        var previous = Message;
+        message = value;
+        if (previous != Message)
+            PropertyChanged?.Invoke(this, new(nameof(Message)));
+    }
+
+    private sealed record Reveal(string Name);
+    private sealed record EndedWork(OperationFolders Folders, long Version);
+
+    private sealed class Visit(FolderView view)
+    {
+        private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
+        private bool _allSizes;
+
+        internal FolderView View { get; set; } = view;
+        internal FolderRows Folder => View.Folder;
+        internal bool Projecting { get; set; }
+        internal bool IsAvailable { get; set; } = true;
+        internal EntryNamePrompt? Edit { get; set; }
+        internal Reveal? Reveal { get; set; }
+        internal ReadCancellation? Measurement { get; set; }
+        internal ReadCancellation Stop { get; } = new();
+        internal SemaphoreSlim SizesRequested { get; } = new(0, 1);
+        internal long RefreshVersion { get; private set; }
+
+        internal void RequestRefresh()
+        {
+            RefreshVersion++;
+            Folder.Listing.RequestRefresh();
+        }
+
+        internal void QueueAllSizes()
+        {
+            _allSizes = true;
+            _changed.Clear();
+            SignalSizes();
+        }
+
+        internal void QueueSizes(IReadOnlyList<string> names)
+        {
+            if (_allSizes || names.Count == 0)
+                return;
+
+            AddNames(names);
+            SignalSizes();
+        }
+
+        internal IReadOnlyList<string>? TakeNames(IReadOnlyList<string> visible)
+        {
+            if (_allSizes)
+            {
+                _allSizes = false;
+                return null;
+            }
+
+            AddNames(visible);
+            var names = _changed.Count > Folders.VisibleSizeLimit ? null : _changed.ToArray();
+            _changed.Clear();
+            return names;
+        }
+
+        private void SignalSizes()
+        {
+            if (SizesRequested.CurrentCount == 0)
+                SizesRequested.Release();
+        }
+
+        private void AddNames(IReadOnlyList<string> names)
+        {
+            foreach (var name in names)
+            {
+                if (_changed.Count > Folders.VisibleSizeLimit)
+                    break;
+                _changed.Add(name);
+            }
+        }
+    }
+}

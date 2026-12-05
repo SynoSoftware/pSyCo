@@ -1,6 +1,6 @@
-# SynapseCommander has no Rust
+# pSyCo has no Rust
 
-SynapseCommander's file engine, listings, viewer reads, archives and search
+pSyCo's file engine, listings, viewer reads, archives and search
 client are C# libraries in this repository. C or C++ is used only where C#
 cannot do a job, such as an existing native library (owner ruling,
 2026-11-01: "no more rust here.. c# and c or c++ if we must"). The owner does
@@ -27,7 +27,7 @@ gozler-ui keeps its own Rust engine, so the two products no longer share
 engine fixes. goz's `docs/DESIGN.md`, `docs/research` and `docs/BENCHMARKS.md`
 become this product's specification and reference. The goz engine was written
 by AI agents after that research, and its tests have not been reviewed, so
-SynapseCommander writes its own tests from the specification. gozlerd's query
+pSyCo writes its own tests from the specification. gozlerd's query
 parser is ported to C#, with checks built from goz's query tests and a check
 that compares the port with the selected gozler release
 ([Architecture](../ARCHITECTURE.md#responsibility-map)).

@@ -1,0 +1,692 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.ComponentModel;
+using System.Runtime.ExceptionServices;
+using System.Runtime.Versioning;
+using System.Threading.Channels;
+
+namespace Syno.Files;
+
+public sealed record DeleteIssue(string Path, DeleteOutcome Outcome);
+public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadOnlyList<DeleteIssue> Issues)
+{
+    public EntryEditOutcome? Failure { get; init; }
+}
+
+public readonly record struct DeleteProgress(ulong Items, ulong Bytes)
+{
+    /// <summary>The planned item count when known, which may change on disk after capture.</summary>
+    public ulong? EstimatedItems { get; internal init; }
+
+    internal DeleteProgress Add(FolderEntry row) => this with
+    {
+        Items = Items + 1,
+        Bytes = Bytes + (ulong)Math.Max(row.Size.GetValueOrDefault(), 0)
+    };
+    internal DeleteProgress Add(DeleteProgress batch) => this with { Items = Items + batch.Items, Bytes = Bytes + batch.Bytes };
+}
+
+internal sealed class DeleteRoot(FolderEntry row, EntryIdentity? identity = null, EntryHandle? capture = null) : IDisposable
+{
+    private EntryHandle? _capture = capture;
+
+    internal FolderEntry Row { get; } = row;
+    internal EntryIdentity? Identity { get; } = identity;
+    internal bool AcceptAbsent { get; set; }
+    internal TransferReport.Replacement? Replacement { get; set; }
+
+    public void Dispose() => Interlocked.Exchange(ref _capture, null)?.Dispose();
+}
+
+/// <summary>Runs a Delete for one volume with a fixed number of workers.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed class DeleteWalk(int workers, OperationWork? operation = null, Guid? volumeGuid = null, bool continues = false)
+{
+    private const int FileNotFound = 2;
+    private const int InvalidData = 13;
+    private const int BatchSize = 256;
+    private readonly int _workers = workers > 0 ? workers : throw new ArgumentOutOfRangeException(nameof(workers));
+    private readonly EntryDelete _delete = new();
+    private readonly Guid? _volumeGuid = volumeGuid;
+    private readonly OperationWork? _operation = operation;
+    private readonly bool _continues = continues;
+
+    /// <remarks>The caller holds the parent and disposes roots left unvisited on Stop.</remarks>
+    internal async Task<DeleteReport> RemoveAsync(EntryHandle parent, DeleteWork plan,
+        Operation<DeleteProgress, DeleteReport> progress, CancellationToken cancellationToken)
+    {
+        if (plan.Held.IsDefaultOrEmpty)
+            return await RemoveBatchAsync(parent, new Roots(plan.Ready, plan.Branches, plan.Released), progress, cancellationToken)
+                .ConfigureAwait(false);
+        if (_operation is not { } work)
+            throw new InvalidOperationException("A Delete with held entries requires a scheduled turn.");
+
+        var issues = new List<DeleteIssue>();
+        var pending = plan.Held.ToList();
+        var parents = new Dictionary<DeleteRoot, HeldFolder>();
+        var held = new DeleteBranch.Held();
+        foreach (var group in pending)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return new DeleteReport(0, 0, true, []);
+            if (group.Parent is not { } selected)
+                continue;
+            if (!parents.TryGetValue(selected, out var folder))
+                parents.Add(selected, folder = new HeldFolder(selected));
+            folder.Pending++;
+            foreach (var child in group.Roots)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return new DeleteReport(0, 0, true, []);
+                folder.Children[child.Row.Name] = held;
+            }
+        }
+
+        var stopped = false;
+        if (parents.Count != 0)
+        {
+            var splits = plan.Branches?.ToBuilder() ?? ImmutableDictionary.CreateBuilder<DeleteRoot, DeleteBranch.Split>();
+            foreach (var folder in parents.Values)
+            {
+                splits.Add(folder.Root, new DeleteBranch.Split(folder.Children.ToImmutable()));
+                folder.Children.Clear();
+            }
+            await RemoveReadyAsync(new Roots(plan.Ready.Concat(parents.Keys), splits.ToImmutable(), plan.Released)).ConfigureAwait(false);
+        }
+        else if (plan.Ready.Count != 0 || !plan.Released.IsDefaultOrEmpty)
+            await RemoveReadyAsync(new Roots(plan.Ready, plan.Branches, plan.Released)).ConfigureAwait(false);
+
+        while (!stopped && !cancellationToken.IsCancellationRequested && pending.Count != 0)
+        {
+            var released = new List<HeldDelete>();
+            var blocking = new Dictionary<TransferBlocker, Task>();
+            for (var index = pending.Count - 1; index >= 0; index--)
+            {
+                var group = pending[index];
+                var complete = true;
+                foreach (var dependency in group.Transfers)
+                {
+                    if (dependency.Completion.IsCompleted)
+                        continue;
+                    blocking.TryAdd(dependency.Blocker, dependency.Completion);
+                    complete = false;
+                }
+                if (complete)
+                {
+                    pending.RemoveAt(index);
+                    released.Add(group);
+                }
+            }
+
+            if (released.Count != 0)
+            {
+                var branches = new Roots(ReleasedRoots(), Released: ReleaseBranches(released, parents, issues, cancellationToken));
+                await RemoveReadyAsync(branches).ConfigureAwait(false);
+                continue;
+            }
+
+            stopped = !await WaitForAnyAsync(work, blocking, cancellationToken).ConfigureAwait(false);
+
+            IEnumerable<DeleteRoot> ReleasedRoots()
+            {
+                foreach (var group in released)
+                {
+                    if (group.Parent is not null)
+                        continue;
+                    foreach (var root in ReleaseGroup(group, parent: null, issues, cancellationToken))
+                        yield return root;
+                }
+            }
+        }
+
+        var counts = progress.ReadProgress().Progress;
+        return new DeleteReport(counts.Items, counts.Bytes, stopped || cancellationToken.IsCancellationRequested, issues.AsReadOnly());
+
+        async Task RemoveReadyAsync(Roots roots)
+        {
+            var report = await RemoveBatchAsync(parent, roots, progress, cancellationToken).ConfigureAwait(false);
+            stopped = report.Stopped;
+            issues.AddRange(report.Issues);
+        }
+    }
+
+    private static ImmutableArray<ReleasedBranch> ReleaseBranches(List<HeldDelete> groups, Dictionary<DeleteRoot, HeldFolder> parents,
+        List<DeleteIssue> issues, CancellationToken token)
+    {
+        if (parents.Count == 0)
+            return [];
+
+        var children = new Dictionary<HeldFolder, ImmutableArray<ReleasedBranch>.Builder>();
+        foreach (var group in groups)
+        {
+            if (group.Parent is not { } root || token.IsCancellationRequested)
+                continue;
+            var parent = parents[root];
+            parent.Pending--;
+            if (!children.TryGetValue(parent, out var branches))
+                children.Add(parent, branches = ImmutableArray.CreateBuilder<ReleasedBranch>());
+            foreach (var child in ReleaseGroup(group, parent, issues, token))
+            {
+                using (child)
+                    branches.Add(new ReleasedBranch(child.Row, child.Identity ??
+                        throw new InvalidOperationException("A released child requires a captured identity.")) { Replacement = child.Replacement });
+            }
+        }
+
+        var released = ImmutableArray.CreateBuilder<ReleasedBranch>();
+        foreach (var (parent, branches) in children)
+        {
+            if (branches.Count != 0)
+                released.Add(new ReleasedBranch.Ancestor(parent.Root.Row, parent.Identity, branches.ToImmutable())
+                {
+                    Keep = parent.Pending != 0 || parent.Keep
+                });
+        }
+        return released.ToImmutable();
+    }
+
+    private static IEnumerable<DeleteRoot> ReleaseGroup(HeldDelete group, HeldFolder? parent, List<DeleteIssue> issues,
+        CancellationToken token)
+    {
+        foreach (var root in group.Roots)
+        {
+            if (token.IsCancellationRequested)
+                yield break;
+            if (group.TryRelease(root, token))
+            {
+                root.AcceptAbsent = true;
+                yield return root;
+                continue;
+            }
+
+            var path = root.Row.Name;
+            if (parent is not null)
+            {
+                parent.Keep = true;
+                path = Path.Join(parent.Root.Row.Name, path);
+            }
+            issues.Add(new DeleteIssue(path, new DeleteOutcome.KeptForTransfer()));
+            root.Dispose();
+        }
+    }
+
+    private static async ValueTask<bool> WaitForAnyAsync(OperationWork work, IReadOnlyDictionary<TransferBlocker, Task> blocking,
+        CancellationToken token)
+    {
+        var first = blocking.First();
+        if (blocking.Count == 1)
+            return await work.Queue.WaitForTransferAsync(work.Turn, first.Key, first.Value, token).ConfigureAwait(false);
+
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = token.Register(static signal => ((TaskCompletionSource)signal!).TrySetResult(), stop);
+        var next = Task.WhenAny(blocking.Values.Append(stop.Task));
+        return await work.Queue.WaitForTransferAsync(work.Turn, first.Key, next, token).ConfigureAwait(false);
+    }
+
+    private async Task<DeleteReport> RemoveBatchAsync(EntryHandle parent, Roots roots,
+        Operation<DeleteProgress, DeleteReport> progress, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var run = new Run(this, parent, stop, progress);
+        run.Enqueue(roots);
+        var workers = new Task[_workers];
+        for (var index = 0; index < workers.Length; index++)
+            workers[index] = Task.Run(run.WorkAsync);
+        await Task.WhenAll(workers).ConfigureAwait(false);
+        return run.Report();
+    }
+
+    private sealed class Run(DeleteWalk walk, EntryHandle parent, CancellationTokenSource stop,
+        Operation<DeleteProgress, DeleteReport> progress)
+    {
+        private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(walk._workers);
+        private readonly ConcurrentQueue<DeleteIssue> _issues = new();
+        private int _outstanding;
+        private ExceptionDispatchInfo? _fault;
+
+        internal bool Enqueue(Job job)
+        {
+            Interlocked.Increment(ref _outstanding);
+            if (_queue.Writer.TryWrite(job))
+                return true;
+            Retire();
+            return false;
+        }
+
+        private void Retire()
+        {
+            if (Interlocked.Decrement(ref _outstanding) == 0)
+                _queue.Writer.TryComplete();
+        }
+
+        internal async Task WorkAsync()
+        {
+            var frames = new Stack<IEnumerator<Job>>();
+            // Keep draining on Stop so queued children release their parents.
+            await foreach (var job in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                try
+                {
+                    await ProcessAsync(job, frames).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                }
+                catch (Exception error)
+                {
+                    Fail(error);
+                }
+                finally
+                {
+                    Retire();
+                }
+            }
+        }
+
+        internal DeleteReport Report()
+        {
+            _fault?.Throw();
+            var counts = progress.ReadProgress().Progress;
+            return new DeleteReport(counts.Items, counts.Bytes, stop.IsCancellationRequested, _issues.ToArray());
+        }
+
+        private async ValueTask ProcessAsync(Job first, Stack<IEnumerator<Job>> frames)
+        {
+            Job? job = first;
+            try
+            {
+                while (true)
+                {
+                    var admitted = false;
+                    if (walk._operation is { } work && !stop.IsCancellationRequested)
+                    {
+                        admitted = await work.Queue.EnterWorkAsync(work.Turn, stop.Token).ConfigureAwait(false);
+                        if (!admitted)
+                            stop.Cancel();
+                    }
+
+                    try
+                    {
+                        var current = job;
+                        job = null;
+                        if (current is not null)
+                        {
+                            if (stop.IsCancellationRequested)
+                                Release(current.Parent, keep: true);
+                            else if (current is Roots roots)
+                                frames.Push(ListRoots(roots).GetEnumerator());
+                            else if (current is Tree tree)
+                                frames.Push(List(tree).GetEnumerator());
+                            else if (current is Batch batch)
+                                Delete(batch);
+                        }
+
+                        if (!frames.TryPeek(out var frame))
+                            return;
+                        if (!frame.MoveNext())
+                        {
+                            frames.Pop().Dispose();
+                            continue;
+                        }
+
+                        // With a full queue the producer works locally instead of waiting for a worker.
+                        var child = frame.Current;
+                        if (!Enqueue(child))
+                            job = child;
+                    }
+                    finally
+                    {
+                        if (admitted && walk._operation is { } held)
+                            held.Queue.LeaveWork(held.Turn);
+                    }
+                }
+            }
+            finally
+            {
+                if (job is not null)
+                    Release(job.Parent, keep: true);
+                while (frames.TryPop(out var frame))
+                    frame.Dispose();
+            }
+        }
+
+        private IEnumerable<Job> ListRoots(Roots roots)
+        {
+            foreach (var root in roots.Entries)
+            {
+                if (stop.IsCancellationRequested)
+                    yield break;
+                yield return roots.Branches?.GetValueOrDefault(root) is { } branch
+                    ? new SplitTree(null, root.Row, root, branch)
+                    : new Tree(null, root.Row, root);
+            }
+
+            if (!roots.Released.IsDefaultOrEmpty)
+            {
+                foreach (var branch in roots.Released)
+                {
+                    if (stop.IsCancellationRequested)
+                        yield break;
+                    yield return ReleasedTree(null, branch);
+                }
+            }
+        }
+
+        private IEnumerable<Job> List(Tree tree)
+        {
+            Folder? folder = null;
+            var finished = false;
+            try
+            {
+                folder = Open(tree);
+                if (folder is null)
+                {
+                    finished = true;
+                    yield break;
+                }
+
+                if (tree is CleanupTree cleanup)
+                {
+                    folder.Keep = cleanup.Branch.Keep;
+                    foreach (var branch in cleanup.Branch.Children)
+                    {
+                        if (stop.IsCancellationRequested)
+                            yield break;
+                        folder.AddChild();
+                        yield return ReleasedTree(folder, branch);
+                    }
+                    finished = true;
+                    yield break;
+                }
+
+                var branches = (tree as SplitTree)?.Branch.Children;
+                if (branches is not null)
+                    folder.Keep = true;
+                using var scan = new DirectoryScan(folder.View);
+                List<FolderEntry>? files = null;
+                while (!stop.IsCancellationRequested && Read(scan, folder))
+                {
+                    var row = scan.Current;
+                    if (branches?.GetValueOrDefault(row.Name) is { } branch)
+                    {
+                        if (branch is DeleteBranch.Split split)
+                        {
+                            folder.AddChild();
+                            yield return new SplitTree(folder, row, null, split);
+                        }
+                        continue;
+                    }
+                    if (row.IsDirectory)
+                    {
+                        folder.AddChild();
+                        yield return new Tree(folder, row);
+                    }
+                    else
+                    {
+                        (files ??= []).Add(row);
+                        if (files.Count == BatchSize)
+                        {
+                            folder.AddChild();
+                            yield return new Batch(folder, files);
+                            files = null;
+                        }
+                    }
+                }
+
+                if (files is not null && !stop.IsCancellationRequested)
+                {
+                    folder.AddChild();
+                    yield return new Batch(folder, files);
+                }
+                finished = true;
+            }
+            finally
+            {
+                Release(folder ?? tree.Parent, keep: !finished || stop.IsCancellationRequested);
+            }
+        }
+
+        private static Tree ReleasedTree(Folder? parent, ReleasedBranch branch)
+        {
+            return branch is ReleasedBranch.Ancestor ancestor ? new CleanupTree(parent, ancestor)
+                : new Tree(parent, branch.Row, new DeleteRoot(branch.Row, branch.Identity)
+                {
+                    AcceptAbsent = true,
+                    Replacement = branch.Replacement
+                });
+        }
+
+        private void Delete(Batch batch)
+        {
+            var folder = batch.Folder;
+            var finished = false;
+            DeleteProgress deleted = default;
+            try
+            {
+                foreach (var file in batch.Files)
+                {
+                    var outcome = walk._delete.Remove(folder.View, file, cancellationToken: stop.Token);
+                    if (outcome is DeleteOutcome.Accepted)
+                        deleted = deleted.Add(file);
+                    else
+                        Record(outcome, folder, file);
+                }
+                finished = true;
+            }
+            finally
+            {
+                Publish(deleted);
+                Release(folder, keep: !finished);
+            }
+        }
+
+        private Folder? Open(Tree tree)
+        {
+            var container = tree.Parent?.View ?? parent;
+            var row = tree.Row;
+            stop.Token.ThrowIfCancellationRequested();
+            var opened = container.OpenChild(row.Name, EntryAccess.Inspect);
+            if (opened is EntryOpen.Failed failure)
+            {
+                tree.Root?.Dispose();
+                if (failure.WindowsError != FileNotFound || tree.Root is not { } root || !walk._continues && !root.AcceptAbsent)
+                    Record(new DeleteOutcome.Failed(failure.WindowsError), tree.Parent, row);
+                return null;
+            }
+
+            var entry = ((EntryOpen.Opened)opened).Entry;
+            var transferred = false;
+            try
+            {
+                if (tree.Root is { } root && CheckIdentity(entry, root) is { } refused)
+                {
+                    Record(refused, tree.Parent, row);
+                    return null;
+                }
+
+                var error = entry.ReadTag(out var tag);
+                if (error != 0)
+                {
+                    Record(new DeleteOutcome.Failed(error), tree.Parent, row);
+                    return null;
+                }
+
+                if (!tag.IsDirectory || tag.IsNameSurrogate)
+                {
+                    var outcome = tree is SplitTree or CleanupTree ? new DeleteOutcome.Changed()
+                        : walk._delete.RemoveOpened(entry, tag.Attributes, stop.Token);
+                    Record(outcome, tree.Parent, row);
+                    return null;
+                }
+
+                stop.Token.ThrowIfCancellationRequested();
+                var view = entry.OpenDirectoryView(container, row.Name, tag,
+                    new(tree is CleanupTree ? EntryAccess.Traverse : EntryAccess.List));
+                if (view is EntryOpen.Failed unavailable)
+                {
+                    Record(new DeleteOutcome.Failed(unavailable.WindowsError), tree.Parent, row);
+                    return null;
+                }
+
+                var folder = new Folder(tree.Parent, entry, ((EntryOpen.Opened)view).Entry,
+                    row with { Attributes = tag.Attributes, Size = null }) { IsCleanup = tree is CleanupTree };
+                transferred = true;
+                return folder;
+            }
+            finally
+            {
+                tree.Root?.Dispose();
+                if (!transferred)
+                    entry.Dispose();
+            }
+        }
+
+        private DeleteOutcome? CheckIdentity(EntryHandle entry, DeleteRoot root)
+        {
+            var captured = root.Identity;
+            var listed = root.Row.Identity;
+            if (!captured.HasValue && !listed.HasValue)
+                return null;
+            if (listed.HasValue && !walk._volumeGuid.HasValue)
+                return new DeleteOutcome.VolumeUnavailable();
+            if (listed is { } selected && walk._volumeGuid != selected.Volume)
+                return new DeleteOutcome.Changed();
+
+            var error = entry.ReadIdentity(out var actual);
+            if (error != 0)
+                return new DeleteOutcome.Failed(error);
+            if (root.Replacement is { } replacement && replacement.After == actual)
+                return null;
+
+            if (captured is { } held && actual != held || listed is { } row && actual.FileId != row.FileId)
+                return new DeleteOutcome.Changed();
+
+            return null;
+        }
+
+        private bool Read(DirectoryScan scan, Folder folder)
+        {
+            try
+            {
+                return scan.MoveNext();
+            }
+            catch (Win32Exception error)
+            {
+                Record(new DeleteOutcome.Failed(error.NativeErrorCode), folder.Parent, folder.Row);
+            }
+            catch (InvalidDataException)
+            {
+                Record(new DeleteOutcome.Failed(InvalidData), folder.Parent, folder.Row);
+            }
+            folder.Keep = true;
+            return false;
+        }
+
+        private void Release(Folder? folder, bool keep)
+        {
+            while (folder is not null)
+            {
+                if (keep)
+                    folder.Keep = true;
+                if (!folder.ReleaseChild())
+                    return;
+
+                // The final release closes the listing handle before removing the directory.
+                folder.View.Dispose();
+                keep = folder.Keep || stop.IsCancellationRequested;
+                try
+                {
+                    if (!keep)
+                    {
+                        var removal = folder.IsCleanup ? EntryDelete.OpenedRemoval.EmptyAncestor : EntryDelete.OpenedRemoval.Ordinary;
+                        var outcome = walk._delete.RemoveOpened(folder.Entry, folder.Row.Attributes, stop.Token, removal);
+                        keep = outcome is not DeleteOutcome.Accepted;
+                        Record(outcome, folder.Parent, folder.Row);
+                    }
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    keep = true;
+                }
+                catch (Exception error)
+                {
+                    keep = true;
+                    Fail(error);
+                }
+                finally
+                {
+                    folder.Entry.Dispose();
+                }
+
+                folder = folder.Parent;
+            }
+        }
+
+        private void Record(DeleteOutcome result, Folder? parent, FolderEntry row)
+        {
+            if (result is DeleteOutcome.Accepted)
+            {
+                Publish(default(DeleteProgress).Add(row));
+                return;
+            }
+
+            if (parent is not null)
+                parent.Keep = true;
+            var names = new Stack<string>();
+            names.Push(row.Name);
+            for (var folder = parent; folder is not null; folder = folder.Parent)
+                names.Push(folder.Row.Name);
+            _issues.Enqueue(new DeleteIssue(string.Join(Path.DirectorySeparatorChar, names), result));
+        }
+
+        private void Publish(DeleteProgress deleted)
+        {
+            if (deleted.Items != 0)
+                progress.Update(deleted, static (current, batch) => current.Add(batch));
+        }
+
+        private void Fail(Exception error)
+        {
+            if (Interlocked.CompareExchange(ref _fault, ExceptionDispatchInfo.Capture(error), null) is null)
+                stop.Cancel();
+        }
+    }
+
+    private abstract record Job(Folder? Parent);
+    private sealed record Roots(IEnumerable<DeleteRoot> Entries, ImmutableDictionary<DeleteRoot, DeleteBranch.Split>? Branches = null,
+        ImmutableArray<ReleasedBranch> Released = default)
+        : Job(Parent: null);
+    private record Tree(Folder? Parent, FolderEntry Row, DeleteRoot? Root = null) : Job(Parent);
+    private sealed record SplitTree(Folder? Parent, FolderEntry Row, DeleteRoot? Root, DeleteBranch.Split Branch)
+        : Tree(Parent, Row, Root);
+    private sealed record CleanupTree(Folder? Parent, ReleasedBranch.Ancestor Branch)
+        : Tree(Parent, Branch.Row, new DeleteRoot(Branch.Row, Branch.Identity));
+    private sealed record Batch(Folder Folder, List<FolderEntry> Files) : Job(Folder);
+
+    private sealed class HeldFolder(DeleteRoot root)
+    {
+        internal DeleteRoot Root { get; } = root;
+        internal EntryIdentity Identity { get; } = root.Identity ?? throw new InvalidOperationException("A held folder requires a captured identity.");
+        internal ImmutableDictionary<string, DeleteBranch>.Builder Children { get; } =
+            ImmutableDictionary.CreateBuilder<string, DeleteBranch>(StringComparer.OrdinalIgnoreCase);
+        internal int Pending { get; set; }
+        internal bool Keep { get; set; }
+    }
+
+    private sealed class Folder(Folder? parent, EntryHandle entry, EntryHandle view, FolderEntry row)
+    {
+        // The listing starts with one hold. Each queued child adds a hold of its own.
+        private int _children = 1;
+        private volatile bool _keep;
+
+        internal Folder? Parent { get; } = parent;
+        internal EntryHandle Entry { get; } = entry;
+        internal EntryHandle View { get; } = view;
+        internal FolderEntry Row { get; } = row;
+        internal bool IsCleanup { get; init; }
+        internal bool Keep { get => _keep; set => _keep = value; }
+
+        internal void AddChild() => Interlocked.Increment(ref _children);
+        internal bool ReleaseChild() => Interlocked.Decrement(ref _children) == 0;
+    }
+}

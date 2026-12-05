@@ -1,4 +1,4 @@
-# SynapseCommander
+# pSyCo — Parallel Synapse Commander
 
 A two-panel Windows file manager in C#, built on gozler-ui's design and
 gozler's file index. These are the words its documents, code and interface
@@ -86,7 +86,8 @@ _Avoid_: Lower pane, preview pane
 The details of the focused entry or totals of the marks.
 
 **Path box**:
-The editable path of a panel's folder.
+The editor where a person enters a path for a **Panel**. The panel's folder
+changes when navigation accepts the entered path.
 _Avoid_: Address bar
 
 **Command line**:
@@ -117,8 +118,8 @@ _Avoid_: Process, job, task, transfer
 An operation that copies data: Copy, a Move to another volume, Sync or Mirror.
 
 **Lane**:
-One of the two queues that operations wait in: transfers, or Deletes. An
-operation waits only for operations in its own lane.
+One of the two queues for disk admission: transfers or Deletes. A queued
+Delete can also [hold entries a transfer still uses](docs/ARCHITECTURE.md#operations-in-the-window).
 _Avoid_: Queue type, priority class
 
 **Transfers per device**:
@@ -176,9 +177,14 @@ _Avoid_: Progress button, transfer summary
 ## Search
 
 **Index**:
-The gozler service's record of every file name, which search reads.
+The gozler service's record of entries on covered locations. The index is the
+preferred read source for folder listings and search.
+
+**Folder listing**:
+The direct entries a **Panel** shows for its folder, with their known facts.
+The listing comes from the **Index** or from the filesystem.
 
 **Search**:
-Finding entries by name in the index. It never looks inside files or
-archives.
+Finding entries by name and other filesystem facts. Search can read the
+**Index** or walk a chosen filesystem scope.
 _Avoid_: Find in files, content search

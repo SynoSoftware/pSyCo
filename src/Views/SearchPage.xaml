@@ -1,0 +1,26 @@
+<UserControl
+    x:Class="Syno.SynapseCommander.Views.SearchPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:table="using:Syno.TableView">
+    <Grid Padding="10,8" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBox x:Name="Query" Header="Search names" />
+        <Border Grid.Row="1" BorderThickness="1"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+            <table:Table AutomationProperties.Name="Search results">
+                <table:Table.Columns>
+                    <table:Column DisplayName="Name" Width="180" />
+                    <table:Column DisplayName="Path" Width="260" />
+                    <table:Column DisplayName="Size" Width="72" />
+                    <table:Column DisplayName="Date modified" Width="128" />
+                </table:Table.Columns>
+            </table:Table>
+        </Border>
+    </Grid>
+</UserControl>

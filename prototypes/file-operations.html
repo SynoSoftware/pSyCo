@@ -1,0 +1,715 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Commander file operations prototype</title>
+  <link rel="icon" href="../src/Assets/pSyCo.ico">
+  <style>
+    :root {
+      color-scheme: dark; font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      --desk: #181818; --chrome: #242424; --surface: #2c2c2c; --field: #333;
+      --line: #505050; --ink: #f4f4f4; --muted: #c1c1c1; --active: #64c7f4; --marked: #303f48;
+      --button-ink: #091c27; --danger: #ffafad; --question: #f1d298;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light; --desk: #e9edf1; --chrome: #f3f3f3; --surface: #fff; --field: #fff;
+      --line: #b8c0c7; --ink: #202426; --muted: #4b5660; --active: #075c91; --marked: #e1eff8;
+      --button-ink: #fff; --danger: #9a1b1b; --question: #775800;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { max-width: 1140px; margin: 18px auto; padding: 0 12px; background: var(--desk); color: var(--ink); }
+    h1, h2, h3, p, dl, dd { margin: 0; }
+    h1, h2 { font-size: 18px; font-weight: 600; }
+    h3 { font-size: 14px; font-weight: 600; }
+    button, input, select { min-height: 32px; font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 4px; background: var(--field); }
+    input, select { padding: 4px 8px; min-width: 0; }
+    button { padding: 4px 10px; }
+    button:not(:disabled), summary { cursor: pointer; }
+    button:not(:disabled):hover { background: var(--marked); }
+    button:disabled { opacity: .55; }
+    :focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
+    .demo, .caption, .menurow, .keys, .status, .actions, .destination, .operation-actions { display: flex; align-items: center; gap: 8px; }
+    .demo { flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; }
+    .demo h1 { font-size: 14px; }
+    .window { border: 1px solid var(--line); border-radius: 8px; background: var(--chrome); }
+    .caption { min-height: 44px; padding: 0 10px; }
+    .caption details { position: relative; }
+    .caption summary { padding: 5px 8px; list-style: none; border-radius: 4px; }
+    .caption summary:hover { background: var(--marked); }
+    .caption summary::-webkit-details-marker { display: none; }
+    .menu { position: absolute; top: 32px; left: 0; z-index: 2; min-width: 192px; padding: 5px; display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+    .menu button, .caption > button, .keys button { border-color: transparent; background: transparent; }
+    .menu button { display: flex; justify-content: space-between; text-align: left; gap: 12px; }
+    #theme { margin-left: auto; }
+    .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 8px; }
+    .path { padding: 5px 10px; min-height: 32px; background: var(--field); border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; }
+    .listing { margin-top: 6px; height: clamp(225px, 40vh, 400px); border: 1px solid var(--line); border-radius: 4px; background: var(--surface); overflow: auto; }
+    [data-active="true"] .listing { border-color: var(--active); }
+    table { border-collapse: collapse; width: 100%; }
+    th { color: var(--muted); font-weight: 400; background: var(--chrome); }
+    th, td { padding: 5px 8px; text-align: left; }
+    th:last-child, td:last-child { text-align: right; white-space: nowrap; }
+    td:first-child { padding: 0; }
+    .entry { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 0; overflow-wrap: anywhere; }
+    tr:has(.entry[aria-pressed="true"]) { background: var(--marked); }
+    .entry[aria-pressed="true"]::before { content: '✓'; color: var(--active); }
+    .entry::before { display: inline-block; width: 18px; content: ''; }
+    .summary, .note, .routes dt, kbd { color: var(--muted); }
+    .summary { padding: 5px 4px; }
+    .keys { flex-wrap: wrap; margin: 0 8px; padding-block: 2px; }
+    .status { padding: 6px 8px; flex-wrap: wrap; border-top: 1px solid var(--line); min-height: 44px; }
+    #status-items { flex-wrap: wrap; max-width: 100%; }
+    .status-item, .operation { display: grid; gap: 5px; }
+    .status-item { grid-template-columns: auto minmax(36px, 70px) auto; align-items: center; }
+    #status-nav { margin-left: auto; }
+    progress { accent-color: var(--active); width: 100%; height: 6px; }
+    #queue { padding: 8px; min-height: 350px; display: grid; align-content: start; gap: 8px; }
+    #lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .lane, .question { min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 8px; }
+    .lane > header, .operation > header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 5px; }
+    .operation { border-top: 1px solid var(--line); padding-top: 7px; margin-top: 8px; }
+    .stage, .routes dd { overflow-wrap: anywhere; }
+    .operation-actions { flex-wrap: wrap; }
+    .question { display: grid; gap: 6px; margin-top: 7px; }
+    .question > h3 { color: var(--question); }
+    .routes { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; }
+    .destination input { flex: 1; }
+    dialog { max-width: min(550px, calc(100vw - 20px)); width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); }
+    dialog::backdrop { background: #0008; }
+    form { padding: 17px; display: grid; gap: 10px; }
+    form label { display: grid; gap: 4px; }
+    form .actions { justify-content: flex-end; flex-wrap: wrap; }
+    .push { margin-left: auto; }
+    .primary { background: var(--active); color: var(--button-ink); border-color: transparent; }
+    .primary:not(:disabled):hover { background: var(--active); filter: brightness(.9); }
+    .danger { color: var(--danger); }
+    @media (max-width: 640px) { #lanes { grid-template-columns: 1fr; } .status-item { grid-template-columns: auto auto; } .status-item progress { display: none; } }
+  </style>
+</head>
+<body>
+  <header class="demo">
+    <h1>File operations prototype · sample files</h1>
+    <div class="menurow">
+      <label><input type="checkbox" id="deny-next"> Access denied on next Copy</label>
+      <button type="button" id="advance">Next update</button>
+      <button type="button" id="interrupt">Simulate Exit and restart</button>
+    </div>
+  </header>
+  <main class="window" aria-label="Commander prototype">
+    <header class="caption">
+      <img src="../src/Assets/pSyCo.Mark.png" alt="" width="24" height="24">
+      <button type="button" id="back" hidden>← Back</button>
+      <details><summary>File</summary><div class="menu">
+        <button type="button" data-command="Copy">Copy to folder… <kbd>F5</kbd></button>
+        <button type="button" data-command="Move">Move to folder… <kbd>F6</kbd></button>
+        <button type="button" data-command="Rename">Rename… <kbd>F2</kbd></button>
+        <button type="button" data-command="New folder">New folder… <kbd>F7</kbd></button>
+        <button type="button" data-command="Delete">Delete… <kbd>F8</kbd></button>
+        <button type="button" id="exit-command">Exit</button>
+      </div></details>
+      <details><summary>View</summary><div class="menu"><button type="button" data-page="operations">File operations</button></div></details>
+      <button type="button" id="theme" aria-label="Switch between light and dark">Light</button>
+    </header>
+    <section id="commander" aria-label="Commander page">
+      <div class="panels" id="panels"></div>
+      <div class="keys" aria-label="Function keys">
+        <button type="button" data-command="Rename"><kbd>F2</kbd> Rename</button>
+        <button type="button" data-command="Copy"><kbd>F5</kbd> Copy</button>
+        <button type="button" data-command="Move"><kbd>F6</kbd> Move</button>
+        <button type="button" data-command="New folder"><kbd>F7</kbd> New folder</button>
+        <button type="button" data-command="Delete"><kbd>F8</kbd> Delete</button>
+      </div>
+    </section>
+    <section id="queue" aria-labelledby="queue-title" hidden>
+      <h2 id="queue-title" tabindex="-1">File operations</h2>
+      <section id="questions" aria-labelledby="questions-title" hidden>
+        <h3 id="questions-title" tabindex="-1">Questions</h3><div id="question-list"></div>
+      </section>
+      <div id="lanes"></div>
+    </section>
+    <footer class="status" aria-label="Operation status">
+      <div id="status-items" class="menurow"></div>
+      <span id="message" role="status"></span>
+      <button type="button" id="question-count" data-page="questions" hidden></button>
+      <button type="button" id="status-nav" data-page="operations" hidden></button>
+    </footer>
+  </main>
+  <dialog id="transfer" aria-labelledby="transfer-title">
+    <form method="dialog" id="transfer-form">
+      <h2 id="transfer-title"></h2>
+      <dl class="routes"><dt>From</dt><dd id="transfer-source"></dd><dt>Items</dt><dd id="transfer-items"></dd></dl>
+      <label for="destination">Destination</label>
+      <div class="destination">
+        <input type="text" id="destination" required spellcheck="false" autocomplete="off">
+        <button type="button" id="browse">Browse…</button>
+      </div>
+      <label id="browse-options" hidden>Sample folder<select id="folders">
+        <option value="">Choose a folder</option><option>C:\Work\</option><option>D:\Backup\</option>
+      </select></label>
+      <label>Existing files<select id="policy">
+        <option>Update changed files</option><option>Update newer files</option><option>Keep both</option><option>Skip existing files</option>
+      </select></label>
+      <p id="policy-note" class="note"></p>
+      <div id="sync-choice" class="operation-actions" hidden>
+        <button type="button" data-transfer="Sync">Sync</button><span class="note">Keep extra files</span>
+        <button type="button" data-transfer="Mirror">Mirror</button><span class="note">Review extra files before deleting</span>
+      </div>
+      <div class="actions"><button type="submit" id="transfer-start" class="primary"></button><button type="button" data-close>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="edit" aria-labelledby="edit-title">
+    <form method="dialog" id="edit-form">
+      <h2 id="edit-title"></h2><p class="path" id="edit-parent"></p>
+      <label>Name<input id="edit-name" required spellcheck="false" autocomplete="off"></label>
+      <p id="edit-error" class="danger" role="status" hidden></p>
+      <div class="actions"><button type="submit" class="primary" id="edit-start"></button><button type="button" data-close>Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete" aria-labelledby="delete-title">
+    <form method="dialog" id="delete-form">
+      <h2 id="delete-title"></h2><p>These items will never go to the Recycle Bin.</p>
+      <p class="path" id="delete-parent"></p><p id="delete-items"></p>
+      <p id="delete-protection" hidden></p>
+      <p id="delete-overlap" class="note" hidden></p>
+      <div class="actions">
+        <button type="button" data-delete="queue" id="queue-delete" class="primary" hidden>Queue</button>
+        <button type="button" data-delete="now" id="delete-now" class="danger">Delete</button><button type="button" data-close>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="exit" aria-labelledby="exit-title">
+    <form method="dialog" id="exit-form">
+      <h2 id="exit-title">Stop work and exit?</h2>
+      <section id="exit-saved" aria-labelledby="exit-saved-title" hidden>
+        <h3 id="exit-saved-title">Can continue after restart</h3>
+        <ul id="exit-saved-list"></ul>
+      </section>
+      <section id="exit-unsaved" aria-labelledby="exit-unsaved-title" hidden>
+        <h3 id="exit-unsaved-title">Will be canceled</h3>
+        <ul id="exit-unsaved-list"></ul>
+      </section>
+      <div class="actions">
+        <button type="submit" class="danger">Stop and exit</button>
+        <button type="button" data-close autofocus>Keep working</button>
+      </div>
+    </form>
+  </dialog>
+  <script>
+    'use strict';
+    const byId = id => document.getElementById(id);
+    const panels = [
+      { side: 'Left', path: 'C:\\Work', entries: [['Reports', 'Folder'], ['Assets', 'Folder'],
+        ['Budget.xlsx', '84 KB', ['read-only', 'hidden']], ['Readme.txt', '4 KB']], marks: new Set(['Reports']), focus: 'Reports' },
+      { side: 'Right', path: 'D:\\Backup', entries: [['Reports', 'Folder'], ['Snapshots', 'Folder'],
+        ['Old notes.txt', '18 KB']], marks: new Set(), focus: 'Reports' }
+    ];
+    const policies = [
+      'Replace files with different sizes or timestamps, even if the destination is newer.',
+      'Replace a destination file only when the source is newer.',
+      'Keep the existing file and give the incoming file a numbered name.',
+      'Leave existing files in place and copy or move only missing files.'
+    ];
+    const work = [];
+    let active = 0, nextId = 1, draft, page = 'commander';
+    const transfer = byId('transfer');
+    const edit = byId('edit');
+    const remove = byId('delete');
+    const destination = byId('destination');
+    const policy = byId('policy');
+    const editName = byId('edit-name');
+    const announce = text => byId('message').textContent = text;
+
+    function element(tag, text = '', className = '') {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function renderPanels() {
+      const regions = panels.map((panel, index) => {
+        const region = element('section');
+        region.dataset.active = String(active === index);
+        region.setAttribute('aria-label', `${panel.side} panel`);
+        const path = element('div', panel.path, 'path');
+        const listing = element('div', '', 'listing');
+        const table = element('table');
+        table.setAttribute('aria-label', `${panel.side} folder listing`);
+        const header = table.createTHead().insertRow();
+        header.append(element('th', 'Name'), element('th', 'Size'));
+        const rows = table.createTBody();
+        const summary = element('div', '', 'summary');
+        const updateMarks = () => summary.textContent = `${panel.entries.length} entries · ${panel.marks.size} marked`;
+        for (const [name, size] of panel.entries) {
+          const row = rows.insertRow();
+          const button = element('button', name, 'entry');
+          button.type = 'button';
+          button.setAttribute('aria-pressed', String(panel.marks.has(name)));
+          button.addEventListener('focus', () => {
+            active = index;
+            panel.focus = name;
+            for (const child of byId('panels').children) child.dataset.active = String(child === region);
+          });
+          button.addEventListener('click', () => {
+            if (!panel.marks.delete(name)) panel.marks.add(name);
+            button.setAttribute('aria-pressed', String(panel.marks.has(name)));
+            updateMarks();
+          });
+          row.insertCell().append(button);
+          row.insertCell().textContent = size;
+        }
+        listing.append(table);
+        updateMarks();
+        region.append(path, listing, summary);
+        return region;
+      });
+      byId('panels').replaceChildren(...regions);
+    }
+
+    function capture(kind) {
+      const panel = panels[active];
+      const targets = kind === 'Rename' ? [panel.focus] : [...panel.marks];
+      if (!targets.length && panel.focus) targets.push(panel.focus);
+      const names = targets.filter(name => panel.entries.some(entry => entry[0] === name));
+      const folder = names.length === 1 && panel.entries.some(entry => entry[0] === names[0] && entry[1] === 'Folder');
+      return { kind, panel, from: panel.path, other: panels[1 - active].path, names, folder };
+    }
+
+    function openCommand(kind) {
+      if (work.some(op => op.interrupted)) {
+        announce('Continue or dismiss interrupted work before starting another operation.');
+        showPage('operations');
+        return;
+      }
+      draft = capture(kind);
+      if (!draft.names.length && kind !== 'New folder') {
+        announce('Focus an entry or mark the entries you want to use.');
+        return;
+      }
+      if (kind === 'Copy' || kind === 'Move') {
+        byId('transfer-title').textContent = `${kind} to folder`;
+        byId('transfer-source').textContent = draft.from;
+        byId('transfer-items').textContent = draft.names.join(', ');
+        byId('transfer-start').textContent = kind;
+        byId('sync-choice').hidden = kind !== 'Copy' || !draft.folder;
+        policy.selectedIndex = 0;
+        byId('policy-note').textContent = policies[0];
+        const singleMove = kind === 'Move' && draft.names.length === 1;
+        destination.value = `${draft.other}\\${singleMove ? draft.names[0] : ''}`;
+        destination.setCustomValidity('');
+        byId('browse-options').hidden = true;
+        byId('folders').selectedIndex = 0;
+        transfer.showModal();
+        destination.focus();
+        if (singleMove) selectStem(destination, draft.names[0], draft.folder);
+        else destination.select();
+      } else if (kind === 'Delete') {
+        byId('delete-title').textContent = draft.names.length === 1
+          ? `Permanently delete “${draft.names[0]}”?` : `Permanently delete ${draft.names.length} items?`;
+        byId('delete-parent').textContent = draft.from;
+        byId('delete-items').textContent = draft.names.length === 1 ? '' : draft.names.join(', ');
+        const selected = new Set(draft.names);
+        const entries = draft.panel.entries.filter(([name]) => selected.has(name));
+        const protectedAttributes = new Set(entries.flatMap(([, , attributes]) => attributes ?? []));
+        const scope = byId('delete-protection');
+        const selection = protectedAttributes.size ? `The selection includes ${[...protectedAttributes].join(', ')} files.` : '';
+        const contents = entries.some(([, size]) => size === 'Folder')
+          ? 'Selected folders and their contents will be removed, including any read-only, hidden or system files inside.' : '';
+        scope.textContent = [selection, contents].filter(Boolean).join(' ');
+        scope.hidden = !scope.textContent;
+        draft.dependencies = new Map(draft.names.map(name => [name, work.filter(op => !op.report &&
+          op.lane === 'Transfers' && op.from === draft.from && op.names.includes(name))]).filter(([, operations]) => operations.length));
+        const affected = draft.dependencies.size;
+        const overlap = byId('delete-overlap');
+        overlap.hidden = !affected;
+        overlap.textContent = `${affected} of these items are used by a transfer. Queue keeps them until the transfer finishes.`;
+        byId('queue-delete').hidden = !affected;
+        remove.showModal();
+        byId(affected ? 'queue-delete' : 'delete-now').focus();
+      } else {
+        byId('edit-title').textContent = kind === 'Rename' ? 'Rename' : 'New folder';
+        byId('edit-parent').textContent = draft.from;
+        byId('edit-start').textContent = kind === 'Rename' ? 'Rename' : 'Create';
+        byId('edit-error').hidden = true;
+        editName.value = kind === 'Rename' ? draft.names[0] : '';
+        edit.showModal();
+        editName.focus();
+        if (kind === 'Rename') selectStem(editName, draft.names[0], draft.folder);
+      }
+    }
+
+    function selectStem(field, name, folder) {
+      const extension = name.lastIndexOf('.');
+      const start = field.value.length - name.length;
+      field.setSelectionRange(start, start + (folder || extension <= 0 ? name.length : extension));
+    }
+
+    function begin(kind) {
+      const typed = destination.value.trim();
+      if (!typed || /[<>*?"|]/.test(typed)) {
+        destination.setCustomValidity('Enter a valid destination.');
+        destination.reportValidity();
+        return;
+      }
+      const path = /^[a-z]:[\\/]|^\\\\/i.test(typed) ? typed : `${draft.from}\\${typed}`;
+      const folder = path.replace(/[\\/]+$/, '');
+      const sync = kind === 'Sync' || kind === 'Mirror';
+      const to = sync && (folder === draft.other || /[\\/]$/.test(path)) ? `${folder}\\${draft.names[0]}` : folder;
+      const denied = kind === 'Copy' && byId('deny-next').checked;
+      if (denied) byId('deny-next').checked = false;
+      append({ ...draft, kind, to, denied, policy: sync ? null : policy.value, total: draft.folder ? 6 : draft.names.length });
+      transfer.close();
+    }
+
+    function append(request) {
+      work.push({ ...request, id: nextId++, done: 0, skipped: 0, deleted: 0, paused: false, recorded: false,
+        lane: request.kind === 'Delete' ? 'Deletes' : 'Transfers' });
+      announce('');
+      render();
+    }
+
+    function transactEdit() {
+      const name = editName.value.replace(/[. ]+$/, '');
+      const problem = byId('edit-error');
+      const source = draft.kind === 'Rename' ? draft.names[0] : null;
+      const reserved = /^(?:con|aux|nul|prn|conin\$|conout\$|(?:com|lpt)[1-9¹²³])$/i.test(name.split('.')[0].trimEnd());
+      const invalid = !name || /[\\/:*?"<>|]/.test(name) || reserved;
+      const duplicate = draft.panel.entries.some(entry => entry[0] !== source && entry[0].toLowerCase() === name.toLowerCase());
+      if (invalid || duplicate) {
+        problem.hidden = false;
+        problem.textContent = duplicate ? 'That name is already in this folder.' : 'Enter one valid name.';
+        editName.select();
+        return;
+      }
+      if (source) {
+        draft.panel.entries = draft.panel.entries.map(entry => entry[0] === source ? [name, ...entry.slice(1)] : entry);
+        if (draft.panel.marks.delete(source)) draft.panel.marks.add(name);
+      } else draft.panel.entries.unshift([name, 'Folder']);
+      draft.panel.focus = name;
+      edit.close();
+      renderPanels();
+      announce(source ? `Renamed to ${name}.` : `Created ${name}.`);
+      [...byId('panels').children[active].querySelectorAll('.entry')].find(button => button.textContent === name)?.focus();
+    }
+
+    const live = op => !op.report;
+    const syncing = op => op.kind === 'Mirror' || op.kind === 'Sync';
+    function deleteScope(op) {
+      let waiting = 0, kept = 0;
+      for (const [name, dependencies] of op.hold ?? []) {
+        if (dependencies.some(live)) waiting++;
+        else if (dependencies.some(dependency => dependency.report !== 'Completed' &&
+          (dependency.folder || dependency.names.indexOf(name) >= dependency.done))) kept++;
+      }
+      return { waiting, kept, allowed: op.total - waiting - kept };
+    }
+    const waitingForAnswer = op => op.question && op.done === op.total - (op.question === 'access' ? 1 : 0);
+    const waitingForTransfer = op => op.recorded && op.hold && deleteScope(op).waiting && op.done >= deleteScope(op).allowed;
+    const canRun = op => live(op) && !op.interrupted && !op.paused && !waitingForAnswer(op) &&
+      !waitingForTransfer(op);
+    const running = lane => work.find(op => op.lane === lane && canRun(op));
+    const position = op => op.done / op.total;
+
+    function update() {
+      const current = ['Transfers', 'Deletes'].map(running).filter(Boolean);
+      for (const op of current) {
+        if (syncing(op) && !op.compared) {
+          op.compared = true;
+          if (op.kind === 'Mirror' && !op.decision) op.question = 'mirror';
+        }
+        if (op.denied) {
+          op.denied = false;
+          op.question = 'access';
+        }
+        const scope = deleteScope(op);
+        op.done = Math.min(scope.allowed - op.skipped - (op.question === 'access' ? 1 : 0), op.done + 2);
+        if (op.done > 0 || op.kind === 'Delete') op.recorded = true;
+        if (op.done + scope.kept + op.skipped === op.total && !op.question) {
+          op.kept = scope.kept;
+          end(op, 'Completed');
+        }
+      }
+      render();
+    }
+
+    function end(op, report) {
+      op.question = null;
+      op.interrupted = false;
+      op.report = report;
+      if (report === 'Completed' && op.kind === 'Mirror' && op.decision === 'delete') op.deleted = 3;
+    }
+
+    function state(op) {
+      if (op.report) return op.report;
+      if (op.interrupted) return 'Interrupted';
+      if (op.paused) return 'Paused';
+      if (waitingForAnswer(op)) return 'Waiting for your answer';
+      if (waitingForTransfer(op)) return 'Waiting for a transfer';
+      if (running(op.lane) !== op) return 'Waiting';
+      if (syncing(op) && !op.compared) return 'Comparing folders';
+      return { Copy: 'Copying', Move: 'Moving', Sync: 'Synchronizing', Mirror: 'Synchronizing', Delete: 'Deleting' }[op.kind];
+    }
+
+    function answer(op, action) {
+      if (!live(op) || !op.question) return;
+      if (action === 'cancel') end(op, 'Stopped');
+      else {
+        if (op.question === 'access' && action === 'skip') op.skipped++;
+        op.question = null;
+        op.decision = action;
+        if (action === 'keep') op.kind = 'Sync';
+        if (op.done + op.skipped === op.total) end(op, 'Completed');
+      }
+    }
+
+    function requestExit() {
+      const pending = work.filter(op => live(op) && !op.interrupted);
+      if (!pending.length) {
+        restart();
+        return;
+      }
+      showExitWork('exit-saved', pending.filter(op => op.recorded));
+      showExitWork('exit-unsaved', pending.filter(op => !op.recorded));
+      byId('exit').showModal();
+    }
+
+    function showExitWork(id, operations) {
+      byId(id).hidden = !operations.length;
+      byId(`${id}-list`).replaceChildren(...operations.map(op => {
+        const paths = op.to ? `${op.from} → ${op.to}` : op.from;
+        const items = op.names.length === 1 ? op.names[0] : `${op.names.length} items`;
+        const row = element('li', `${op.kind} ${items}`);
+        row.append(element('p', paths, 'note stage'));
+        return row;
+      }));
+    }
+
+    function restart() {
+      for (const op of work.filter(live)) {
+        if (!op.recorded) {
+          end(op, 'Did not start');
+          continue;
+        }
+        op.interrupted = true;
+        op.question = null;
+        op.decision = null;
+        op.compared = false;
+      }
+      showPage('operations');
+    }
+
+    function control(text, action, className = '') {
+      const button = element('button', text, className);
+      button.type = 'button';
+      button.addEventListener('click', action);
+      return button;
+    }
+
+    function act(change) {
+      return () => {
+        change();
+        render();
+      };
+    }
+
+    function meter(op) {
+      const progress = document.createElement('progress');
+      progress.setAttribute('aria-label', `${op.kind} progress`);
+      progress.max = 1;
+      progress.value = position(op);
+      return progress;
+    }
+
+    function report(op) {
+      const disclosure = element('details');
+      const summaries = [`${op.done} of ${op.total} finished`];
+      if (op.skipped) summaries.push(`${op.skipped} skipped`);
+      if (op.kept) summaries.push(`${op.kept} kept because the transfer did not finish`);
+      if (op.kind === 'Mirror') summaries.push(`${op.deleted} destination-only entries deleted`);
+      if (op.decision === 'keep') summaries.push('Extra destination files kept');
+      disclosure.append(element('summary', 'Report'), element('p', summaries.join(' · '), 'stage'));
+      return disclosure;
+    }
+
+    function queueItem(op, siblings) {
+      const article = element('article', '', 'operation');
+      const header = element('header');
+      header.append(element('h3', `${op.kind} ${op.names.length === 1 ? op.names[0] : `${op.names.length} items`}`),
+        element('span', state(op), 'note'));
+      article.append(header, element('p', op.from, 'stage'));
+      if (op.to) article.append(element('p', `To ${op.to}`, 'stage'));
+      if (op.policy) article.append(element('p', op.policy, 'note'));
+      article.append(meter(op), element('p', `${op.done} of ${op.total} finished`, 'note'));
+      if (op.report) {
+        article.append(report(op));
+        return article;
+      }
+      const actions = element('div', '', 'operation-actions');
+      if (op.interrupted) {
+        actions.append(control('Continue', act(() => { op.interrupted = false; op.paused = false; }), 'primary'),
+          control('Dismiss', act(() => end(op, 'Dismissed'))));
+      } else {
+        actions.append(control(op.paused ? 'Resume' : 'Pause', act(() => op.paused = !op.paused)),
+          control('Stop', act(() => end(op, 'Stopped'))));
+        const index = siblings.indexOf(op);
+        for (const [step, label] of [[-1, 'Move up'], [1, 'Move down']]) {
+          const neighbor = siblings[index + step];
+          const button = control(label, act(() => {
+            const from = work.indexOf(op), to = work.indexOf(neighbor);
+            [work[from], work[to]] = [work[to], work[from]];
+          }));
+          button.disabled = !neighbor || !live(neighbor) || neighbor.interrupted;
+          actions.append(button);
+        }
+      }
+      article.append(actions);
+      return article;
+    }
+
+    function questionItem(op) {
+      const article = element('article', '', 'question');
+      const choices = element('div', '', 'actions');
+      if (op.question === 'mirror') {
+        article.append(element('h3', `Mirror ${op.from}\\${op.names[0]} to ${op.to}`),
+          element('p', `Mirror will permanently delete 2 files and 1 folder (46 KB) from ${op.to} because they are missing at the source.`),
+          element('p', 'The review includes read-only and hidden files.'));
+        choices.append(control('Delete them', act(() => answer(op, 'delete')), 'danger'),
+          control('Cancel Mirror', act(() => answer(op, 'cancel'))),
+          control('Keep them', act(() => answer(op, 'keep')), 'primary'));
+      } else {
+        const path = `${op.from}\\${op.names[0]}`;
+        article.append(element('h3', 'Access denied'),
+          element('p', `Copy could not read ${op.folder ? `a file in ${path}` : path}. Other entries can continue.`));
+        choices.append(control('Retry file', act(() => answer(op, 'retry'))),
+          control('Skip file', act(() => answer(op, 'skip')), 'primary'));
+      }
+      article.append(choices);
+      return article;
+    }
+
+    function render() {
+      const questions = work.filter(op => op.question);
+      const pending = work.filter(live);
+      byId('advance').disabled = !running('Transfers') && !running('Deletes');
+      byId('interrupt').disabled = !pending.some(op => !op.interrupted);
+      byId('question-count').hidden = !questions.length;
+      byId('question-count').textContent = `${questions.length} ${questions.length === 1 ? 'question' : 'questions'}`;
+      byId('status-nav').hidden = !work.length;
+      byId('status-nav').textContent = `${work.length} ${work.length === 1 ? 'operation' : 'operations'}`;
+      byId('status-items').replaceChildren(...pending.slice(0, 2).map(op => {
+        const item = element('div', '', 'status-item');
+        item.append(element('span', `${op.kind} · ${state(op)}`), meter(op),
+          op.interrupted ? control('Review', () => showPage('operations')) : control('Stop', act(() => end(op, 'Stopped'))));
+        return item;
+      }));
+      byId('questions').hidden = !questions.length;
+      byId('question-list').replaceChildren(...questions.map(questionItem));
+      byId('lanes').replaceChildren(...['Transfers', 'Deletes'].map(lane => {
+        const operations = work.filter(op => op.lane === lane);
+        const group = element('section', '', 'lane');
+        const heading = element('header');
+        const label = lane === 'Transfers' ? 'Cancel all copies' : 'Cancel all deletes';
+        const cancel = control(label, act(() => operations.filter(op => live(op) && !op.interrupted)
+          .forEach(op => end(op, 'Stopped'))));
+        cancel.disabled = !operations.some(op => live(op) && !op.interrupted);
+        heading.append(element('h3', lane), cancel);
+        group.append(heading, ...operations.map(op => queueItem(op, operations)));
+        if (!operations.length) group.append(element('p', `No ${lane.toLowerCase()}.`, 'note'));
+        return group;
+      }));
+    }
+
+    function showPage(view) {
+      page = view;
+      byId('queue').hidden = view === 'commander';
+      byId('commander').hidden = view !== 'commander';
+      byId('back').hidden = view === 'commander';
+      render();
+      if (view === 'commander') {
+        [...byId('panels').children[active].querySelectorAll('.entry')]
+          .find(button => button.textContent === panels[active].focus)?.focus();
+      } else if (view === 'questions' && !byId('questions').hidden) {
+        byId('question-list').querySelector('.primary')?.focus();
+      } else byId('queue-title').focus();
+    }
+
+    for (const command of document.querySelectorAll('[data-command]')) {
+      command.addEventListener('click', () => {
+        const menu = command.closest('details');
+        if (menu) menu.open = false;
+        openCommand(command.dataset.command);
+      });
+    }
+    for (const button of document.querySelectorAll('[data-page]')) {
+      button.addEventListener('click', () => {
+        const menu = button.closest('details');
+        if (menu) menu.open = false;
+        showPage(button.dataset.page);
+      });
+    }
+    for (const button of document.querySelectorAll('[data-close]')) {
+      button.addEventListener('click', () => button.closest('dialog').close());
+    }
+    for (const button of document.querySelectorAll('[data-transfer]')) {
+      button.addEventListener('click', () => begin(button.dataset.transfer));
+    }
+    for (const button of document.querySelectorAll('[data-delete]')) {
+      button.addEventListener('click', () => {
+        append({ ...draft, total: draft.names.length, hold: button.dataset.delete === 'queue' ? draft.dependencies : null });
+        remove.close();
+      });
+    }
+    byId('transfer-form').addEventListener('submit', event => { event.preventDefault(); begin(draft.kind); });
+    byId('edit-form').addEventListener('submit', event => { event.preventDefault(); transactEdit(); });
+    byId('delete-form').addEventListener('submit', event => event.preventDefault());
+    byId('exit-form').addEventListener('submit', event => {
+      event.preventDefault();
+      byId('exit').close();
+      restart();
+    });
+    policy.addEventListener('change', () => byId('policy-note').textContent = policies[policy.selectedIndex]);
+    destination.addEventListener('input', () => destination.setCustomValidity(''));
+    byId('browse').addEventListener('click', () => {
+      byId('browse-options').hidden = !byId('browse-options').hidden;
+      if (!byId('browse-options').hidden) byId('folders').focus();
+    });
+    byId('folders').addEventListener('change', event => {
+      if (!event.target.value) return;
+      destination.value = event.target.value;
+      destination.setCustomValidity('');
+      byId('browse-options').hidden = true;
+      destination.focus();
+      destination.select();
+    });
+    byId('theme').addEventListener('click', event => {
+      const light = document.documentElement.dataset.theme !== 'light';
+      document.documentElement.dataset.theme = light ? 'light' : 'dark';
+      event.target.textContent = light ? 'Dark' : 'Light';
+    });
+    byId('advance').addEventListener('click', update);
+    byId('interrupt').addEventListener('click', requestExit);
+    byId('exit-command').addEventListener('click', event => {
+      event.target.closest('details').open = false;
+      requestExit();
+    });
+    byId('back').addEventListener('click', () => showPage('commander'));
+    document.addEventListener('keydown', event => {
+      if (document.querySelector('dialog[open]')) return;
+      if (page !== 'commander' && event.altKey && event.key === 'ArrowLeft') {
+        event.preventDefault();
+        showPage('commander');
+      } else if (page === 'commander' && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+        const command = { F2: 'Rename', F5: 'Copy', F6: 'Move', F7: 'New folder', F8: 'Delete', Delete: 'Delete' }[event.key];
+        if (command) {
+          event.preventDefault();
+          openCommand(command);
+        }
+      }
+    });
+    renderPanels();
+    render();
+  </script>
+</body>
+</html>

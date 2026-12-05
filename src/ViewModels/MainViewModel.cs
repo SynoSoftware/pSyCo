@@ -1,0 +1,59 @@
+using System.ComponentModel;
+using Syno.Files;
+using Syno.SynapseCommander.Commands;
+using Syno.SynapseCommander.Services.Desktop;
+
+namespace Syno.SynapseCommander.ViewModels;
+
+public sealed class MainViewModel : INotifyPropertyChanged
+{
+    private readonly List<PageId> _history = [PageId.Commander];
+
+    internal MainViewModel(Action exit, Commander commander, Action<Side, FolderMenu> showMenu,
+        Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete = null,
+        Func<Tab, FileOperationKind, Task>? requestTransfer = null)
+    {
+        Commander = commander;
+        CommandLine = new(commander, CommandPrompt.LaunchAsync);
+        Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer);
+    }
+
+    public PageId Page => _history[^1];
+    public bool CanGoBack => _history.Count > 1;
+    public Commander Commander { get; }
+    internal CommandLine CommandLine { get; }
+    public CommandTable Commands { get; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Show(PageId page)
+    {
+        if (Page == page)
+            return;
+
+        var couldGoBack = CanGoBack;
+        var index = _history.IndexOf(page);
+        if (index < 0)
+            _history.Add(page);
+        else
+            _history.RemoveRange(index + 1, _history.Count - index - 1);
+
+        PublishPage(couldGoBack);
+    }
+
+    internal void Back()
+    {
+        if (!CanGoBack)
+            return;
+
+        _history.RemoveAt(_history.Count - 1);
+        PublishPage(couldGoBack: true);
+    }
+
+    private void PublishPage(bool couldGoBack)
+    {
+        PropertyChanged?.Invoke(this, new(nameof(Page)));
+        if (CanGoBack != couldGoBack)
+            PropertyChanged?.Invoke(this, new(nameof(CanGoBack)));
+    }
+}

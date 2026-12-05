@@ -1,4 +1,4 @@
-# SynapseCommander product plan
+# pSyCo product plan
 
 Status: planned. Scope and shared-library direction agreed with the owner on
 2026-10-30; feature ordering below is the proposed delivery sequence.
@@ -8,9 +8,16 @@ implementation responsibilities; the
 
 ## Purpose and scope
 
-A responsive Windows file manager for finding, organizing, transferring and
-inspecting files, with two folder panels, indexed search and a command line
-for work in the active folder.
+pSyCo stands for Parallel Synapse Commander.
+
+**Insanely fast. Sometimes smart.**
+
+Use the short name for the Windows title and the full name and tagline in About.
+Keep the Commander's working area focused on files and commands.
+
+pSyCo is a responsive Windows file manager for finding, organizing,
+transferring and inspecting files, with two folder panels, indexed search
+and a command line for work in the active folder.
 
 The baseline is **all working gozler-ui capabilities**, not a smaller replacement
 MVP. Add the improvements below. Stages make delivery manageable; completing
@@ -42,6 +49,11 @@ copy, fast delete, Mirror and Sync (owner rulings, 2026-11-01).
   Delete keeps the current page. Each operation shows as its own status bar
   item with progress and Stop. The File operations page is where operations
   are inspected, reordered and scheduled; it never opens by itself.
+- **The index is the first read source.** Folder browsing and name search
+  prefer gozlerd. The same folder can open through the filesystem when the
+  index cannot answer it. Search can use the filesystem for a chosen scope
+  when it can evaluate the full query. See the
+  [read source rules](docs/ARCHITECTURE.md#index-first-reads).
 
 ## Baseline inventory
 
@@ -53,10 +65,10 @@ decisions rather than silently dropping a feature.
 | --- | --- | --- |
 | B01 | Application lifetime | Page navigation, activation, single-instance handoff to the one main window, notification-area behavior, global activation shortcuts, startup preference, own-product update checking and About |
 | B02 | Two panels | Independent folders, active side, editable paths, parent/root navigation, drive and recent-folder menus, remembered folders and view state |
-| B03 | Live folder views | Async enumeration, watching and refresh, rename/change handling, inaccessible or removed drives, safe removable-drive release and retry |
+| B03 | Live folder views | Async index-first listing with filesystem fallback, watching and refresh, rename/change handling, inaccessible or removed drives, safe removable-drive release and retry |
 | B04 | Selection | Focus separate from marks, mouse and keyboard ranges, select/clear all, masks, file/folder and name/extension/folder rules, mark-and-move, save/restore marks and import/export marks, counts and sizes, stable captured command targets |
 | B05 | File presentation | Icons and link overlays, sortable columns, order and visibility, fitting, full-value tooltips, regional sizes/dates, indexed folder sizes and file/folder counts with truthful unknown values |
-| B06 | Indexed search | Search as you type or explicit submission, case/path matching, word-start/name-start/anywhere/whole-word/regex modes, plus the query functions and syntax errors of the supported gozler release |
+| B06 | Name search | Search as you type or explicit submission, case/path matching, word-start/name-start/anywhere/whole-word/regex modes, plus the query functions and syntax errors of the supported gozler release. Use filesystem fallback in a chosen scope when it supports the whole query |
 | B07 | Search filters | Kind, location/direct-child scope, modified date and custom ranges, size and custom ranges, attributes, clear filters and syntax help |
 | B08 | Large search results | Virtualized/paged results, match highlighting, sorting and live refresh with retained focus, marks and scroll position, bounded memory, truthful incomplete/indexing/unavailable state including skipped query parts |
 | B09 | Inspector | Single-entry metadata, multi-selection totals, copyable names/paths/folders and direct file actions; shown as Quick View in the other panel on the Commander page and below the results on the Search page, with remembered visibility |
@@ -69,7 +81,7 @@ decisions rather than silently dropping a feature.
 | B16 | Reports and recovery | Durable started work (waiting operations are listed at Exit and not saved), interrupted-operation Continue/Dismiss, recovery before new submissions, retained reports, skipped/failed/successful distinctions, panel refresh after completion |
 | B17 | Text and Hex viewers | Independent windows, marked-file navigation, focused-file and external viewing, bounded large-file reads, encoding choice, reload, text caret and selection, copy limits, wrap, zoom, retry/removal handling and remembered placement. Text and hex find share the A17 delivery |
 | B18 | Export | All matching results to CSV/TSV/TXT, shared query/output semantics, background execution, cancellation and write failures |
-| B19 | Personal settings | Searchable settings pages, individual ordinary commits, atomic transaction dialogs and reset; General, Search, Context menu, Keyboard and File operations; persistence, Commander key bar visibility and shortcut conflict handling |
+| B19 | Personal settings | Searchable settings pages, individual ordinary commits, atomic transaction dialogs and reset; General, Search, Context menu, Keyboard and File operations; persistence, Commander key bar visibility, shortcut remapping and conflict handling, command-line aliases and operation confirmations |
 | B20 | Index administration | Drives/service status, diagnostic report, supported repair actions, Include/Visibility settings with proper permissions, date-created availability, optional memory figures and NTFS memory notices, missing/version-mismatched service handling |
 | B21 | Language and help | English, Dutch, Spanish and Turkish coverage, language switching, Windows language fallback, regional formatting, search syntax and accessible messages |
 | B22 | Responsiveness and access | No blocking UI work, bounded large collections, keyboard and pointer access, light/dark/high contrast, DPI scaling, focus restoration and clear errors |
@@ -141,7 +153,7 @@ criteria refine implementation scope without reducing the baseline.
 | A16 | Keep a useful layout | Adjustable panel splitter with a remembered position. Columns fit and fill as TableView does; a manual column resize is not saved (owner decision, 2026-11-01) |
 | A17 | Find within a viewed file | Cancellable text/hex find, next/previous and position reporting without loading the whole file |
 | A18 | Preview common documents | Image preview and a PDF opening/preview workflow in Quick View; external viewing first where it serves the task |
-| A19 | Show hidden files | Show or hide hidden and system files in the panels |
+| A19 | Show hidden files | One remembered switch for hidden and system files in both panels. Show them by default. |
 | A20 | Size folders on demand | Calculate the size of the focused or marked folders, with Stop, when the index does not know it |
 | A21 | Mark differences | Compare the two panels and mark the entries that are new or newer on each side |
 | A22 | Use the key bar | The function-key bar on the Commander page, below the command line, and on the Search page, with one key map for every page |
@@ -168,8 +180,12 @@ focus behavior rather than an embedded terminal.
   through the command prompt in a visible console whose output remains
   available. Open terminal uses the same launch owner.
 - Standalone cd/chdir, including quoted paths and cd /d, navigates the active
-  panel. Compound commands go unchanged to the shell; do not implement a shell
-  parser. Define the supported standalone grammar before implementation.
+  panel. The standalone form is `cd` or `chdir`, an optional `/d`, and one
+  path. A path can be absolute or relative to the captured folder. One pair
+  of outer quotes protects shell punctuation. The shorthand `cd..` also
+  opens the parent. Forms with no path, a bare drive, a drive-relative path,
+  an unrecognized switch, a percent sign, unquoted shell operators or
+  redirection go unchanged to the command prompt.
 - Recall retains the current draft. Blank input does nothing; launch failure
   retains text. Esc clears the command line and returns focus to the panel,
   as in Total Commander (owner ruling, 2026-11-01).
@@ -197,7 +213,7 @@ product shows no speed presets (owner rulings, 2026-11-01).
 
 Preserve engine conflict and Mirror integrity guarantees. Product defaults for
 delete, tray behavior, opening search results and column sizing are chosen for
-SynapseCommander; source defaults are reference, not inherited owner rulings.
+pSyCo; source defaults are reference, not inherited owner rulings.
 Record a changed behavior explicitly before implementing it.
 
 A local folder remains browsable and file operations remain available when the

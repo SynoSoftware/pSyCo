@@ -7,9 +7,9 @@ Status: agreed direction, 2026-10-30; changed to an all-C# product on
 
 ## Process and source ownership
 
-SynapseCommander is one C#/WinUI 3 application process. Its file engine,
-folder listings, viewer reads, archives and search client are C# libraries in
-this repository ([ADR 0001](adr/0001-no-rust.md)). This repository has no Rust.
+pSyCo is one C#/WinUI 3 application process. Its file engine, folder listings,
+viewer reads, archives and search client are C# libraries in this repository
+([ADR 0001](adr/0001-no-rust.md)). This repository has no Rust.
 C or C++ is used only where C# cannot do a job, such as an existing native
 library. There is no additional engine executable, background host, Windows
 service or new file-operation pipe.
@@ -20,15 +20,16 @@ operations with their own user token, have separate queues and do not
 coordinate disk scheduling.
 
 The existing indexing service, gozlerd, keeps indexing, search and its trust
-contract. It gains no copy, move or delete commands. SynapseCommander talks to
+contract. It gains no copy, move or delete commands. pSyCo talks to
 it through its existing pipe protocol, with a C# client.
 
 ```text
-SynapseCommander process, all C#
+pSyCo process, all C#
     WinUI application --> Presentation --> Syno.Files: operations, queue, recovery,
                                            listings, watching, viewers, comparison, archives
                                        --> Syno.Index: query parsing, pipe protocol
 Syno.Files --> filesystem, with the person's token
+Syno.Files --> Syno.Index for supported indexed reads
 Syno.Index --> the installed gozlerd service, unchanged
 ```
 
@@ -39,7 +40,7 @@ Syno.Index --> the installed gozlerd service, unchanged
 measurements (`docs/BENCHMARKS.md`) give the behavior, the integrity rules and
 the methods. The Rust code, currently at
 `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, is a reference for edge cases.
-SynapseCommander does not translate it line by line, copy its tests or import
+pSyCo does not translate it line by line, copy its tests or import
 its history. It writes its own tests from the specification. Where this
 product's rules differ, such as the Delete lane or the Mirror question, this
 document wins.
@@ -49,16 +50,16 @@ document wins.
 | Owner | Responsibilities |
 | --- | --- |
 | `Syno.Files`: file operations | Preparation, validation, conflicts, destination rules, copy/move/delete/rename/new folder, Sync and Mirror, scheduling in two lanes, progress, reports, recovery and speed values |
-| `Syno.Files`: listings and document reads | Folder and archive enumeration, watching, file identity and folder sizes; bounded viewer and compare reads, decoding, text/hex comparison and explicit compare saves |
+| `Syno.Files`: listings and document reads | Folder listing, selection of the read source, watching, file identity and folder sizes; archive enumeration, bounded viewer and compare reads, decoding, text/hex comparison and explicit compare saves |
 | `Syno.Files`: archives | The archive interface and its format modules |
 | `Syno.Index` | gozler's query syntax, request construction, the pipe protocol and its trust checks, result snapshots, matching metadata, export semantics and service diagnostics |
 | C# presentation | Windows, panels/tabs, navigation history, focus/selection, command routing, dialogs, localized text, view state and accessibility |
 | C# Windows integration | Clipboard and drag/drop, shell launch, app activation, notification area and global shortcuts |
-| C# persistence | SynapseCommander settings and window/tab state; recovery records belong to `Syno.Files` |
+| C# persistence | pSyCo settings and window/tab state; recovery records belong to `Syno.Files` |
 
 The engine libraries have no WinUI and no presentation code. All P/Invoke and
 `unsafe` code is inside them, each declaration beside the owner that uses it.
-The one other place is `Shared.Desktop`, for the shell and OLE calls that
+The one other place is `Services.Desktop`, for the shell and OLE calls that
 WinUI does not wrap, such as the shell's drag and the OLE clipboard (lead
 decision, 2026-11-01).
 Batch-rename masks and checksum algorithms also belong to `Syno.Files` as their
@@ -118,12 +119,13 @@ Their API follows these rules:
 
 - **Delivery.** The engine runs its own threads and publishes snapshots of its
   state. It never calls into WinUI or into a presentation lock. After each
-  change it signals once; `Shared.Engine` takes the latest snapshot and the
+  change it signals once; `Services.Engine` takes the latest snapshot and the
   replies off the UI thread and posts one apply. Terminal states and failures
   stay observable even when intermediate progress is coalesced.
-- **The index is a dependency of the engine.** `Syno.Files` receives the index
-  it uses for totals, the gozlerd client or none, when it is created. Tests
-  create it with none, so they never depend on the user's service.
+- **The index is a dependency of the engine.** `Syno.Files` receives the gozlerd
+  reader or runs with its filesystem reader alone. The
+  [read source rules](#index-first-reads) own when each source is usable.
+  Engine checks use a fake pipe or the filesystem with a temporary folder.
 - **Requests have identities and can be cancelled.** A result has an explicit
   release. A cancelled observation does not imply that an accepted filesystem
   change was rolled back.
@@ -283,19 +285,70 @@ These rules keep what those changes established:
 
 Stage 1 settles the concrete engine API with the first operation slice.
 
+### Index-first reads
+
+For a folder listing, use an indexed reader over `Syno.Index` and a
+filesystem reader under one `Syno.Files` listing owner. Both answer the
+same direct-child request and publish the same held result, including its
+source and completeness. The owner chooses the reader, sets its deadline and
+rejects late replies. Local browse results use a single streamed index reply
+or the filesystem, leaving gozlerd's shared result-snapshot slots to Search.
+
+- Ask gozlerd first for supported listings and indexed metadata. A listing
+  must use the caller's own listing permissions and an exact direct-child
+  scope. Verify that the requested folder was covered and the reply was
+  complete before accepting the listing, including an empty result. Gozlerd's
+  Include rules can omit names from a ready volume. A ready status alone
+  therefore cannot establish folder coverage. The live index can lag disk
+  changes. Use local change notification where available and confirmed
+  operation results to invalidate the affected listing.
+- When the watch reports a disk change, refresh the affected panel directly
+  from the filesystem so it reflects the change even if the index is catching
+  up. Keep the last usable rows during the refresh and reopen the watch with
+  the new listing. A busy folder's events coalesce into one refresh at a time.
+- Fall back to the filesystem for the same request when the service is
+  unavailable, too slow, incompatible, or cannot prove coverage or listing
+  permissions. Keep the last usable rows while it reads. If the filesystem is
+  also unavailable, present that state and preserve the last known rows.
+  Confirm empty results on disk while gozlerd's protocol can return zero
+  rows for both an empty folder and a folder its access check hid.
+  Indexed facts with no equivalent on disk, such as indexed write history,
+  stay unknown. Avoid enumerating the same folder through both sources when
+  the preferred reply is usable.
+- Folder sizes follow gozler-ui's fast path. Ask gozlerd in one direct-child
+  batch for the recursive sizes and counts it already holds in memory.
+  Publish the panel rows as soon as the listing is usable. A disk refresh of
+  the same visit keeps pending size reads and applies their replies only to
+  rows that survive the refresh. Navigation ends the visit and cancels its
+  reads. Match exact names first and fall back to a case-insensitive match
+  only when it is unambiguous.
+  A slow or failed reply leaves matching values from the last accepted batch
+  visible and missing sizes unknown. When size is the active sort, reorder
+  off the UI thread and keep marks, focus and the focused row's screen
+  position. Request sizes for new and changed folders seen in a refreshed
+  listing, and refresh visible rows in bounded batches while the panel is
+  open. Refresh after operations that affect them. A20's cancellable on-demand
+  size command owns recursive disk reads for unindexed folders.
+- Global and scoped Search prefer gozlerd. A filesystem walk can continue
+  the same query for an explicit scope where it supports every predicate,
+  with cancellation and visible coverage. If the query needs index-only
+  predicates or an unscoped walk, explain what cannot be answered and offer
+  a scoped search. Never broaden the query or substitute a narrower scope
+  without a choice from the person.
+- Filesystem reads confirm state needed by commands before they open, write,
+  move or remove entries. Operations, Mirror comparison and deletion checks,
+  archive contents, and viewer or Compare file contents use the real files.
+  The same operation engine runs when gozlerd is unavailable.
+
 ## WinUI application structure
 
-Stage 0 has started with the Presentation project and its window-free checks.
-This section owns the C# project layout, the main window's composition and
-the presentation owners. [Product scope](../PRODUCT.md) owns what each region
-must do.
+Stage 0 has started with the WinUI shell and its window-free checks.
+[Product scope](../PRODUCT.md) owns what each region must do.
 
-The feature areas and MVVM style copy TinyTorrent2's WinUI application,
-because both products share TableView, the settings language and an
-inspector. Unlike TinyTorrent2, the presentation owners have their own project
-without WinUI ([application areas](#application-areas)). Its
-`docs/contracts/architecture.md` (Command and presentation flow, Projects and
-source layout) and `docs/agents/naming.md` (App folders) are the reference.
+The repository root corresponds to TinyTorrent2's product app folder.
+Use a single WinUI project in `src/` and app checks in `tests/`.
+The [application folders](#application-folders) define the placement of
+pSyCo code.
 The structure of gozler-ui's window comes from goz `docs/DESIGN.md`: Main
 window, Commander mode's window, The key bar and File transfers. The checked
 revisions are TinyTorrent2 `446b3f2` and goz `e1b5b8b`; the queue, result
@@ -305,17 +358,16 @@ snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 
 | Project | Location | Role | Depends on |
 | --- | --- | --- | --- |
-| SynapseCommander | `app/src/SynapseCommander.csproj` | The WinUI application: `App`, windows, XAML views, the Settings catalogue and Windows integration (`Shared.Desktop`) | Presentation, Settings, TableView, Glyphs, WinUI, .NET |
-| Presentation | `app/presentation/Presentation.csproj` | The presentation owners: view models, commands, panels, search results, operations state, the inspector's state, `Shared.Engine`, `Shared.Work` and `Shared.Storage` | Files, Index, .NET; no WinUI |
-| PresentationChecks | `app/tests/PresentationChecks.csproj` | Console checks of the presentation owners, without a window | Presentation |
+| SynapseCommander | `src/SynapseCommander.csproj` | The WinUI app with feature views, presentation owners and Windows integration (`Services.Desktop`) | Files, Index, Settings, TableView, Glyphs, WinUI, .NET |
+| PresentationChecks | `tests/PresentationChecks.csproj` | Console checks of the app's presentation owners, without a window | pSyCo |
 | Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs |
 | SettingsSample, SettingsChecks | `lib/Settings/sample`, `lib/Settings/tests` | Settings development host and model checks | Settings |
 | TableView | TinyTorrent2 `lib/TableView/src` | The only table control | WinUI |
 | Glyphs | TinyTorrent2 `lib/Glyphs/src` | Names for the glyphs of Windows' icon font | WinUI |
-| Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads, content comparison and archives ([engine libraries](#engine-libraries)) | .NET, SharpCompress; Windows through P/Invoke |
+| Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads, content comparison and archives ([engine libraries](#engine-libraries)) | Index, .NET, SharpCompress; Windows through P/Invoke |
 | FilesChecks | `lib/Files/tests` | Checks of `Syno.Files` on real temporary folders, written from goz `docs/DESIGN.md`, and the speed measurements against goz `docs/BENCHMARKS.md` | Files |
 | Index | `lib/Index/src` | `Syno.Index`: the gozlerd client, its query parser and pipe protocol | .NET |
-| IndexChecks | `lib/Index/tests` | Parser and protocol checks with a fake pipe server and source drift checks against the selected gozler release ([query parser](#responsibility-map)) | Index |
+| IndexChecks | `lib/Index/tests` | Parser and protocol checks with a fake pipe server, verification of filesystem fallback, and source drift checks against the selected gozler release ([query parser](#responsibility-map)) | Index, Files |
 
 Settings presentation belongs to `Syno.Settings`, whose
 [contract](../lib/Settings/docs/contract.md) owns declarations, layout and commit
@@ -346,21 +398,17 @@ exists, is for reading: to trace a WinUI bug or to learn how a control is
 meant to be used. It is checked out at the tag of the release the build
 uses (`winui3/release/<version>`), and the build never uses it.
 
-### Application areas
+### Application folders
 
-The product has two projects that share the area folders and namespaces,
-`Syno.SynapseCommander.<Area>`. An area's owners are in Presentation and its
-views are in the WinUI application, so `Panels.Tab` and the panel's XAML are
-in the same namespace. Each area starts flat and owns its presentation,
-behavior and state, so a feature change stays local. `App`, the WinUI project
-and the manifest stay at `app/src`. `Assets/`, `Resources/` (language
-catalogues, `en.json` first) and `Properties/` keep their usual roles.
+Group the app by role in `src/`. The project file, `App`, manifest and
+`Enums.cs` live at the source root. Put all app enums in `Enums.cs` in the
+app's root namespace. Start folders flat and group related files when the
+folder grows. When a type needs several files, keep its parts under a folder
+named for the type and retain its namespace, as in `Views/MainWindow/Chrome.cs`.
 
-**Presentation owners hold no WinUI types.** Presentation does not reference
-WinUI, so the compiler refuses a control, a XAML type or a `DispatcherQueue`
-in an owner. Only the WinUI application's windows, views and `Shared.Desktop`
-hold WinUI and Windows integration parts. `Shared.Engine` and
-`Shared.Work` are the only owners that move work to the UI thread. They do it
+Presentation owners use .NET types. Windows, views, reusable `Controls`
+and `Services.Desktop` hold WinUI and Windows integration. `Services.Engine` and
+`Services.Work` are the only owners that move work to the UI thread. They do it
 through one small interface that the WinUI application implements with the
 window's `DispatcherQueue`, because the UI thread is a real external
 dependency. Owners therefore receive deliveries already on the UI thread.
@@ -371,23 +419,20 @@ already checks Settings' model without WinUI, and gozler-ui's window rule 21:
 pure rules need no window. A check that needs real WinUI behavior gets one
 bounded check in the running application, not a permanent suite.
 
-| Area | Owns |
+| Folder | Owns |
 | --- | --- |
-| `Shell/` | `MainWindow`, `MainViewModel`, page navigation and its history, the command table, the shared inspector, the status bar, message bar and notifications, About and update checks. It composes the features and coordinates their lifetime. |
-| `Panels/` | The Commander page: both panels, tabs, folder and archive listings as presented, focus and marks, history and favorites, quick search and quick filter, Quick View's place, drives, the command line, the key bar and panel drag/drop. |
-| `Search/` | `Search.Results`, the one owner of a search's query, match modes, filters, result pages, highlights and selection snapshot, and the Search page that hosts it (stage 4). |
-| `Operations/` | The presented queue, the File operations page, the status bar items of operations, reports, recovery prompts, the Mirror question, the Multi-Rename page and the drafts of Copy, Move, Delete, New folder, Sync, Mirror and Multi-Rename. |
-| `Viewers/` | Text and Hex viewer windows (stage 5), and Compare by content windows (stage 7). |
-| `Settings/` | The typed preferences and configured shortcuts, in Presentation, and the `Syno.Settings` catalogue declarations that bind them, in the WinUI application. |
-| `Shared/` | Common dialogs, text formatting and `Work`, the owner of UI background work. `Engine/` holds the engine instance and its delivery. `Desktop/` holds clipboard, drag/drop, shell launch, the notification area, activation, global shortcuts and taskbar progress. `Storage/` holds settings and view-state files. `Desktop` keeps one retained thread with an initialized OLE single-threaded apartment for the clipboard, because .NET pool threads are multithreaded and the OLE clipboard refuses them, and reads drop data through an agile reference, as gozler-ui's retained clipboard and drop workers do (goz `win/clipboard/work.rs`, `win/drop_target/work.rs`). `Shared.Work` tracks each such call as a task. |
+| `Views/` | Windows, pages, panels and dialog content with their XAML and code-behind. The main window composes the app and coordinates window lifetime. |
+| `ViewModels/` | Window and feature state, including navigation, panels, search results, the inspector, operations and Settings. |
+| `Commands/` | The shared command table and its keyboard shortcuts. Menus, keys and buttons call the same command. |
+| `Models/` | App data contracts such as saved view state. |
+| `Services/` | Background work, engine delivery, persistence and Windows integration. `Engine/` holds the engine instance and its delivery. `Storage/` holds settings and view-state files. `Desktop/` owns clipboard, drag/drop, shell launch, notification area, activation, global shortcuts and taskbar progress. It retains a single-threaded OLE apartment because the clipboard refuses multithreaded pool threads. It reads drop data through an agile reference. `Work` tracks those calls as tasks. |
+| `Controls/` | Reusable app controls and their interaction state. Shared TableView remains a referenced library. |
+| `Assets/`, `Resources/`, `Properties/` | App assets, language catalogues starting with `en.json`, and platform configuration. |
 
-A type that serves several areas lives in `Shared/`. Feature areas have one
-exception, and it points one way: a panel tab whose location is a search holds
-a `Search.Results`, the same owner that the Search page uses. `Search/` never
-uses `Panels/`. gozler-ui also has one search list type, `SearchList`, for
-Search mode and for a panel search. Two result owners would be two implementations of
-paging, highlights and the selection snapshot. Type names below are the
-planned owners. Implementation may refine them under the
+The role folders set file placement. Each feature still owns its behavior.
+A panel tab showing search results uses the same results owner as the
+Search page, including paging, highlights and the selection snapshot.
+Implementation may refine planned type names under the
 [naming rules](../AGENTS.md#naming-and-structure).
 
 ### Main window
@@ -439,7 +484,7 @@ label and preserve its accessible name.
 | Search inspector | A pane below the results behind a horizontal splitter, with remembered visibility and height. |
 | Command line | An editor with the working folder as its visible label (PRODUCT.md, Command line behavior). |
 | Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. |
-| Status bar | One item per operation and per `Shared.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
+| Status bar | One item per operation and per `Services.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
 | Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point, as TinyTorrent2's `Shared.Dialog` and `Interact` do. |
 | Viewer and comparison windows | One `Window` per viewer or comparison, with its own state, commands and placement (B17, B23). |
 
@@ -470,7 +515,7 @@ window uses its saved placement.
 TinyTorrent2's pane, splitter and menu behavior are references for the approved
 window direction. Start the prototype with stock WinUI controls and the existing
 shared components. Keep each pane's state with its presentation owner and build
-menus from `Shell.Commands`. If an approved surface needs a control both apps
+menus from `CommandTable`. If an approved surface needs a control both apps
 use, identify its shared source owner before taking the dependency. Extracting
 and migrating a shared control requires coordinated changes to TinyTorrent2.
 
@@ -521,7 +566,7 @@ repository, so there is still one table implementation.
 ### Delivery to the window
 
 TinyTorrent2 talks to its engine through a named pipe, so only its delivery
-pattern applies here, not its transport. `Shared.Engine` keeps the latest
+pattern applies here, not its transport. `Services.Engine` keeps the latest
 delivery of each kind, queues at most one apply on the `DispatcherQueue`, and
 discards a delivery whose sequence is not newer than the last one applied.
 Terminal operation states are never coalesced away, as the
@@ -537,22 +582,22 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | --- | --- |
 | `App` | Startup, single-instance handoff, creation and closing of the engine session, and the main window. |
 | `Shell.MainWindow` | Chrome, the page views, dialogs, focus movement between regions, splitter mechanics and the order of the Close and Exit steps. |
-| `Shell.MainViewModel` | The shown page, its navigation history and the active list: the active panel's tab on the Commander page, or the results on the Search page. Also the context for command availability, the message bar and the model steps of Close and Exit. |
-| `Shell.WorkStatus` | The status bar. It reads the ordered items of `Shared.Work` and `Operations.State` and owns only how they look. |
-| `Shell.Commands` | The one command table: identity, caption key, the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
-| `Shell.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
+| `ViewModels.MainViewModel` | The shown page, its navigation history and the active list: the active panel's tab on the Commander page, or the results on the Search page. Also the context for command availability, the message bar and the model steps of Close and Exit. |
+| `Views.WorkStatus` | The status bar. It reads the ordered items of `Services.Work` and `Operations.State` and owns only how they look. |
+| `CommandTable` | The one command table: identity, caption key, the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
+| `ViewModels.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
 | `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. |
 | `Panels.Panel` | One side: its ordered tabs and the active tab. It has one tab until stage 6. |
-| `Panels.Tab` | One retained view. Its location is a folder, with its accepted rows, or a scoped search, with its `Search.Results`. It also holds history, sort, quick filter, focus, marks, scroll place and a generation number that rejects late results. |
-| `Panels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Shared.Desktop`. |
+| `ViewModels.Tab` | One retained view. Its location is a folder, with its accepted rows, or a scoped search, with its `Search.Results`. It also holds history, sort, quick filter, focus, marks, scroll place and a generation number that rejects late results. |
+| `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
 | `Operations.Page` | The File operations page: the transfer and Delete lists and selection in them. Reorder, Pause, Stop, Cancel all copies and Cancel all deletes are requests to the engine. |
 | `Operations` drafts | The unfinished choices of one Copy, Move, Delete, New folder, Sync, Mirror or Multi-Rename request, until the engine accepts or refuses it. |
 | `Viewers.Viewer` | One viewer window's `Syno.Files` viewer reader, bounded reads and placement. |
 | `Settings` | Catalogue declarations for `Syno.Settings` and the typed preferences they bind. |
-| `Shared.Engine` | The `Syno.Files` engine instance and delivery of its snapshots to the dispatcher. |
-| `Shared.Work` | The policy for UI background work: off-thread execution, replacement by purpose, separation by location, slowness, delivery only while the task's window is open, and exit without waiting ([window rules](#window-rules)). It also owns the status item type that it and `Operations.State` supply: identity, label, progress, whether it can stop, outcome, owning page and start order. |
-| `Shared.Storage` | Preferences and view state in SynapseCommander's data directory. It writes only the values that changed, so one save never undoes another owner's change (goz `0ed6c44`). The engine's recovery records stay in `Syno.Files`' own store. |
+| `Services.Engine` | The `Syno.Files` engine instance and delivery of its snapshots to the dispatcher. |
+| `Services.Work` | The policy for UI background work: off-thread execution, replacement by purpose, separation by location, slowness, delivery only while the task's window is open, and exit without waiting ([window rules](#window-rules)). It also owns the status item type that it and `Operations.State` supply: identity, label, progress, whether it can stop, outcome, owning page and start order. |
+| `Services.Storage` | Preferences and view state in pSyCo's data directory. It writes only the values that changed, so one save never undoes another owner's change (goz `0ed6c44`). The engine's recovery records stay in `Syno.Files`' own store. |
 
 The model holds facts and identities, not display strings. Views format sizes,
 dates and captions from the current language and region.
@@ -582,7 +627,7 @@ record.
   to 10 seconds for it, off any UI thread: it hands its request to the window that appears, or it
   becomes the first process when the data folder is free, so a start just
   after Exit still shows a window (goz DESIGN "Running windows"). After 10
-  seconds it says that the earlier SynapseCommander has not ended yet.
+  seconds it says that the earlier pSyCo has not ended yet.
 - **An elevated start that finds a normal process** sends it the request and
   Exit. The running process runs its normal Exit, including the operations
   question. If the person keeps the operations, or a dialog is open, the
@@ -609,7 +654,7 @@ record.
   person's token, so it returns to the first account.
 - **The window stays elevated until the person returns it.** While elevated,
   the title bar shows an Administrator button, and the File menu has the
-  same command. It restarts SynapseCommander as a normal process. An
+  same command. It restarts pSyCo as a normal process. An
   elevated process starts a normal one with the person's normal token, such
   as the shell's; stage 5 checks the method. While elevated, Windows blocks
   drops from programs that are not elevated, such as File Explorer.
@@ -664,11 +709,11 @@ input precedence (`docs/contracts/ui.md`, Keyboard and accessibility):
    Shift+F10 for the context menu.
 5. The focused panel: typed characters start quick search, Backspace opens
    the parent folder and Tab moves to the other panel.
-6. The window's accelerators from `Shell.Commands`: function keys and Alt and
+6. The window's accelerators from `CommandTable`: function keys and Alt and
    Ctrl chords. F6 is Move, as in Total Commander, not Windows' move between
    regions.
 
-`Shell.Commands` resolves keys. Each command declares its key and whether it
+`CommandTable` resolves keys. Each command declares its key and whether it
 also runs while a text editor has focus. Function keys and the page keys (F3
 to F8, Alt+F7, Ctrl+M) run there; keys that an editor uses never do. A key
 has one owner at each level. Settings refuses a configured shortcut that a
@@ -744,10 +789,10 @@ and Library.
 
 | Publisher and state | Consumers that observe it |
 | --- | --- |
-| `Panels.Tab` and Search results: accepted selection and focus | `Shell.Inspector`, `Shell.Commands` availability, the status bar |
-| `Shell.MainViewModel`: shown page and active list | `Shell.Inspector`, `Shell.Commands`, each tab's activity |
-| `Shared.Engine`: accepted and finished operations with their affected folders | `Operations.State`, which publishes the queue, the status items and the taken entries |
-| `Operations.State`: queue, status items, reports and taken entries | `Shell.WorkStatus` on every page, `Operations.Page` while it shows, and each `Panels.Tab` for its rows and its own folder |
+| `ViewModels.Tab` and Search results: accepted selection and focus | `ViewModels.Inspector`, `CommandTable` availability, the status bar |
+| `ViewModels.MainViewModel`: shown page and active list | `ViewModels.Inspector`, `CommandTable`, each tab's activity |
+| `Services.Engine`: accepted and finished operations with their affected folders | `Operations.State`, which publishes the queue, the status items and the taken entries |
+| `Operations.State`: queue, status items, reports and taken entries | `Views.WorkStatus` on every page, `Operations.Page` while it shows, and each `ViewModels.Tab` for its rows and its own folder |
 
 A tab is active while the Commander page shows and it is its panel's current
 tab. An inactive tab stops watching its folder and makes no reads, as
@@ -774,11 +819,11 @@ because XAML owns rendering.
 | Rule | What went wrong in gozler-ui |
 | --- | --- |
 | **Nothing on the UI thread waits.** No file, registry, shell, clipboard, pipe or service call, no `Thread.Sleep`, and no `.Wait()`, `.Result` or `GetAwaiter().GetResult()` on the UI thread. | Five filed waits froze the window: drive labels every 2 seconds, a folder check after each key, the shell calls of Open, Explore and Properties, the save of `ui.json`, and clipboard retries (#140–#144). |
-| **One owner for UI background work,** `Shared.Work`, following TinyTorrent2's `Shared.BackgroundWork` and `CancellableWork`. It runs a task off the UI thread, marks a task slow after one shared threshold, and delivers only while the task's window is open. A newer request cancels interest in the older one of the same purpose and never waits for it. Feature owners keep their request identity and cancellation; the engine keeps its scheduler. | About 19 places in 12 files started threads, each with its own rules for cancelling, waking the window and exit. |
+| **One owner for UI background work,** `Services.Work`, following TinyTorrent2's `Shared.BackgroundWork` and `CancellableWork`. It runs a task off the UI thread, marks a task slow after one shared threshold, and delivers only while the task's window is open. A newer request cancels interest in the older one of the same purpose and never waits for it. Feature owners keep their request identity and cancellation; the engine keeps its scheduler. | About 19 places in 12 files started threads, each with its own rules for cancelling, waking the window and exit. |
 | **A call that has not returned holds nothing that other work needs.** Work that can hang on a location, such as a share, a drive or a prompt, is separated by location, not only by purpose. The person sees the named cause, such as "Waiting for \\\\nas", and unrelated work continues. | Work slots were "per purpose, not per location", and a cancelled call kept its slot until Windows returned. One hung share blocked the next Open, the panel's next read and the free-space read (goz `locations-that-do-not-answer.md`, `7e3ccba`). |
 | **A derived fact about a large collection is computed once by its owner, off the UI thread, and carried in the snapshot.** A view model does not recompute it in a getter, a timer or a refresh. | The window recomputed an operation's common source folder from every source on each update until `dd13c78` moved it into the operation snapshot. |
 | **A suspected cost is measured before it is fixed.** | Most suspected waits in goz `window-responsiveness.md` were cheap when timed; "Each fix below was built only because its cost was measured" (`f6a8e7e`). |
-| **A pass over many items has a bound.** A pass over a selection, a listing, a search page or an operation's sources runs inline up to one shared size, and otherwise as a `Shared.Work` task over a snapshot. | A 60 ms pass over 100,000 rows on the UI thread, and about 300,000 messages for one whole-selection deselect. |
+| **A pass over many items has a bound.** A pass over a selection, a listing, a search page or an operation's sources runs inline up to one shared size, and otherwise as a `Services.Work` task over a snapshot. | A 60 ms pass over 100,000 rows on the UI thread, and about 300,000 messages for one whole-selection deselect. |
 | **Features own their state; the shell composes.** A new feature adds its own owner and view. `MainWindow` and `MainViewModel` gain only the line that composes it. Another owner reads a fact from its owner, never from a copy. | `main_window.rs` and `main_window/panels.rs` grew to 7,900 lines, `model.rs` to 3,700 and `panel.rs` to 4,050, because every feature added to them. TinyTorrent2 needed `1faab3f` (90 files, +6,741/−5,745) to give Settings, Close and Exit, toasts and engine start-up one owner each. |
 | **A lifecycle belongs to its owner, not to each caller.** A task or subscription receives its cancellation and release from its owner when it is created. Correct behavior never depends on a call that each caller must remember to make. | Every group of goz background tasks forwarded `tick`, `take_retired` and `close_delivery` by hand; a forgotten call compiled, and the task never timed out (goz `maintainability.md`). |
 | **A state is a type, not a flag or a stand-in value.** `null` means "not received yet"; an enum holds states that exclude each other. | TinyTorrent2 `7eb19cc` (71 files) replaced flags and `0` or `""` stand-ins with enums and `null`. gozler-ui `0e82a1f` replaced an `Option` and an empty string in the inspector's captions with an enum. |
@@ -789,16 +834,15 @@ because XAML owns rendering.
 | **A dialog started by an engine event or a reply waits behind the open dialog,** through the one dialog entry point. | Dialogs that replies opened ran before older replies were applied (window rule 13). WinUI also throws when a second `ContentDialog` opens. |
 | **Exit hides the window, stops deliveries, requests cancellation and lets essential writes finish off the UI thread, within the 10-second bound of [engine libraries](#engine-libraries).** | Exit joined threads that waited for a dead share or a permission prompt. |
 | **A page, a Settings section or a viewer window is created when it first shows.** | Opening Settings took 325 ms and the main window 627 ms before first show, until `32cfeb4` created pages and the File operations window on first use. |
-| **Page and pane state is model state.** The shown page, the navigation history, Quick View and the Search inspector pane's open state and height live in `Shell.MainViewModel`, not in a control. | TinyTorrent2's Search page kept its own splitter, height and maximized state, and the maximized state lived in the `Pane` control (`15-workspace-shell-study.md`, `43ae7bc`). |
+| **Page and pane state is model state.** The shown page, the navigation history, Quick View and the Search inspector pane's open state and height live in `ViewModels.MainViewModel`, not in a control. | TinyTorrent2's Search page kept its own splitter, height and maximized state, and the maximized state lived in the `Pane` control (`15-workspace-shell-study.md`, `43ae7bc`). |
 
 The plan's main finding was that nothing enforced these rules. Here they are
 enforced from the first commit of the product:
 
-- **At build time:** [WindowRules.props](../app/WindowRules.props) installs the
-  threading and banned API analyzers for the two product presentation projects.
-  Presentation imports it now. The WinUI project imports the same rules when
-  added. `VSTHRD002`, `VSTHRD100` and `RS0030` are errors. Keep exceptions for
-  required framework event signatures at the handler boundary.
+- **At build time:** [WindowRules.props](../WindowRules.props) installs the
+  threading and banned API analyzers in the WinUI application.
+  `VSTHRD002`, `VSTHRD100` and `RS0030` are errors. Keep exceptions for required
+  framework event signatures at the handler boundary.
 - **At run time:** a Debug-build stall detector, like gozler-ui's watchdog. A
   background thread records each time the UI dispatcher does not answer
   within 200 ms, with the work that was running.
@@ -915,7 +959,7 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   request as moving the one below it ahead, and an operation that waits for
   another disk takes nothing. Work on other disks is not affected. goz
   `Queue::move_waiting` is the reference for waiting transfers; here Deletes
-  and a running operation move the same way. SynapseCommander always uses the
+  and a running operation move the same way. pSyCo always uses the
   engine's automatic speed values and shows no speed presets.
 - **goz DESIGN "Device admission" gives the remaining queue rules, in both
   lanes.** A lowered limit lets running operations drain. Ready work is
@@ -928,19 +972,22 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
 - **Stop keeps finished work.** Each operation's status bar item has its own
   Stop. The report says how far the operation got, such as "Stopped: 37 of
   120 copied". Stop asks nothing.
-- **Nothing waits for the person** (owner ruling, 2026-11-01). Total
-  Commander stops a copy at each question, such as an existing file or an
-  access denied; SynapseCommander never does, an approved departure. A
-  question goes into one question list, which `Operations.State` owns. A
-  quiet notification says that questions wait, and the person opens the
-  list from it. Meanwhile every task that can be done is done: the
-  operation goes on with its other entries, and the rest of its lane and
-  the other lane go on, as a compiler reports an error and compiles the
-  rest. An entry that waits for an answer stays as it was and stays in the
-  operation's recovery record. An operation whose remaining entries all
-  wait for answers or for their locations is SetAside, as the operation
-  state type says, and an answer lets the entries it answers run. A hung job holds only its own entry. The list and the
-  notification are prototyped and approved like every UI.
+- **Transfer reports count routine outcomes.** Keep the outcomes of selected
+  roots and the descendants that need attention. Count completed, already-current
+  and skipped descendants without retaining a detail row for each one.
+- **Nothing waits for the person** (owner rulings, 2026-11-01 and 2026-12-04).
+  Open setup immediately using the captured selection and current settings.
+  Ask for the destination, existing-file policy and any consent the command
+  already knows it needs. Setup and submission never wait for a source or
+  destination scan. Discover unresolved facts on the engine worker while
+  dispatching items whose prerequisites are ready. An item that needs a later
+  answer stays intact and in the recovery record. Its question goes to the
+  list owned by `Operations.State`, with a quiet notification. Work
+  in both lanes continues. Once no item can run, the operation becomes
+  SetAside. Its status names what it needs, and the report shows what finished
+  and what remains. An answer resumes only its own items. Browsing, Stop and
+  Exit stay responsive, and a hung call holds only its own entry under the
+  [location rules](#engine-libraries).
 - **Mirror asks once before it deletes, and copies meanwhile.** When a
   Mirror's comparison ends with entries to delete, its question goes into
   the question list, and the Mirror does its copies and updates while the
@@ -948,7 +995,8 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   required copy succeeded (goz D13). The question:
   - Title: "Mirror C:\Work to D:\Backup\Work".
   - Text: "Mirror will permanently delete 1,240 files and 85 folders (3.2 GB)
-    from D:\Backup\Work because they aren't in C:\Work."
+    from D:\Backup\Work because they aren't in C:\Work." It includes any
+    [protection categories found by the review](specs/configuration-window.md#confirmation-behavior).
   - Buttons: Delete them, Cancel Mirror, and Keep them as the default Close
     button, so Enter and Esc delete nothing. Keep them ends the Mirror as a
     Sync of the same comparison; Cancel Mirror stops it as Stop does.
@@ -1014,7 +1062,7 @@ no step reads every dragged file before it is needed (lead decision,
   the marked entries, or the entry under the pointer, and their folder. The
   drag owns that capture until it ends, so a refresh or a new listing during
   the drag never changes what it carries (B11 "source lifetime").
-- **A drag out of SynapseCommander is File Explorer's drag, built without
+- **A drag out of pSyCo is File Explorer's drag, built without
   reading the disk,** as gozler-ui builds it (goz DESIGN "Dragging";
   `window-responsiveness.md` rank 7, issue #87, fixed in `89891df`).
   `SHParseDisplayName` names each path through a bind context whose
@@ -1032,10 +1080,10 @@ no step reads every dragged file before it is needed (lead decision,
 - **A drag has no entry limit,** as in Total Commander; gozler-ui's limit of
   1,000 is not copied. Naming costs about 10 µs per entry, so up to the
   window rules' shared size for a pass the window names the entries inline.
-  A larger drag names them as a `Shared.Work` task over the capture, and the
+  A larger drag names them as a `Services.Work` task over the capture, and the
   drag starts when the data object is ready, if the button is still down.
   A drag of a selection that is still being read drags nothing.
-- **A drag inside SynapseCommander takes the captured entries directly,**
+- **A drag inside pSyCo takes the captured entries directly,**
   from a panel or the search results to a panel, a folder row or a tab. The
   drop reads nothing back from the data package.
 - **The drop effect shown while the pointer moves uses only facts the window
@@ -1052,7 +1100,7 @@ no step reads every dragged file before it is needed (lead decision,
     thread of its own through an agile reference, because a source such as
     7-Zip makes its files only then. The window starts the operation when
     the paths arrive and never waits for the source.
-  - SynapseCommander moves the files itself, so a move is reported to the
+  - pSyCo moves the files itself, so a move is reported to the
     source as an optimized move, never as move, which would make the source
     delete its originals too.
   - A source that works synchronously deletes the files it made for the drag
@@ -1074,9 +1122,9 @@ no step reads every dragged file before it is needed (lead decision,
   WinUI's drop events may not reach all of this: an optimized move, a drop
   held until its operation ends, and the source's asynchronous capability.
   Stage 2 checks them and records the result. Where WinUI cannot, the window
-  takes the drop through the shell's OLE drop target in `Shared.Desktop`, as
+  takes the drop through the shell's OLE drop target in `Services.Desktop`, as
   gozler-ui does. Its `DragEnter` runs on the UI thread, so it reads the
-  source's file list on `Shared.Desktop`'s thread and shows "not allowed"
+  source's file list on `Services.Desktop`'s thread and shows "not allowed"
   until the list arrives.
 - **A drop request goes to the engine as a command does,** with the captured
   entries and the folder under the pointer. A drop onto a location that does
@@ -1086,11 +1134,12 @@ no step reads every dragged file before it is needed (lead decision,
 
 A folder listing:
 
-1. `Panels.Tab` asks `Shared.Engine` to read its folder and gives the request
+1. `ViewModels.Tab` asks `Services.Engine` to read its folder and gives the request
    a new generation number. The UI thread does not wait.
-2. `Syno.Files` reads and sorts the folder off the UI thread and delivers a
-   snapshot, or pages for a large result.
-3. `Shared.Engine` posts the delivery to the window's `DispatcherQueue`.
+2. `Syno.Files` reads and sorts the folder off the UI thread, using the
+   [index-first read policy](#index-first-reads), and delivers a snapshot or
+   pages for a large result.
+3. `Services.Engine` posts the delivery to the window's `DispatcherQueue`.
 4. The tab discards a delivery that has an old generation or arrives after the
    tab closed. Otherwise it replaces its rows in one update and keeps focus,
    marks and scroll place by entry name.
@@ -1099,7 +1148,7 @@ A folder listing:
 A command:
 
 1. A menu item, context menu, key bar button or key resolves to one entry in
-   `Shell.Commands`.
+   `CommandTable`.
 2. The command captures its target once: the origin tab, its folder, the marked
    entries or else the focused entry, and the default destination.
 3. The owning feature opens its draft or dialog, or sends the request to the
@@ -1117,8 +1166,8 @@ lifetime is independent of accepted operations. Closing a tab or search view
 releases observations and cancels its reads, not unrelated transfers.
 
 Restore engine recovery state before enabling new mutations. `Syno.Files`
-writes recovery records in its own format; `Shared.Storage` writes
-presentation settings. SynapseCommander uses its
+writes recovery records in its own format; `Services.Storage` writes
+presentation settings. pSyCo uses its
 own data directory and never opens gozler-ui's live queue as its own. A
 second launch hands off to the running process instead of opening its own
 engine session ([one process, one main window](#one-process-one-main-window)),
@@ -1175,7 +1224,7 @@ search PATH or the current folder for a substitute.
 Plan a root `Release.cmd` entry point and `installer/Build.ps1`, following
 TinyTorrent's build, publish, validation, optional signing and installer staging
 flow.
-Use SynapseCommander's own identity and operation-safe upgrade/shutdown behavior.
+Use pSyCo's own identity and operation-safe upgrade/shutdown behavior.
 The installer carries the application and its in-process libraries, with no
 additional engine executable or service. These release tools are not implemented
 yet. The current Settings sample is a development host and does not

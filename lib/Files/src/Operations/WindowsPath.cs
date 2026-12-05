@@ -1,0 +1,43 @@
+namespace Syno.Files;
+
+internal static class WindowsPath
+{
+    private const string Extended = @"\\?\";
+    internal const string ExtendedUnc = @"\\?\UNC\";
+    private static readonly char[] InvalidLeafCharacters = Path.GetInvalidFileNameChars();
+
+    internal static bool IsLeaf(string name) =>
+        name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(InvalidLeafCharacters) < 0;
+
+    // Use a fully qualified, normalized filesystem path, keeping its original UTF-16.
+    internal static string? Extend(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+            path.AsSpan().IndexOfAny('/', '\0') >= 0)
+            return null;
+        if (path.StartsWith(ExtendedUnc, StringComparison.OrdinalIgnoreCase))
+            return path;
+        if (path.StartsWith(Extended, StringComparison.Ordinal))
+        {
+            var root = path.AsSpan(Extended.Length);
+            if (root.Length >= 3 && root[1] == ':' && root[2] == '\\' && char.IsAsciiLetter(root[0]))
+                return path;
+            return VolumeRootLength(path, out _) > 0 ? path : null;
+        }
+        return path.StartsWith(@"\\", StringComparison.Ordinal) ? ExtendedUnc + path[2..] : Extended + path;
+    }
+
+    internal static int VolumeRootLength(ReadOnlySpan<char> path, out Guid volume)
+    {
+        const string prefix = @"\\?\Volume{";
+        const int guidLength = 36;
+        var rootLength = prefix.Length + guidLength + 1;
+        if (path.Length > rootLength && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            path[rootLength - 1] == '}' && path[rootLength] == '\\' &&
+            Guid.TryParseExact(path.Slice(prefix.Length, guidLength), "D", out volume))
+            return rootLength;
+
+        volume = default;
+        return 0;
+    }
+}

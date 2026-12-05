@@ -1,0 +1,41 @@
+<UserControl
+    x:Class="Syno.SynapseCommander.Views.CommanderPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="10,8" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid x:Name="PanelsGrid">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeftWidth" Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition x:Name="RightWidth" Width="*" />
+            </Grid.ColumnDefinitions>
+            <Thumb x:Name="Divider" Grid.Column="1" IsTabStop="True"
+                   AutomationProperties.Name="Resize folder panels">
+                <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                        <Grid Background="Transparent">
+                            <Border Width="3" Height="24" CornerRadius="1.5"
+                                    Background="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Thumb.Template>
+            </Thumb>
+        </Grid>
+        <Grid Grid.Row="1" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" MaxWidth="300" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="WorkingFolder" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Spacing="4">
+                <TextBox x:Name="CommandLine" AutomationProperties.Name="Command line" AccessKey="C" />
+                <TextBlock x:Name="CommandLineMessage" Visibility="Collapsed" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

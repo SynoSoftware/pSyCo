@@ -1,0 +1,595 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+
+namespace Syno.Files;
+
+internal enum EntryAccess : uint
+{
+    Inspect = 0x00000080,
+    Traverse = Inspect | 0x00000020,
+    ReadData = Inspect | 0x00000001,
+    Synchronize = 0x00100000,
+    List = ReadData | Synchronize,
+    Delete = Inspect | 0x00010000,
+    DeleteWithAttributes = Delete | 0x00000100,
+    GenericWrite = 0x40000000
+}
+
+internal readonly record struct EntryIdentity(ulong Volume, ulong Low, ulong High)
+{
+    internal UInt128 FileId => new(High, Low);
+}
+
+internal enum VolumePath : uint { Dos = 0, Guid = 1, Nt = 2 }
+internal readonly record struct EntryOpenOptions(bool Follow = false, FileShare? Share = null, bool IgnoreCase = false);
+internal readonly record struct DirectoryViewAccess(EntryAccess Rights, bool IgnoreCase = false);
+
+internal abstract record EntryOpen
+{
+    private EntryOpen() { }
+
+    internal sealed record Opened(EntryHandle Entry) : EntryOpen;
+    internal sealed record Failed(int WindowsError) : EntryOpen;
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed partial class EntryHandle : IDisposable
+{
+    private const FileShare ShareAll = FileShare.ReadWrite | FileShare.Delete;
+    private const uint OpenExisting = 3;
+    private const uint BackupSemantics = 0x02000000;
+    private const uint OpenReparsePoint = 0x00200000;
+    private const uint SynchronousIo = 0x00000020;
+    private const uint CaseInsensitive = 0x00000040;
+    private const uint DontReparse = 0x00001000;
+    private const uint CreateNew = 2;
+    private const uint DirectoryFile = 0x00000001;
+    private const uint WriteThrough = 0x00000002;
+    private const uint Delete = 0x00000001;
+    private const uint PosixSemantics = 0x00000002;
+    private const uint IgnoreReadOnly = 0x00000010;
+    private const int InvalidData = 13;
+    private const int NotSupported = 50;
+    private const int InvalidName = 123;
+    private const int NameTooLong = 206;
+    private const int NotDirectory = 267;
+    private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
+    private readonly SafeFileHandle _handle;
+
+    private EntryHandle(SafeFileHandle handle) => _handle = handle;
+
+    /// <summary>Opens the chosen parent directory, resolving aliases at that boundary.</summary>
+    internal static EntryOpen OpenParent(string path, EntryAccess access = EntryAccess.Inspect)
+    {
+        var native = WindowsPath.Extend(path);
+        if (native is null)
+            return new EntryOpen.Failed(InvalidName);
+
+        var handle = CreateFileW(native, (uint)access, (uint)ShareAll, 0, OpenExisting, BackupSemantics, 0);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            return new EntryOpen.Failed(error);
+        }
+
+        var entry = new EntryHandle(handle);
+        var failure = entry.ReadAttributes(out var attributes);
+        if (failure == 0 && (attributes & FileAttributes.Directory) != 0)
+            return new EntryOpen.Opened(entry);
+
+        entry.Dispose();
+        return new EntryOpen.Failed(failure == 0 ? NotDirectory : failure);
+    }
+
+    internal EntryOpen OpenChild(string name, EntryAccess access, EntryOpenOptions options = default) =>
+        OpenNamed(name, access, options, OpenPurpose.Existing);
+
+    internal EntryOpen CreateChildDirectory(string name, bool ignoreCase, bool writeThrough) =>
+        OpenNamed(name, EntryAccess.Traverse, new(IgnoreCase: ignoreCase),
+            writeThrough ? OpenPurpose.CreateDirectoryWriteThrough : OpenPurpose.CreateDirectory);
+
+    private EntryOpen OpenNamed(string name, EntryAccess access, EntryOpenOptions options, OpenPurpose purpose)
+    {
+        if (!WindowsPath.IsLeaf(name))
+            return new EntryOpen.Failed(InvalidName);
+        if (name.Length > ushort.MaxValue / sizeof(char))
+            return new EntryOpen.Failed(NameTooLong);
+
+        return OpenRelative(name, access, options, purpose);
+    }
+
+    // An empty relative name reopens the same entry with the requested access.
+    internal EntryOpen Reopen(EntryAccess access) => OpenRelative(string.Empty, access);
+
+    private unsafe EntryOpen OpenRelative(string name, EntryAccess access, EntryOpenOptions open = default,
+        OpenPurpose purpose = OpenPurpose.Existing)
+    {
+        var createDirectory = purpose != OpenPurpose.Existing;
+        var ownsHandle = false;
+        try
+        {
+            _handle.DangerousAddRef(ref ownsHandle);
+            fixed (char* text = name)
+            {
+                var bytes = (ushort)(name.Length * sizeof(char));
+                var leaf = new UNICODE_STRING { Length = bytes, MaximumLength = bytes, Buffer = text };
+                var attributes = new OBJECT_ATTRIBUTES
+                {
+                    Length = (uint)sizeof(OBJECT_ATTRIBUTES),
+                    RootDirectory = _handle.DangerousGetHandle(),
+                    ObjectName = &leaf,
+                    Attributes = (open.IgnoreCase ? CaseInsensitive : 0) | (createDirectory ? DontReparse : 0)
+                };
+                IO_STATUS_BLOCK io = default;
+                nint child = 0;
+                uint options = open.Follow ? 0 : OpenReparsePoint;
+                if ((access & EntryAccess.Synchronize) != 0)
+                    options |= SynchronousIo;
+                var share = (uint)(open.Share ?? ShareAll);
+                var status = createDirectory
+                    ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)FileAttributes.Normal,
+                        share, CreateNew, DirectoryFile | (purpose == OpenPurpose.CreateDirectoryWriteThrough ? WriteThrough : 0), null, 0)
+                    : NtOpenFile(&child, (uint)access, &attributes, &io, share, options);
+                return status < 0 ? new EntryOpen.Failed((int)RtlNtStatusToDosError(status))
+                    : new EntryOpen.Opened(new EntryHandle(new SafeFileHandle(child, ownsHandle: true)));
+            }
+        }
+        finally
+        {
+            if (ownsHandle)
+                _handle.DangerousRelease();
+        }
+    }
+
+    internal int ReadIdentity(out EntryIdentity identity)
+    {
+        var error = Read(InformationClass.FileIdInfo, out FILE_ID_INFO info);
+        identity = new EntryIdentity(info.VolumeSerialNumber, info.FileIdLow, info.FileIdHigh);
+        // A filesystem without 128-bit IDs can report success and return a zero ID.
+        return error == 0 && info.FileIdLow == 0 && info.FileIdHigh == 0 ? NotSupported : error;
+    }
+
+    internal int ReadAt(Span<byte> buffer, long offset) => RandomAccess.Read(_handle, buffer, offset);
+
+    internal void WriteAt(ReadOnlySpan<byte> buffer, long offset) => RandomAccess.Write(_handle, buffer, offset);
+
+    internal void SetLength(long size) => RandomAccess.SetLength(_handle, size);
+
+    internal int FlushToDisk()
+    {
+        var held = false;
+        try
+        {
+            _handle.DangerousAddRef(ref held);
+            return FlushBorrowed(_handle.DangerousGetHandle());
+        }
+        finally
+        {
+            if (held)
+                _handle.DangerousRelease();
+        }
+    }
+
+    internal static int FlushBorrowed(nint handle) => FlushFileBuffers(handle) == 0 ? Marshal.GetLastPInvokeError() : 0;
+
+    internal bool HasSingleLink() =>
+        Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;
+
+    internal int CopyBasicInfoFrom(EntryHandle source)
+    {
+        var error = source.Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info);
+        if (error != 0)
+            return error;
+        info.ChangeTime = 0;
+        return Write(InformationClass.FileBasicInfo, info);
+    }
+
+    internal static int ReadBorrowedIdentity(nint handle, out EntryIdentity identity)
+    {
+        using var entry = new EntryHandle(new SafeFileHandle(handle, ownsHandle: false));
+        return entry.ReadIdentity(out identity);
+    }
+
+    internal static SafeFileHandle OpenVolume(string volume) =>
+        CreateFileW(volume, 0, (uint)ShareAll, 0, OpenExisting, 0, 0);
+
+    internal Guid? ReadVolumeGuid() => ReadLocalPath(resolve: false)?.Volume;
+
+    internal readonly record struct LocalPath(string Path, Guid Volume, int RootLength, bool IsResolved)
+    {
+        internal string? Resolved => IsResolved ? Path : null;
+    }
+
+    internal LocalPath? ReadLocalPath(bool resolve = true)
+    {
+        var resolved = resolve ? ReadFinalPath(VolumePath.Guid, normalized: true) : null;
+        var length = WindowsPath.VolumeRootLength(resolved, out var volume);
+        if (resolved is not null && length > 0)
+            return new(resolved, volume, length, IsResolved: true);
+
+        var opened = ReadFinalPath(VolumePath.Guid);
+        length = WindowsPath.VolumeRootLength(opened, out volume);
+        return opened is not null && length > 0 ? new(opened, volume, length, IsResolved: false) : null;
+    }
+
+    internal string? ReadResolvedPath()
+    {
+        if (ReadFinalPath(VolumePath.Guid, normalized: true) is { } local)
+            return local;
+        // Shares lack volume GUID paths. A local DOS path cannot be compared with a GUID path.
+        var remote = ReadFinalPath(VolumePath.Dos, normalized: true);
+        return remote?.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) == true ? remote : null;
+    }
+
+    internal unsafe string? ReadFinalPath(VolumePath format, bool normalized = false)
+    {
+        const uint fileNameOpened = 8;
+        var flags = (uint)format | (normalized ? 0u : fileNameOpened);
+        Span<char> buffer = stackalloc char[260];
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            uint length;
+            fixed (char* path = buffer)
+                length = GetFinalPathNameByHandleW(_handle, path, (uint)buffer.Length, flags);
+
+            if (length == 0 || length > 32_768)
+                return null;
+            if (length < buffer.Length)
+                return new string(buffer[..(int)length]);
+            if (attempt == 0)
+                buffer = new char[length];
+        }
+        return null;
+    }
+
+    internal int ReadAttributes(out FileAttributes attributes)
+    {
+        var error = Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info);
+        attributes = info.FileAttributes;
+        return error;
+    }
+
+    internal int ReadTag(out EntryTag tag)
+    {
+        var error = Read(InformationClass.FileAttributeTagInfo, out FILE_ATTRIBUTE_TAG_INFO info);
+        tag = new EntryTag(info.FileAttributes, info.ReparseTag);
+        return error;
+    }
+
+    internal EntryOpen OpenDirectoryView(EntryHandle parent, string name, EntryTag tag, DirectoryViewAccess access)
+    {
+        if (!tag.IsDirectory || tag.IsNameSurrogate)
+            return new EntryOpen.Failed(NotDirectory);
+        if ((tag.Attributes & FileAttributes.ReparsePoint) == 0)
+            return Reopen(access.Rights);
+        if (tag.Tag == 0)
+            return new EntryOpen.Failed(InvalidData);
+
+        // A filter view can expose children absent from the reparse handle's view.
+        var view = parent.OpenChild(name, access.Rights, new(Follow: true, IgnoreCase: access.IgnoreCase));
+        if (view is not EntryOpen.Opened opened)
+            return view;
+
+        var error = ReadIdentity(out var original);
+        if (error == 0)
+        {
+            error = opened.Entry.ReadIdentity(out var actual);
+            if (error == 0 && original == actual)
+                return view;
+        }
+
+        opened.Entry.Dispose();
+        return new EntryOpen.Failed(error == 0 ? InvalidData : error);
+    }
+
+    internal int ReadTransferEntry(string name, out TransferEntry entry, out EntryTag tag)
+    {
+        entry = default;
+        var error = ReadTag(out tag);
+        if (error != 0)
+            return error;
+
+        long? size = null;
+        DateTimeOffset? modified = null;
+        if (!tag.IsDirectory)
+        {
+            error = Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO stat);
+            if (error != 0)
+                return error;
+            error = Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO times);
+            if (error != 0)
+                return error;
+
+            size = stat.EndOfFile >= 0 ? stat.EndOfFile : null;
+            modified = LastWriteTime(times.LastWriteTime);
+        }
+        entry = TransferEntry.From(new FolderEntry(name, tag.Attributes, size, modified), tag);
+        return 0;
+    }
+
+    internal static DateTimeOffset? LastWriteTime(long value) => value is >= 0 && value <= MaxFileTime
+        ? new DateTimeOffset(DateTime.FromFileTimeUtc(value)) : null;
+
+    internal unsafe bool HasPlainFileData()
+    {
+        const int streamHeaderBytes = 24;
+        const string defaultStream = "::$DATA";
+        var nameBytes = defaultStream.Length * sizeof(char);
+        Span<ulong> storage = stackalloc ulong[(streamHeaderBytes + nameBytes + 7) / 8];
+        var stream = MemoryMarshal.AsBytes(storage);
+        fixed (byte* buffer = stream)
+        {
+            if (GetFileInformationByHandleEx(_handle, InformationClass.FileStreamInfo, buffer, (uint)stream.Length) == 0)
+                return false;
+        }
+
+        if (BinaryPrimitives.ReadUInt32LittleEndian(stream) != 0 ||
+            BinaryPrimitives.ReadUInt32LittleEndian(stream[4..]) != (uint)nameBytes ||
+            !MemoryMarshal.Cast<byte, char>(stream.Slice(streamHeaderBytes, nameBytes)).SequenceEqual(defaultStream))
+            return false;
+
+        const int fileEaInformation = 7;
+        IO_STATUS_BLOCK io = default;
+        uint eaBytes = 0;
+        var status = NtQueryInformationFile(_handle, &io, &eaBytes, sizeof(uint), fileEaInformation);
+        return status == 0 && io.Information == sizeof(uint) && eaBytes == 0;
+    }
+
+    internal unsafe int ReadCaseSensitivity(out bool sensitive)
+    {
+        const int fileCaseSensitiveInformation = 71;
+        const uint caseSensitiveDirectory = 1;
+        IO_STATUS_BLOCK io = default;
+        uint flags = 0;
+        var status = NtQueryInformationFile(_handle, &io, &flags, sizeof(uint), fileCaseSensitiveInformation);
+        sensitive = (flags & caseSensitiveDirectory) != 0;
+        return status < 0 ? (int)RtlNtStatusToDosError(status) : 0;
+    }
+
+    internal bool IsCaseSensitiveDirectory()
+    {
+        var error = ReadCaseSensitivity(out var sensitive);
+        return error switch
+        {
+            0 => sensitive,
+            1 or 50 or 87 or 124 => false,
+            _ => throw new System.ComponentModel.Win32Exception(error)
+        };
+    }
+
+    internal int ReadDirectory(Span<byte> buffer, bool restart, bool includeIdentity) =>
+        ReadDirectory(_handle, buffer, restart, includeIdentity);
+
+    internal Task<int> ReadDirectoryAheadAsync(Memory<byte> buffer, bool includeIdentity)
+    {
+        var held = false;
+        try
+        {
+            // Stop can release the scan while this page is queued or still inside Windows.
+            _handle.DangerousAddRef(ref held);
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using var view = new SafeFileHandle(_handle.DangerousGetHandle(), ownsHandle: false);
+                    var page = buffer.Span;
+                    page.Clear();
+                    return ReadDirectory(view, page, restart: false, includeIdentity);
+                }
+                finally
+                {
+                    _handle.DangerousRelease();
+                }
+            });
+        }
+        catch
+        {
+            if (held)
+                _handle.DangerousRelease();
+            throw;
+        }
+    }
+
+    private static unsafe int ReadDirectory(SafeFileHandle handle, Span<byte> buffer, bool restart, bool includeIdentity)
+    {
+        var information = (includeIdentity, restart) switch
+        {
+            (true, true) => InformationClass.FileIdExtdDirectoryRestartInfo,
+            (true, false) => InformationClass.FileIdExtdDirectoryInfo,
+            (false, true) => InformationClass.FileFullDirectoryRestartInfo,
+            _ => InformationClass.FileFullDirectoryInfo
+        };
+        fixed (byte* data = buffer)
+        {
+            return GetFileInformationByHandleEx(handle, information,
+                data, (uint)buffer.Length) == 0 ? Marshal.GetLastPInvokeError() : 0;
+        }
+    }
+
+    // Zero timestamps leave the entry's times unchanged.
+    internal int WriteAttributes(FileAttributes attributes) =>
+        Write(InformationClass.FileBasicInfo, new FILE_BASIC_INFO { FileAttributes = attributes });
+
+    internal int SetPosixDisposition() =>
+        Write(InformationClass.FileDispositionInfoEx, Delete | PosixSemantics | IgnoreReadOnly);
+
+    internal int SetClassicDisposition() => Write(InformationClass.FileDispositionInfo, (byte)1);
+
+    internal unsafe int Rename(EntryHandle parent, string name)
+    {
+        if (!WindowsPath.IsLeaf(name))
+            return InvalidName;
+        if (name.Length > ushort.MaxValue / sizeof(char))
+            return NameTooLong;
+
+        var bytes = sizeof(FILE_RENAME_INFO) + name.Length * sizeof(char);
+        Span<byte> buffer = bytes <= 512 ? stackalloc byte[bytes] : new byte[bytes];
+        buffer.Clear();
+        var held = false;
+        try
+        {
+            parent._handle.DangerousAddRef(ref held);
+            fixed (byte* data = buffer)
+            {
+                var info = (FILE_RENAME_INFO*)data;
+                info->Flags = 0;
+                info->RootDirectory = parent._handle.DangerousGetHandle();
+                info->FileNameLength = (uint)(name.Length * sizeof(char));
+                name.AsSpan().CopyTo(new Span<char>(&info->FileName, name.Length));
+                return SetFileInformationByHandle(_handle, InformationClass.FileRenameInfo, data, (uint)buffer.Length) == 0
+                    ? Marshal.GetLastPInvokeError() : 0;
+            }
+        }
+        finally
+        {
+            if (held)
+                parent._handle.DangerousRelease();
+        }
+    }
+
+    public void Dispose() => _handle.Dispose();
+
+    private unsafe int Read<T>(InformationClass infoClass, out T info) where T : unmanaged
+    {
+        T value = default;
+        var result = GetFileInformationByHandleEx(_handle, infoClass, &value, (uint)sizeof(T));
+        var error = result == 0 ? Marshal.GetLastPInvokeError() : 0;
+        info = value;
+        return error;
+    }
+
+    private unsafe int Write<T>(InformationClass infoClass, T info) where T : unmanaged =>
+        SetFileInformationByHandle(_handle, infoClass, &info, (uint)sizeof(T)) == 0 ? Marshal.GetLastPInvokeError() : 0;
+
+    private enum InformationClass
+    {
+        FileBasicInfo = 0,
+        FileStandardInfo = 1,
+        FileRenameInfo = 3,
+        FileDispositionInfo = 4,
+        FileStreamInfo = 7,
+        FileAttributeTagInfo = 9,
+        FileFullDirectoryInfo = 14,
+        FileFullDirectoryRestartInfo = 15,
+        FileIdInfo = 18,
+        FileIdExtdDirectoryInfo = 19,
+        FileIdExtdDirectoryRestartInfo = 20,
+        FileDispositionInfoEx = 21
+    }
+
+    private enum OpenPurpose { Existing, CreateDirectory, CreateDirectoryWriteThrough }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_RENAME_INFO
+    {
+        internal uint Flags;
+        internal nint RootDirectory;
+        internal uint FileNameLength;
+        internal char FileName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct UNICODE_STRING
+    {
+        internal ushort Length;
+        internal ushort MaximumLength;
+        internal char* Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct OBJECT_ATTRIBUTES
+    {
+        internal uint Length;
+        internal nint RootDirectory;
+        internal UNICODE_STRING* ObjectName;
+        internal uint Attributes;
+        internal nint SecurityDescriptor;
+        internal nint SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_STATUS_BLOCK
+    {
+        internal nint StatusOrPointer;
+        internal nuint Information;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_ID_INFO
+    {
+        internal ulong VolumeSerialNumber;
+        internal ulong FileIdLow;
+        internal ulong FileIdHigh;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_BASIC_INFO
+    {
+        internal long CreationTime;
+        internal long LastAccessTime;
+        internal long LastWriteTime;
+        internal long ChangeTime;
+        internal FileAttributes FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_STANDARD_INFO
+    {
+        internal long AllocationSize;
+        internal long EndOfFile;
+        internal uint NumberOfLinks;
+        internal byte DeletePending;
+        internal byte Directory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_ATTRIBUTE_TAG_INFO
+    {
+        internal FileAttributes FileAttributes;
+        internal uint ReparseTag;
+    }
+
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        nint lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, nint hTemplateFile);
+
+    [LibraryImport("ntdll.dll")]
+    private static unsafe partial int NtOpenFile(nint* FileHandle, uint DesiredAccess,
+        OBJECT_ATTRIBUTES* ObjectAttributes, IO_STATUS_BLOCK* IoStatusBlock, uint ShareAccess, uint OpenOptions);
+
+    [LibraryImport("ntdll.dll")]
+    private static unsafe partial int NtCreateFile(nint* FileHandle, uint DesiredAccess,
+        OBJECT_ATTRIBUTES* ObjectAttributes, IO_STATUS_BLOCK* IoStatusBlock, long* AllocationSize,
+        uint FileAttributes, uint ShareAccess, uint CreateDisposition, uint CreateOptions, void* EaBuffer, uint EaLength);
+
+    [LibraryImport("ntdll.dll")]
+    private static unsafe partial int NtQueryInformationFile(SafeFileHandle FileHandle, IO_STATUS_BLOCK* IoStatusBlock,
+        void* FileInformation, uint Length, int FileInformationClass);
+
+    [LibraryImport("ntdll.dll")]
+    private static partial uint RtlNtStatusToDosError(int Status);
+
+    [LibraryImport("kernel32.dll")]
+    private static unsafe partial uint GetFinalPathNameByHandleW(SafeFileHandle hFile,
+        char* lpszFilePath, uint cchFilePath, uint dwFlags);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static unsafe partial int GetFileInformationByHandleEx(SafeFileHandle hFile,
+        InformationClass FileInformationClass, void* lpFileInformation, uint dwBufferSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static unsafe partial int SetFileInformationByHandle(SafeFileHandle hFile,
+        InformationClass FileInformationClass, void* lpFileInformation, uint dwBufferSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial int FlushFileBuffers(nint hFile);
+}
+
+internal readonly record struct EntryTag(FileAttributes Attributes, uint Tag)
+{
+    internal bool IsDirectory => (Attributes & FileAttributes.Directory) != 0;
+    internal bool IsNameSurrogate => (Tag & 0x20000000) != 0;
+}

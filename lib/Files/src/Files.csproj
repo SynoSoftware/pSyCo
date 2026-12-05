@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Syno.Files</RootNamespace>
+    <AssemblyName>Syno.Files</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Index\src\Index.csproj" />
+    <InternalsVisibleTo Include="FilesChecks" />
+  </ItemGroup>
+</Project>

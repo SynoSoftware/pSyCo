@@ -1,4 +1,4 @@
-# SynapseCommander
+# pSyCo
 
 Build an all-C# WinUI 3 file manager: the presentation and its engine
 libraries live in this repository, with no Rust. Use C or C++ only where C#
@@ -10,6 +10,8 @@ reading. One responsibility has one authority and one implementation.
 
 - Read [PRODUCT.md](PRODUCT.md) for scope and [CONTEXT.md](CONTEXT.md) for
   vocabulary. Decisions that are hard to reverse are in [docs/adr](docs/adr).
+- Use the repository root as the app root. Follow the
+  [application folders](docs/ARCHITECTURE.md#application-folders) for source placement.
 - Read [architecture](docs/ARCHITECTURE.md) before changing ownership, native
   interop, background work, persistence, search, operation lifetime, shared
   dependency sourcing or release distribution.
@@ -60,7 +62,7 @@ installed goz service as part of development.
   pending deliveries without losing accepted operations.
 - Validate untrusted disk, archive and native inputs with checked lengths and
   bounded allocations. Keep P/Invoke and `unsafe` code small and inside the
-  engine library that owns it, or in `Shared.Desktop` for shell and OLE calls
+  engine library that owns it, or in `Services.Desktop` for shell and OLE calls
   that WinUI does not wrap. Preserve the integrity rules of goz
   `docs/DESIGN.md` that the engine implements.
 - Make the smallest coherent change that solves the whole task. Remove the
@@ -93,8 +95,9 @@ canonical domain and platform vocabulary, with clarity at the use site first.
 - Review callers and literal consumers before renaming persisted keys, resource
   names or public contracts. Naming rules do not authorize unrelated renaming.
 
-These principles adapt TinyTorrent2's coding and naming guidance. Its project
-specific file-size, enum-placement and naming approval rules are not adopted.
+These principles adapt TinyTorrent2's coding and naming guidance. The
+[application folders](docs/ARCHITECTURE.md#application-folders) govern app enum
+placement.
 
 ## Verification and reporting
 

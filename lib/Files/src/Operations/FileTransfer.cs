@@ -1,0 +1,428 @@
+using System.Buffers;
+using System.Runtime.Versioning;
+using static Syno.Files.EntryEdits;
+
+namespace Syno.Files;
+
+[SupportedOSPlatform("windows")]
+internal readonly record struct TransferFileSource(EditParent Parent, PreparedRename Capture, TransferEntry Entry)
+{
+    internal string Path => System.IO.Path.Join(Parent.Path, Entry.Name);
+
+    internal EntryEditOutcome? Verify(EntryHandle handle)
+    {
+        var error = handle.ReadIdentity(out var identity);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(Path, error);
+        if (identity != Capture.Identity)
+            return new EntryEditOutcome.SourceChanged(Path);
+        error = handle.ReadTransferEntry(Entry.Name, out var current, out var tag);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(Path, error);
+        return current != Entry || !FileTransfer.IsOrdinaryFile(tag) ? new EntryEditOutcome.SourceChanged(Path) : null;
+    }
+}
+
+internal readonly record struct TransferFileDestination(EditParent Parent, string Name)
+{
+    internal string Path => System.IO.Path.Join(Parent.Path, Name);
+    internal DestinationNames.NumberedFile? Numbered { get; init; }
+}
+
+/// <summary>Authorizes removing only the ordinary destination entry that the placement policy inspected.</summary>
+[SupportedOSPlatform("windows")]
+internal readonly record struct FileReplacement(TransferEntry Observed, bool IgnoreCase, UInt128? ReportFolder = null)
+{
+    internal FileAttributes ProtectedAttributes => (Observed.Tag?.Attributes ?? 0) & FileOperations.ProtectedAttributes;
+    internal FileAttributes ApprovedAttributes { get; init; }
+
+    internal bool CanApprove(EntryIdentity source) => Observed.Identity is { } identity && identity != source &&
+        Observed.Tag is { } tag && FileTransfer.IsOrdinaryFile(tag) &&
+        Observed is { Size: not null, Modified: not null };
+
+    internal bool CanReplace(EntryIdentity source) => CanApprove(source) && (ProtectedAttributes & ~ApprovedAttributes) == 0;
+
+    internal EntryEditOutcome? Remove(TransferFileDestination destination, EntryIdentity source, EntryDelete delete,
+        CancellationToken token)
+    {
+        var path = destination.Path;
+        if (!CanReplace(source))
+            return new EntryEditOutcome.DestinationChanged(path);
+
+        token.ThrowIfCancellationRequested();
+        var opened = destination.Parent.Handle.OpenChild(destination.Name, EntryAccess.Delete,
+            new(Share: FileShare.Read, IgnoreCase: IgnoreCase));
+        if (opened is EntryOpen.Failed failure)
+            return failure.WindowsError is 2 or 3 ? new EntryEditOutcome.DestinationChanged(path)
+                : new EntryEditOutcome.Refused(path, failure.WindowsError);
+
+        using var entry = ((EntryOpen.Opened)opened).Entry;
+        if (Verify(entry, destination) is { } refusal)
+            return refusal;
+        return delete.RemoveCheckedFile(entry, token) switch
+        {
+            DeleteOutcome.Accepted => null,
+            DeleteOutcome.Failed refused => new EntryEditOutcome.Refused(path, refused.WindowsError),
+            _ => new EntryEditOutcome.DestinationChanged(path)
+        };
+    }
+
+    internal EntryEditOutcome? Verify(EntryHandle entry, TransferFileDestination destination)
+    {
+        var path = destination.Path;
+        var error = entry.ReadIdentity(out var identity);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(path, error);
+        if (identity != Observed.Identity)
+            return new EntryEditOutcome.DestinationChanged(path);
+        error = entry.ReadTransferEntry(destination.Name, out var current, out var tag);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(path, error);
+        return (current with { Identity = identity, Tag = tag }) != Observed ? new EntryEditOutcome.DestinationChanged(path) : null;
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class FileTransfer(TransferAction action, EntryDelete delete, CopyActivity activity, bool continues)
+{
+    private const int RecoveryBlockSize = 128 * 1024;
+
+    internal Action<TransferReport.ReplacedName, TransferReport.Replacement>? RecordReplacement { private get; init; }
+
+    internal static TransferItem CheckCurrent(TransferFileSource source, TransferFileDestination target, bool ignoreCase,
+        CancellationToken token, Action? progressed)
+    {
+        const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
+        var from = source.Path;
+        var to = target.Path;
+        var input = source.Parent.Handle.OpenChild(source.Entry.Name, access, new(Share: FileShare.Read));
+        if (input is EntryOpen.Failed unreadable)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(from, unreadable.WindowsError));
+        using var original = ((EntryOpen.Opened)input).Entry;
+        if (source.Verify(original) is { } changed)
+            return new TransferItem.Edit(from, changed);
+
+        token.ThrowIfCancellationRequested();
+        var output = target.Parent.Handle.OpenChild(target.Name, access, new(Share: FileShare.Read, IgnoreCase: ignoreCase));
+        if (output is EntryOpen.Failed unavailable)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, unavailable.WindowsError));
+        using var copy = ((EntryOpen.Opened)output).Entry;
+        var error = copy.ReadTransferEntry(target.Name, out var existing, out var tag);
+        if (error != 0)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, error));
+        if (!IsOrdinaryFile(tag) || source.Entry.Size is not long size ||
+            existing.Size != size || existing.Modified != source.Entry.Modified)
+            return new TransferItem.Edit(from, new EntryEditOutcome.DestinationChanged(to));
+
+        token.ThrowIfCancellationRequested();
+        if (!original.HasPlainFileData() || !copy.HasPlainFileData())
+            return new TransferItem.Conflict(from, to, TransferConflict.UnverifiedContent);
+
+        try
+        {
+            return ReadMatchingPrefix(original, copy, size, token, progressed) == size ? new TransferItem.Kept(from, AlreadyCurrent: true)
+                : new TransferItem.Conflict(from, to, TransferConflict.ContentMismatch);
+        }
+        catch (IOException failure)
+        {
+            return new TransferItem.Edit(from, new EntryEditOutcome.CopyFailed(to, failure.HResult));
+        }
+    }
+
+    private static long ReadMatchingPrefix(EntryHandle source, EntryHandle destination, long size, CancellationToken token,
+        Action? progressed)
+    {
+        if (size == 0)
+            return 0;
+        var rented = ArrayPool<byte>.Shared.Rent(2 * RecoveryBlockSize);
+        try
+        {
+            for (long offset = 0; offset < size;)
+            {
+                token.ThrowIfCancellationRequested();
+                var count = (int)Math.Min(RecoveryBlockSize, size - offset);
+                var expected = rented.AsSpan(0, count);
+                var actual = rented.AsSpan(RecoveryBlockSize, count);
+                if (!ReadBlock(source, expected, offset, token, progressed) ||
+                    !ReadBlock(destination, actual, offset, token, progressed) ||
+                    !expected.SequenceEqual(actual))
+                    return offset;
+                offset += count;
+            }
+            return size;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static bool ReadBlock(EntryHandle file, Span<byte> block, long offset, CancellationToken token, Action? progressed)
+    {
+        while (!block.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = file.ReadAt(block, offset);
+            if (read == 0)
+                return false;
+            progressed?.Invoke();
+            block = block[read..];
+            offset += read;
+        }
+        return true;
+    }
+
+    internal TransferItem Apply(TransferFileSource source, TransferFileDestination destination, FileReplacement? replacement = null)
+    {
+        var from = source.Path;
+        var to = destination.Path;
+        if ((action == TransferAction.Move && source.Entry is not { Size: not null, Modified: not null }) ||
+            source.Capture.Captured.ReadResolvedPath() is not { } path)
+            return new TransferItem.Edit(from, new EntryEditOutcome.UnresolvedPath(from));
+
+        FileCopyOutcome copy;
+        if (replacement is { } existing)
+        {
+            if (continues && !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
+                TryResume(source, destination, existing) is { } resumed)
+                return resumed;
+            var read = source.Parent.Handle.OpenChild(source.Entry.Name, EntryAccess.ReadData, new(Share: FileShare.Read));
+            if (read is EntryOpen.Failed failed)
+                return new TransferItem.Edit(from, new EntryEditOutcome.Refused(from, failed.WindowsError));
+            using var pinned = ((EntryOpen.Opened)read).Entry;
+            if ((source.Verify(pinned) ?? existing.Remove(destination, source.Capture.Identity, delete, activity.Token)) is { } refusal)
+                return new TransferItem.Edit(from, refusal);
+            try
+            {
+                copy = Copy(source, destination, path);
+            }
+            catch (OperationCanceledException) when (activity.Token.IsCancellationRequested)
+            {
+                return new TransferItem.Edit(from, new EntryEditOutcome.ReplacementIncomplete(to, new EntryEditOutcome.Interrupted(to)));
+            }
+        }
+        else
+            copy = Copy(source, destination, path);
+        if (copy is FileCopyOutcome.Interrupted interrupted)
+            return new TransferItem.InterruptedOutput(from, interrupted.Output);
+        if (copy is FileCopyOutcome.Verified verified)
+        {
+            using (verified)
+            {
+                destination.Numbered?.Record(verified.Identity);
+                if (replacement is { ReportFolder: { } folderId, Observed.Identity: { } before } && before != verified.Identity)
+                    RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, verified.Identity));
+                if (action == TransferAction.Move)
+                    return Commit(source, destination, verified.Identity, delete);
+                return new TransferItem.Edit(from, new EntryEditOutcome.Applied(to));
+            }
+        }
+
+        EntryEditOutcome failure = copy switch
+        {
+            FileCopyOutcome.SourceChanged => new EntryEditOutcome.SourceChanged(from),
+            FileCopyOutcome.NameInUse => new EntryEditOutcome.NameInUse(to),
+            FileCopyOutcome.Failed error => new EntryEditOutcome.CopyFailed(to, error.HResult),
+            _ => new EntryEditOutcome.UnresolvedPath(to)
+        };
+        return new TransferItem.Edit(from, replacement.HasValue ? new EntryEditOutcome.ReplacementIncomplete(to, failure) : failure);
+    }
+
+    internal TransferItem? ResumeFragment(TransferFileSource source, TransferFileDestination target, EntryIdentity identity,
+        bool ignoreCase)
+    {
+        activity.Token.ThrowIfCancellationRequested();
+        var opened = target.Parent.Handle.OpenChild(target.Name, EntryAccess.Inspect, new(IgnoreCase: ignoreCase));
+        if (opened is EntryOpen.Failed { WindowsError: 2 or 3 })
+            return null;
+        if (opened is EntryOpen.Failed failure)
+            return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, failure.WindowsError));
+
+        FileReplacement observed;
+        using (var existing = ((EntryOpen.Opened)opened).Entry)
+        {
+            var error = existing.ReadIdentity(out var current);
+            if (error != 0)
+                return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, error));
+            if (current != identity)
+                return new TransferItem.Edit(source.Path, new EntryEditOutcome.DestinationChanged(target.Path));
+            error = existing.ReadTransferEntry(target.Name, out var entry, out var tag);
+            if (error != 0)
+                return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, error));
+            observed = new(entry with { Identity = identity, Tag = tag }, ignoreCase);
+        }
+
+        if (source.Capture.Captured.ReadResolvedPath() is { } path &&
+            !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
+            TryResume(source, target, observed, ownsOutput: true) is { } resumed)
+            return resumed;
+        return new TransferItem.Conflict(source.Path, target.Path, TransferConflict.UnverifiedContent);
+    }
+
+    private TransferItem? TryResume(TransferFileSource source, TransferFileDestination target, FileReplacement replacement,
+        bool ownsOutput = false)
+    {
+        if (replacement.ProtectedAttributes != 0 || !replacement.CanReplace(source.Capture.Identity) || source.Entry.Size is not long size ||
+            replacement.Observed.Size is not long existingSize || (!ownsOutput && (size == 0 || existingSize == 0)) ||
+            target.Parent.Handle.ReadVolumeGuid() is null)
+            return null;
+        var moving = action == TransferAction.Move;
+        var token = activity.Token;
+        token.ThrowIfCancellationRequested();
+        var readAccess = EntryAccess.ReadData | EntryAccess.Synchronize;
+        var input = source.Parent.Handle.OpenChild(source.Entry.Name, moving ? readAccess | EntryAccess.Delete : readAccess,
+            new(Share: FileShare.Read));
+        if (input is not EntryOpen.Opened readable)
+            return null;
+        using var original = readable.Entry;
+        if (source.Verify(original) is { } changed)
+            return new TransferItem.Edit(source.Path, changed);
+        if (!CanResume(original))
+            return null;
+
+        token.ThrowIfCancellationRequested();
+        var opened = target.Parent.Handle.OpenChild(target.Name, readAccess | EntryAccess.GenericWrite,
+            new(Share: FileShare.None, IgnoreCase: replacement.IgnoreCase));
+        if (opened is not EntryOpen.Opened writable)
+            return null;
+        using var output = writable.Entry;
+        if (replacement.Verify(output, target) is { } replaced)
+            return new TransferItem.Edit(source.Path, replaced);
+        if (!CanResume(output) || !output.HasSingleLink())
+            return null;
+
+        long offset;
+        try
+        {
+            offset = ReadMatchingPrefix(original, output, Math.Min(size, existingSize), token, activity.Progressed);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        if ((offset == 0 && !ownsOutput) || !output.HasSingleLink())
+            return null;
+        activity.Transferred?.Invoke(new(0, (ulong)size, (ulong)offset));
+        if (moving && offset == size && existingSize == size)
+            return new TransferItem.Kept(source.Path, AlreadyCurrent: true);
+
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            if (!WriteTail(original, output, offset, size))
+                return Incomplete(new EntryEditOutcome.SourceChanged(source.Path));
+            token.ThrowIfCancellationRequested();
+            if (existingSize > size)
+                output.SetLength(size);
+            var error = output.CopyBasicInfoFrom(original);
+            if (error != 0)
+                return Incomplete(new EntryEditOutcome.Refused(target.Path, error));
+            if (moving)
+            {
+                token.ThrowIfCancellationRequested();
+                error = output.FlushToDisk();
+                if (error != 0)
+                    return Incomplete(new EntryEditOutcome.Refused(target.Path, error));
+                if (!original.HasPlainFileData())
+                    return Incomplete(new EntryEditOutcome.SourceChanged(source.Path));
+                if (!output.HasPlainFileData())
+                    return Incomplete(new EntryEditOutcome.DestinationChanged(target.Path));
+                return RemoveSource(source.Path, target.Path, original, delete);
+            }
+            return new TransferItem.Edit(source.Path, new EntryEditOutcome.Applied(target.Path));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return Incomplete(new EntryEditOutcome.Interrupted(target.Path));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Incomplete(new EntryEditOutcome.CopyFailed(target.Path, error.HResult));
+        }
+
+        TransferItem Incomplete(EntryEditOutcome failure) =>
+            new TransferItem.Edit(source.Path, new EntryEditOutcome.ReplacementIncomplete(target.Path, failure));
+    }
+
+    private static bool CanResume(EntryHandle file)
+    {
+        const FileAttributes ordinary = FileAttributes.Normal | FileAttributes.Archive | FileAttributes.ReadOnly |
+            FileAttributes.Hidden | FileAttributes.System | FileAttributes.NotContentIndexed;
+        return file.ReadAttributes(out var attributes) == 0 && (attributes & ~ordinary) == 0 && file.HasPlainFileData();
+    }
+
+    private bool WriteTail(EntryHandle original, EntryHandle output, long offset, long size)
+    {
+        if (offset == size)
+            return true;
+        var start = offset;
+        var rented = ArrayPool<byte>.Shared.Rent(RecoveryBlockSize);
+        try
+        {
+            while (offset < size)
+            {
+                var bytes = rented.AsSpan(0, (int)Math.Min(RecoveryBlockSize, size - offset));
+                if (!ReadBlock(original, bytes, offset, activity.Token, activity.Progressed))
+                    return false;
+                activity.Token.ThrowIfCancellationRequested();
+                output.WriteAt(bytes, offset);
+                offset += bytes.Length;
+                activity.Transferred?.Invoke(new((ulong)(offset - start), (ulong)size, (ulong)start));
+            }
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path) =>
+        FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
+            new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move), activity);
+
+    // Stop may interrupt the copy. After its successful flush, the final check and removal finish together.
+    internal static TransferItem Commit(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,
+        EntryDelete delete)
+    {
+        var from = source.Path;
+        var to = destination.Path;
+        var target = destination.Parent.Handle.OpenChild(destination.Name, EntryAccess.ReadData, new(Share: FileShare.Read));
+        if (target is EntryOpen.Failed unavailable)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, unavailable.WindowsError));
+        using var targetHandle = ((EntryOpen.Opened)target).Entry;
+        var error = targetHandle.ReadIdentity(out var targetId);
+        if (error != 0)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, error));
+        if (targetId != output)
+            return new TransferItem.Edit(from, new EntryEditOutcome.UnresolvedPath(to));
+        error = targetHandle.ReadTransferEntry(destination.Name, out var targetEntry, out var targetTag);
+        if (error != 0)
+            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, error));
+        if (targetEntry.Size != source.Entry.Size || !IsOrdinaryFile(targetTag))
+            return new TransferItem.Edit(from, new EntryEditOutcome.UnresolvedPath(to));
+
+        var opened = source.Parent.Handle.OpenChild(source.Entry.Name, EntryAccess.Delete, new(Share: FileShare.Read));
+        if (opened is EntryOpen.Failed failure)
+            return Kept(new EntryEditOutcome.Refused(from, failure.WindowsError));
+
+        using var sourceHandle = ((EntryOpen.Opened)opened).Entry;
+        if (source.Verify(sourceHandle) is { } changed)
+            return Kept(changed);
+
+        return RemoveSource(from, to, sourceHandle, delete);
+
+        TransferItem Kept(EntryEditOutcome reason) => new TransferItem.Copied(from, to, reason);
+    }
+
+    private static TransferItem RemoveSource(string source, string destination, EntryHandle verified, EntryDelete delete) =>
+        delete.RemoveCheckedFile(verified) switch
+        {
+            DeleteOutcome.Accepted => new TransferItem.Edit(source, new EntryEditOutcome.Applied(destination)),
+            DeleteOutcome.Failed failed => new TransferItem.Copied(source, destination, new EntryEditOutcome.Refused(source, failed.WindowsError)),
+            _ => new TransferItem.Copied(source, destination, new EntryEditOutcome.SourceChanged(source))
+        };
+
+    internal static bool IsOrdinaryFile(EntryTag tag) =>
+        (tag.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+}

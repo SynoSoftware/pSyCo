@@ -1,0 +1,290 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace Syno.Files;
+
+internal enum CopyMode
+{
+    Buffered,
+    Unbuffered
+}
+
+internal abstract record FileCopyOutcome
+{
+    private FileCopyOutcome() { }
+
+    internal sealed record Created : FileCopyOutcome;
+    internal sealed record Interrupted(EntryIdentity Output) : FileCopyOutcome;
+    [SupportedOSPlatform("windows")]
+    internal sealed record Verified : FileCopyOutcome, IDisposable
+    {
+        private readonly EntryHandle _capture;
+
+        internal Verified(EntryIdentity identity, EntryHandle capture)
+        {
+            Identity = identity;
+            _capture = capture;
+        }
+
+        internal EntryIdentity Identity { get; }
+
+        public void Dispose() => _capture.Dispose();
+    }
+    internal sealed record SourceChanged : FileCopyOutcome;
+    internal sealed record Unverified : FileCopyOutcome;
+    internal sealed record NameInUse : FileCopyOutcome;
+    internal sealed record InvalidPath(string Path) : FileCopyOutcome;
+    internal sealed record Failed(int HResult) : FileCopyOutcome;
+}
+
+internal readonly record struct CopyDestination(string Name, EntryHandle Parent);
+internal readonly record struct CopyBytes(ulong Written, ulong Total, ulong Reused = 0);
+internal readonly record struct CopyActivity(CancellationToken Token, Action<CopyBytes>? Transferred = null, Action? Progressed = null,
+    CancellationToken Closing = default);
+internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false);
+
+[SupportedOSPlatform("windows")]
+internal static partial class FileCopy
+{
+    private const uint FailIfExists = 0x00000001;
+    private const uint CopySymlink = 0x00000800;
+    private const uint NoBuffering = 0x00001000;
+    private const int FileExists = unchecked((int)0x80070050);
+    private const int AlreadyExists = unchecked((int)0x800700B7);
+    private const int RequestAborted = unchecked((int)0x800704D3);
+    private const int ContinueCopy = 0;
+    private const int CancelCopy = 1;
+    private const int KeepPartialCopy = 2;
+    private static readonly FileCopyOutcome Created = new FileCopyOutcome.Created();
+    private static readonly FileCopyOutcome NameInUse = new FileCopyOutcome.NameInUse();
+
+    /// <remarks>Runs on the calling worker. The caller supplies normalized paths and holds the
+    /// source and the destination parent stable. Windows claims the destination leaf exclusively.</remarks>
+    internal static FileCopyOutcome Create(
+        string source, string destination, CopyMode mode, CancellationToken cancellationToken = default) =>
+        Create(source, destination, mode, new Progress(new CopyActivity(cancellationToken)));
+
+    /// <remarks>The parent and captured source must remain open until the call returns.
+    /// Dispose a verified result when the caller no longer needs its pinned destination identity.</remarks>
+    internal static FileCopyOutcome CreateVerified(CapturedCopy source, CopyDestination destination,
+        CopyPlan plan, CopyActivity activity = default)
+    {
+        activity.Token.ThrowIfCancellationRequested();
+        if (!WindowsPath.IsLeaf(destination.Name))
+            return new FileCopyOutcome.InvalidPath(destination.Name);
+        if (destination.Parent.ReadResolvedPath() is not { } parent)
+            return new FileCopyOutcome.Unverified();
+        using var verification = new Verification(source.Identity, destination, plan.FlushWrites);
+        return Create(source.Path, Path.Join(parent, destination.Name), plan.Mode, new Progress(activity, verification));
+    }
+
+    internal readonly record struct CapturedCopy(string Path, EntryIdentity Identity);
+
+    private static unsafe FileCopyOutcome Create(string source, string destination, CopyMode mode, Progress progress)
+    {
+        var cancellationToken = progress.Activity.Token;
+        cancellationToken.ThrowIfCancellationRequested();
+        var from = WindowsPath.Extend(source);
+        if (from is null)
+            return new FileCopyOutcome.InvalidPath(source);
+        var to = WindowsPath.Extend(destination);
+        if (to is null)
+            return new FileCopyOutcome.InvalidPath(destination);
+
+        var flags = mode switch
+        {
+            CopyMode.Buffered => FailIfExists | CopySymlink,
+            CopyMode.Unbuffered => FailIfExists | CopySymlink | NoBuffering,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        var parameters = new COPYFILE2_EXTENDED_PARAMETERS
+        {
+            dwSize = (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+            dwCopyFlags = flags,
+            pfCancel = null
+        };
+
+        GCHandle context = default;
+        int result;
+        try
+        {
+            if (cancellationToken.CanBeCanceled || progress.Verification is not null || progress.Activity.Transferred is not null)
+            {
+                context = GCHandle.Alloc(progress);
+                parameters.pProgressRoutine = &OnProgress;
+                parameters.pvCallbackContext = GCHandle.ToIntPtr(context);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            result = CopyFile2(from, to, &parameters);
+        }
+        finally
+        {
+            if (context.IsAllocated)
+                context.Free();
+        }
+
+        if (progress.Verification is { Interrupted: { } partial })
+            return new FileCopyOutcome.Interrupted(partial);
+        if (progress.Verification is { Failure: { } failure })
+            return failure;
+        if (result >= 0)
+            return progress.Verification?.TakeOutcome() ?? Created;
+        if (result == RequestAborted)
+            cancellationToken.ThrowIfCancellationRequested();
+        if (result is FileExists or AlreadyExists)
+            return NameInUse;
+        return new FileCopyOutcome.Failed(result);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int OnProgress(CopyMessage* message, nint context)
+    {
+        // Windows can keep a verified fragment on Exit for the next session's Continue.
+        var progress = (Progress)GCHandle.FromIntPtr(context).Target!;
+        if (progress.Activity.Transferred is { } transferred)
+        {
+            if (message->Type == CopyMessageType.ChunkFinished)
+                transferred(new(message->Bytes.ChunkWritten, message->Bytes.ChunkFileSize));
+            else if (message->Type == CopyMessageType.StreamFinished)
+                transferred(new(message->Bytes.StreamWritten, message->Bytes.StreamFileSize));
+            else if (message->Type == CopyMessageType.StreamStarted && message->StreamNumber == 1)
+                transferred(new(0, message->Bytes.InitialFileSize));
+        }
+        if (progress.Activity.Token.IsCancellationRequested)
+            return progress.Activity.Closing.IsCancellationRequested && progress.Verification?.KeepOnExit() == true
+                ? KeepPartialCopy : CancelCopy;
+        return progress.Verification?.Check(message) ?? ContinueCopy;
+    }
+
+    private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
+
+    private sealed class Verification(EntryIdentity source, CopyDestination destination, bool flushWrites) : IDisposable
+    {
+        private FileCopyOutcome.Verified? _output;
+        private int _openStreams;
+
+        internal FileCopyOutcome? Failure { get; private set; }
+        internal EntryIdentity? Interrupted { get; private set; }
+
+        internal bool KeepOnExit()
+        {
+            if (_output is null || Failure is not null)
+                return false;
+
+            Interrupted = _output.Identity;
+            return true;
+        }
+
+        internal FileCopyOutcome TakeOutcome()
+        {
+            if (_output is not { } output || _openStreams != 0)
+                return new FileCopyOutcome.Unverified();
+            _output = null;
+            return output;
+        }
+
+        public void Dispose() => _output?.Dispose();
+
+        internal unsafe int Check(CopyMessage* message)
+        {
+            if (Failure is not null)
+                return CancelCopy;
+            Failure = message->Type switch
+            {
+                CopyMessageType.StreamStarted => Start(message->Source, message->Destination),
+                CopyMessageType.StreamFinished => Finish(message->Destination),
+                _ => null
+            };
+            return Failure is null ? ContinueCopy : CancelCopy;
+        }
+
+        private FileCopyOutcome? Start(nint from, nint to)
+        {
+            var error = EntryHandle.ReadBorrowedIdentity(from, out var actualSource);
+            if (error != 0)
+                return WindowsFailure(error);
+            if (source != actualSource)
+                return new FileCopyOutcome.SourceChanged();
+
+            error = EntryHandle.ReadBorrowedIdentity(to, out var actualOutput);
+            if (error != 0)
+                return WindowsFailure(error);
+            if (_output is null)
+            {
+                var opened = destination.Parent.OpenChild(destination.Name, EntryAccess.Inspect);
+                if (opened is EntryOpen.Failed unavailable)
+                    return WindowsFailure(unavailable.WindowsError);
+                var entry = ((EntryOpen.Opened)opened).Entry;
+                error = entry.ReadIdentity(out var expectedOutput);
+                if (error != 0 || expectedOutput != actualOutput)
+                {
+                    entry.Dispose();
+                    return error != 0 ? WindowsFailure(error) : new FileCopyOutcome.Unverified();
+                }
+                _output = new FileCopyOutcome.Verified(expectedOutput, entry);
+            }
+            else if (_output.Identity != actualOutput)
+                return new FileCopyOutcome.Unverified();
+
+            _openStreams++;
+            return null;
+        }
+
+        private FileCopyOutcome? Finish(nint destinationHandle)
+        {
+            if (_openStreams == 0)
+                return new FileCopyOutcome.Unverified();
+            if (flushWrites)
+            {
+                var error = EntryHandle.FlushBorrowed(destinationHandle);
+                if (error != 0)
+                    return WindowsFailure(error);
+            }
+            _openStreams--;
+            return null;
+        }
+
+        private static FileCopyOutcome.Failed WindowsFailure(int error) =>
+            new(unchecked((int)(0x80070000u | ((uint)error & 0xffff))));
+    }
+
+    private enum CopyMessageType : uint { ChunkFinished = 2, StreamStarted = 3, StreamFinished = 4 }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CopyMessage
+    {
+        internal CopyMessageType Type;
+        internal uint Padding;
+        internal uint StreamNumber;
+        internal uint Reserved;
+        internal nint Source;
+        internal nint Destination;
+        internal CopyMessageBytes Bytes;
+    }
+
+    // COPYFILE2_MESSAGE variants share the handle prefix but place the whole-file counters at different offsets.
+    [StructLayout(LayoutKind.Explicit)]
+    private struct CopyMessageBytes
+    {
+        [FieldOffset(8)] internal ulong InitialFileSize;
+        [FieldOffset(16)] internal ulong StreamFileSize;
+        [FieldOffset(24)] internal ulong StreamWritten;
+        [FieldOffset(32)] internal ulong ChunkFileSize;
+        [FieldOffset(40)] internal ulong ChunkWritten;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct COPYFILE2_EXTENDED_PARAMETERS
+    {
+        internal uint dwSize;
+        internal uint dwCopyFlags;
+        internal int* pfCancel;
+        internal delegate* unmanaged[Stdcall]<CopyMessage*, nint, int> pProgressRoutine;
+        internal nint pvCallbackContext;
+    }
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static unsafe partial int CopyFile2(
+        string pwszExistingFileName, string pwszNewFileName, COPYFILE2_EXTENDED_PARAMETERS* pExtendedParameters);
+}

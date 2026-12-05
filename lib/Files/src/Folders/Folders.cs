@@ -1,0 +1,176 @@
+using System.ComponentModel;
+using System.IO.Enumeration;
+using System.Runtime.Versioning;
+using Syno.Index;
+
+namespace Syno.Files;
+
+public sealed class Folders(IndexClient? index)
+{
+    public const int VisibleSizeLimit = IndexClient.FolderSizeNameLimit;
+    private static readonly TimeSpan IndexTimeout = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan SizesTimeout = TimeSpan.FromSeconds(3);
+    internal static EnumerationOptions EntryOptions { get; } = new()
+    {
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false
+    };
+
+    public Task<FolderListing> OpenAsync(string folder, CancellationToken cancellationToken = default) =>
+        Task.Run(() => OpenFolderAsync(folder, index, cancellationToken), cancellationToken);
+
+    public Task<FolderListing> RefreshAsync(string folder, CancellationToken cancellationToken = default) =>
+        Task.Run(() => OpenFolderAsync(folder, index: null, cancellationToken), cancellationToken);
+
+    /// <summary>Reads logical bytes and descendant counts directly from disk without following child links.</summary>
+    /// <remarks>Cancellation is observed between filesystem calls.</remarks>
+    public Task<FolderMeasurement> MeasureAsync(string folder, CancellationToken cancellationToken = default) =>
+        Task.Run(() => FolderMeasurement.Read(folder, cancellationToken), cancellationToken);
+
+    public async Task<IndexedFolderSizes?> ReadSizesAsync(
+        string folder, IReadOnlyList<string>? names, CancellationToken cancellationToken)
+    {
+        if (index is null)
+            return null;
+
+        var reply = await index.ReadFolderSizesAsync(folder, SizesTimeout, cancellationToken, names).ConfigureAwait(false);
+        return reply is IndexOutcome<IndexedFolderSizes>.Available available ? available.Value : null;
+    }
+
+    private static async Task<FolderListing> OpenFolderAsync(
+        string folder, IndexClient? index, CancellationToken cancellationToken)
+    {
+        var watch = new FolderWatch();
+        try
+        {
+            var contents = await ReadContentsAsync(folder, watch, index, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            contents.Entries.Sort(CompareEntries);
+            cancellationToken.ThrowIfCancellationRequested();
+            watch.BeginTrackingRows();
+            var listing = new FolderListing(folder, contents, watch);
+            if (contents.Source == ListingSource.Index)
+                _ = Task.Run(() => ResolveReference(listing, cancellationToken), cancellationToken);
+            return listing;
+        }
+        catch
+        {
+            await watch.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task<FolderContents> ReadContentsAsync(
+        string folder, FolderWatch watch, IndexClient? index, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var hasWatch = Path.IsPathFullyQualified(folder) && watch.Start(folder);
+        cancellationToken.ThrowIfCancellationRequested();
+        // An empty index reply can mean its stored permissions hid every child.
+        if (index is not null && hasWatch &&
+            await index.ReadFolderAsync(folder, IndexTimeout, cancellationToken).ConfigureAwait(false)
+                is IndexOutcome<IReadOnlyList<IndexedEntry>>.Available { Value: { Count: > 0 } indexed })
+            return new FolderContents(ConvertEntries(indexed, cancellationToken), ListingSource.Index);
+
+        return ReadFilesystem(folder, watch, cancellationToken);
+    }
+
+    private static List<FolderEntry> ConvertEntries(IReadOnlyList<IndexedEntry> indexed, CancellationToken cancellationToken)
+    {
+        var entries = new List<FolderEntry>(indexed.Count);
+        foreach (var entry in indexed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var identity = entry.Identity is { } known ? new FileIdentity(known.Volume, known.FileId) : (FileIdentity?)null;
+            entries.Add(new FolderEntry(entry.Name, entry.Attributes, entry.Size, entry.Modified, identity));
+        }
+        return entries;
+    }
+
+    private static FolderContents ReadFilesystem(string folder, FolderWatch watch, CancellationToken cancellationToken)
+    {
+        List<FolderEntry> entries = [];
+        Exception? failure = null;
+        try
+        {
+            if (!Path.IsPathFullyQualified(folder))
+                throw new ArgumentException("A folder listing requires an absolute path.", nameof(folder));
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (OperatingSystem.IsWindows() && ReadWindowsListing(folder, entries, cancellationToken) is { } native)
+                return native;
+
+            var source = new FileSystemEnumerable<FolderEntry>(folder, ReadEntry, EntryOptions);
+            foreach (var entry in source)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                entries.Add(entry);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            Win32Exception or InvalidDataException)
+        {
+            failure = error;
+            watch.ReportFailure(error);
+        }
+
+        return new FolderContents(entries, ListingSource.Filesystem, failure);
+    }
+
+    private static void ResolveReference(FolderListing listing, CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows() || cancellationToken.IsCancellationRequested ||
+            EntryHandle.OpenParent(listing.Folder) is not EntryOpen.Opened opened)
+            return;
+
+        using var parent = opened.Entry;
+        if (!cancellationToken.IsCancellationRequested && parent.ReadLocalPath() is { } location)
+        {
+            var reference = Identify(listing.Folder, parent, location);
+            if (!cancellationToken.IsCancellationRequested)
+                listing.PublishReference(reference);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FolderContents? ReadWindowsListing(string folder, List<FolderEntry> entries, CancellationToken cancellationToken)
+    {
+        if (EntryHandle.OpenParent(folder, EntryAccess.List) is not EntryOpen.Opened opened)
+            return null;
+
+        using var parent = opened.Entry;
+        if (parent.ReadLocalPath() is not { } location)
+            return null;
+
+        var reference = Identify(folder, parent, location);
+        using var children = new DirectoryScan(parent, location.Volume);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!children.MoveNext())
+                return new FolderContents(entries, ListingSource.Filesystem, Identity: reference.Identity) { ResolvedPath = reference.ResolvedPath };
+            var entry = children.Current;
+            entries.Add(entry.IsDirectory ? entry with { Size = null } : entry);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FolderReference Identify(string folder, EntryHandle parent, EntryHandle.LocalPath location)
+    {
+        FileIdentity? identity = parent.ReadIdentity(out var id) == 0 ? new(location.Volume, id.FileId) : null;
+        return new(folder, identity) { ResolvedPath = location.Resolved };
+    }
+
+    private static FolderEntry ReadEntry(ref FileSystemEntry entry) => new(
+        entry.FileName.ToString(), entry.Attributes, entry.IsDirectory ? null : entry.Length,
+        entry.LastWriteTimeUtc);
+
+    private static int CompareEntries(FolderEntry left, FolderEntry right)
+    {
+        if (left.IsDirectory != right.IsDirectory)
+            return left.IsDirectory ? -1 : 1;
+
+        var folded = StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name);
+        return folded != 0 ? folded : StringComparer.Ordinal.Compare(left.Name, right.Name);
+    }
+}

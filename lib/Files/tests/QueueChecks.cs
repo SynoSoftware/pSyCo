@@ -1,0 +1,391 @@
+using System.Buffers.Binary;
+using System.Runtime.Versioning;
+using Syno.Files;
+
+internal static class QueueChecks
+{
+    private static readonly DeviceId A = new("a");
+    private static readonly DeviceId B = new("b");
+
+    internal static async Task RunAsync()
+    {
+        CheckLanes();
+        CheckPriority();
+        CheckNestedMoves();
+        CheckLimits();
+        await CheckDispatchAsync();
+        await CheckDeleteWaitingForTransferAsync();
+        await CheckStalledTransferAsync();
+        CheckVolumeDevices();
+        if (OperatingSystem.IsWindows())
+            CheckLocalVolume();
+        Console.WriteLine("PASS: separate device lanes, atomic grants, priority yields, pause, Stop, and cleanup admission.");
+    }
+
+    private static async Task CheckStalledTransferAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var finish = new TaskCompletionSource<TransferReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operation = new Operation<TransferProgress, TransferReport>((_, token) => finish.Task.WaitAsync(token), deadline.Token);
+        var queue = new OperationQueue();
+        var blocked = queue.Enqueue(OperationLane.Transfers, [A, B], operation.Id);
+        var next = queue.Enqueue(OperationLane.Transfers, [A]);
+        var location = new TransferLocations(@"\\nas\files", @"D:\copy");
+        var clock = new TestClock();
+        using var watch = new TransferStallWatch(new(queue, blocked), clock, operation);
+        Check(await queue.WaitForReadAsync(blocked, deadline.Token), "The admitted turn refused its companion read.");
+        Check(await queue.EnterWorkAsync(blocked, deadline.Token), "The first transfer did not start.");
+        var initialGrant = Grant(queue, blocked);
+        using (watch.Begin(location))
+        {
+            watch.BeginCopy("first.bin");
+            Check(operation.ReadProgress().Progress is
+                { CurrentFile: { Name: "first.bin", BytesReady: 0, TotalBytes: null }, BytesTransferred: 0 },
+                "A copy waiting for its first byte did not publish its source name.");
+            watch.Transferred(new(0, Total: 12));
+            Check(operation.ReadProgress().Progress is { CurrentFile: { BytesReady: 0, TotalBytes: 12 }, BytesTransferred: 0 },
+                "Learning the file size did not establish a meter at zero bytes.");
+            clock.Advance(TimeSpan.FromSeconds(2));
+            watch.Transferred(new(4, Total: 12));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Check(State(queue, next).Mode == TurnMode.Waiting, "A transfer making progress released its slot.");
+            watch.Transferred(new(4, Total: 12));
+            clock.Advance(TimeSpan.FromSeconds(2));
+            Check(State(queue, blocked) is { Mode: TurnMode.SetAside, Grant: null, StalledTransfer: var waitingFor } &&
+                  waitingFor == location && State(queue, next).Mode == TurnMode.Running &&
+                  operation.ReadProgress().Progress is
+                      { CurrentFile: { Name: "first.bin", BytesReady: 4, TotalBytes: 12 }, BytesTransferred: 4 },
+                "A stalled call kept a device or lost its current file, locations, or bytes.");
+            Check(queue.SetPaused(blocked, true), "A stalled transfer rejected a manual pause.");
+        }
+        Check(operation.ReadProgress().Progress is { CurrentFile: null, BytesTransferred: 4 },
+            "The returned call left its previous file visible or cleared its bytes.");
+
+        queue.LeaveWork(blocked);
+        Finish(queue, next);
+        Check(State(queue, blocked) is { Mode: TurnMode.Yielded, IsPaused: true, Grant: null, StalledTransfer: null },
+            "A returning call cleared a manual pause or kept stale stall state.");
+        Check(queue.SetPaused(blocked, false) && Grant(queue, blocked) != initialGrant &&
+              await queue.EnterWorkAsync(blocked, deadline.Token), "A returning transfer failed to acquire a new grant.");
+
+        var later = queue.Enqueue(OperationLane.Transfers, [B]);
+        using (watch.Begin(location))
+        {
+            watch.BeginCopy("second.bin");
+            watch.Transferred(new(0, Total: 30, Reused: 7));
+            Check(operation.ReadProgress().Progress is
+                { CurrentFile: { Name: "second.bin", BytesReady: 7, TotalBytes: 30 }, BytesTransferred: 4 },
+                "A continued copy did not display its verified prefix independently of its new writes.");
+            watch.Transferred(new(2, Total: 30, Reused: 7));
+            Check(operation.ReadProgress().Progress is { CurrentFile.BytesReady: 9, BytesTransferred: 6 },
+                "The continued copy did not add its new writes to both counters.");
+            Check(queue.Stop(blocked) && State(queue, later).Mode == TurnMode.Waiting,
+                "Stop released a device before a progressing call drained.");
+            clock.Advance(TimeSpan.FromSeconds(3));
+            Check(State(queue, blocked) is { Mode: TurnMode.Stopping, Grant: null } &&
+                  State(queue, later).Mode == TurnMode.Running && !await queue.EnterWorkAsync(blocked, deadline.Token),
+                "A stopped, stalled transfer held the queue or accepted another worker.");
+        }
+        queue.LeaveWork(blocked);
+        queue.CompleteWork(blocked);
+        Finish(queue, later);
+        finish.SetResult(new TransferReport([], Stopped: true));
+        await operation.Completion.WaitAsync(deadline.Token);
+        Check(operation.ReadProgress() is { Ended: true, Progress: { CurrentFile: null, BytesTransferred: 6 } },
+            "The ended operation still named an active file.");
+    }
+
+    private static async Task CheckDispatchAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var queue = new OperationQueue();
+        var first = queue.Enqueue(OperationLane.Deletes, [A]);
+        Check(await queue.EnterWorkAsync(first, deadline.Token) && await queue.EnterWorkAsync(first, deadline.Token),
+            "The admitted turn refused a worker.");
+        var second = queue.Enqueue(OperationLane.Deletes, [A]);
+        Check(queue.SetPaused(first, paused: true), "The running turn could not be paused.");
+        var parked = queue.EnterWorkAsync(first, deadline.Token).AsTask();
+        queue.LeaveWork(first);
+        Check(!parked.IsCompleted && State(queue, second).Mode == TurnMode.Waiting,
+            "Pause released the device with an active worker.");
+        queue.LeaveWork(first);
+        Check(State(queue, first).Mode == TurnMode.Yielded && State(queue, second).Mode == TurnMode.Running,
+            "The device was not released once all workers were quiet.");
+        Check(queue.SetPaused(first, paused: false) && !parked.IsCompleted,
+            "The parked worker resumed while another turn held its slot.");
+        Finish(queue, second);
+        Check(await parked.WaitAsync(deadline.Token), "The parked worker failed to resume with a new grant.");
+
+        var third = queue.Enqueue(OperationLane.Deletes, [A]);
+        Check(queue.Stop(first) && !await queue.EnterWorkAsync(first, deadline.Token) &&
+              State(queue, third).Mode == TurnMode.Waiting,
+            "Stop admitted new work or released the device before the worker finished.");
+        queue.LeaveWork(first);
+        queue.CompleteWork(first);
+        Check(queue.Observe(first) is null && State(queue, third).Mode == TurnMode.Running,
+            "A stopped worker did not retire and release its device.");
+    }
+
+    private static async Task CheckDeleteWaitingForTransferAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var queue = new OperationQueue();
+        var transfer = queue.Enqueue(OperationLane.Transfers, [A]);
+        var end = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = queue.Enqueue(OperationLane.Deletes, [A]);
+        var held = queue.Enqueue(OperationLane.Deletes, [A]);
+        var readyGrant = Grant(queue, ready);
+        Check(queue.MoveBefore(held, ready) && queue.Report(readyGrant, WorkerUpdate.Quiet),
+            "Could not put the dependent Delete ahead of ready work.");
+
+        var initialGrant = Grant(queue, held);
+        var parked = queue.WaitForTransferAsync(held, new(transfer), end.Task, deadline.Token).AsTask();
+        Check(State(queue, held) is { Mode: TurnMode.WaitingForTransfer, Grant: null, BlockingTransfer: var blocker } &&
+              blocker == transfer && State(queue, ready).Mode == TurnMode.Running &&
+              State(queue, transfer).Mode == TurnMode.Running && !queue.Report(initialGrant, WorkerUpdate.Finished),
+            "The waiting Delete retained its grant, held back ready work, or lost the dependency.");
+        Check(queue.SetPaused(held, true), "The waiting Delete could not be paused.");
+        Finish(queue, transfer);
+        Check(!parked.IsCompleted, "The Delete resumed before the transfer's outcome was available.");
+        end.SetException(new IOException("The transfer failed."));
+        Check(await parked.WaitAsync(deadline.Token) &&
+              State(queue, held) is { Mode: TurnMode.Yielded, IsPaused: true, Grant: null, BlockingTransfer: null },
+            "A failed transfer left the Delete waiting or cleared its manual pause.");
+        Finish(queue, ready);
+        Check(queue.SetPaused(held, false) && Grant(queue, held) != initialGrant,
+            "The Delete did not acquire a fresh grant when it became ready.");
+        Finish(queue, held);
+
+        var stillRunning = queue.Enqueue(OperationLane.Transfers, [A]);
+        var unfinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = queue.Enqueue(OperationLane.Deletes, [A]);
+        var run = queue.RunAsync(canceled, (work, stop) =>
+            work.Queue.WaitForTransferAsync(work.Turn, new(stillRunning), unfinished.Task, stop).AsTask(), deadline.Token);
+        while (true)
+        {
+            var snapshot = queue.Snapshot();
+            if (snapshot.Turns.Any(turn => turn.Turn == canceled && turn.Mode == TurnMode.WaitingForTransfer))
+                break;
+            await queue.WaitForChangeAsync(snapshot.Sequence, deadline.Token);
+        }
+        Check(queue.Stop(canceled) && !await run.WaitAsync(deadline.Token) && queue.Observe(canceled) is null &&
+              !unfinished.Task.IsCompleted && State(queue, stillRunning).Mode == TurnMode.Running,
+            "Stop did not release the waiting Delete independently of its transfer.");
+        Finish(queue, stillRunning);
+    }
+
+    private static void CheckVolumeDevices()
+    {
+        var extents = new byte[80];
+        BinaryPrimitives.WriteUInt32LittleEndian(extents, 3);
+        BinaryPrimitives.WriteUInt32LittleEndian(extents.AsSpan(8), 9);
+        BinaryPrimitives.WriteUInt32LittleEndian(extents.AsSpan(32), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(extents.AsSpan(56), 9);
+        var disks = OperationVolume.ReadDisks(extents);
+        Check(disks.SequenceEqual([new DeviceId("disk:2"), new DeviceId("disk:9")]),
+            "A spanned volume lost a disk or counted the same disk twice.");
+        Check(OperationVolume.ReadDisks(extents.AsSpan(0, 60)).IsEmpty,
+            "A truncated extent table supplied a partial device set.");
+
+        var first = OperationVolume.FromShare(@"\\?\UNC\Storage\Users\Work") ?? throw new InvalidOperationException();
+        var sameShare = OperationVolume.FromShare(@"\\storage\users") ?? throw new InvalidOperationException();
+        var otherShare = OperationVolume.FromShare(@"\\STORAGE\Backups\2026") ?? throw new InvalidOperationException();
+        var otherServer = OperationVolume.FromShare(@"\\Elsewhere\Users") ?? throw new InvalidOperationException();
+        Check(first.Id == sameShare.Id && first.Id != otherShare.Id && OperationVolume.FromShare(@"\\Storage\") is null,
+            "Share identity changed with spelling or lost its share boundary.");
+
+        var queue = new OperationQueue();
+        queue.Enqueue(OperationLane.Transfers, first.Devices);
+        var waiting = queue.Enqueue(OperationLane.Transfers, otherShare.Devices);
+        var independent = queue.Enqueue(OperationLane.Transfers, otherServer.Devices);
+        Check(State(queue, waiting).Mode == TurnMode.Waiting && State(queue, independent).Mode == TurnMode.Running,
+            "Different shares on one server bypassed its slot, or different servers shared a slot.");
+        Console.WriteLine("PASS: volume extents and server-based device admission.");
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void CheckLocalVolume()
+    {
+        var directory = Directory.CreateTempSubdirectory("SynapseCommander-Volume-");
+        try
+        {
+            var child = directory.CreateSubdirectory("child");
+            var first = Read(directory.FullName);
+            var second = Read(child.FullName);
+            Check(first.Id == second.Id && !first.Devices.IsEmpty && first.Devices.SequenceEqual(second.Devices),
+                "Two directories on the same mounted volume acquired different device identities.");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        static OperationVolume Read(string path)
+        {
+            if (EntryHandle.OpenParent(path) is not EntryOpen.Opened opened)
+                throw new InvalidOperationException("Could not open the temporary directory.");
+            using var entry = opened.Entry;
+            return OperationVolume.Read(entry) ?? throw new InvalidOperationException("Could not identify the temporary volume.");
+        }
+    }
+
+    private static void CheckLanes()
+    {
+        var queue = new OperationQueue();
+        var transfer = queue.Enqueue(OperationLane.Transfers, [A, A]);
+        var pair = queue.Enqueue(OperationLane.Transfers, [A, B]);
+        var independent = queue.Enqueue(OperationLane.Transfers, [B]);
+        var delete = queue.Enqueue(OperationLane.Deletes, [A]);
+        var waitingDelete = queue.Enqueue(OperationLane.Deletes, [A]);
+        Check(State(queue, pair).Mode == TurnMode.Waiting && State(queue, independent).Mode == TurnMode.Running &&
+              State(queue, delete).Mode == TurnMode.Running && State(queue, waitingDelete).Mode == TurnMode.Waiting,
+            "A waiting volume pair held a partial grant, or Delete shared a transfer slot.");
+
+        var before = queue.Snapshot();
+        queue.StopLane(OperationLane.Deletes);
+        Check(queue.Snapshot().Sequence == before.Sequence + 1 &&
+              State(queue, delete).Mode == TurnMode.Stopping && State(queue, waitingDelete).Mode == TurnMode.Ended &&
+              State(queue, transfer).Mode == TurnMode.Running,
+            "Cancel all Deletes started waiting work or stopped a transfer.");
+        var finishedGrant = Grant(queue, transfer);
+        Finish(queue, transfer);
+        Check(queue.Observe(transfer) is null && !queue.Report(finishedGrant, WorkerUpdate.Finished) &&
+              State(queue, pair).Mode == TurnMode.Waiting,
+            "The finished turn stayed in the queue or the waiting pair was admitted before both devices were free.");
+        Finish(queue, independent);
+        Check(State(queue, pair).Mode == TurnMode.Running, "The pair did not acquire both free devices.");
+    }
+
+    private static void CheckPriority()
+    {
+        var queue = new OperationQueue();
+        var first = queue.Enqueue(OperationLane.Transfers, [A]);
+        var second = queue.Enqueue(OperationLane.Transfers, [B]);
+        var pair = queue.Enqueue(OperationLane.Transfers, [A, B]);
+        Check(queue.MoveBefore(pair, second) && State(queue, second).Mode == TurnMode.Running,
+            "A pair that could not acquire its earlier device interrupted its other device.");
+        Check(queue.MoveBefore(pair, first) && State(queue, first).Mode == TurnMode.Yielding &&
+              State(queue, second).Mode == TurnMode.Yielding && State(queue, pair).Mode == TurnMode.Waiting,
+            "The priority pair did not wait for both running workers to become quiet.");
+
+        var firstGrant = Grant(queue, first);
+        Check(queue.Report(firstGrant, WorkerUpdate.Quiet) && State(queue, first).Mode == TurnMode.Yielded &&
+              State(queue, pair).Mode == TurnMode.Waiting, "A yielded worker reclaimed its grant before the priority pair could run.");
+        Check(queue.Report(Grant(queue, second), WorkerUpdate.Quiet) && State(queue, pair).Mode == TurnMode.Running,
+            "The priority pair was not admitted when the last worker became quiet.");
+
+        Check(queue.SetPaused(first, true), "A yielded worker could not be paused manually.");
+        Finish(queue, pair);
+        Check(State(queue, first) is { Mode: TurnMode.Yielded, IsPaused: true, Grant: null } &&
+              State(queue, second).Mode == TurnMode.Running && !queue.Report(firstGrant, WorkerUpdate.Finished),
+            "A manual pause did not survive, or a retired grant could still update a turn.");
+
+        var other = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(queue.Stop(first) && State(queue, first).Mode == TurnMode.WaitingForCleanup &&
+              State(queue, other).Mode == TurnMode.Running,
+            "Stop let a yielded worker clean up without its device.");
+        Finish(queue, other);
+        Check(State(queue, first).Mode == TurnMode.Cleaning && Grant(queue, first) != firstGrant,
+            "The stopped worker did not receive a fresh grant for cleanup.");
+        Finish(queue, first);
+    }
+
+    private static void CheckLimits()
+    {
+        var queue = new OperationQueue();
+        queue.SetLimit(OperationLane.Deletes, 2);
+        var first = queue.Enqueue(OperationLane.Deletes, [A]);
+        var second = queue.Enqueue(OperationLane.Deletes, [A]);
+        var waiting = queue.Enqueue(OperationLane.Deletes, [A]);
+        queue.SetLimit(OperationLane.Deletes, 1);
+        Check(State(queue, first).Mode == TurnMode.Running && State(queue, second).Mode == TurnMode.Running,
+            "Lowering the limit prematurely revoked a running grant.");
+        Finish(queue, first);
+        Check(State(queue, waiting).Mode == TurnMode.Waiting, "The queue admitted a turn while a lowered limit was full.");
+        queue.SetLimit(OperationLane.Deletes, 2);
+        Check(State(queue, waiting).Mode == TurnMode.Running, "Increasing the limit did not admit ready work.");
+    }
+
+    private static void CheckNestedMoves()
+    {
+        var queue = new OperationQueue();
+        var first = queue.Enqueue(OperationLane.Deletes, [A]);
+        var second = queue.Enqueue(OperationLane.Deletes, [A]);
+        var third = queue.Enqueue(OperationLane.Deletes, [A]);
+        Check(queue.MoveBefore(first, third) && State(queue, first).Mode == TurnMode.Yielding &&
+              queue.Report(Grant(queue, first), WorkerUpdate.Quiet) && State(queue, second).Mode == TurnMode.Running,
+            "Moving a running Delete down did not give the newly earlier Delete its turn.");
+        Check(queue.MoveBefore(third, second) && queue.Report(Grant(queue, second), WorkerUpdate.Quiet) &&
+              State(queue, third).Mode == TurnMode.Running, "The second priority move did not yield its predecessor.");
+        Finish(queue, third);
+        Check(State(queue, second).Mode == TurnMode.Running && State(queue, first).Mode == TurnMode.Yielded,
+            "Nested queue moves resumed in the wrong order.");
+        Finish(queue, second);
+        Check(State(queue, first).Mode == TurnMode.Running, "The first yielded turn did not return.");
+    }
+
+    private static TurnStatus State(OperationQueue queue, OperationId id) => queue.Snapshot().Turns.Single(turn => turn.Turn == id);
+
+    private static TurnGrant Grant(OperationQueue queue, OperationId id) =>
+        State(queue, id).Grant ?? throw new InvalidOperationException("Expected an active grant.");
+
+    private static void Finish(OperationQueue queue, OperationId id) =>
+        Check(queue.Report(Grant(queue, id), WorkerUpdate.Finished), "A live worker could not finish its turn.");
+
+    private sealed class TestClock : TimeProvider
+    {
+        private long _timestamp;
+        private TestTimer? _timer;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new TestTimer(this, callback, state);
+            timer.Change(dueTime, period);
+            _timer = timer;
+            return timer;
+        }
+
+        internal void Advance(TimeSpan duration)
+        {
+            _timestamp += duration.Ticks;
+            _timer?.Fire();
+        }
+
+        private sealed class TestTimer(TestClock clock, TimerCallback callback, object? state) : ITimer
+        {
+            private long? _due;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Check(period == Timeout.InfiniteTimeSpan, "The transfer watch unexpectedly uses a periodic timer.");
+                _due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.GetTimestamp() + dueTime.Ticks;
+                return true;
+            }
+
+            internal void Fire()
+            {
+                if (_due is not { } due || due > clock.GetTimestamp())
+                    return;
+                _due = null;
+                callback(state);
+            }
+
+            public void Dispose() => _due = null;
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

@@ -1,0 +1,347 @@
+using System.Collections.Immutable;
+using System.Runtime.Versioning;
+using Syno.Index;
+
+namespace Syno.Files;
+
+public readonly record struct OperationTurn(OperationId Id, OperationLane Lane, TurnMode Mode, bool IsPaused,
+    TransferLocations? StalledTransfer)
+{
+    public bool CanOrder => Mode.CanOrder();
+    public OperationId? BlockingTransfer { get; init; }
+    public Guid? BlockingRecovery { get; init; }
+}
+
+public sealed record OperationQueueSnapshot(long Sequence, ImmutableArray<OperationTurn> Turns);
+
+public readonly record struct ExitOperation(OperationId Id, FileOperationKind Kind, string Source, string? Destination)
+{
+    public bool HasRecoveryRecord { get; init; }
+}
+
+public sealed record OpenedFileOperations(FileOperations Operations, OperationRecoverySnapshot Interrupted);
+
+/// <summary>Owns one scheduler for the lifetime of the engine's file operations.</summary>
+[SupportedOSPlatform("windows")]
+public sealed class FileOperations
+{
+    public const FileAttributes ProtectedAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;
+
+    private static readonly TimeSpan ExitLimit = TimeSpan.FromSeconds(10);
+    private readonly OperationQueue _queue;
+    private readonly TransferOperation _transfers;
+    private readonly DeleteOperation _deletes;
+    private readonly OperationRecovery? _recovery;
+    private readonly Lock _submissions = new();
+    private readonly Dictionary<Task, AcceptedOperation?> _active = [];
+    private readonly CancellationTokenSource _closing = new();
+    private CancellationTokenSource _transferStop = new();
+    private CancellationTokenSource _deleteStop = new();
+    private Task<bool>? _shutdown;
+
+    public FileOperations(IndexClient? index = null) : this(new OperationQueue(), Environment.ProcessorCount, index) { }
+
+    internal FileOperations(OperationQueue queue, int deleteWorkers, IndexClient? index = null,
+        OperationRecovery? recovery = null)
+    {
+        _queue = queue;
+        _transfers = new TransferOperation(queue, index, recovery, recovery is null ? default : _closing.Token);
+        _transfers.ScopeCaptured += PublishScope;
+        _deletes = new DeleteOperation(queue, deleteWorkers, recovery, index);
+        _recovery = recovery;
+    }
+
+    /// <summary>Loads the previous session's interrupted operations before exposing the engine for submissions.</summary>
+    public static Task<OpenedFileOperations> OpenAsync(string directory, IndexClient? index = null,
+        CancellationToken cancellationToken = default) => Task.Run(() =>
+    {
+        var recovery = new OperationRecovery(Path.GetFullPath(directory));
+        var interrupted = recovery.Read(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var operations = new FileOperations(new OperationQueue(), Environment.ProcessorCount, index, recovery);
+        return new OpenedFileOperations(operations, interrupted);
+    }, cancellationToken);
+
+    public Task<OperationRecoverySnapshot> ReadInterruptedOperationsAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync(stop => Task.Run(() => Recovery.Read(stop), stop), cancellationToken);
+
+    public Task<InterruptedDismissal> DismissOperationAsync(Guid id, CancellationToken cancellationToken = default) =>
+        RequestAsync(stop => Task.Run(() => Recovery.Dismiss(id), stop), cancellationToken);
+
+    /// <summary>Claims the saved transfer and continues it on the existing transfer lane.</summary>
+    /// <remarks>A resumed Mirror also accepts the cleanup decision through <see cref="MirrorOperation"/>.</remarks>
+    public TransferRun ContinueTransfer(InterruptedOperation interrupted,
+        CancellationToken cancellationToken = default)
+    {
+        _ = Recovery;
+        return Submit(() => _transfers.Continue(interrupted, cancellationToken, _transferStop.Token),
+            static operation => operation.Completion,
+            operation => Describe(operation, interrupted.Kind, interrupted.Source, interrupted.Destination));
+    }
+
+    /// <remarks>Call after the person chooses to continue permanently deleting the saved files and folder contents.</remarks>
+    public Operation<DeleteProgress, DeleteReport> ContinueDelete(InterruptedOperation interrupted,
+        CancellationToken cancellationToken = default)
+    {
+        _ = Recovery;
+        if (interrupted.Kind != FileOperationKind.Delete)
+            throw new ArgumentException("The interrupted operation is not a Delete.", nameof(interrupted));
+        return Submit(() => _deletes.Continue(interrupted.Id, cancellationToken, _deleteStop.Token),
+            static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Delete, interrupted.Source, null));
+    }
+
+    private OperationRecovery Recovery => _recovery ??
+        throw new InvalidOperationException("This engine session has no recovery directory.");
+
+    internal bool HasRecovery => _recovery is not null;
+
+    public TransferRun StartMove(TransferSelection selection, CancellationToken cancellationToken = default) =>
+        StartTransfer(selection, TransferAction.Move, cancellationToken);
+
+    public TransferRun StartCopy(TransferSelection selection, CancellationToken cancellationToken = default) =>
+        StartTransfer(selection, TransferAction.Copy, cancellationToken);
+
+    private TransferRun StartTransfer(TransferSelection selection, TransferAction action, CancellationToken token) =>
+        Submit(() => _transfers.Start(selection, action, token, _transferStop.Token), static operation => operation.Completion,
+            operation => DescribeTransfer(operation, action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
+                new TransferSource.Selection(selection.Source.Path, selection.Entries, selection.Source.Identity), selection.Destination.Path));
+
+    public TransferRun StartSync(string source, string destination,
+        CancellationToken cancellationToken = default) =>
+        StartSync(new TransferSource.Folder(source), new TransferDestination.Root(destination), cancellationToken);
+
+    /// <summary>Synchronizes to an explicit destination root and verifies the captured source identity when available.</summary>
+    public TransferRun StartSync(FolderReference source, string destination,
+        CancellationToken cancellationToken = default) =>
+        StartSync(source, new TransferDestination.Root(destination), cancellationToken);
+
+    public TransferRun StartSync(FolderReference source, TransferDestination destination,
+        CancellationToken cancellationToken = default) =>
+        StartSync(new TransferSource.Folder(source.Path, source.Identity), destination, cancellationToken);
+
+    internal TransferRun StartSync(string source, string destination, MirrorOutputs outputs,
+        CancellationToken token) => StartSync(new TransferSource.Folder(source), new TransferDestination.Root(destination), token, outputs);
+
+    private TransferRun StartSync(TransferSource.Folder source, TransferDestination destination,
+        CancellationToken token, MirrorOutputs? outputs = null) =>
+        Submit(() => _transfers.StartSync(source, destination, token, _transferStop.Token, outputs), static operation => operation.Completion,
+            operation => DescribeTransfer(operation, FileOperationKind.Sync, source, destination.Path));
+
+    public MirrorOperation StartMirror(string source, string destination, CancellationToken cancellationToken = default) =>
+        StartMirror(new FolderReference(source), destination, cancellationToken);
+
+    /// <summary>Mirrors to an explicit destination root, checking the captured source identity before any changes.</summary>
+    public MirrorOperation StartMirror(FolderReference source, string destination, CancellationToken cancellationToken = default) =>
+        StartMirror(source, new TransferDestination.Root(destination), cancellationToken);
+
+    public MirrorOperation StartMirror(FolderReference source, TransferDestination destination, CancellationToken cancellationToken = default)
+    {
+        var folder = new TransferSource.Folder(source.Path, source.Identity);
+        return Submit(() => _transfers.StartMirror(folder, destination, cancellationToken, _transferStop.Token),
+            static operation => operation.Completion,
+            operation => DescribeTransfer(operation, FileOperationKind.Mirror, folder, destination.Path));
+    }
+
+    /// <summary>Reviews the destination-only entries between two existing folders. Dispose the available review.</summary>
+    public Task<MirrorReviewOutcome> ReviewMirrorAsync(string source, string destination,
+        CancellationToken cancellationToken = default) =>
+        RequestAsync(stop => MirrorReview.ReadAsync(source, destination, _queue, stop), cancellationToken);
+
+    /// <remarks>Call after confirming permanent Delete with the selected rows from the captured folder.</remarks>
+    public Operation<DeleteProgress, DeleteReport> StartDelete(string folder, ImmutableArray<FolderEntry> entries,
+        CancellationToken cancellationToken = default) => StartDelete(new FolderReference(folder), entries, cancellationToken);
+
+    /// <remarks>Call after confirming permanent Delete. Pass the folder reference captured with the selection.</remarks>
+    public Operation<DeleteProgress, DeleteReport> StartDelete(FolderReference folder, ImmutableArray<FolderEntry> entries,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _deletes.Start(new(folder, entries), cancellationToken, _deleteStop.Token),
+            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, folder.Path, null));
+
+    /// <remarks>Call after confirming Queue. A review can be accepted once in the session that provided it.</remarks>
+    public Operation<DeleteProgress, DeleteReport> QueueDelete(DeleteOverlaps review, CancellationToken cancellationToken = default) =>
+        Submit(() =>
+        {
+            if (review.Reviewed is not { } selection || selection.Session != this || !selection.TryAccept())
+                throw new InvalidOperationException("This Delete review cannot be queued in this session.");
+            return _deletes.Start(new(selection.Folder, selection.Entries, selection), cancellationToken, _deleteStop.Token);
+        }, static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Delete, review.Reviewed!.Folder.Path, null));
+
+    /// <summary>Counts overlaps using held folder identities and paths known when the review starts.</summary>
+    /// <remarks>Pass the folder reference captured with the selection. The review opens neither folder.</remarks>
+    public Task<DeleteOverlaps> ReviewDeleteAsync(FolderReference folder, ImmutableArray<FolderEntry> entries,
+        CancellationToken cancellationToken = default) => RequestAsync(stop =>
+    {
+        ImmutableArray<ActiveTransfer> snapshot;
+        lock (_submissions)
+            snapshot = [.. _active.Where(static entry => !entry.Key.IsCompleted && entry.Value?.Transfer is not null)
+                .Select(static entry => new ActiveTransfer(entry.Value!.Transfer!, (Task<TransferReport>)entry.Key))];
+        return Task.Run(() => DeleteOverlapReview.Read(folder, entries, snapshot, this, stop), stop);
+    }, cancellationToken);
+
+    private void PublishScope(Operation<TransferProgress, TransferReport> operation, TransferScope scope)
+    {
+        lock (_submissions)
+        {
+            if (_active.TryGetValue(operation.Completion, out var accepted) && accepted is not null)
+                accepted.Transfer = scope;
+        }
+    }
+
+    /// <summary>Captures accepted work and the recovery records it currently owns without reading storage.</summary>
+    public ImmutableArray<ExitOperation> ReadExit()
+    {
+        lock (_submissions)
+            return [.. _active.Where(static entry => !entry.Key.IsCompleted && entry.Value is not null)
+                .Select(static entry => entry.Value!.ReadExit())];
+    }
+
+    /// <remarks>Includes prepared turns in queue order. The operation handle also covers preparation and completion.</remarks>
+    public OperationQueueSnapshot ReadQueue()
+    {
+        var snapshot = _queue.Snapshot();
+        return new(snapshot.Sequence, snapshot.Turns.Select(static turn =>
+            new OperationTurn(turn.Turn, turn.Lane, turn.Mode, turn.IsPaused, turn.StalledTransfer)
+            {
+                BlockingTransfer = turn.BlockingTransfer,
+                BlockingRecovery = turn.Blocker?.Interrupted
+            }).ToImmutableArray());
+    }
+
+    public Task WaitForQueueChangeAsync(long sequence, CancellationToken cancellationToken = default) =>
+        _queue.WaitForChangeAsync(sequence, cancellationToken);
+
+    public bool SetPaused(OperationId operation, bool paused)
+    {
+        lock (_submissions)
+            return _shutdown is null && _queue.SetPaused(operation, paused);
+    }
+
+    /// <remarks>Pass null to move the operation to the end of its lane.</remarks>
+    public bool MoveBefore(OperationId operation, OperationId? before)
+    {
+        lock (_submissions)
+            return _shutdown is null && _queue.MoveBefore(operation, before);
+    }
+
+    /// <remarks>Signals operations already accepted in this lane, including preparation. Their handles report completion.</remarks>
+    public Task StopLaneAsync(OperationLane lane)
+    {
+        lock (_submissions)
+        {
+            if (_shutdown is not null)
+                return Task.CompletedTask;
+            CancellationTokenSource stopped;
+            switch (lane)
+            {
+                case OperationLane.Transfers:
+                    stopped = _transferStop;
+                    _transferStop = new();
+                    break;
+                case OperationLane.Deletes:
+                    stopped = _deleteStop;
+                    _deleteStop = new();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(lane));
+            }
+            _queue.StopLane(lane);
+            var request = CancelAsync(stopped);
+            Track(request);
+            return request;
+        }
+    }
+
+    /// <summary>Stops accepting requests and signals accepted work to stop.</summary>
+    /// <returns>True if admitted work and cancellation have settled within ten seconds.</returns>
+    public Task<bool> ShutdownAsync()
+    {
+        lock (_submissions)
+            return _shutdown ??= FinishShutdownAsync([.. _active.Keys]);
+    }
+
+    private async Task<bool> FinishShutdownAsync(Task[] pending)
+    {
+        var cancelling = Task.Run(async () =>
+        {
+            var closing = CancelAsync(_closing);
+            _queue.StopLane(OperationLane.Deletes);
+            _queue.StopLane(OperationLane.Transfers);
+            await Task.WhenAll(closing, CancelAsync(_transferStop), CancelAsync(_deleteStop)).ConfigureAwait(false);
+        });
+        var settled = Task.WhenAll(pending.Append(cancelling)).ContinueWith(static completed => { _ = completed.Exception; },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        try
+        {
+            await settled.WaitAsync(ExitLimit).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private T Submit<T>(Func<T> start, Func<T, Task> completion, Func<T, AcceptedOperation>? describe = null)
+    {
+        lock (_submissions)
+        {
+            ObjectDisposedException.ThrowIf(_shutdown is not null, this);
+            var operation = start();
+            Track(completion(operation), describe?.Invoke(operation));
+            return operation;
+        }
+    }
+
+    private Task<T> RequestAsync<T>(Func<CancellationToken, Task<T>> run, CancellationToken token) =>
+        Submit(async () =>
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, _closing.Token);
+            return await run(stop.Token).ConfigureAwait(false);
+        }, static completion => completion);
+
+    private void Track(Task task, AcceptedOperation? operation = null)
+    {
+        if (!_active.TryAdd(task, operation))
+            return;
+        _ = task.ContinueWith(static (completed, owner) =>
+        {
+            _ = completed.Exception;
+            var session = (FileOperations)owner!;
+            lock (session._submissions)
+                session._active.Remove(completed);
+        }, this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static async Task CancelAsync(CancellationTokenSource source)
+    {
+        using (source)
+            await source.CancelAsync().ConfigureAwait(false);
+    }
+
+    private static AcceptedOperation Describe<TProgress, TReport>(Operation<TProgress, TReport> operation,
+        FileOperationKind kind, string source, string? destination) where TProgress : struct =>
+        new(new(operation.Id, kind, source, destination), () => operation.HasRecoveryRecord);
+
+    private static AcceptedOperation DescribeTransfer(Operation<TransferProgress, TransferReport> operation,
+        FileOperationKind kind, TransferSource source, string destination)
+    {
+        var accepted = Describe(operation, kind, source.Path, destination);
+        accepted.Transfer = new(operation.Id, kind, source, destination);
+        return accepted;
+    }
+
+    private sealed class AcceptedOperation(ExitOperation request, Func<bool> hasRecoveryRecord)
+    {
+        internal TransferScope? Transfer { get; set; }
+
+        internal ExitOperation ReadExit() => request with
+        {
+            Source = Transfer?.Source.Path ?? request.Source,
+            Destination = Transfer is { DestinationName: { } name } transfer ? Path.Join(transfer.Destination, name)
+                : Transfer?.Destination ?? request.Destination,
+            HasRecoveryRecord = hasRecoveryRecord()
+        };
+    }
+}
