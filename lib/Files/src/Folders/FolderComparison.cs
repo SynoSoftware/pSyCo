@@ -1,10 +1,16 @@
 namespace Syno.Files;
 
-public sealed record FolderDifferences(IReadOnlyList<string> Left, IReadOnlyList<string> Right);
+/// <param name="Left">The left files missing on the right or newer than their counterpart; <paramref name="Right"/> likewise.</param>
+/// <param name="LeftSame">The left files whose counterpart has the same date and size; <paramref name="RightSame"/> likewise.</param>
+public sealed record FolderDifferences(IReadOnlyList<string> Left, IReadOnlyList<string> Right,
+    IReadOnlyList<string> LeftSame, IReadOnlyList<string> RightSame);
 
 public static class FolderComparison
 {
-    /// <summary>Finds direct files missing on one side or newer than their counterpart.</summary>
+    /// <summary>
+    /// Finds direct files missing on one side or newer than their counterpart, and the files equal to their counterpart.
+    /// A file with an older date, a different size or an unknown date or size is neither.
+    /// </summary>
     /// <remarks>Supply complete listings. A folded name is used only when it identifies one file on each side.</remarks>
     public static FolderDifferences Compare(IEnumerable<FolderEntry> left, IEnumerable<FolderEntry> right,
         CancellationToken cancellationToken = default)
@@ -12,31 +18,45 @@ public static class FolderComparison
         cancellationToken.ThrowIfCancellationRequested();
         var leftFiles = new FilesByName(left, cancellationToken);
         var rightFiles = new FilesByName(right, cancellationToken);
-        return new FolderDifferences(FindMarks(leftFiles, rightFiles, cancellationToken),
-            FindMarks(rightFiles, leftFiles, cancellationToken));
+        var (leftMarks, leftSame) = Classify(leftFiles, rightFiles, cancellationToken);
+        var (rightMarks, rightSame) = Classify(rightFiles, leftFiles, cancellationToken);
+        return new FolderDifferences(leftMarks, rightMarks, leftSame, rightSame);
     }
 
-    private static IReadOnlyList<string> FindMarks(FilesByName here, FilesByName there, CancellationToken token)
+    private static (IReadOnlyList<string> Marks, IReadOnlyList<string> Same) Classify(FilesByName here, FilesByName there,
+        CancellationToken token)
     {
-        List<string> names = [];
+        List<string> marks = [];
+        List<string> same = [];
         foreach (var file in here.Exact.Values)
         {
             token.ThrowIfCancellationRequested();
+            FolderEntry? counterpart;
             if (there.Exact.TryGetValue(file.Name, out var exact))
-            {
-                if (IsNewer(file, exact))
-                    names.Add(file.Name);
-            }
+                counterpart = exact;
             else if (!there.Folded.TryGetValue(file.Name, out var folded))
-                names.Add(file.Name);
-            else if (folded is { } other && here.Folded[file.Name] is not null && IsNewer(file, other))
-                names.Add(file.Name);
+            {
+                marks.Add(file.Name);
+                continue;
+            }
+            else
+                counterpart = here.Folded[file.Name] is not null ? folded : null;
+
+            if (counterpart is not { } other)
+                continue;
+            if (IsNewer(file, other))
+                marks.Add(file.Name);
+            else if (IsSame(file, other))
+                same.Add(file.Name);
         }
-        return names.AsReadOnly();
+        return (marks.AsReadOnly(), same.AsReadOnly());
     }
 
     private static bool IsNewer(FolderEntry file, FolderEntry other) =>
         file.Modified is { } modified && other.Modified is { } previous && modified > previous;
+
+    private static bool IsSame(FolderEntry file, FolderEntry other) =>
+        file.Modified is { } modified && modified == other.Modified && file.Size is { } size && size == other.Size;
 
     private sealed class FilesByName
     {

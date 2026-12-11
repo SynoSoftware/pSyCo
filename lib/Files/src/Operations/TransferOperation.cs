@@ -61,7 +61,15 @@ internal abstract record TransferSource(string Path, FileIdentity? Identity)
 
         internal ImmutableArray<FolderEntry> Taken => Filter?.TakenFrom(Entries) ?? Entries;
     }
-    internal sealed record Folder(string Path, FileIdentity? Identity = null) : TransferSource(Path, Identity);
+    internal sealed record Folder(string Path, FileIdentity? Identity = null) : TransferSource(Path, Identity)
+    {
+        /// <summary>The rule that calls a destination file current; the recovery record keeps it.</summary>
+        internal FileMatch Match { get; init; }
+
+        /// <summary>The entries of the comparison the person saw, which a new run follows; null compares every file
+        /// by <see cref="Match"/>.</summary>
+        internal IReadOnlyList<TreeEntry>? Compared { get; init; }
+    }
 
     /// <summary>The selections of several folders that one Copy or Move takes into one destination.</summary>
     /// <remarks><see cref="TransferSource.Path"/> is the folder that holds them all, for display.</remarks>
@@ -155,6 +163,10 @@ public sealed record TransferReport(ImmutableArray<TransferItem> Details, bool S
 
     internal IReadOnlyDictionary<ReplacedName, Replacement?>? Replacements { get; init; }
     public MirrorReport? Mirror { get; internal init; }
+
+    /// <summary>The entries a Sync or Mirror found other than the comparison it started from listed them, and compared
+    /// again by its rule: a changed size or date, a new entry or a missing destination file.</summary>
+    public long ChangedAfterComparison { get; internal init; }
     public EntryEditOutcome? RecoveryFailure { get; internal init; }
     internal bool CompletedAll => !Stopped && PreparationFailure is null && Details.IsEmpty && Counts.Skipped == 0;
     internal bool CanRetireRecovery => !Stopped && PreparationFailure is null &&
@@ -475,7 +487,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (sync && (CheckFolderDestination(source.Parent, destination) ?? CheckFolderDestination(destination, source.Parent)) is { } overlap)
                     return End(overlap);
 
-                outputs?.Bind(new(source.Parent.Path, source.Identity), new(destination.Path, destinationId));
+                outputs?.Bind(new(source.Parent.Path, source.Identity), new(destination.Path, destinationId),
+                    ignoresDate: (from as TransferSource.Folder)?.Match.IgnoreDate == true);
                 var kind = sync ? (consent is null ? FileOperationKind.Sync : FileOperationKind.Mirror)
                     : action == TransferAction.Copy ? FileOperationKind.Copy : FileOperationKind.Move;
                 var scope = new TransferScope(progress.Id, kind, from, destination.Path)
@@ -639,14 +652,17 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             Hints = hints,
             Filter = filter,
             RelativeBase = request.Source.KeptFoldersBase,
-            Verifies = request.Source.Verifies
+            Verifies = request.Source.Verifies,
+            // Without a rule or a list, Sync keeps its plain size and date decision.
+            Sync = request.Source is TransferSource.Folder folder && (folder.Match != default || folder.Compared is not null)
+                ? new SyncPlan(folder.Match, folder.Compared, continues) : null
         };
         if (walk.Verifies)
             progress.Update(true, static (current, verifies) => current with { Verifies = verifies });
         try
         {
             var roots = sources.Select(part => new Folders(part.Parent, new MoveTarget(destination, destinationId, part.Identity), token,
-                readAhead) { SourceVolume = part.VolumeGuid }).ToArray();
+                readAhead) { SourceVolume = part.VolumeGuid, Sync = walk.Sync?.Root }).ToArray();
             var finished = await walk.RunAsync(roots, sources, transfer.DestinationName).ConfigureAwait(false);
             if (finished && recoveryRecord?.WriteFailed != true)
                 finished = await walk.ApplyAnswersAsync(comparison).ConfigureAwait(false);
@@ -801,6 +817,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal FileHints? Hints { get; set; }
         internal DestinationNames? Names { get; set; }
         internal HashSet<string>? SourceNames { get; set; }
+        internal SyncFolder? Sync { get; init; }
         internal Func<string, TransferEntry?> Read { get; }
         internal bool IgnoresCase => Names is { IsCaseSensitive: false };
 
@@ -849,6 +866,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal NameMask? Filter { get; init; }
         internal string? RelativeBase { get; init; }
         internal bool Verifies { get; init; }
+        internal SyncPlan? Sync { get; init; }
 
         // Dispatched copies and ended folders hold their folders' handles and listing buffers open until
         // they settle, so the window bounds every entry behind the first unsettled copy.
@@ -861,7 +879,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 _details.Add(folder.Report(completed: false));
             return new(_details.ToImmutable(), stopped, Counts: dispatch.Progress.ReadProgress().Progress.Counts)
             {
-                Replacements = _replacements
+                Replacements = _replacements,
+                ChangedAfterComparison = Sync?.Changed ?? 0
             };
         }
 
@@ -1520,7 +1539,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     if (names is null)
                     {
                         var sensitive = folders.Target.Parent.Handle.IsCaseSensitiveDirectory();
-                        names = new DestinationNames(policy, sensitive, reservesNames: tables is not null);
+                        names = new DestinationNames(policy, sensitive, reservesNames: tables is not null) { Sync = folders.Sync };
                         if (tables is not null)
                             names = tables.GetOrAdd(folders.Target.Identity, names);
                         else if (!sensitive && folders.Source.Handle.IsCaseSensitiveDirectory())
@@ -1551,7 +1570,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
                 // The attempt saves the recovery record first, so it waits until the record exists:
                 // a name in use would otherwise leave a record of an operation that changed nothing.
-                if (!samePath && FileTransfer.IsOrdinaryFile(tag) && recoveryRecord is null or { IsWritten: true })
+                // A Sync goes straight to the destination's file when its comparison listed one there.
+                if (!samePath && FileTransfer.IsOrdinaryFile(tag) && recoveryRecord is null or { IsWritten: true } &&
+                    folders.Sync?.ExpectsNoDestination(name, ignoreCase: !names.IsCaseSensitive) != false)
                 {
                     var claim = names.ReservesNames ? names.TryClaim(destinationName, entry.Kind) : null;
                     if (claim.HasValue || !names.ReservesNames)
@@ -1611,6 +1632,20 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return false;
             }
             var placement = names.Reserve(entry, destinationName, isSelfCopy: samePath, read: folders.Read, continues: continues);
+            if (placement is Placement.Compare compare)
+            {
+                var target = new TransferFileDestination(folders.Target.Parent, compare.Existing.Name);
+                if (!FileTransfer.HasSameContent(new(folders.Source, capture, entry), target, folders.IgnoresCase, token,
+                        dispatch.Stall?.Progressed))
+                    placement = new Placement.Replace(compare.Existing);
+                else
+                {
+                    var kept = new TransferItem.Kept(source, AlreadyCurrent: true);
+                    RecordOutput(kept, capture.Identity, tag, entry);
+                    Record(kept, parent, entry.Size);
+                    return false;
+                }
+            }
             // A filtered Move walks the folder instead of renaming it, so the entries it leaves out stay.
             var createsFolder = placement is Placement.Create && entry.Kind == TransferKind.Folder &&
                 (dispatch.Action == TransferAction.Copy || capture.Identity.Volume != folders.Target.Identity.Volume ||
@@ -1642,7 +1677,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered),
                 Placement.Create create => Create(folders, new(folders.Source, capture, entry), tag, new(folders.Target.Parent, create.Name)),
-                Placement.Current current when continues => FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
+                // Only a recovered output names its existing file. A Sync plan's Current already applied its rule,
+                // which reads the file on Continue when only Ignore date calls it current.
+                Placement.Current { Existing: not null } current when continues => FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
                     new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, token, dispatch.Stall?.Progressed),
                 Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
                 Placement.Skip => new TransferItem.Kept(source, AlreadyCurrent: false),
@@ -1964,7 +2001,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     new MoveTarget(new EditParent(destinationPath, destinationView), identity, capture.Identity), token, folders.ReadAhead)
                 {
                     SourceVolume = folders.SourceVolume,
-                    Hints = Hints?.Start(sourcePath)
+                    Hints = Hints?.Start(sourcePath),
+                    Sync = folders.Sync?.Enter(sourceName, created: placement is Placement.Create, folders.IgnoresCase)
                 };
                 var sourceEntry = new DeferredSource(sourcePath, folders.Source.Path, folders.Target.SourceParent, capture.Identity);
                 outputs?.Record(sourcePath, capture.Identity, sourceTag, size: null, modified: null);

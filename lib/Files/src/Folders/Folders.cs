@@ -37,6 +37,72 @@ public sealed class Folders(IndexClient? index)
         return reply is IndexOutcome<IndexedFolderSizes>.Available available ? available.Value : null;
     }
 
+    /// <summary>
+    /// The names of the folders directly in <paramref name="folder"/>: from the index when it lists the folder, and from
+    /// one read of the disk otherwise. It starts no folder watch. A read that fails keeps the names read before the failure.
+    /// </summary>
+    /// <remarks>Cancellation is observed between filesystem calls; a share that does not answer holds only a pool thread.</remarks>
+    public Task<Subfolders> ReadSubfoldersAsync(string folder, bool includeHidden, CancellationToken cancellationToken) =>
+        Task.Run(async () =>
+        {
+            if (index is not null &&
+                await index.ReadFolderAsync(folder, IndexTimeout, cancellationToken).ConfigureAwait(false)
+                    is IndexOutcome<IReadOnlyList<IndexedEntry>>.Available { Value: { Count: > 0 } indexed })
+                return new Subfolders([.. indexed.Where(entry => IsListedFolder(entry.Attributes, includeHidden))
+                    .Select(entry => entry.Name).Order(StringComparer.OrdinalIgnoreCase)], Failure: null);
+
+            List<string> names = [];
+            Exception? failure = null;
+            try
+            {
+                var source = new FileSystemEnumerable<(string Name, FileAttributes Attributes)>(folder,
+                    (ref FileSystemEntry entry) => (entry.FileName.ToString(), entry.Attributes), EntryOptions)
+                {
+                    ShouldIncludePredicate = (ref FileSystemEntry entry) => entry.IsDirectory,
+                };
+                foreach (var (name, attributes) in source)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (IsListedFolder(attributes, includeHidden))
+                        names.Add(name);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                failure = error;
+            }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return new Subfolders(names, failure);
+        }, cancellationToken);
+
+    /// <summary>
+    /// The folders below <paramref name="root"/> whose names contain <paramref name="text"/>, from the index, at most
+    /// <see cref="SearchRange.Limit"/> of them. Null when there is no index or it does not cover the whole root, because
+    /// a walk of a drive is too slow to answer typing.
+    /// </summary>
+    public async Task<FolderMatches?> FindFoldersAsync(string root, string text, bool includeHidden, CancellationToken cancellationToken)
+    {
+        if (index is null)
+            return null;
+        var coverage = await index.CheckCoverageAsync(root, descendants: true, IndexTimeout, cancellationToken).ConfigureAwait(false);
+        if (coverage is not IndexOutcome<bool>.Available { Value: true })
+            return null;
+
+        var query = SearchQuery.Literal(text, new QueryOptions(Scope: root)).And(SearchQuery.Parse("folder:"));
+        var request = new SearchRequest.Find(query, new SearchRange(0, SearchRange.Limit)) { Fields = SearchFields.Attributes };
+        if (await index.SearchAsync(request, SizesTimeout, cancellationToken).ConfigureAwait(false)
+            is not IndexOutcome<SearchPage>.Available { Value: var page })
+            return null;
+        return new FolderMatches([.. page.Rows
+            .Where(row => row is { Path: not null, IsDirectory: true } &&
+                IsListedFolder(row.Attributes ?? FileAttributes.Directory, includeHidden))
+            .Select(row => row.Path!)], page.Total);
+    }
+
+    private static bool IsListedFolder(FileAttributes attributes, bool includeHidden) =>
+        (attributes & FileAttributes.Directory) != 0 &&
+        (includeHidden || (attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0);
+
     private static async Task<FolderListing> OpenFolderAsync(
         string folder, IndexClient? index, CancellationToken cancellationToken)
     {

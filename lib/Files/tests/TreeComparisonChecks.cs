@@ -14,7 +14,302 @@ internal static class TreeComparisonChecks
         await CheckDifferencesAsync();
         await CheckUnreadableFolderAsync();
         await CheckStopAsync();
-        Console.WriteLine("PASS: tree comparison by Sync's rule, past an unreadable folder, and its Stop.");
+        await CheckFileMatchAsync();
+        await CheckUnreadableContentAsync();
+        await CheckComparedSyncAsync();
+        await CheckContinuedMatchAsync();
+        await CheckDestinationReadFailureAsync();
+        await CheckFolderAfterComparisonAsync();
+        await CheckCaseRenameAfterComparisonAsync();
+        await CheckMirrorIgnoringDatesAsync();
+        Console.WriteLine("PASS: tree comparison by Sync's rule, By content and Ignore date, past an unreadable folder or file, " +
+            "its Stop, a Sync that follows it past new folders and case renames, Continue by its rule, and Mirror with Ignore date.");
+    }
+
+    private static async Task CheckFileMatchAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonMatch-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            WriteBoth(from, to, "bytes.bin", [1, 2, 3], [1, 9, 3], Time);
+            Write(new(from), "dated.bin", [4, 5], Time);
+            Write(new(to), "dated.bin", [4, 5], Time.AddHours(1));
+            WriteBoth(from, to, "same.bin", [6], [6], Time);
+            var operations = new FileOperations();
+
+            Check(await DifferencesAsync(operations, from, to, default, deadline.Token) is ["dated.bin"],
+                "By size and date, files with other bytes counted as different, or files with other dates as the same.");
+            Check(await DifferencesAsync(operations, from, to, new(ByContent: true), deadline.Token) is ["bytes.bin", "dated.bin"],
+                "By content did not find files with the same size and date but other bytes.");
+            Check(await DifferencesAsync(operations, from, to, new(IgnoreDate: true), deadline.Token) is [],
+                "Ignore date still counted files with the same size and other dates as different.");
+            Check(await DifferencesAsync(operations, from, to, new(ByContent: true, IgnoreDate: true), deadline.Token) is ["bytes.bin"],
+                "By content with Ignore date did not call files with the same bytes and other dates the same.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckUnreadableContentAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonUnreadable-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var from = root.CreateSubdirectory("source").FullName;
+        var to = root.CreateSubdirectory("destination").FullName;
+        WriteBoth(from, to, "locked.bin", [1, 2], [1, 2], Time);
+        var locked = new FileInfo(Path.Join(from, "locked.bin"));
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData, AccessControlType.Deny);
+        var security = locked.GetAccessControl();
+        try
+        {
+            security.AddAccessRule(deny);
+            locked.SetAccessControl(security);
+            var (entries, outcome) = await CompareAsync(new FileOperations(), from, to, listSame: false, deadline.Token,
+                new(ByContent: true));
+            Check(entries is [{ Path: "locked.bin", Difference: TreeDifference.Changed, Failure: EntryEditOutcome.Refused { WindowsError: 5 } }] &&
+                  outcome is TreeComparisonStep.Compared { Totals: { CopyFiles: 1, Unreadable: 1, Same: 0 } },
+                "A file By content could not read was not listed as different with its reason and counted.");
+        }
+        finally
+        {
+            security.RemoveAccessRule(deny);
+            locked.SetAccessControl(security);
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckComparedSyncAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonSync-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            WriteBoth(from, to, "bytes.bin", [1, 2, 3], [1, 9, 3], Time);
+            Write(new(from), "dated.bin", [4, 5], Time);
+            Write(new(to), "dated.bin", [4, 5], Time.AddHours(1));
+            WriteBoth(from, to, "seen.bin", [6], [6], Time);
+            WriteBoth(from, to, "late.bin", [7], [7], Time);
+            var operations = new FileOperations();
+            var match = new FileMatch(ByContent: true, IgnoreDate: true);
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);
+
+            // After the comparison, one destination file gets other bytes with its size and date kept, and one source file changes.
+            WriteBoth(from, to, "seen.bin", [6], [8], Time);
+            Write(new(from), "late.bin", [7, 7], Time.AddHours(2));
+            var report = await operations.StartSync(new FolderReference(from), to, new ComparedTrees(match, entries), deadline.Token)
+                .Completion.WaitAsync(deadline.Token);
+            Check(report is { Stopped: false, Counts: { Completed: 2, AlreadyCurrent: 2 }, ChangedAfterComparison: 1 } &&
+                  File.ReadAllBytes(Path.Join(to, "bytes.bin")) is [1, 2, 3] &&
+                  File.GetLastWriteTimeUtc(Path.Join(to, "dated.bin")) == Time.AddHours(1) &&
+                  File.ReadAllBytes(Path.Join(to, "seen.bin")) is [8] &&
+                  File.ReadAllBytes(Path.Join(to, "late.bin")) is [7, 7],
+                "Sync did not copy exactly the files its comparison listed, or did not compare again and count a file that changed after it.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckContinuedMatchAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonContinue-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            var storage = root.CreateSubdirectory("recovery").FullName;
+            var operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            var later = Time.AddHours(1);
+            // Each case: the saved rule, the destination's bytes and date, and whether Continue keeps the file as the
+            // first run would. A record without a rule is the earlier format, so it continues by size and date. A
+            // partial copy has the full size and another date, and Continue must read it before keeping it.
+            (FileMatch Match, byte[] Bytes, DateTime Modified, bool Kept, string Case)[] cases =
+            [
+                (new(IgnoreDate: true), [4, 5], later, true, "Ignore date with the same bytes and another date"),
+                (default, [4, 5], later, false, "no rule with another date"),
+                (new(IgnoreDate: true), [4, 0], later, false, "Ignore date with a partial copy"),
+                (new(ByContent: true), [4, 0], Time, false, "By content with other bytes and the same date"),
+                (new(IgnoreDate: true), [4, 0], Time, true, "Ignore date with other bytes and the same date")
+            ];
+            foreach (var (match, bytes, modified, kept, name) in cases)
+            {
+                Write(new(from), "dated.bin", [4, 5], Time);
+                Write(new(to), "dated.bin", bytes, modified);
+                SaveInterruptedSync(new OperationRecovery(storage), from, to, match, deadline.Token);
+                var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+                var report = await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+                Check(report is { Stopped: false, Details.IsEmpty: true } &&
+                      report.Counts.AlreadyCurrent == (kept ? 1 : 0) && report.Counts.Completed == (kept ? 0 : 1) &&
+                      File.ReadAllBytes(Path.Join(to, "dated.bin")).SequenceEqual(kept ? bytes : new byte[] { 4, 5 }) &&
+                      File.GetLastWriteTimeUtc(Path.Join(to, "dated.bin")) == (kept ? modified : Time) &&
+                      (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.IsEmpty,
+                    $"Continue did not act as the first run of its saved rule would: {name}.");
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckDestinationReadFailureAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonLocked-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            WriteBoth(from, to, "locked.bin", [1, 2], [1, 2], Time);
+            var locked = Path.Join(to, "locked.bin");
+            // The comparison opens the file, and its read of the locked bytes fails.
+            using (var holder = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                holder.Lock(0, 2);
+                var (entries, _) = await CompareAsync(new FileOperations(), from, to, listSame: false, deadline.Token,
+                    new(ByContent: true));
+                Check(entries is [{ Difference: TreeDifference.Changed, Failure: EntryEditOutcome.CopyFailed { Path: var path } }] &&
+                      path == locked,
+                    "A destination file that By content could not read was reported under the source's path.");
+                holder.Unlock(0, 2);
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckFolderAfterComparisonAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonNewFolder-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            Write(Directory.CreateDirectory(Path.Join(to, "X")), "f.bin", [1, 2], Time);
+            var operations = new FileOperations();
+            var match = new FileMatch(ByContent: true);
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);
+
+            // The comparison listed X as the destination's alone, so it never read X as a pair.
+            Write(Directory.CreateDirectory(Path.Join(from, "X")), "f.bin", [3, 4], Time);
+            var report = await operations.StartSync(new FolderReference(from), to, new ComparedTrees(match, entries), deadline.Token)
+                .Completion.WaitAsync(deadline.Token);
+            Check(entries is [{ Path: "X", Difference: TreeDifference.DestinationOnly }] &&
+                  // The merged folder and the replaced file are the two completed items.
+                  report is { Counts.Completed: 2, Counts.AlreadyCurrent: 0, ChangedAfterComparison: 1 } &&
+                  File.ReadAllBytes(Path.Join(to, "X", "f.bin")) is [3, 4],
+                "A source folder that appeared after the comparison was taken as a compared pair: its files were kept unread.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckCaseRenameAfterComparisonAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonCase-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            WriteBoth(Directory.CreateDirectory(Path.Join(from, "Docs")).FullName, Directory.CreateDirectory(Path.Join(to, "Docs")).FullName,
+                "a.bin", [1, 2, 3], [1, 9, 3], Time);
+            var operations = new FileOperations();
+            var match = new FileMatch(ByContent: true);
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);
+
+            // The destination does not tell names apart by case, so the comparison and Sync match "docs" with "Docs".
+            Directory.Move(Path.Join(from, "Docs"), Path.Join(from, "renaming"));
+            Directory.Move(Path.Join(from, "renaming"), Path.Join(from, "docs"));
+            var report = await operations.StartSync(new FolderReference(from), to, new ComparedTrees(match, entries), deadline.Token)
+                .Completion.WaitAsync(deadline.Token);
+            Check(entries is [{ Difference: TreeDifference.Changed }] &&
+                  report is { Counts.Completed: 2, Counts.AlreadyCurrent: 0, ChangedAfterComparison: 0 } &&
+                  File.ReadAllBytes(Path.Join(to, "Docs", "a.bin")) is [1, 2, 3],
+                "Sync lost a listed file after its folder's name changed only in case.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task CheckMirrorIgnoringDatesAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonMirror-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            Write(new(from), "dated.bin", [4, 5], Time);
+            Write(new(to), "dated.bin", [4, 5], Time.AddHours(1));
+            Write(new(to), "extra.bin", [9], Time);
+            var operations = new FileOperations();
+            var match = new FileMatch(IgnoreDate: true);
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);
+            var mirror = operations.StartMirror(new FolderReference(from), to, new ComparedTrees(match, entries), deadline.Token);
+            while (mirror.ReadProgress() is { Progress.MirrorQuestion: null } observed)
+            {
+                Check(!observed.Ended, "Mirror ended before it asked about the extra file.");
+                await mirror.WaitForProgressAsync(observed, deadline.Token);
+            }
+            Check(mirror.Answer(MirrorDecision.DeleteThem), "Mirror refused the deletion consent.");
+            var report = await mirror.Completion.WaitAsync(deadline.Token);
+            Check(report is { Stopped: false, Counts.AlreadyCurrent: 1, Mirror: { Removed: 1, Refusals.IsEmpty: true, Failure: null } } &&
+                  !File.Exists(Path.Join(to, "extra.bin")) && File.ReadAllBytes(Path.Join(to, "dated.bin")) is [4, 5] &&
+                  File.GetLastWriteTimeUtc(Path.Join(to, "dated.bin")) == Time.AddHours(1),
+                "A file Sync kept by Ignore date blocked Mirror's deletions, or Mirror deleted more than the extra file.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static void SaveInterruptedSync(OperationRecovery recovery, string source, string destination, FileMatch match,
+        CancellationToken token)
+    {
+        using var from = ((EntryOpen.Opened)EntryHandle.OpenParent(source)).Entry;
+        using var to = ((EntryOpen.Opened)EntryHandle.OpenParent(destination)).Entry;
+        var sourceError = from.ReadIdentity(out var sourceId);
+        var destinationError = to.ReadIdentity(out var destinationId);
+        Check(sourceError == 0 && destinationError == 0, "Could not identify the fixture folders.");
+        var volume = OperationVolume.Read(from) ?? throw new InvalidOperationException("Could not identify the test volume.");
+        var scope = new TransferScope(OperationId.Create(), FileOperationKind.Sync, new TransferSource.Folder(source) { Match = match },
+            destination);
+        using var record = recovery.Prepare(scope, [new(new(source, sourceId), volume.Id, [])], new(destination, destinationId),
+            volume.Id, ExistingFiles.UpdateChanged, token);
+        Check(record.BeforeChange(token) is null, "The interrupted Sync could not be saved.");
+    }
+
+    private static async Task<string[]> DifferencesAsync(FileOperations operations, string source, string destination,
+        FileMatch match, CancellationToken token)
+    {
+        var (entries, outcome) = await CompareAsync(operations, source, destination, listSame: false, token, match);
+        Check(outcome is TreeComparisonStep.Compared, "The comparison did not complete.");
+        return [.. entries.Select(static entry => entry.Path).Order(StringComparer.Ordinal)];
+    }
+
+    private static void WriteBoth(string source, string destination, string name, byte[] sourceBytes, byte[] destinationBytes,
+        DateTime modified)
+    {
+        Write(new(source), name, sourceBytes, modified);
+        Write(new(destination), name, destinationBytes, modified);
     }
 
     private static async Task CheckDifferencesAsync()
@@ -152,11 +447,11 @@ internal static class TreeComparisonChecks
     }
 
     private static async Task<(List<TreeEntry> Entries, TreeComparisonStep? Outcome)> CompareAsync(FileOperations operations,
-        string source, string destination, bool listSame, CancellationToken token)
+        string source, string destination, bool listSame, CancellationToken token, FileMatch match = default)
     {
         List<TreeEntry> entries = [];
         TreeComparisonStep? outcome = null;
-        await foreach (var step in operations.CompareTreesAsync(source, destination, listSame, token))
+        await foreach (var step in operations.CompareTreesAsync(source, destination, listSame, match, token))
         {
             if (step is TreeComparisonStep.Page page)
                 entries.AddRange(page.Entries);

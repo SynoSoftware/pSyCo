@@ -30,20 +30,23 @@ public abstract record ArchiveWrite
 /// <summary>A source left out of the archive because it could not be opened, such as a file another program writes.</summary>
 public readonly record struct ArchiveSkip(string Path, int HResult);
 
-public sealed record ArchiveCreateReport(int Files, long Bytes, ImmutableArray<ArchiveSkip> Skipped, ArchiveWrite Result);
+/// <param name="Target">The archive's path, as the request named it.</param>
+public sealed record ArchiveCreateReport(string Target, int Files, long Bytes, ImmutableArray<ArchiveSkip> Skipped, ArchiveWrite Result);
 
 /// <summary>Creates archives and copies entries out of them, each as one turn in the Transfers lane.</summary>
 /// <param name="closing">Cancelled when the engine closes, so a copy out stopped by Exit keeps its recovery record.</param>
 [SupportedOSPlatform("windows")]
 internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? recovery = null, CancellationToken closing = default)
 {
-    internal Operation<ArchiveProgress, ArchiveCreateReport> Create(ArchiveCreation request, CancellationToken token,
-        CancellationToken laneToken)
+    /// <summary>Writes each requested archive in turn, in one turn on the devices of every source folder.</summary>
+    internal Operation<ArchiveProgress, ImmutableArray<ArchiveCreateReport>> Create(ImmutableArray<ArchiveCreation> requests,
+        CancellationToken token, CancellationToken laneToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        if (request.Format == ArchiveFormat.Rar)
-            throw new ArgumentException("RAR archives can be read, not created.", nameof(request));
-        return new((operation, stop) => RunAsync(request, operation, stop), token, laneToken);
+        if (requests.IsDefaultOrEmpty)
+            throw new ArgumentException("Pack needs at least one archive to write.", nameof(requests));
+        if (requests.Any(static request => request.Format == ArchiveFormat.Rar))
+            throw new ArgumentException("RAR archives can be read, not created.", nameof(requests));
+        return new((operation, stop) => RunAsync(requests, operation, stop), token, laneToken);
     }
 
     /// <summary>Tests the opened archive: reads every file it holds and checks what the format can check. It writes nothing.</summary>
@@ -54,22 +57,25 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         return new((operation, stop) => TestAsync(archive, operation, stop), token, laneToken);
     }
 
-    internal ExtractRun Extract(ExtractSelection selection, CancellationToken token, CancellationToken laneToken)
+    /// <summary>Copies out of each selected archive in turn, in one turn on the devices of every archive and destination.
+    /// An archive that cannot be opened or read is reported, and the others still run.</summary>
+    internal ExtractRun Extract(ImmutableArray<ExtractSelection> selections, CancellationToken token, CancellationToken laneToken)
     {
-        ArgumentNullException.ThrowIfNull(selection);
-        if (selection.Names.IsDefaultOrEmpty)
-            throw new ArgumentException("A copy out needs at least one selected name.", nameof(selection));
+        if (selections.IsDefaultOrEmpty)
+            throw new ArgumentException("A copy out needs at least one archive.", nameof(selections));
+        if (selections.Any(static selection => selection.Names.IsDefaultOrEmpty))
+            throw new ArgumentException("A copy out needs at least one selected name.", nameof(selections));
         var answers = new TransferAnswers();
-        return new ExtractRun(answers, (operation, stop) => ExtractAsync(selection, answers, operation, stop), token, laneToken);
+        return new ExtractRun(answers, (operation, stop) => ExtractAsync(selections, answers, operation, stop), token, laneToken);
     }
 
     /// <summary>Claims the saved copy out and runs it again from the start of the archive.</summary>
     /// <param name="password">The archive's password; the record never holds it.</param>
-    internal ExtractRun Continue(OperationRecovery recovery, Guid id, string? password, CancellationToken token,
-        CancellationToken laneToken)
+    internal ExtractRun Continue(OperationRecovery recovery, InterruptedOperation interrupted, string? password,
+        CancellationToken token, CancellationToken laneToken)
     {
         var answers = new TransferAnswers();
-        return new ExtractRun(answers, (operation, stop) => ContinueAsync(recovery, id, password, answers, operation, stop),
+        return new ExtractRun(answers, (operation, stop) => ContinueAsync(recovery, interrupted, password, answers, operation, stop),
             token, laneToken);
     }
 
@@ -82,19 +88,45 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             lease.Finish(new ExtractReport([], Stopped: false, Failure: null)).RecoveryFailure is null;
     }
 
-    /// <summary>Admits the work on the devices of the source folder.</summary>
-    private async Task<ArchiveCreateReport> RunAsync(ArchiveCreation request, Operation<ArchiveProgress, ArchiveCreateReport> operation,
-        CancellationToken token)
+    /// <summary>Admits the work on the devices of the source folders. A folder that cannot be opened fails only its archives.</summary>
+    private async Task<ImmutableArray<ArchiveCreateReport>> RunAsync(ImmutableArray<ArchiveCreation> requests,
+        Operation<ArchiveProgress, ImmutableArray<ArchiveCreateReport>> operation, CancellationToken token)
     {
+        var reports = new ArchiveCreateReport?[requests.Length];
         if (token.IsCancellationRequested)
-            return new(0, 0, [], new ArchiveWrite.Stopped());
-        var devices = ReadDevices(request.Folder.Path, out var error);
-        if (devices is null)
-            return new(0, 0, [], new ArchiveWrite.Failed(request.Folder.Path, error));
+            return Reports();
+        var devices = new List<DeviceId>();
+        var folders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < requests.Length; index++)
+        {
+            var folder = requests[index].Folder.Path;
+            if (!folders.TryGetValue(folder, out var error))
+            {
+                if (ReadDevices(folder, out error) is { } read)
+                    devices.AddRange(read);
+                folders.Add(folder, error);
+            }
+            if (error != 0)
+                reports[index] = new(requests[index].Target, 0, 0, [], new ArchiveWrite.Failed(folder, error));
+        }
+        if (devices.Count == 0)
+            return Reports();
 
         var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
-        return await queue.RunAsync(id, (work, stop) => Task.FromResult(new Writer(request, work, Publisher(operation)).Run(stop)),
-            token).ConfigureAwait(false);
+        return await queue.RunAsync(id, (work, stop) =>
+        {
+            var publish = Publisher(operation);
+            for (var index = 0; index < requests.Length; index++)
+            {
+                if (reports[index] is null && !stop.IsCancellationRequested)
+                    reports[index] = new Writer(requests[index], work, publish).Run(stop);
+            }
+            return Task.FromResult(Reports());
+        }, token).ConfigureAwait(false);
+
+        // An archive that Stop reached before its start was not written.
+        ImmutableArray<ArchiveCreateReport> Reports() =>
+            [.. reports.Select((report, index) => report ?? new(requests[index].Target, 0, 0, [], new ArchiveWrite.Stopped()))];
     }
 
     /// <summary>Admits the Test on the devices of the archive's folder.</summary>
@@ -124,91 +156,116 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
     }
 
-    private async Task<ExtractReport> ExtractAsync(ExtractSelection selection, TransferAnswers answers,
-        Operation<ExtractProgress, ExtractReport> operation, CancellationToken token)
+    /// <remarks>Each archive gets its own recovery record, written before its first change and finished when it ends, so
+    /// the record format holds one archive. Exit keeps the record of the archive in progress; the archives after it have
+    /// none, as they have changed nothing.</remarks>
+    private async Task<ImmutableArray<ExtractedArchive>> ExtractAsync(ImmutableArray<ExtractSelection> selections,
+        TransferAnswers answers, Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation, CancellationToken token)
     {
-        if (token.IsCancellationRequested)
-            return new([], Stopped: true, Failure: null);
-        using var places = Places.Open(selection.Archive.Path, selection.Destination, out var failure);
-        if (places is null)
-            return new([], Stopped: false, failure);
-        if (recovery is not null && CheckLocation(recovery, places.Destination, selection.Destination) is { } overlap)
-            return new([], Stopped: false, Failure: null) { RecoveryFailure = overlap };
+        var reports = new ExtractReport?[selections.Length];
+        var parts = new List<Part>(selections.Length);
+        var records = 0;
+        try
+        {
+            for (var index = 0; index < selections.Length && !token.IsCancellationRequested; index++)
+            {
+                var selection = selections[index];
+                var places = Places.Open(selection.Archive.Path, selection.Destination, out var failure);
+                if (places is null)
+                {
+                    reports[index] = new([], Stopped: false, failure);
+                    continue;
+                }
+                if (recovery is not null && CheckLocation(recovery, places.Destination, selection.Destination) is { } overlap)
+                {
+                    places.Dispose();
+                    reports[index] = new([], Stopped: false, Failure: null) { RecoveryFailure = overlap };
+                    continue;
+                }
+                var job = new OperationRecovery.Saved.Extract(new(selection.Archive.Path, places.ArchiveIdentity),
+                    places.ArchiveVolume.Id, new(selection.Destination, places.DestinationIdentity), places.DestinationVolume.Id,
+                    selection.Folder.Trim('\\'), selection.Names, selection.Policy);
+                var record = recovery?.PrepareExtract(job, closing);
+                record?.ObserveRecord(PublishRecord);
+                parts.Add(new(index, job, places, record, _ => new ArchiveOpening.Opened(selection.Archive)));
+            }
+            if (parts.Count != 0)
+            {
+                var finished = await RunAsync(parts, continues: false, answers, operation, token).ConfigureAwait(false);
+                for (var index = 0; index < parts.Count; index++)
+                    reports[parts[index].Index] = finished[index];
+            }
+        }
+        finally
+        {
+            foreach (var part in parts)
+            {
+                part.Places.Dispose();
+                part.Record?.Dispose();
+            }
+        }
+        // An archive that Stop reached before its start wrote nothing.
+        return [.. selections.Select((selection, index) => new ExtractedArchive(selection.Archive.Path, selection.Destination,
+            reports[index] ?? new([], Stopped: true, Failure: null)))];
 
-        var job = new OperationRecovery.Saved.Extract(new(selection.Archive.Path, places.ArchiveIdentity), places.ArchiveVolume.Id,
-            new(selection.Destination, places.DestinationIdentity), places.DestinationVolume.Id, selection.Folder.Trim('\\'),
-            selection.Names, selection.Policy);
-        using var record = recovery?.PrepareExtract(job, closing);
-        record?.ObserveRecord(operation.SetRecoveryRecord);
-        var report = await RunAsync(job, places, record, continues: false, _ => new ArchiveOpening.Opened(selection.Archive),
-            answers, operation, token).ConfigureAwait(false);
-        return record?.Finish(report) ?? report;
+        // The operation has a record while any of its archives has one.
+        void PublishRecord(bool exists)
+        {
+            records += exists ? 1 : -1;
+            operation.SetRecoveryRecord(records > 0);
+        }
     }
 
-    private async Task<ExtractReport> ContinueAsync(OperationRecovery recovery, Guid id, string? password, TransferAnswers answers,
-        Operation<ExtractProgress, ExtractReport> operation, CancellationToken token)
+    private async Task<ImmutableArray<ExtractedArchive>> ContinueAsync(OperationRecovery recovery, InterruptedOperation interrupted,
+        string? password, TransferAnswers answers, Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation,
+        CancellationToken token)
     {
         if (token.IsCancellationRequested)
-            return new([], Stopped: true, Failure: null);
-        if (recovery.Claim(id, FileOperationKind.Extract, closing, out var claimed) is { } unreadable)
-            return new([], Stopped: false, Failure: null) { RecoveryFailure = unreadable };
+            return Report(new([], Stopped: true, Failure: null));
+        if (recovery.Claim(interrupted.Id, FileOperationKind.Extract, closing, out var claimed) is { } unreadable)
+            return Report(new([], Stopped: false, Failure: null) { RecoveryFailure = unreadable });
         using var record = claimed!;
         record.ObserveRecord(operation.SetRecoveryRecord);
         var job = (OperationRecovery.Saved.Extract)record.Intent;
         using var places = Places.Open(job.Source.Path, job.Destination.Path, out var failure);
         if (places is null)
-            return new([], Stopped: false, failure);
+            return Report(new([], Stopped: false, failure));
         if (places.ArchiveIdentity != job.Source.Identity || places.DestinationIdentity != job.Destination.Identity)
-            return new([], Stopped: false, new IOException("The archive or the destination is no longer the one that the copy out used."));
+            return Report(new([], Stopped: false,
+                new IOException("The archive or the destination is no longer the one that the copy out used.")));
 
         ArchiveExtraction.RemoveTemporary(job.Destination.Path, job.Names, record.Id);
         // The catalog is read again inside the turn, which costs one more pass over the archive.
-        var report = await RunAsync(job, places, record, continues: true, stop => Archives.Open(job.Source.Path, password, stop),
-            answers, operation, token).ConfigureAwait(false);
-        return record.Finish(report);
+        var part = new Part(0, job, places, record, stop => Archives.Open(job.Source.Path, password, stop));
+        return Report((await RunAsync([part], continues: true, answers, operation, token).ConfigureAwait(false))[0]);
+
+        // The list of interrupted operations names the record's archive and destination.
+        ImmutableArray<ExtractedArchive> Report(ExtractReport report) =>
+            [new(interrupted.Source, interrupted.Destination ?? string.Empty, report)];
     }
 
-    /// <summary>Runs one copy out in the Transfers lane on the devices of the archive and of the destination.</summary>
-    /// <param name="open">Gives the opened archive inside the turn.</param>
-    private async Task<ExtractReport> RunAsync(OperationRecovery.Saved.Extract job, Places places, OperationRecovery.Lease? record,
-        bool continues, Func<CancellationToken, ArchiveOpening> open, TransferAnswers answers,
-        Operation<ExtractProgress, ExtractReport> operation, CancellationToken token)
+    /// <summary>Copies out of each part's archive in turn, in one turn in the Transfers lane on the devices of every
+    /// archive and destination. Each part's record is finished as soon as its archive ends.</summary>
+    /// <returns>The report of each part, in the order of <paramref name="parts"/>.</returns>
+    private async Task<ExtractReport[]> RunAsync(IReadOnlyList<Part> parts, bool continues, TransferAnswers answers,
+        Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation, CancellationToken token)
     {
-        var id = queue.Enqueue(OperationLane.Transfers, places.ArchiveVolume.Devices.Concat(places.DestinationVolume.Devices),
+        var id = queue.Enqueue(OperationLane.Transfers,
+            parts.SelectMany(static part => part.Places.ArchiveVolume.Devices.Concat(part.Places.DestinationVolume.Devices)),
             operation.Id);
         try
         {
             return await queue.RunAsync(id, async (work, stop) =>
             {
-                using var extraction = new ArchiveExtraction(places.Destination, job.Policy, work,
-                    (files, bytes) => operation.Update((files, bytes),
-                        static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes }),
-                    (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(
-                        Path.Join(job.Source.Path, job.Folder, relative), Path.Join(job.Destination.Path, relative),
-                        TransferConflict.Replacement), canReplace: true, attributes), record, continues);
-                try
+                var reports = new ExtractReport[parts.Count];
+                for (var index = 0; index < parts.Count; index++)
                 {
-                    var opening = open(stop);
-                    if (opening is not ArchiveOpening.Opened { Archive: var archive })
-                    {
-                        extraction.Failure = OpeningFailure(opening);
-                        return extraction.Report();
-                    }
-                    archive.Pass(extraction, job.Folder, job.Names, stop);
-                    if (!extraction.Stopped && extraction.RecoveryFailure is null)
-                        await ApplyAnswersAsync(extraction, answers, work, stop).ConfigureAwait(false);
+                    var part = parts[index];
+                    var report = stop.IsCancellationRequested ? new ExtractReport([], Stopped: true, Failure: null)
+                        : await CopyOutAsync(part, continues, answers, operation, work, stop).ConfigureAwait(false);
+                    reports[index] = part.Record?.Finish(report) ?? report;
                 }
-                // Stop, or a work period the queue refused because the turn is ending.
-                catch (OperationCanceledException)
-                {
-                    extraction.Stopped = true;
-                }
-                catch (Exception failed) when (failed is IOException or UnauthorizedAccessException)
-                {
-                    extraction.Failure = failed;
-                }
-                // Disposing the extraction removes the files of unanswered questions.
-                return extraction.Report();
+                return reports;
             }, token).ConfigureAwait(false);
         }
         finally
@@ -216,6 +273,49 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             answers.Close(operation);
         }
     }
+
+    /// <summary>Copies out of one archive and applies the answers to its questions before the next archive starts.</summary>
+    private static async Task<ExtractReport> CopyOutAsync(Part part, bool continues, TransferAnswers answers,
+        Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation, OperationWork work, CancellationToken stop)
+    {
+        var job = part.Job;
+        using var extraction = new ArchiveExtraction(part.Places.Destination, job.Policy, work,
+            (files, bytes) => operation.Update((files, bytes),
+                static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes }),
+            (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(
+                Path.Join(job.Source.Path, job.Folder, relative), Path.Join(job.Destination.Path, relative),
+                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues);
+        try
+        {
+            var opening = part.Open(stop);
+            if (opening is not ArchiveOpening.Opened { Archive: var archive })
+            {
+                extraction.Failure = OpeningFailure(opening);
+                return extraction.Report();
+            }
+            archive.Pass(extraction, job.Folder, job.Names, stop);
+            if (!extraction.Stopped && extraction.RecoveryFailure is null)
+                await ApplyAnswersAsync(extraction, answers, work, stop).ConfigureAwait(false);
+        }
+        // Stop, or a work period the queue refused because the turn is ending.
+        catch (OperationCanceledException)
+        {
+            extraction.Stopped = true;
+        }
+        // A damaged archive ends only its own part, so the archives after it still run.
+        catch (Exception failed) when (failed is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            extraction.Failure = failed;
+        }
+        // Disposing the extraction removes the files of unanswered questions.
+        return extraction.Report();
+    }
+
+    /// <summary>One archive of a copy out and the places it holds until the run ends.</summary>
+    /// <param name="Index">The archive's place in the request.</param>
+    /// <param name="Open">Gives the opened archive inside the turn.</param>
+    private sealed record Part(int Index, OperationRecovery.Saved.Extract Job, Places Places, OperationRecovery.Lease? Record,
+        Func<CancellationToken, ArchiveOpening> Open);
 
     private static Exception OpeningFailure(ArchiveOpening opening) => opening switch
     {
@@ -393,7 +493,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             }
         }
 
-        private ArchiveCreateReport Report(ArchiveWrite result) => new(_files, _bytes, _skipped.ToImmutable(), result);
+        private ArchiveCreateReport Report(ArchiveWrite result) => new(request.Target, _files, _bytes, _skipped.ToImmutable(), result);
 
         private void WriteZip(Stream output, List<SelectionWalk.Item> items, CancellationToken stop)
         {

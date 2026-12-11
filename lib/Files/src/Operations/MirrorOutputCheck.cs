@@ -31,8 +31,8 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                 return false;
             }
             var entry = _entries.Current;
-            Failure = Check(_source!, review.Source, entry, source: true, token) ??
-                Check(_destination!, review.Destination, entry, source: false, token);
+            Failure = Check(_source!, review.Source, entry, source: true, ignoresDate: false, token) ??
+                Check(_destination!, review.Destination, entry, source: false, outputs.IgnoresDate, token);
             return Failure is null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException)
@@ -88,7 +88,7 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
     }
 
     private static EntryEditOutcome? Check(EntryHandle root, TransferRoot binding, MirrorEntry expected, bool source,
-        CancellationToken token)
+        bool ignoresDate, CancellationToken token)
     {
         var remaining = expected.RelativePath.AsSpan();
         var current = root;
@@ -118,7 +118,7 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                     if (error != 0)
                         return Refused(error);
                     if ((tag.Attributes & FileAttributes.ReparsePoint) != 0 || tag.IsDirectory != expected.Tag.IsDirectory ||
-                        actual.Size != expected.Size || actual.Modified != expected.Modified)
+                        actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified)
                         return Changed();
                     if (!source)
                         return null;

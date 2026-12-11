@@ -24,12 +24,14 @@ public readonly record struct ExtractProgress(int Files, long Bytes) : IQuestion
         ImmutableDictionary<TransferQuestionId, TransferQuestion>? pending) => this with { PendingQuestions = pending };
 }
 
-/// <summary>Observes a copy out and accepts answers to its questions, as <see cref="TransferRun"/> does for Copy.</summary>
-public sealed class ExtractRun : Operation<ExtractProgress, ExtractReport>
+/// <summary>Observes a copy out and accepts answers to its questions, as <see cref="TransferRun"/> does for Copy. Its report
+/// has one part for each archive, in the order they were requested.</summary>
+public sealed class ExtractRun : Operation<ExtractProgress, ImmutableArray<ExtractedArchive>>
 {
     private readonly TransferAnswers _answers;
 
-    internal ExtractRun(TransferAnswers answers, Func<Operation<ExtractProgress, ExtractReport>, CancellationToken, Task<ExtractReport>> run,
+    internal ExtractRun(TransferAnswers answers,
+        Func<Operation<ExtractProgress, ImmutableArray<ExtractedArchive>>, CancellationToken, Task<ImmutableArray<ExtractedArchive>>> run,
         CancellationToken token, CancellationToken laneToken) : base(run, token, laneToken) => _answers = answers;
 
     /// <remarks>An accepted answer is applied by the worker. Its outcome appears in the report.</remarks>
@@ -71,6 +73,11 @@ public sealed record ExtractReport(ImmutableArray<ExtractItem> Items, bool Stopp
     /// be removed after the work ended.</summary>
     public EntryEditOutcome? RecoveryFailure { get; init; }
 }
+
+/// <summary>One archive's part of a copy out.</summary>
+/// <param name="Archive">The archive file.</param>
+/// <param name="Destination">The folder that received its entries.</param>
+public sealed record ExtractedArchive(string Archive, string Destination, ExtractReport Report);
 
 /// <summary>Writes selected archive entries into a destination folder in one forward pass over the archive.</summary>
 /// <remarks>

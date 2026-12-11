@@ -37,6 +37,7 @@ public sealed class FileOperations
     private readonly ChecksumOperation _checksums;
     private readonly ArchiveOperation _archives;
     private readonly AttributeOperation _attributes;
+    private readonly DuplicateOperation _duplicates;
     private readonly OperationRecovery? _recovery;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
@@ -58,6 +59,7 @@ public sealed class FileOperations
         _checksums = new ChecksumOperation(queue);
         _archives = new ArchiveOperation(queue, recovery, recovery is null ? default : _closing.Token);
         _attributes = new AttributeOperation(queue);
+        _duplicates = new DuplicateOperation(queue, new FileSearch(index));
         _recovery = recovery;
     }
 
@@ -113,7 +115,7 @@ public sealed class FileOperations
         if (interrupted.Kind != FileOperationKind.Extract)
             throw new ArgumentException("The interrupted operation is not a copy out.", nameof(interrupted));
         var recovery = Recovery;
-        return Submit(() => _archives.Continue(recovery, interrupted.Id, password, cancellationToken, _transferStop.Token),
+        return Submit(() => _archives.Continue(recovery, interrupted, password, cancellationToken, _transferStop.Token),
             static operation => operation.Completion,
             operation => Describe(operation, FileOperationKind.Extract, interrupted.Source, interrupted.Destination));
     }
@@ -176,6 +178,16 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         StartSync(new TransferSource.Folder(source.Path, source.Identity), destination, cancellationToken);
 
+    /// <summary>Synchronizes by the rule of a comparison the person saw, and acts as it listed each file that is still
+    /// as it was listed. A file that changed after the comparison is compared again and counted in
+    /// <see cref="TransferReport.ChangedAfterComparison"/>. An interrupted run continues by the rule alone.</summary>
+    public TransferRun StartSync(FolderReference source, string destination, ComparedTrees compared,
+        CancellationToken cancellationToken = default) =>
+        StartSync(ComparedSource(source, compared), new TransferDestination.Root(destination), cancellationToken);
+
+    private static TransferSource.Folder ComparedSource(FolderReference source, ComparedTrees compared) =>
+        new(source.Path, source.Identity) { Match = compared.Match, Compared = compared.Entries };
+
     internal TransferRun StartSync(string source, string destination, MirrorOutputs outputs,
         CancellationToken token) => StartSync(new TransferSource.Folder(source), new TransferDestination.Root(destination), token, outputs);
 
@@ -191,13 +203,19 @@ public sealed class FileOperations
     public MirrorOperation StartMirror(FolderReference source, string destination, CancellationToken cancellationToken = default) =>
         StartMirror(source, new TransferDestination.Root(destination), cancellationToken);
 
-    public MirrorOperation StartMirror(FolderReference source, TransferDestination destination, CancellationToken cancellationToken = default)
-    {
-        var folder = new TransferSource.Folder(source.Path, source.Identity);
-        return Submit(() => _transfers.StartMirror(folder, destination, cancellationToken, _transferStop.Token),
+    public MirrorOperation StartMirror(FolderReference source, TransferDestination destination, CancellationToken cancellationToken = default) =>
+        StartMirror(new TransferSource.Folder(source.Path, source.Identity), destination, cancellationToken);
+
+    /// <summary>Mirrors as <see cref="StartSync(FolderReference, string, ComparedTrees, CancellationToken)"/> synchronizes,
+    /// then asks before it deletes the destination's extra entries.</summary>
+    public MirrorOperation StartMirror(FolderReference source, string destination, ComparedTrees compared,
+        CancellationToken cancellationToken = default) =>
+        StartMirror(ComparedSource(source, compared), new TransferDestination.Root(destination), cancellationToken);
+
+    private MirrorOperation StartMirror(TransferSource.Folder folder, TransferDestination destination, CancellationToken cancellationToken) =>
+        Submit(() => _transfers.StartMirror(folder, destination, cancellationToken, _transferStop.Token),
             static operation => operation.Completion,
             operation => DescribeTransfer(operation, FileOperationKind.Mirror, folder, destination.Path));
-    }
 
     /// <summary>Reviews the destination-only entries between two existing folders. Dispose the available review.</summary>
     public Task<MirrorReviewOutcome> ReviewMirrorAsync(string source, string destination,
@@ -208,13 +226,15 @@ public sealed class FileOperations
     /// transfer lane. It yields pages while it reads, then one <see cref="TreeComparisonStep.Compared"/> or
     /// <see cref="TreeComparisonStep.Failed"/>, and it ends without either when it is stopped.</summary>
     /// <param name="listSame">Lists the files that are the same; otherwise they are only counted.</param>
+    /// <param name="match">The rule that calls two files the same. By content reads only files that the size and date
+    /// rule already calls the same.</param>
     public async IAsyncEnumerable<TreeComparisonStep> CompareTreesAsync(string source, string destination, bool listSame,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        FileMatch match, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var pages = Channel.CreateBounded<TreeComparisonStep.Page>(
             new BoundedChannelOptions(2) { SingleReader = true, SingleWriter = true });
-        var comparing = RequestAsync(token => TreeComparison.ReadAsync(source, destination, listSame, _queue, pages.Writer, token),
+        var comparing = RequestAsync(token => TreeComparison.ReadAsync(source, destination, listSame, match, _queue, pages.Writer, token),
             stop.Token);
         try
         {
@@ -239,9 +259,19 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         Submit(() => _checksums.Verify(sources, cancellationToken, _transferStop.Token), static operation => operation.Completion);
 
-    public Operation<ArchiveProgress, ArchiveCreateReport> StartCreateArchive(ArchiveCreation request,
+    /// <summary>Finds the files below the folders that are copies of each other. It lists them from the index where the
+    /// index holds the whole folder, else from the disk, and reads contents in the Transfers lane on their devices, so
+    /// it waits behind a copy on the same disk. A stop keeps the groups confirmed so far.</summary>
+    /// <exception cref="ArgumentException">A folder is not a valid path, or the request asks for nothing to compare.</exception>
+    public Operation<DuplicateProgress, DuplicateReport> StartFindDuplicates(DuplicateSearch request,
         CancellationToken cancellationToken = default) =>
-        Submit(() => _archives.Create(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+        Submit(() => _duplicates.Start(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+
+    /// <summary>Writes each requested archive in turn as one operation, as Pack with separate archives asks. A source
+    /// folder that cannot be opened fails only its archives. The report has one part for each request, in order.</summary>
+    public Operation<ArchiveProgress, ImmutableArray<ArchiveCreateReport>> StartCreateArchive(ImmutableArray<ArchiveCreation> requests,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _archives.Create(requests, cancellationToken, _transferStop.Token), static operation => operation.Completion);
 
     /// <summary>Tests the opened archive as Total Commander's Test archive does: reads every file and reports the damaged
     /// ones. It writes nothing and runs in the Transfers lane on the archive's devices.</summary>
@@ -249,10 +279,15 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         Submit(() => _archives.Test(archive, cancellationToken, _transferStop.Token), static operation => operation.Completion);
 
-    public ExtractRun StartExtract(ExtractSelection selection,
+    /// <summary>Copies out of each selected archive in turn as one operation, as Unpack of several archives asks. An archive
+    /// that cannot be opened or read is reported, and the others still run. The report has one part for each selection, in
+    /// order.</summary>
+    public ExtractRun StartExtract(ImmutableArray<ExtractSelection> selections,
         CancellationToken cancellationToken = default) =>
-        Submit(() => _archives.Extract(selection, cancellationToken, _transferStop.Token), static operation => operation.Completion,
-            operation => Describe(operation, FileOperationKind.Extract, selection.Archive.Path, selection.Destination));
+        Submit(() => _archives.Extract(selections, cancellationToken, _transferStop.Token), static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Extract,
+                SourceFolder.CommonFolder(selections.Select(static selection => selection.Archive.Path)),
+                SourceFolder.CommonFolder(selections.Select(static selection => selection.Destination))));
 
     /// <summary>Sets and clears attributes and the modified time of the selected rows. It waits in the Transfers lane.</summary>
     /// <remarks>Pass the folder reference captured with the selection. It never enters a link to a folder.</remarks>

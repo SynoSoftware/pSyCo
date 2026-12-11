@@ -38,8 +38,12 @@ internal sealed class OperationRecovery(string directory)
     private const int FoldersDeleteFormat = 10;
     // A Copy or Move that keeps folder paths or verifies its copies, from one folder or several.
     private const int OptionsTransferFormat = 11;
+    // A Sync or Mirror that compares by content or ignores dates; a record without it compares sizes and dates.
+    private const int MatchedSyncFormat = 12;
     private const byte VerifiesCopies = 1;
     private const byte KeepsFolderPaths = 2;
+    private const byte ComparesContent = 1;
+    private const byte IgnoresDates = 2;
     private const int MaxPathLength = 32_767;
     private const int SharingViolation = unchecked((int)0x80070020);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<CompletedTransfer?>> _transfers = new();
@@ -55,7 +59,8 @@ internal sealed class OperationRecovery(string directory)
             DestinationName = scope.DestinationName,
             Filter = scope.Source.CopyFilter,
             RelativeBase = scope.Source.KeptFoldersBase,
-            Verify = scope.Source.Verifies
+            Verify = scope.Source.Verifies,
+            Match = (scope.Source as TransferSource.Folder)?.Match ?? default
         };
         return new(this, id, saved, token, completion: completion);
     }
@@ -290,13 +295,15 @@ internal sealed class OperationRecovery(string directory)
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         var format = reader.ReadInt32();
         if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat or RenameFormat
-            or ExtractFormat or FilteredTransferFormat or FoldersTransferFormat or FoldersDeleteFormat or OptionsTransferFormat))
+            or ExtractFormat or FilteredTransferFormat or FoldersTransferFormat or FoldersDeleteFormat or OptionsTransferFormat
+            or MatchedSyncFormat))
             throw new InvalidDataException("Unknown operation recovery format.");
         var kind = (FileOperationKind)reader.ReadByte();
         if (!Enum.IsDefined(kind) || kind is FileOperationKind.Attributes or FileOperationKind.Test ||
             (format is HeldDeleteFormat or HeldChildrenFormat or FoldersDeleteFormat) && kind != FileOperationKind.Delete ||
             format is (NamedTransferFormat or FilteredTransferFormat or FoldersTransferFormat or OptionsTransferFormat) &&
             kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
+            format == MatchedSyncFormat && kind is not (FileOperationKind.Sync or FileOperationKind.Mirror) ||
             (format == RenameFormat) != (kind == FileOperationKind.Rename) ||
             (format == ExtractFormat) != (kind == FileOperationKind.Extract))
             throw new InvalidDataException("Unknown operation kind.");
@@ -327,6 +334,14 @@ internal sealed class OperationRecovery(string directory)
         }
         var saved = new Saved.Transfer(kind, [new(source, volume, [])],
             ReadRoot(reader, stream), new(ReadText(reader, stream)), ExistingFiles.UpdateChanged);
+        if (format == MatchedSyncFormat)
+        {
+            var match = reader.ReadByte();
+            if ((match & ~(ComparesContent | IgnoresDates)) != 0 || match == 0)
+                throw new InvalidDataException("Unknown file match in the transfer record.");
+            RequireEnd(stream);
+            return saved with { Match = new((match & ComparesContent) != 0, (match & IgnoresDates) != 0) };
+        }
         if (format == OptionsTransferFormat)
             return ReadOptionsTransfer(reader, stream, saved, includeSelection, token);
         if (format is NamedTransferFormat or FilteredTransferFormat)
@@ -805,13 +820,14 @@ internal sealed class OperationRecovery(string directory)
             internal NameMask? Filter { get; init; }
             internal string? RelativeBase { get; init; }
             internal bool Verify { get; init; }
+            internal FileMatch Match { get; init; }
             internal string DestinationPath => DestinationName is { } name ? Path.Join(Destination.Path, name) : Destination.Path;
             internal override string DisplayPath => DescribeSource().Path;
 
             internal TransferSource DescribeSource()
             {
                 if (Kind is not (FileOperationKind.Copy or FileOperationKind.Move))
-                    return new TransferSource.Folder(Source.Path);
+                    return new TransferSource.Folder(Source.Path) { Match = Match };
                 return Sources is [var only] ? Selection(only)
                     : new TransferSource.Selections([.. Sources.Select(Selection)]);
 
@@ -998,6 +1014,7 @@ internal sealed class OperationRecovery(string directory)
                             Saved.Delete { Folders.Length: > 1 } => FoldersDeleteFormat,
                             Saved.Delete { HeldChildren.Count: > 0 } => HeldChildrenFormat,
                             Saved.Delete { Holds.Count: > 0 } => HeldDeleteFormat,
+                            Saved.Transfer { Match: { ByContent: true } or { IgnoreDate: true } } => MatchedSyncFormat,
                             Saved.Transfer { RelativeBase: not null } or Saved.Transfer { Verify: true } => OptionsTransferFormat,
                             Saved.Transfer { Sources.Length: > 1 } => FoldersTransferFormat,
                             Saved.Transfer { Filter: not null } => FilteredTransferFormat,
@@ -1076,6 +1093,11 @@ internal sealed class OperationRecovery(string directory)
             {
                 WriteRoot(writer, transfer.Destination);
                 WriteText(writer, transfer.DestinationVolume.Value);
+                if (transfer.Match is { ByContent: true } or { IgnoreDate: true })
+                {
+                    writer.Write((byte)((transfer.Match.ByContent ? ComparesContent : 0) | (transfer.Match.IgnoreDate ? IgnoresDates : 0)));
+                    return;
+                }
                 if (transfer.RelativeBase is not null || transfer.Verify)
                 {
                     WriteText(writer, transfer.DestinationName ?? string.Empty, allowEmpty: true);

@@ -11,7 +11,8 @@ public enum TreeDifference
 {
     /// <summary>Only the source has it, so Sync copies it.</summary>
     SourceOnly,
-    /// <summary>Both have the file with another size or last write time, so Sync replaces it.</summary>
+    /// <summary>Both have the file and the <see cref="FileMatch"/> calls them different, or By content could not
+    /// read them, so Sync replaces it.</summary>
     Changed,
     Same,
     /// <summary>Only the destination has it: Sync keeps it and Mirror deletes it.</summary>
@@ -30,16 +31,24 @@ public readonly record struct TreeSide(ulong? Size, DateTimeOffset? Modified);
 /// that root has no entry of this name. A folder that one side alone has is one entry for all it holds.</summary>
 public sealed record TreeEntry(string Path, bool IsFolder, TreeDifference Difference, TreeSide? Source, TreeSide? Destination)
 {
-    /// <summary>Why a <see cref="TreeDifference.NotCompared"/> entry was not compared.</summary>
+    /// <summary>Why a <see cref="TreeDifference.NotCompared"/> entry was not compared, or why By content could not
+    /// read a <see cref="TreeDifference.Changed"/> file.</summary>
     public EntryEditOutcome? Failure { get; init; }
 }
+
+/// <summary>A comparison the person saw: its rule and every entry it listed. Sync and Mirror act on it.</summary>
+public sealed record ComparedTrees(FileMatch Match, IReadOnlyList<TreeEntry> Entries);
 
 /// <summary>What a synchronization of the compared trees changes.</summary>
 /// <param name="CopyFiles">The files Sync copies or replaces, including those in folders the destination lacks.</param>
 /// <param name="CopyBytes">The source bytes of those files.</param>
 /// <param name="DestinationOnly">What Mirror deletes, counted as its review counts it.</param>
 public readonly record struct TreeTotals(long CopyFiles, ulong CopyBytes, long Same, long Conflicts, long NotCompared,
-    MirrorTally DestinationOnly);
+    MirrorTally DestinationOnly)
+{
+    /// <summary>The files By content could not read. They count in <see cref="CopyFiles"/>, because Sync replaces them.</summary>
+    public long Unreadable { get; init; }
+}
 
 /// <summary>One delivery of a tree comparison.</summary>
 public abstract record TreeComparisonStep
@@ -47,7 +56,12 @@ public abstract record TreeComparisonStep
     private TreeComparisonStep() { }
 
     /// <param name="Items">The entries compared so far, listed or not.</param>
-    public sealed record Page(ImmutableArray<TreeEntry> Entries, long Items) : TreeComparisonStep;
+    public sealed record Page(ImmutableArray<TreeEntry> Entries, long Items) : TreeComparisonStep
+    {
+        /// <summary>The files By content compared so far, including the one it is reading.</summary>
+        public long ContentFiles { get; init; }
+        public ulong ContentBytes { get; init; }
+    }
 
     public sealed record Compared(TreeTotals Totals) : TreeComparisonStep;
 
@@ -61,18 +75,21 @@ public abstract record TreeComparisonStep
 /// the files that are the same and the contents of a folder that one side alone has without listing them.
 /// </summary>
 /// <remarks>Sizes and times come from the folder listings. Sync reads them from each file when it
-/// runs, so a file that is being written can compare differently then.</remarks>
+/// runs, so a file that is being written can compare differently then. By content reads one block of
+/// each file per step, so a large file does not hold the turn or the pages until it ends.</remarks>
 [SupportedOSPlatform("windows")]
 internal sealed class TreeComparison : IDisposable
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
     private const int StepsPerTurn = 64;
     private const int PageLimit = 4096;
+    private const int ContentBlockSize = 1 << 20;
     private static readonly TimeSpan PageInterval = TimeSpan.FromMilliseconds(250);
     private readonly Stack<Frame> _frames = new();
     private readonly string _sourceRoot;
     private readonly string _destinationRoot;
     private readonly bool _listSame;
+    private readonly FileMatch _match;
     private readonly ImmutableArray<TreeEntry>.Builder _page = ImmutableArray.CreateBuilder<TreeEntry>();
     private long _items;
     private long _copyFiles;
@@ -80,26 +97,33 @@ internal sealed class TreeComparison : IDisposable
     private long _same;
     private long _conflicts;
     private long _notCompared;
+    private long _unreadable;
+    private long _contentFiles;
+    private ulong _contentBytes;
     private MirrorTally _extra;
+    private ContentPair? _content;
+    private byte[]? _sourceBlock;
+    private byte[]? _destinationBlock;
 
-    private TreeComparison(SynchronizationRoots roots, bool listSame)
+    private TreeComparison(SynchronizationRoots roots, bool listSame, FileMatch match)
     {
         _sourceRoot = roots.Source.Path;
         _destinationRoot = roots.Destination.Path;
         _listSame = listSame;
+        _match = match;
         _frames.Push(new PairFrame(roots.Source.Handle, roots.Destination.Handle, string.Empty));
     }
 
     /// <summary>Why the roots themselves could not be read; the comparison then ends.</summary>
     private EntryEditOutcome? RootFailure { get; set; }
 
-    private TreeTotals Totals => new(_copyFiles, _copyBytes, _same, _conflicts, _notCompared, _extra);
+    private TreeTotals Totals => new(_copyFiles, _copyBytes, _same, _conflicts, _notCompared, _extra) { Unreadable = _unreadable };
 
     /// <summary>Compares the trees as work of the transfer lane and writes its pages to <paramref name="pages"/>,
     /// which it completes.</summary>
     /// <returns>Null when the comparison was stopped.</returns>
-    internal static Task<TreeComparisonStep?> ReadAsync(string source, string destination, bool listSame, OperationQueue queue,
-        ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token) => Task.Run<TreeComparisonStep?>(async () =>
+    internal static Task<TreeComparisonStep?> ReadAsync(string source, string destination, bool listSame, FileMatch match,
+        OperationQueue queue, ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token) => Task.Run<TreeComparisonStep?>(async () =>
     {
         try
         {
@@ -109,7 +133,7 @@ internal sealed class TreeComparison : IDisposable
             using var roots = opened!;
             token.ThrowIfCancellationRequested();
             var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices);
-            return await queue.RunAsync(turn, (work, stop) => CompareAsync(roots, listSame, work, pages, stop), token)
+            return await queue.RunAsync(turn, (work, stop) => CompareAsync(roots, listSame, match, work, pages, stop), token)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -122,11 +146,11 @@ internal sealed class TreeComparison : IDisposable
         }
     });
 
-    private static async Task<TreeComparisonStep?> CompareAsync(SynchronizationRoots roots, bool listSame, OperationWork work,
-        ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token)
+    private static async Task<TreeComparisonStep?> CompareAsync(SynchronizationRoots roots, bool listSame, FileMatch match,
+        OperationWork work, ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token)
     {
         using var stall = new TransferStallWatch(work, TimeProvider.System);
-        using var comparison = new TreeComparison(roots, listSame);
+        using var comparison = new TreeComparison(roots, listSame, match);
         var locations = new TransferLocations(roots.Source.Path, roots.Destination.Path);
         var delivered = Stopwatch.StartNew();
         try
@@ -137,7 +161,7 @@ internal sealed class TreeComparison : IDisposable
                 try
                 {
                     using var watching = stall.Begin(locations);
-                    reading = comparison.Advance(token);
+                    reading = comparison.Advance(stall.Progressed, token);
                 }
                 finally
                 {
@@ -168,13 +192,19 @@ internal sealed class TreeComparison : IDisposable
         return null;
     }
 
-    /// <summary>Compares up to <see cref="StepsPerTurn"/> entries.</summary>
+    /// <summary>Compares up to <see cref="StepsPerTurn"/> entries or blocks of content.</summary>
+    /// <param name="progressed">Tells the stall watch that a block was read.</param>
     /// <returns>False when the comparison is complete or the roots could not be read.</returns>
-    private bool Advance(CancellationToken token)
+    private bool Advance(Action progressed, CancellationToken token)
     {
         for (var step = 0; step < StepsPerTurn && _page.Count < PageLimit; step++)
         {
             token.ThrowIfCancellationRequested();
+            if (_content is { } content)
+            {
+                CompareBlock(content, progressed);
+                continue;
+            }
             if (!_frames.TryPeek(out var frame))
                 return false;
             if (Read(frame))
@@ -189,7 +219,11 @@ internal sealed class TreeComparison : IDisposable
         return true;
     }
 
-    private TreeComparisonStep.Page TakePage() => new(_page.DrainToImmutable(), _items);
+    private TreeComparisonStep.Page TakePage() => new(_page.DrainToImmutable(), _items)
+    {
+        ContentFiles = _contentFiles,
+        ContentBytes = _contentBytes
+    };
 
     /// <returns>False when the frame has no more entries or could not be read further.</returns>
     private bool Read(Frame frame)
@@ -279,10 +313,12 @@ internal sealed class TreeComparison : IDisposable
         }
         switch (source.Kind)
         {
-            case TransferKind.File when DestinationNames.MetadataMatches(source, destination):
-                _same++;
-                if (_listSame)
-                    List(new(Path.Join(pair.Path, name), IsFolder: false, TreeDifference.Same, Side(source), Side(destination)));
+            case TransferKind.File when _match.MetadataMatches(source, destination):
+                // An empty file has no bytes to compare.
+                if (_match.ByContent && FileTransfer.IsOrdinaryFile(tag) && source.Size > 0)
+                    StartContent(pair, name, existing.Entry.Name, source, destination);
+                else
+                    Same(Path.Join(pair.Path, name), source, destination);
                 break;
             case TransferKind.File when FileTransfer.IsOrdinaryFile(tag):
                 AddCopy(1, Bytes(source));
@@ -448,12 +484,150 @@ internal sealed class TreeComparison : IDisposable
         List(new(path, isFolder, TreeDifference.NotCompared, null, null) { Failure = reason });
     }
 
+    private void Same(string path, TransferEntry source, TransferEntry destination)
+    {
+        _same++;
+        if (_listSame)
+            List(new(path, IsFolder: false, TreeDifference.Same, Side(source), Side(destination)));
+    }
+
+    /// <summary>Opens both files for By content. Later steps read them block by block.</summary>
+    private void StartContent(PairFrame pair, string name, string destinationName, TransferEntry source, TransferEntry destination)
+    {
+        const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
+        var options = new EntryOpenOptions(Share: FileShare.ReadWrite | FileShare.Delete);
+        var path = Path.Join(pair.Path, name);
+        var content = new ContentPair(path, Path.Join(pair.Path, destinationName), source, destination);
+        _contentFiles++;
+        var input = pair.Source.Directory.OpenChild(name, access, options);
+        if (input is EntryOpen.Failed unreadableSource)
+        {
+            FinishContent(content, new EntryEditOutcome.Refused(Path.Join(_sourceRoot, path), unreadableSource.WindowsError));
+            return;
+        }
+        content.Source = ((EntryOpen.Opened)input).Entry;
+        var output = pair.Destination.Directory.OpenChild(destinationName, access, options);
+        if (output is EntryOpen.Failed unreadableDestination)
+        {
+            FinishContent(content, new EntryEditOutcome.Refused(Path.Join(_destinationRoot, content.DestinationPath),
+                unreadableDestination.WindowsError));
+            return;
+        }
+        content.Destination = ((EntryOpen.Opened)output).Entry;
+        _sourceBlock ??= GC.AllocateUninitializedArray<byte>(ContentBlockSize);
+        _destinationBlock ??= GC.AllocateUninitializedArray<byte>(ContentBlockSize);
+        _content = content;
+    }
+
+    /// <summary>Reads the next block of both files at once, so files on two disks are read in parallel, and ends the
+    /// pair at its first difference or its end.</summary>
+    private void CompareBlock(ContentPair content, Action progressed)
+    {
+        var size = content.SourceEntry.Size.GetValueOrDefault();
+        var offset = content.Offset;
+        var count = (int)Math.Min(ContentBlockSize, size - offset);
+        var destination = content.Destination!;
+        var block = _destinationBlock!;
+        var destinationRead = Task.Run(() => ReadFully(destination, block.AsSpan(0, count), offset));
+        var full = false;
+        EntryEditOutcome? failure = null;
+        try
+        {
+            full = ReadFully(content.Source!, _sourceBlock.AsSpan(0, count), offset);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            failure = new EntryEditOutcome.CopyFailed(Path.Join(_sourceRoot, content.Path), error.HResult);
+        }
+        finally
+        {
+            // The buffer and the handle stay in use until the other read ends.
+            ((Task)destinationRead).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+        }
+        try
+        {
+            full &= destinationRead.GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            failure ??= new EntryEditOutcome.CopyFailed(Path.Join(_destinationRoot, content.DestinationPath), error.HResult);
+        }
+        if (failure is not null)
+        {
+            FinishContent(content, failure);
+            return;
+        }
+        progressed();
+        _contentBytes += (ulong)count;
+        // A file that ends early was shortened during the comparison, so it differs.
+        if (!full || !_sourceBlock.AsSpan(0, count).SequenceEqual(_destinationBlock.AsSpan(0, count)))
+        {
+            FinishContent(content, failure: null, same: false);
+            return;
+        }
+        content.Offset = offset + count;
+        if (content.Offset == size)
+            FinishContent(content, failure: null, same: true);
+    }
+
+    private static bool ReadFully(EntryHandle file, Span<byte> block, long offset)
+    {
+        while (!block.IsEmpty)
+        {
+            var read = file.ReadAt(block, offset);
+            if (read == 0)
+                return false;
+            block = block[read..];
+            offset += read;
+        }
+        return true;
+    }
+
+    /// <param name="failure">Why the files could not be read; they then count as different.</param>
+    private void FinishContent(ContentPair content, EntryEditOutcome? failure, bool same = false)
+    {
+        _content = null;
+        content.Dispose();
+        if (same)
+        {
+            Same(content.Path, content.SourceEntry, content.DestinationEntry);
+            return;
+        }
+        if (failure is not null)
+            _unreadable++;
+        AddCopy(1, Bytes(content.SourceEntry));
+        List(new(content.Path, IsFolder: false, TreeDifference.Changed, Side(content.SourceEntry), Side(content.DestinationEntry))
+        {
+            Failure = failure
+        });
+    }
+
     private void List(TreeEntry entry) => _page.Add(entry);
 
     public void Dispose()
     {
+        _content?.Dispose();
         while (_frames.TryPop(out var frame))
             frame.Dispose();
+    }
+
+    /// <summary>A file of both trees whose bytes By content is reading.</summary>
+    private sealed class ContentPair(string path, string destinationPath, TransferEntry source, TransferEntry destination) : IDisposable
+    {
+        internal string Path { get; } = path;
+        /// <summary>The destination file's path relative to its root; its name can differ from the source's in case.</summary>
+        internal string DestinationPath { get; } = destinationPath;
+        internal TransferEntry SourceEntry { get; } = source;
+        internal TransferEntry DestinationEntry { get; } = destination;
+        internal EntryHandle? Source { get; set; }
+        internal EntryHandle? Destination { get; set; }
+        internal long Offset { get; set; }
+
+        public void Dispose()
+        {
+            Source?.Dispose();
+            Destination?.Dispose();
+        }
     }
 
     private readonly record struct Listed(FolderEntry Entry, EntryTag Tag);

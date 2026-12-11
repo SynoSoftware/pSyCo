@@ -14,10 +14,14 @@ internal sealed class MirrorOutputs : IDisposable
     internal bool Complete { get; private set; }
     internal EntryEditOutcome? Failure { get; private set; }
 
-    internal void Bind(TransferRoot source, TransferRoot destination)
+    /// <summary>Sync ignored dates, so a destination file it kept can have another date than its source.</summary>
+    internal bool IgnoresDate { get; private set; }
+
+    internal void Bind(TransferRoot source, TransferRoot destination, bool ignoresDate)
     {
         Source = source;
         Destination = destination;
+        IgnoresDate = ignoresDate;
     }
 
     internal void Record(string path, EntryIdentity identity, EntryTag tag, long? size, DateTimeOffset? modified)

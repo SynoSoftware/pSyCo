@@ -140,6 +140,32 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         }
     }
 
+    /// <summary>Whether the destination file holds the source's bytes, for a Sync that compares by content. A file that
+    /// cannot be read, or a source that changed since it was captured, counts as different, so Sync replaces it.</summary>
+    internal static bool HasSameContent(TransferFileSource source, TransferFileDestination target, bool ignoreCase,
+        CancellationToken token, Action? progressed)
+    {
+        const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
+        if (source.Entry.Size is not long size ||
+            source.Parent.Handle.OpenChild(source.Entry.Name, access, new(Share: FileShare.Read)) is not EntryOpen.Opened input)
+            return false;
+        using var original = input.Entry;
+        if (source.Verify(original) is not null ||
+            target.Parent.Handle.OpenChild(target.Name, access, new(Share: FileShare.Read, IgnoreCase: ignoreCase))
+                is not EntryOpen.Opened output)
+            return false;
+        using var copy = output.Entry;
+        try
+        {
+            return copy.ReadTransferEntry(target.Name, out var existing, out _) == 0 && existing.Size == size &&
+                ReadMatchingPrefix(original, copy, size, token, progressed) == size;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
     private static long ReadMatchingPrefix(EntryHandle source, EntryHandle destination, long size, CancellationToken token,
         Action? progressed)
     {

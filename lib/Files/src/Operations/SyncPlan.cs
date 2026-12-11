@@ -1,0 +1,202 @@
+namespace Syno.Files;
+
+internal enum SyncVerdict { Current, Replace, CompareContent }
+
+/// <summary>
+/// Decides for one Sync or Mirror which destination files are current, by its <see cref="FileMatch"/>. A run started
+/// from a comparison follows that comparison for every file that is still as it was listed, so it copies what the
+/// person saw without reading the files again. A file that is not as listed is compared again by the rule and counted.
+/// </summary>
+internal sealed class SyncPlan
+{
+    /// <param name="compared">The entries of the comparison the run starts from; null when there is none.</param>
+    /// <param name="continues">The run continues an interrupted one, which can have left a partial copy at full size.</param>
+    internal SyncPlan(FileMatch match, IReadOnlyList<TreeEntry>? compared, bool continues)
+    {
+        Match = match;
+        Continues = continues;
+        Unlisted = new(this, SyncFolder.ListState.Unlisted, null);
+        New = new(this, SyncFolder.ListState.New, null);
+        if (compared is null)
+        {
+            Root = Unlisted;
+            return;
+        }
+        var root = new ListedFolder();
+        foreach (var entry in compared)
+        {
+            var folder = root;
+            var names = entry.Path.Split(Path.DirectorySeparatorChar);
+            for (var index = 0; index < names.Length - 1; index++)
+                folder = folder.Folders.GetOrAdd(names[index], static () => new());
+            folder.Entries.Set(names[^1], entry);
+        }
+        Root = new(this, SyncFolder.ListState.Listed, root);
+    }
+
+    internal FileMatch Match { get; }
+    internal bool Continues { get; }
+    internal SyncFolder Root { get; }
+    internal SyncFolder Unlisted { get; }
+    internal SyncFolder New { get; }
+
+    /// <summary>The entries found other than the comparison listed them.</summary>
+    internal long Changed { get; private set; }
+
+    internal void NoteChanged() => Changed++;
+}
+
+/// <summary>A folder that the comparison read on both sides: the entries it listed there, and its folders below that
+/// hold listed entries.</summary>
+internal sealed class ListedFolder
+{
+    internal ListedNames<TreeEntry> Entries { get; } = new();
+    internal ListedNames<ListedFolder> Folders { get; } = new();
+}
+
+/// <summary>Finds a listed name as the destination folder tells names apart, as the comparison matched them.</summary>
+internal sealed class ListedNames<T> where T : class
+{
+    private readonly Dictionary<string, T> _exact = new(StringComparer.Ordinal);
+    // A null value marks two listed names that differ only in case.
+    private Dictionary<string, T?>? _folded;
+
+    internal T GetOrAdd(string name, Func<T> create)
+    {
+        if (!_exact.TryGetValue(name, out var found))
+            Set(name, found = create());
+        return found;
+    }
+
+    internal void Set(string name, T value)
+    {
+        _exact[name] = value;
+        _folded = null;
+    }
+
+    /// <param name="ignoreCase">The destination folder does not tell names apart by case.</param>
+    internal T? Find(string name, bool ignoreCase)
+    {
+        if (_exact.TryGetValue(name, out var found) || !ignoreCase)
+            return found;
+        return Folded().GetValueOrDefault(name);
+    }
+
+    /// <summary>
+    /// True when <paramref name="name"/> fits two listed names that differ only in case, so <see cref="Find"/> gives
+    /// none of them and the name is not "absent from the list".
+    /// </summary>
+    internal bool IsAmbiguous(string name, bool ignoreCase) =>
+        ignoreCase && !_exact.ContainsKey(name) && Folded().TryGetValue(name, out var value) && value is null;
+
+    private Dictionary<string, T?> Folded()
+    {
+        if (_folded is null)
+        {
+            _folded = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var (listed, value) in _exact)
+                _folded[listed] = _folded.ContainsKey(listed) ? null : value;
+        }
+        return _folded;
+    }
+}
+
+/// <summary>A folder of a Sync's source as its <see cref="SyncPlan"/> sees it.</summary>
+internal sealed class SyncFolder
+{
+    private readonly SyncPlan _plan;
+    private readonly ListState _state;
+    private readonly ListedFolder? _listed;
+
+    internal SyncFolder(SyncPlan plan, ListState state, ListedFolder? listed)
+    {
+        _plan = plan;
+        _state = state;
+        _listed = listed;
+    }
+
+    internal enum ListState
+    {
+        /// <summary>The comparison read this folder on both sides and listed its differences.</summary>
+        Listed,
+        /// <summary>The destination lacked the folder, so each file in it is new.</summary>
+        New,
+        /// <summary>No comparison covers the folder: the rule alone decides.</summary>
+        Unlisted
+    }
+
+    /// <summary>False when the comparison listed a destination file of this name, so the run reads that file first
+    /// instead of trying to create its own.</summary>
+    internal bool ExpectsNoDestination(string name, bool ignoreCase) =>
+        _state != ListState.Listed || Find(name, ignoreCase) is { Difference: TreeDifference.SourceOnly };
+
+    /// <summary>Counts a file the run creates where the comparison listed a destination file or nothing.</summary>
+    internal void NoteNoDestination(string name, bool ignoreCase)
+    {
+        if (_state == ListState.Listed && Find(name, ignoreCase) is not { Difference: TreeDifference.SourceOnly })
+            _plan.NoteChanged();
+    }
+
+    internal SyncVerdict Decide(TransferEntry source, TransferEntry existing, bool ignoreCase)
+    {
+        if (source.Kind != TransferKind.File)
+            return SyncVerdict.Replace;
+        var matches = _plan.Match.MetadataMatches(source, existing);
+        if (_state == ListState.Unlisted)
+            return ByRule(matches, source, existing);
+        if (_state == ListState.Listed)
+        {
+            switch (Find(source.Name, ignoreCase))
+            {
+                // The comparison found the files the same, or both appeared after it.
+                case null when matches && !_listed!.Entries.IsAmbiguous(source.Name, ignoreCase):
+                    return SyncVerdict.Current;
+                case { Difference: TreeDifference.Changed or TreeDifference.Same } entry
+                    when IsListed(entry.Source, source) && IsListed(entry.Destination, existing):
+                    return entry.Difference == TreeDifference.Changed ? SyncVerdict.Replace : SyncVerdict.Current;
+                case { Difference: TreeDifference.NotCompared }:
+                    return ByRule(matches, source, existing);
+            }
+        }
+        _plan.NoteChanged();
+        return ByRule(matches, source, existing);
+    }
+
+    /// <summary>The plan of a source folder the run enters.</summary>
+    /// <param name="created">The run created the destination folder.</param>
+    /// <param name="ignoreCase">This folder's destination does not tell names apart by case.</param>
+    internal SyncFolder Enter(string name, bool created, bool ignoreCase)
+    {
+        if (_state != ListState.Listed)
+            return this;
+        switch (Find(name, ignoreCase))
+        {
+            // The comparison lists no folder that it read on both sides.
+            case null when !created:
+                return new(_plan, ListState.Listed, _listed!.Folders.Find(name, ignoreCase) ?? Empty);
+            case { Difference: TreeDifference.NotCompared }:
+                return _plan.Unlisted;
+            case { IsFolder: true, Difference: TreeDifference.SourceOnly } when created:
+                return _plan.New;
+        }
+        _plan.NoteChanged();
+        return created ? _plan.New : _plan.Unlisted;
+    }
+
+    private static readonly ListedFolder Empty = new();
+
+    private SyncVerdict ByRule(bool matches, TransferEntry source, TransferEntry existing)
+    {
+        if (!matches)
+            return SyncVerdict.Replace;
+        // An interrupted Sync keeps no fragment, and its partial copy has the full size and another date.
+        if (_plan.Match.ByContent || _plan.Continues && source.Modified != existing.Modified)
+            return SyncVerdict.CompareContent;
+        return SyncVerdict.Current;
+    }
+
+    private TreeEntry? Find(string name, bool ignoreCase) => _listed!.Entries.Find(name, ignoreCase);
+
+    private static bool IsListed(TreeSide? listed, TransferEntry file) =>
+        listed is { } side && side.Size == (ulong?)file.Size && side.Modified == file.Modified;
+}

@@ -78,6 +78,8 @@ internal static class ArchiveChecks
                 "A file that is not an archive, or a missing file, opened as an archive.");
 
             await CheckCreationAsync(operations, archives, root.FullName, deadline.Token);
+            await CheckUnpackSeveralAsync(operations, archives, root.FullName, deadline.Token);
+            await CheckContentDetectionAsync(archives, root.FullName, deadline.Token);
             await CheckFormatsAsync(archives, root.FullName, deadline.Token);
             await CheckTarLinksAsync(archives, root.FullName, deadline.Token);
             await CheckLargeEntryAsync(archives, root.FullName, deadline.Token);
@@ -92,7 +94,8 @@ internal static class ArchiveChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: TAR and TGZ catalogs, safe stored paths, archive folder listings, copy out with existing-file policies, questions and recovery, view copies, damaged archives, " +
-            "ZIP, 7z and RAR reading with passwords and the stored CRC, ZIP, 7z, TAR and TGZ creation, TAR and RAR links as " +
+            "ZIP, 7z and RAR reading with passwords and the stored CRC, ZIP, 7z, TAR and TGZ creation, separate archives and " +
+            "several archives unpacked in one operation, a ZIP opened by its content, TAR and RAR links as " +
             "copies or text files, Stop inside a large TGZ entry, and Test of a good and a damaged ZIP and of a TGZ whose checksum differs.");
     }
 
@@ -357,19 +360,19 @@ internal static class ArchiveChecks
         CancellationToken token)
     {
         var target = Directory.CreateDirectory(Path.Join(root, "scheduled")).FullName;
-        var operation = operations.StartExtract(new(archive, "", ["docs", "deep"], target, ExistingFiles.Skip), token);
-        var report = await operation.Completion;
+        var operation = operations.StartExtract([new(archive, "", ["docs", "deep"], target, ExistingFiles.Skip)], token);
+        var report = (await operation.Completion).Single().Report;
         Check(report is { Stopped: false, Failure: null, Items: [_, _] } &&
               report.Items.All(item => item.Outcome is ExtractOutcome.Written) &&
               operation.ReadProgress() is { Ended: true, Progress: { Files: 2, Bytes: 6 } } &&
               File.ReadAllText(Path.Join(target, @"deep\x\y.txt")) == "y",
             "A scheduled copy out lost an entry or reported other progress than it wrote.");
 
-        var missing = await operations.StartExtract(new(archive, "", ["docs"], Path.Join(root, "absent"), ExistingFiles.Skip), token)
-            .Completion;
+        var missing = (await operations.StartExtract([new(archive, "", ["docs"], Path.Join(root, "absent"), ExistingFiles.Skip)], token)
+            .Completion).Single().Report;
         Check(missing is { Failure: not null, Items.IsEmpty: true }, "A copy out into a missing folder did not report why it wrote nothing.");
-        var stopped = await operations.StartExtract(new(archive, "", ["docs"], target, ExistingFiles.Skip),
-            new CancellationToken(canceled: true)).Completion;
+        var stopped = (await operations.StartExtract([new(archive, "", ["docs"], target, ExistingFiles.Skip)],
+            new CancellationToken(canceled: true)).Completion).Single().Report;
         Check(stopped is { Stopped: true, Items.IsEmpty: true }, "A copy out stopped before its start still wrote.");
 
         // The scheduled copy out asks: about every file under Ask, and about a read-only file under any policy.
@@ -380,7 +383,7 @@ internal static class ArchiveChecks
         File.WriteAllText(plain, "kept");
         File.WriteAllText(held, "old");
         File.SetAttributes(held, FileAttributes.ReadOnly);
-        var run = operations.StartExtract(new(archive, "", ["b.txt", "docs"], asked, ExistingFiles.Ask), token);
+        var run = operations.StartExtract([new(archive, "", ["b.txt", "docs"], asked, ExistingFiles.Ask)], token);
         var questions = await QuestionsAsync(run, 2, token);
         var first = questions.Values.Single(question => question.Destination == plain);
         var second = questions.Values.Single(question => question.Destination == held);
@@ -389,7 +392,7 @@ internal static class ArchiveChecks
             "Copy out did not ask about a file of the same name, or did not name the read-only attribute.");
         Check(run.Answer(first.QuestionId, TransferDecision.KeepBoth) && run.Answer(second.QuestionId, TransferDecision.Replace),
             "Copy out refused an answer to its question.");
-        var answered = await run.Completion;
+        var answered = (await run.Completion).Single().Report;
         Check(answered.Items.Single(item => item.Path == "b.txt").Outcome is ExtractOutcome.Written { Name: "b (2).txt" } &&
               File.ReadAllText(plain) == "kept" && File.ReadAllText(Path.Join(asked, "b (2).txt")) == "bb" &&
               File.ReadAllText(held) == "alpha" && (File.GetAttributes(held) & FileAttributes.ReadOnly) == 0 &&
@@ -398,20 +401,20 @@ internal static class ArchiveChecks
 
         File.WriteAllText(held, "old");
         File.SetAttributes(held, FileAttributes.ReadOnly);
-        run = operations.StartExtract(new(archive, "", ["docs"], asked, ExistingFiles.UpdateChanged), token);
+        run = operations.StartExtract([new(archive, "", ["docs"], asked, ExistingFiles.UpdateChanged)], token);
         questions = await QuestionsAsync(run, 1, token);
         Check(questions.Values.Single() is { ProtectedAttributes: FileAttributes.ReadOnly } only &&
               run.Answer(only.QuestionId, TransferDecision.Skip),
             "Update changed did not ask before replacing a read-only file.");
-        Check((await run.Completion).Items is [{ Outcome: ExtractOutcome.Skipped }] && File.ReadAllText(held) == "old" &&
+        Check((await run.Completion).Single().Report.Items is [{ Outcome: ExtractOutcome.Skipped }] && File.ReadAllText(held) == "old" &&
               !Directory.EnumerateFiles(asked, "~syco-*", SearchOption.AllDirectories).Any(),
             "A skipped question did not keep the read-only file, or left the written entry behind.");
 
         File.WriteAllText(plain, "kept");
-        run = operations.StartExtract(new(archive, "", ["b.txt"], asked, ExistingFiles.Ask), token);
+        run = operations.StartExtract([new(archive, "", ["b.txt"], asked, ExistingFiles.Ask)], token);
         await QuestionsAsync(run, 1, token);
         await run.StopAsync();
-        Check(await run.Completion is { Stopped: true } && File.ReadAllText(plain) == "kept" &&
+        Check(await run.Completion is [{ Report.Stopped: true }] && File.ReadAllText(plain) == "kept" &&
               !Directory.EnumerateFiles(asked, "~syco-*", SearchOption.AllDirectories).Any(),
             "Stop with an open question changed the file or left the written entry behind.");
         File.SetAttributes(held, FileAttributes.Normal);
@@ -426,12 +429,12 @@ internal static class ArchiveChecks
         File.WriteAllText(plain, "kept");
 
         var session = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
-        var run = session.StartExtract(new(archive, "", ["docs", "b.txt"], target, ExistingFiles.Ask), token);
+        var run = session.StartExtract([new(archive, "", ["docs", "b.txt"], target, ExistingFiles.Ask)], token);
         await QuestionsAsync(run, 1, token);
         Check(session.ReadExit() is [{ Kind: FileOperationKind.Extract, HasRecoveryRecord: true }],
             "A copy out that changed a file did not list its recovery record for Exit.");
         await session.ShutdownAsync();
-        Check(await run.Completion is { Stopped: true } && File.ReadAllText(plain) == "kept" &&
+        Check(await run.Completion is [{ Report.Stopped: true }] && File.ReadAllText(plain) == "kept" &&
               !Directory.EnumerateFiles(target, "~syco-*", SearchOption.AllDirectories).Any(),
             "Exit with an open question changed the file or left a temporary file.");
 
@@ -446,15 +449,18 @@ internal static class ArchiveChecks
             var continued = session.ContinueExtract(saved, cancellationToken: token);
             var questions = await QuestionsAsync(continued, 1, token);
             Check(continued.Answer(questions.Keys.Single(), TransferDecision.Skip), "Continue refused an answer to its question.");
-            var report = await continued.Completion;
-            Check(report is { Stopped: false, Failure: null, RecoveryFailure: null } &&
+            var continuedParts = await continued.Completion;
+            var report = continuedParts.Single().Report;
+            Check(continuedParts is [{ Archive: var continuedArchive, Destination: var continuedTarget }] &&
+                  continuedArchive == archive.Path && continuedTarget == target &&
+                  report is { Stopped: false, Failure: null, RecoveryFailure: null } &&
                   report.Items.Single(item => item.Path == @"docs\a.txt").Outcome is ExtractOutcome.AlreadyCurrent &&
                   report.Items.Single(item => item.Path == "b.txt").Outcome is ExtractOutcome.Skipped &&
                   (await session.ReadInterruptedOperationsAsync(token)).Operations.IsEmpty,
                 "Continue wrote a finished file again, lost the question, or kept the record after it ended.");
 
             // A crash can leave a written entry under its temporary name; Dismiss removes it with the record.
-            run = session.StartExtract(new(archive, "", ["docs", "b.txt"], target, ExistingFiles.Ask), token);
+            run = session.StartExtract([new(archive, "", ["docs", "b.txt"], target, ExistingFiles.Ask)], token);
             await QuestionsAsync(run, 1, token);
             await session.ShutdownAsync();
             await run.Completion;
@@ -505,8 +511,8 @@ internal static class ArchiveChecks
             foreach (var (name, format) in new[] { ("set.tar", ArchiveFormat.Tar), ("set.tgz", ArchiveFormat.TarGzip), ("set.zip", ArchiveFormat.Zip),
                          ("set.7z", ArchiveFormat.SevenZip) })
             {
-                var report = await operations.StartCreateArchive(Request(name, format), token).Completion;
-                Check(report is { Result: ArchiveWrite.Written, Files: 2, Bytes: 10, Skipped: [{ Path: var skipped }] } &&
+                var report = await operations.StartCreateArchive([Request(name, format)], token).Completion;
+                Check(report is [{ Result: ArchiveWrite.Written, Files: 2, Bytes: 10, Skipped: [{ Path: var skipped }] }] &&
                       skipped == Path.Join(work, "locked.txt"),
                     $"Creating {name} lost a file, read the file another program writes, or did not report it.");
             }
@@ -531,22 +537,94 @@ internal static class ArchiveChecks
 
         var existing = Path.Join(output, "set.zip");
         var before = File.GetLastWriteTimeUtc(existing);
-        Check(await operations.StartCreateArchive(Request("set.zip", ArchiveFormat.Zip), token).Completion is { Result: ArchiveWrite.NameInUse } &&
+        Check(await operations.StartCreateArchive([Request("set.zip", ArchiveFormat.Zip)], token).Completion
+                  is [{ Result: ArchiveWrite.NameInUse }] &&
               File.GetLastWriteTimeUtc(existing) == before,
             "Creating an archive replaced a file of the same name.");
 
-        var stopped = await operations.StartCreateArchive(Request("stopped.zip", ArchiveFormat.Zip), new CancellationToken(canceled: true)).Completion;
+        var stopped = await operations.StartCreateArchive([Request("stopped.zip", ArchiveFormat.Zip)],
+            new CancellationToken(canceled: true)).Completion;
         try
         {
-            operations.StartCreateArchive(Request("set.rar", ArchiveFormat.Rar), token);
+            operations.StartCreateArchive([Request("set.rar", ArchiveFormat.Rar)], token);
             Check(false, "A RAR archive was created.");
         }
         catch (ArgumentException)
         {
         }
-        Check(stopped.Result is ArchiveWrite.Stopped && !File.Exists(Path.Join(output, "stopped.zip")) &&
+        Check(stopped is [{ Result: ArchiveWrite.Stopped }] && !File.Exists(Path.Join(output, "stopped.zip")) &&
               !Directory.EnumerateFiles(output, "~syco-*").Any(),
             "A stopped Create left an archive or a temporary file.");
+
+        // Pack with separate archives: one operation writes one archive for each entry, named after it.
+        var separate = Directory.CreateDirectory(Path.Join(root, "separate")).FullName;
+        var parts = await operations.StartCreateArchive([.. entries.Where(entry => entry.Name != "locked.txt").Select(entry =>
+            new ArchiveCreation(new(work), [entry], Path.Join(separate, Path.ChangeExtension(entry.Name, null) + ".zip"),
+                ArchiveFormat.Zip))], token).Completion;
+        Check(parts is [{ Result: ArchiveWrite.Written, Files: 1 }, { Result: ArchiveWrite.Written, Files: 1 }] &&
+              parts[0].Target == Path.Join(separate, "a.zip") && parts[1].Target == Path.Join(separate, "sub.zip"),
+            "Separate packing did not write one archive for each entry in one operation.");
+        using (var single = ZipFile.OpenRead(Path.Join(separate, "a.zip")))
+        using (var folder = ZipFile.OpenRead(Path.Join(separate, "sub.zip")))
+            Check(single.Entries.Select(entry => entry.FullName).SequenceEqual(["a.txt"]) &&
+                  folder.Entries.Select(entry => entry.FullName).SequenceEqual(["sub/", "sub/c.txt"]) &&
+                  new StreamReader(folder.GetEntry("sub/c.txt")!.Open()).ReadToEnd() == "gamma",
+                "A separate archive holds another entry than the one it is named after.");
+    }
+
+    /// <summary>Unpack of several archives: one operation writes each archive into the folder named after it, and an archive
+    /// that can no longer be read is reported while the others unpack.</summary>
+    private static async Task CheckUnpackSeveralAsync(FileOperations operations, Archives archives, string root,
+        CancellationToken token)
+    {
+        var downloads = Directory.CreateDirectory(Path.Join(root, "downloads")).FullName;
+        var target = Directory.CreateDirectory(Path.Join(root, "unpacked")).FullName;
+        List<ExtractSelection> selections = [];
+        foreach (var name in new[] { "one", "cut", "two", "three", "gone" })
+        {
+            var path = Path.Join(downloads, name + ".zip");
+            await using (var output = File.Create(path))
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+            {
+                await using var data = zip.CreateEntry("readme.txt").Open();
+                await data.WriteAsync(Encoding.ASCII.GetBytes(name), token);
+            }
+            var archive = await OpenAsync(archives, path, token);
+            selections.Add(new(archive, "", ["readme.txt"], Directory.CreateDirectory(Path.Join(target, name)).FullName,
+                ExistingFiles.Skip));
+        }
+        File.Delete(Path.Join(downloads, "gone.zip"));
+        // Cut off inside its only entry, the archive can be opened but not read.
+        var cut = Path.Join(downloads, "cut.zip");
+        await File.WriteAllBytesAsync(cut, (await File.ReadAllBytesAsync(cut, token))[..40], token);
+
+        var run = operations.StartExtract([.. selections], token);
+        var parts = await run.Completion;
+        Check(parts.Length == 5 && parts.Where((_, index) => index is 0 or 2 or 3).All(part =>
+                  part.Report is { Failure: null, Stopped: false, Items: [{ Outcome: ExtractOutcome.Written }] }) &&
+              parts[1].Report is { Stopped: false } damaged &&
+              (damaged.Failure is not null || damaged.Items.Any(item => item.Outcome is not ExtractOutcome.Written)) &&
+              parts[4] is { Archive: var gone, Report: { Failure: not null, Items.IsEmpty: true } } && gone == Path.Join(downloads, "gone.zip") &&
+              new[] { "one", "two", "three" }.All(name => File.ReadAllText(Path.Join(target, name, "readme.txt")) == name) &&
+              run.ReadProgress().Progress.Files == 3,
+            "Unpack of several archives did not write each into its own folder, or hid the archive that could not be read.");
+    }
+
+    /// <summary>Ctrl+PgDn opens a file by its content: a ZIP under another extension opens, and a text file does not.</summary>
+    private static async Task CheckContentDetectionAsync(Archives archives, string root, CancellationToken token)
+    {
+        var data = Path.Join(root, "data.bin");
+        await using (var output = File.Create(data))
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            await using var entry = zip.CreateEntry("inside.txt").Open();
+            await entry.WriteAsync(Encoding.ASCII.GetBytes("inside"), token);
+        }
+        var text = Path.Join(root, "notes.txt");
+        await File.WriteAllTextAsync(text, "Plain text, not an archive.\r\n", token);
+        Check(await OpenAsync(archives, data, token) is { Format: ArchiveFormat.Zip, Count: 1 } &&
+              await archives.OpenAsync(text, cancellationToken: token) is ArchiveOpening.NotArchive,
+            "A ZIP named data.bin did not open by its content, or a text file opened as an archive.");
     }
 
     /// <summary>The links of the two archives that Total Commander 11.58 unpacked in its sandbox (plan, Stage 6).</summary>

@@ -9,6 +9,7 @@ if (OperatingSystem.IsWindows())
     await RenameRuleChecks.RunAsync();
     await RenameBatchChecks.RunAsync();
     await ChecksumChecks.RunAsync();
+    await DuplicateChecks.RunAsync();
     await ArchiveChecks.RunAsync();
     await AttributeChecks.RunAsync();
     await SourceFoldersChecks.RunAsync();
@@ -3639,18 +3640,23 @@ static void CheckFolderComparison()
         FileEntry("same-time.txt", 0, 2), FileEntry("REPORT.TXT", 1),
         FileEntry("case.txt", 2), FileEntry("CASE.txt", 1),
         new("unknown.txt", FileAttributes.Normal, 1, null), new("folder", FileAttributes.Directory, null, date),
+        FileEntry("equal.txt", 2, 5), FileEntry("EQUAL-CASE.txt", 2, 5),
     ];
     FolderEntry[] right =
     [
         FileEntry("right.txt", 0), FileEntry("newer.txt", 1), FileEntry("right-newer.txt", 4),
         FileEntry("same-time.txt", 0, 3), FileEntry("report.txt", 0), FileEntry("Case.txt", 2),
-        FileEntry("unknown.txt", 5),
+        FileEntry("unknown.txt", 5), new("folder", FileAttributes.Directory, null, date),
+        FileEntry("equal.txt", 2, 5), FileEntry("equal-case.txt", 2, 5),
     ];
     var differences = FolderComparison.Compare(left, right);
     Check(differences.Left.ToHashSet().SetEquals(["left.txt", "newer.txt", "REPORT.TXT"]) &&
           differences.Right.ToHashSet().SetEquals(["right.txt", "right-newer.txt"]),
         "Folder comparison marked a directory, an older or equal-time file, or an ambiguous name.");
-    Console.WriteLine("PASS: folder comparison marks new files and establishes which side is newer.");
+    Check(differences.LeftSame.ToHashSet().SetEquals(["equal.txt", "EQUAL-CASE.txt"]) &&
+          differences.RightSame.ToHashSet().SetEquals(["equal.txt", "equal-case.txt"]),
+        "Folder comparison called a directory, an older file, a file of another size or an unknown date equal.");
+    Console.WriteLine("PASS: folder comparison marks new files, establishes which side is newer, and finds the equal files.");
 }
 
 static System.Collections.Immutable.ImmutableArray<FolderEntry> TransferEntries(params string[] names) =>

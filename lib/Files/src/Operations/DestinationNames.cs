@@ -39,6 +39,8 @@ internal abstract record Placement
     internal record Create(string Name) : Placement;
     internal sealed record Numbered(string Name, int Number, long Version, string RequestedName) : Create(Name);
     internal sealed record Replace(TransferEntry Existing) : Placement;
+    /// <summary>A Sync reads both files: the existing one is current only when their bytes match.</summary>
+    internal sealed record Compare(TransferEntry Existing) : Placement;
     internal sealed record Merge(string Name) : Placement;
     internal sealed record Current(TransferEntry? Existing = null) : Placement
     {
@@ -62,6 +64,9 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
 
     internal bool IsCaseSensitive { get; } = isCaseSensitive;
     internal bool ReservesNames { get; } = reservesNames;
+
+    /// <summary>Decides for a Sync which existing files are current; null keeps the plain size and date rule.</summary>
+    internal SyncFolder? Sync { get; init; }
     internal bool CanReplace => policy is ExistingFiles.UpdateChanged or ExistingFiles.UpdateNewer or ExistingFiles.Ask;
 
     internal long WriteVersion => Volatile.Read(ref _writeVersion);
@@ -152,7 +157,8 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                         return new Placement.Merge(existing.Name);
                     if (policy == ExistingFiles.Skip)
                         return Skip;
-                    if (continues && MetadataMatches(source, existing))
+                    // A Sync with a plan decides by its own saved rule, also when it continues.
+                    if (continues && Sync is null && MetadataMatches(source, existing))
                     {
                         if (ReservesNames)
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
@@ -163,7 +169,11 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 }
             }
             else if (!isSelfCopy)
+            {
+                if (source.Kind == TransferKind.File)
+                    Sync?.NoteNoDestination(source.Name, ignoreCase: !IsCaseSensitive);
                 return Create(name, source.Kind);
+            }
         }
         return FindNumber(source with { Name = name }, read, continues && policy == ExistingFiles.KeepBoth);
     }
@@ -186,6 +196,13 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
             _names[existing.Name] = new Reservation(++_nextClaim, existing.Kind);
         if (policy == ExistingFiles.Ask)
             return new Placement.Replace(existing);
+        if (Sync is { } sync)
+            return sync.Decide(source, existing, ignoreCase: !IsCaseSensitive) switch
+            {
+                SyncVerdict.Current => Current,
+                SyncVerdict.Replace => new Placement.Replace(existing),
+                _ => new Placement.Compare(existing)
+            };
         // A metadata match can complete a Copy. A Move still keeps its source.
         if (MetadataMatches(source, existing))
             return Current;
@@ -197,8 +214,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
 
     /// <summary>Sync's rule for a file that is already current: both are files with the same known size and last write time.</summary>
     internal static bool MetadataMatches(TransferEntry source, TransferEntry existing) =>
-        source.Kind == TransferKind.File && existing.Kind == TransferKind.File &&
-        source.Size is not null && source.Modified is not null && source.Size == existing.Size && source.Modified == existing.Modified;
+        default(FileMatch).MetadataMatches(source, existing);
 
     private Placement.Create Create(string name, TransferKind kind)
     {
