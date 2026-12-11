@@ -16,6 +16,7 @@ using Windows.UI.Core;
 using Column = Syno.TableView.Column;
 using ColumnLayout = Syno.TableView.ColumnLayout;
 using ItemInvokedEventArgs = Syno.TableView.ItemInvokedEventArgs;
+using PathSegment = Syno.SyCo.Models.PathSegment;
 using SortDirection = Syno.TableView.SortDirection;
 
 namespace Syno.SyCo.Views;
@@ -30,17 +31,25 @@ public sealed partial class FolderPanel : UserControl
     private MenuFlyoutItem? _driveStatus;
     private MenuFlyout? _placesMenu;
     private PanelSearch? _shownSearch;
+    private EntrySort? _folderSort;
+    // What the path bar shows, split from the tab's path each time it changes.
+    private PathSegment[] _segments = [];
+
+    /// <summary>The most subfolders a segment's menu lists; it counts the rest.</summary>
+    private const int SubfolderLimit = 50;
 
     public FolderPanel(Tab tab)
     {
         _tab = tab;
         InitializeComponent();
-        PathBox.Text = tab.Path;
+        ShowSegments();
+        ShowPathArea(editing: false);
         Listing.Schema<EntryRow>().Key(row => (row.Folder, row.Name))
             .SortKey(ColumnOf(EntryColumn.Name), EntrySort.Name, EntrySort.TextOrder)
             .SortKey(ColumnOf(EntryColumn.Extension), EntrySort.Extension, EntrySort.TextOrder)
             .SortKey(ColumnOf(EntryColumn.Size), EntrySort.Size)
-            .SortKey(ColumnOf(EntryColumn.Modified), EntrySort.Modified);
+            .SortKey(ColumnOf(EntryColumn.Modified), EntrySort.Modified)
+            .SortKey(GroupColumn, EntrySort.Group);
         if (tab.Columns is { } columns)
             Listing.Layout = new ColumnLayout(columns.Order, columns.Shown, tab.Sort?.Column.ToString(),
                 tab.Sort is { Descending: true } ? SortDirection.Descending : SortDirection.Ascending);
@@ -71,6 +80,29 @@ public sealed partial class FolderPanel : UserControl
         tab.SortRequested += (_, sort) => SortBy(sort);
         PathBox.QuerySubmitted += (_, args) => Work.ObserveAsync(SubmitPathAsync(args.QueryText));
         PathBox.PreviewKeyDown += OnPathKeyDown;
+        PathBox.LostFocus += (_, _) =>
+        {
+            if (!IsFocusWithin(PathBox))
+                ShowPathArea(editing: false);
+        };
+        PathBar.ItemClicked += OnSegmentClicked;
+        PathBar.PreviewKeyDown += OnPathBarKeyDown;
+        PathBar.ContextRequested += (_, args) =>
+        {
+            if (args.OriginalSource is DependencyObject source && SegmentItem(source) is { } item &&
+                SegmentOf(item) is { } segment)
+            {
+                args.Handled = true;
+                ShowSubfolders(segment, item);
+            }
+        };
+        // A click right of the last segment edits the path, as in Explorer.
+        PathArea.Tapped += (_, args) =>
+        {
+            if (PathBox.Visibility == Visibility.Collapsed &&
+                (args.OriginalSource is not DependencyObject source || SegmentItem(source) is null))
+                EditPath();
+        };
         Listing.ItemInvoked += OpenEntry;
         Listing.ItemContextRequested += (_, request) => EntryMenuRequested?.Invoke(request.Target, request.Position);
         // The table leaves a request from its empty area unhandled, so it reaches the listing.
@@ -127,6 +159,7 @@ public sealed partial class FolderPanel : UserControl
     internal void SetSide(Side side)
     {
         AutomationProperties.SetName(Locations, $"{side} drives and recent folders");
+        AutomationProperties.SetName(PathBar, $"{side} path");
         AutomationProperties.SetName(PathBox, $"{side} folder path");
         // The box copies its name to its inner text box once, so a swap of the panels renames that too.
         if (Descendant<TextBox>(PathBox) is { } text)
@@ -143,13 +176,61 @@ public sealed partial class FolderPanel : UserControl
     /// it, and Windows draws that visual only for keyboard focus.
     /// </summary>
     internal bool FocusListing() => Listing.FocusRows(FocusState.Keyboard) || Listing.Focus(FocusState.Keyboard)
-        || PathBox.Focus(FocusState.Keyboard);
+        || FocusCurrentSegment();
 
-    /// <summary>Puts the caret in the path box with the path selected, so typing replaces it.</summary>
+    /// <summary>
+    /// Shows the path box in place of the path bar and puts the caret in it with the path selected, so typing
+    /// replaces it. The bar returns when the box loses the focus.
+    /// </summary>
     internal void EditPath()
     {
+        ShowPathArea(editing: true);
+        // The box was collapsed, so its template applies only at the next layout.
+        PathBox.UpdateLayout();
         if (PathBox.Focus(FocusState.Keyboard) && Descendant<TextBox>(PathBox) is { } text)
             text.SelectAll();
+        else
+            ShowPathArea(editing: false);
+    }
+
+    /// <summary>Puts the keyboard focus on the current folder in the path bar; results in the panel have no bar.</summary>
+    internal void FocusPathBar()
+    {
+        ShowPathArea(editing: false);
+        if (!FocusCurrentSegment())
+            FocusListing();
+    }
+
+    private bool FocusCurrentSegment()
+    {
+        if (PathBar.Visibility == Visibility.Collapsed)
+            return false;
+        PathBar.UpdateLayout();
+        return Descendant<ItemsRepeater>(PathBar) is { ItemsSourceView: { Count: > 0 } items } repeater &&
+            repeater.TryGetElement(items.Count - 1) is Control current && current.Focus(FocusState.Keyboard);
+    }
+
+    /// <summary>
+    /// Shows one of the path area's three faces: the path box while the person edits the path, else the description
+    /// of the results the panel shows, else the path bar.
+    /// </summary>
+    private void ShowPathArea(bool editing)
+    {
+        if (!editing)
+            PathBox.Text = _tab.Path;
+        var hasResults = _tab.Search is not null;
+        PathBox.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        ResultsFolder.Visibility = !editing && hasResults ? Visibility.Visible : Visibility.Collapsed;
+        PathBar.Visibility = !editing && !hasResults ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The segments are derived from the tab's path; nothing else stores them.</summary>
+    private void ShowSegments()
+    {
+        // An array, because the bar's items source must be a list that WinRT reads.
+        _segments = [.. PathSegments.Split(_tab.Path)];
+        PathBar.ItemsSource = _segments;
+        ResultsFolder.Text = _tab.Path;
     }
 
     private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
@@ -200,6 +281,120 @@ public sealed partial class FolderPanel : UserControl
         FocusListing();
     }
 
+    /// <summary>A click or Enter on a parent segment opens that folder; on the current folder it only returns to the listing.</summary>
+    private void OnSegmentClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args)
+    {
+        if (args.Item is not PathSegment segment)
+            return;
+        OpenFromPathBar(args.Index < _segments.Length - 1 ? segment.Path : null);
+    }
+
+    /// <summary>
+    /// The keyboard returns to the listing, as in Total Commander. It moves after a closing menu has given the focus back
+    /// to the bar, so the bar does not keep it.
+    /// </summary>
+    private void OpenFromPathBar(string? folder)
+    {
+        DispatcherQueue.TryEnqueue(() => FocusListing());
+        if (folder is not null)
+            _ = Work.ObserveAsync(_tab.NavigateAsync(folder));
+    }
+
+    /// <summary>The bar moves with Left and Right and opens with Enter itself. Down opens the focused segment's subfolders; Esc returns to the listing.</summary>
+    private void OnPathBarKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu) || IsDown(VirtualKey.Shift))
+            return;
+        if (args.Key == VirtualKey.Escape)
+            FocusListing();
+        else if (args.Key == VirtualKey.Down && FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+            SegmentItem(focused) is { } item && SegmentOf(item) is { } segment)
+            ShowSubfolders(segment, item);
+        else
+            return;
+        args.Handled = true;
+    }
+
+    private BreadcrumbBarItem? SegmentItem(DependencyObject element)
+    {
+        for (DependencyObject? node = element; node is not null && !ReferenceEquals(node, PathBar); node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is BreadcrumbBarItem item)
+                return item;
+        }
+        return null;
+    }
+
+    /// <returns>Null for the ellipsis, which holds the segments that do not fit.</returns>
+    private static PathSegment? SegmentOf(BreadcrumbBarItem item) => item.Content as PathSegment ?? item.DataContext as PathSegment;
+
+    /// <summary>
+    /// Opens the menu of a segment's subfolders, to jump to a sibling of the folder on the path. The menu shows at
+    /// once and fills when the read ends, so a slow share never holds the window; closing the menu cancels the read.
+    /// </summary>
+    private void ShowSubfolders(PathSegment segment, FrameworkElement target)
+    {
+        _placesMenu?.Hide();
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        var status = new MenuFlyoutItem { Text = "Reading folders…", IsEnabled = false };
+        menu.Items.Add(status);
+        var read = new CancellationTokenSource();
+        _placesMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            read.Cancel();
+            if (_placesMenu == menu)
+                _placesMenu = null;
+        };
+        var index = Array.IndexOf(_segments, segment);
+        var onPath = index >= 0 && index + 1 < _segments.Length ? _segments[index + 1].Name : null;
+        menu.ShowAt(target);
+        _ = Work.ObserveAsync(FillSubfoldersAsync(menu, status, segment.Path, onPath, read.Token));
+    }
+
+    private async Task FillSubfoldersAsync(MenuFlyout menu, MenuFlyoutItem status, string folder, string? onPath,
+        CancellationToken cancellationToken)
+    {
+        SubfolderNames? found;
+        try
+        {
+            found = await _tab.ReadSubfoldersAsync(folder, SubfolderLimit, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        if (cancellationToken.IsCancellationRequested)
+            return;
+        if (found is null)
+        {
+            status.Text = "Couldn’t read this folder";
+            return;
+        }
+        if (found.Total == 0)
+        {
+            status.Text = found.IsComplete ? "No folders" : "Some entries couldn’t be read";
+            return;
+        }
+
+        menu.Items.Remove(status);
+        foreach (var name in found.Names)
+        {
+            var path = System.IO.Path.Join(folder, name);
+            var item = ActionItem(name, () => OpenFromPathBar(path));
+            if (string.Equals(name, onPath, StringComparison.OrdinalIgnoreCase))
+            {
+                item.Icon = new SymbolIcon(Symbol.Accept);
+                AutomationProperties.SetItemStatus(item, "On the path");
+            }
+            menu.Items.Add(item);
+        }
+        if (found.Total > found.Names.Length)
+            menu.Items.Add(new MenuFlyoutItem { Text = $"and {found.Total - found.Names.Length:N0} more", IsEnabled = false });
+        if (!found.IsComplete)
+            menu.Items.Add(new MenuFlyoutItem { Text = "Some entries couldn’t be read", IsEnabled = false });
+    }
+
     private bool IsFocusWithin(UIElement area) =>
         FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsWithin(focused, area);
 
@@ -233,13 +428,16 @@ public sealed partial class FolderPanel : UserControl
         Listing.Sort = new Syno.TableView.Sort(column, sort.Descending ? SortDirection.Descending : SortDirection.Ascending);
     }
 
-    /// <summary>The columns the panel keeps across restarts. Folder shows exactly while the panel shows search results, so it is left out.</summary>
+    /// <summary>
+    /// The columns the panel keeps across restarts. Folder shows exactly while the panel shows search results, and
+    /// Group while it shows duplicates, so both are left out.
+    /// </summary>
     private PanelColumns SavedColumns(ColumnLayout layout)
     {
         var shown = ImmutableDictionary.CreateBuilder<string, bool>(StringComparer.Ordinal);
         foreach (var column in Listing.Columns)
         {
-            if (column.Id is { } id && !ReferenceEquals(column, FolderColumn))
+            if (column.Id is { } id && !ReferenceEquals(column, FolderColumn) && !ReferenceEquals(column, GroupColumn))
                 shown[id] = layout.VisibilityOverrides.TryGetValue(id, out var visible) ? visible : column.IsVisible;
         }
         return new PanelColumns([.. layout.Order], shown.ToImmutable());
@@ -247,7 +445,8 @@ public sealed partial class FolderPanel : UserControl
 
     /// <summary>
     /// Search results and the folder are different lists, so the next rows replace the shown ones whole, from the
-    /// top. The Folder column shows while the results do.
+    /// top. The Folder column shows while the results do. Duplicates also show their Group column and stand in group
+    /// order, so the copies of one file stand together; the folder's order returns with the folder.
     /// </summary>
     private void ShowSearch()
     {
@@ -255,14 +454,28 @@ public sealed partial class FolderPanel : UserControl
         if (ReferenceEquals(search, _shownSearch))
             return;
         var wasSearching = _shownSearch is not null;
+        var wasGrouped = _shownSearch is { Kind: PanelSearchKind.Duplicates };
         _shownSearch = search;
         Listing.Withdraw();
         var searching = search is not null;
-        if (searching == wasSearching)
+        var grouped = search is { Kind: PanelSearchKind.Duplicates };
+        if (searching == wasSearching && grouped == wasGrouped)
             return;
+        if (grouped)
+            _folderSort = _tab.Sort;
         var layout = Listing.Layout;
-        var shown = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal) { [FolderColumn.Id!] = searching };
+        var shown = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal)
+        {
+            [FolderColumn.Id!] = searching,
+            [GroupColumn.Id!] = grouped
+        };
         Listing.Layout = layout with { VisibilityOverrides = shown };
+        if (grouped)
+            Listing.Sort = new Syno.TableView.Sort(GroupColumn, SortDirection.Ascending);
+        else if (wasGrouped)
+            Listing.Sort = _folderSort is { } sort
+                ? new Syno.TableView.Sort(ColumnOf(sort.Column), sort.Descending ? SortDirection.Descending : SortDirection.Ascending)
+                : null;
     }
 
     /// <summary>
@@ -364,6 +577,14 @@ public sealed partial class FolderPanel : UserControl
             _ = Work.ObserveAsync(_tab.UpAsync());
             return;
         }
+        // Ctrl+PgDn opens the file as an archive by its content, as in Total Commander; the table would take it as a page move.
+        if (args.Key == VirtualKey.PageDown && IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu) &&
+            _tab.Current is { } row)
+        {
+            args.Handled = true;
+            _ = Work.ObserveAsync(_tab.OpenAsArchiveAsync(row));
+            return;
+        }
         ListKeyDown?.Invoke(this, args);
     }
 
@@ -376,16 +597,18 @@ public sealed partial class FolderPanel : UserControl
         {
             case nameof(Tab.Path):
                 PathBox.Text = _tab.Path;
+                ShowSegments();
                 break;
             case nameof(Tab.Rows):
                 Listing.ItemsSource = _tab.Rows;
-                _summary.SetRows(_tab.Rows, _tab.HiddenCount);
+                _summary.SetRows(_tab.Rows, _tab.HiddenCount, _tab.Filter);
                 _summary.SetMarks(Listing.Selection.Items);
                 ShowSummary();
                 break;
             case nameof(Tab.Search):
                 ShowSearch();
                 ShowSummary();
+                ShowPathArea(editing: PathBox.Visibility == Visibility.Visible);
                 break;
             case nameof(Tab.FreeBytes):
                 FreeSpace.Text = _tab.FreeBytes is { } free ? $"{ByteSize.Format(free)} free" : string.Empty;

@@ -23,6 +23,9 @@ internal sealed record AttributesPrompt(FolderReference Folder, ImmutableArray<F
 {
     internal bool HasFolders => Entries.Any(static entry => entry.IsDirectory);
 
+    /// <summary>The entry under the panel's cursor when the command started, whose date the dialog can copy; null without one.</summary>
+    internal FolderEntry? Cursor { get; init; }
+
     /// <returns>True when every entry has <paramref name="attribute"/>, false when none has it, null when some have it.</returns>
     internal bool? Shared(FileAttributes attribute)
     {
@@ -227,15 +230,18 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         : RequestAsync(tab, PrepareDeleteAsync);
 
     /// <summary>Asks how the marked entries' attributes and date change, then starts the change as an operation of the queue.</summary>
-    internal Task ChangeAttributesAsync(Tab tab, Func<AttributesPrompt, Task<AttributeChange?>> ask) =>
-        RequestAsync(tab, async (selection, token) =>
+    internal Task ChangeAttributesAsync(Tab tab, Func<AttributesPrompt, Task<AttributeChange?>> ask)
+    {
+        var cursor = tab.Current?.Entry;
+        return RequestAsync(tab, async (selection, token) =>
         {
-            if (await ask(new AttributesPrompt(selection.Folder, selection.Entries)) is not { } change ||
+            if (await ask(new AttributesPrompt(selection.Folder, selection.Entries) { Cursor = cursor }) is not { } change ||
                 token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
                 return null;
             var operation = await Task.Run(() => session.StartChangeAttributes(selection.Folder, selection.Entries, change, token), token);
             return new AttributeActivity(operation) { Source = selection.Folder.Path };
         });
+    }
 
     /// <summary>Asks how to write the checksums of the marked entries, then starts the Create as an operation of the queue.</summary>
     internal Task CreateChecksumsAsync(Tab tab, Func<ChecksumPrompt, Task<ChecksumCreation?>> ask) =>
@@ -273,6 +279,38 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             show(activity, names is [var name] ? name : $"{names.Length:N0} checksum files");
             return activity;
         });
+
+    /// <summary>
+    /// Checks one file against the checksum in <paramref name="clipboardText"/> as one operation of the queue, and
+    /// hands its activity to <paramref name="show"/> with the file's name and the checksum. A text without a checksum
+    /// starts nothing and says why.
+    /// </summary>
+    internal async Task VerifyPastedChecksumAsync(Tab tab, string? clipboardText, Action<ChecksumVerifyActivity, string, string> show)
+    {
+        var read = PastedChecksum.Read(clipboardText);
+        if (read is PastedChecksum.Refused refused)
+        {
+            await showFailure(refused.Reason);
+            return;
+        }
+        var checksum = (PastedChecksum.Found)read;
+        await RequestAsync(tab, async (selection, token) =>
+        {
+            if (selection.Entries is not [{ IsDirectory: false } file])
+            {
+                await showFailure("Select one file to check against the checksum on the clipboard.");
+                return null;
+            }
+            if (await OpenForNewWorkAsync() is not { } session)
+                return null;
+            ImmutableArray<ChecksumSource> sources =
+                [new ChecksumSource.Typed(Path.Join(selection.Folder.Path, file.Name), checksum.Value, checksum.Kinds)];
+            var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
+            var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
+            show(activity, file.Name, checksum.Value);
+            return activity;
+        });
+    }
 
     internal Task<RenameDraft?> CaptureRenameAsync(Tab tab)
     {
@@ -466,11 +504,11 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
 
     /// <summary>Compares two folder trees for Synchronize folders.</summary>
     internal async IAsyncEnumerable<TreeComparisonStep> CompareTreesAsync(string source, string destination, bool listSame,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        FileMatch match, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var session = (await RestoreSessionAsync()).Operations;
         // The caller's own await brings each step to the window, so this loop stays off the window's thread.
-        await foreach (var step in session.CompareTreesAsync(source, destination, listSame, cancellationToken).ConfigureAwait(false))
+        await foreach (var step in session.CompareTreesAsync(source, destination, listSame, match, cancellationToken).ConfigureAwait(false))
             yield return step;
     }
 
@@ -481,8 +519,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var token = _closing.Token;
         var kind = request.Mirror ? FileOperationKind.Mirror : FileOperationKind.Sync;
         if (await StartAsync(session => new TransferActivity(request.Mirror
-                    ? session.StartMirror(request.Source, request.Destination, token)
-                    : session.StartSync(request.Source, request.Destination, token),
+                    ? session.StartMirror(request.Source, request.Destination, request.Compared, token)
+                    : session.StartSync(request.Source, request.Destination, request.Compared, token),
                 kind, new TransferDestination.Typed(request.Destination)) { Source = request.Source.Path })
             is not var (activity, session))
             return false;

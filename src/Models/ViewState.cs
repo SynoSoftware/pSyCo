@@ -8,9 +8,13 @@ public sealed record ViewState
     internal const int SavedRecentLimit = RecentLimit + 1;
     internal const int FavoriteLimit = 50;
     internal const int InactiveTabLimit = 256;
+    internal const int TabNameLimit = 256;
     internal const bool DefaultShowHiddenFiles = true;
 
     public WindowPlacement? Placement { get; init; }
+
+    /// <summary>Where the last Viewer window was; null, as in a file saved before Viewers kept it, places a Viewer on the main window.</summary>
+    public WindowPlacement? ViewerPlacement { get; init; }
     public Side ActiveSide { get; init; } = Side.Left;
     public string? LeftFolder { get; init; }
     public string? RightFolder { get; init; }
@@ -34,6 +38,12 @@ public sealed record ViewState
     public ImmutableArray<SavedTab> RightInactiveTabs { get; init; } = [];
     public int LeftActiveTabIndex { get; init; }
     public int RightActiveTabIndex { get; init; }
+
+    /// <summary>The name the person gave the tab each side shows; null, as in a file saved before tabs had names, shows the folder's name.</summary>
+    public string? LeftTabName { get; init; }
+    public string? RightTabName { get; init; }
+    public bool LeftTabLocked { get; init; }
+    public bool RightTabLocked { get; init; }
     public ImmutableArray<string> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     public double Splitter { get; init; } = 0.5;
@@ -48,8 +58,8 @@ public sealed record PanelColumns(ImmutableArray<string> Order, ImmutableDiction
     internal const int Limit = 64;
 }
 
-/// <summary>A folder tab that a side keeps but does not show.</summary>
-public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns);
+/// <summary>A folder tab that a side keeps but does not show; <paramref name="Name"/> is the name the person gave it.</summary>
+public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns, string? Name = null, bool IsLocked = false);
 
 public sealed record WindowPlacement
 {
@@ -58,6 +68,38 @@ public sealed record WindowPlacement
     public int Width { get; init; }
     public int Height { get; init; }
     public bool Maximized { get; init; }
+
+    /// <summary>
+    /// The placement inside the work area it overlaps most, no larger than that area, as the main window keeps a
+    /// saved place on its screen. Null when it overlaps none of <paramref name="workAreas"/>, such as on a screen
+    /// that was removed, so the window takes its default place.
+    /// </summary>
+    /// <param name="workAreas">Each screen's work area, in screen pixels.</param>
+    internal WindowPlacement? FitIn(IEnumerable<(int X, int Y, int Width, int Height)> workAreas)
+    {
+        (int X, int Y, int Width, int Height)? best = null;
+        long bestOverlap = 0;
+        foreach (var area in workAreas)
+        {
+            long overlapWidth = Math.Min(X + (long)Width, area.X + (long)area.Width) - Math.Max(X, area.X);
+            long overlapHeight = Math.Min(Y + (long)Height, area.Y + (long)area.Height) - Math.Max(Y, area.Y);
+            if (overlapWidth <= 0 || overlapHeight <= 0 || overlapWidth * overlapHeight <= bestOverlap)
+                continue;
+            bestOverlap = overlapWidth * overlapHeight;
+            best = area;
+        }
+        if (best is not { } fit)
+            return null;
+        var width = Math.Min(Width, fit.Width);
+        var height = Math.Min(Height, fit.Height);
+        return this with
+        {
+            X = Math.Clamp(X, fit.X, fit.X + fit.Width - width),
+            Y = Math.Clamp(Y, fit.Y, fit.Y + fit.Height - height),
+            Width = width,
+            Height = height,
+        };
+    }
 }
 
 public sealed record ViewStateLoad(ViewState State, Exception? Error = null);

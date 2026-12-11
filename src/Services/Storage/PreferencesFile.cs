@@ -114,6 +114,9 @@ internal sealed class PreferencesFile
                 case "editor":
                     preferences = preferences with { Editor = ReadText(value) ?? preferences.Editor };
                     break;
+                case "viewer":
+                    preferences = preferences with { Viewer = ReadText(value) ?? preferences.Viewer };
+                    break;
                 case "comparisonTool" when value is JsonObject tool:
                     preferences = preferences with
                     {
@@ -141,7 +144,7 @@ internal sealed class PreferencesFile
                 case "showSearchShortcut":
                     preferences = preferences with { ShowSearchShortcut = ReadGlobalShortcut(value) };
                     break;
-                case "theme" or "editor" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
+                case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
                     or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
                 default:
@@ -233,6 +236,7 @@ internal sealed class PreferencesFile
             writer.WriteStartObject();
             writer.WriteString("theme", preferences.Theme.ToString());
             writer.WriteString("editor", preferences.Editor);
+            writer.WriteString("viewer", preferences.Viewer);
             writer.WriteStartObject("comparisonTool");
             writer.WriteString("program", preferences.Comparison.Program);
             writer.WriteString("arguments", preferences.Comparison.Arguments);

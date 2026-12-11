@@ -522,11 +522,16 @@ public sealed class OperationRow : INotifyPropertyChanged
         TransferActivity { Report: { } report } when report.PreparationFailure is not null ||
             report.RecoveryFailure is not null || report.Mirror?.Failure is not null => OperationState.Failed,
         TransferActivity { Report.Stopped: true } => OperationState.Stopped,
-        ExtractActivity { Report: null } or ExtractActivity { Report.Failure: not null } or
-            ExtractActivity { Report.RecoveryFailure: not null } => OperationState.Failed,
-        ExtractActivity { Report.Stopped: true } => OperationState.Stopped,
-        PackActivity { Report.Result: ArchiveWrite.Stopped } => OperationState.Stopped,
-        PackActivity { Report.Result: not ArchiveWrite.Written } or PackActivity { Report: null } => OperationState.Failed,
+        // Of several archives, one that failed is an issue of the operation; it failed when none unpacked or was written.
+        ExtractActivity { Report: null } => OperationState.Failed,
+        ExtractActivity { Report: { } extracted } when extracted.All(static part => ExtractActivity.Failed(part.Report)) =>
+            OperationState.Failed,
+        ExtractActivity { Report: { } extracted } when extracted.Any(static part => part.Report.Stopped) => OperationState.Stopped,
+        PackActivity { Report: null } => OperationState.Failed,
+        PackActivity { Report: { } packed } when packed.Any(static part => part.Result is ArchiveWrite.Stopped) =>
+            OperationState.Stopped,
+        PackActivity { Report: { } packed } when packed.All(static part => part.Result is not ArchiveWrite.Written) =>
+            OperationState.Failed,
         ArchiveTestActivity { Report: null } or ArchiveTestActivity { Report.Failure: not null } => OperationState.Failed,
         ArchiveTestActivity { Report.Stopped: true } => OperationState.Stopped,
         _ => Report.Count != 0 ? OperationState.Issues : OperationState.Finished
@@ -757,15 +762,18 @@ internal static class OperationText
                 foreach (var issue in report.Issues)
                     lines.Add(Line(issue.Path, Reason(issue.Failure)));
                 break;
-            case ExtractActivity { Report: { } report }:
-                if (report.Failure is { } extractFailure)
-                    lines.Add(Line(activity.Source, extractFailure.Message));
-                if (report.RecoveryFailure is { } extractRecovery)
-                    lines.Add(Line(PathOf(extractRecovery) ?? activity.Destination, Reason(extractRecovery)));
-                foreach (var item in report.Items)
+            case ExtractActivity { Report: { } extracted }:
+                foreach (var (archive, destination, report) in extracted)
                 {
-                    if (ExtractActivity.NeedsAttention(item.Outcome))
-                        lines.Add(Line(Path.Join(activity.Destination, item.Path), Reason(item.Outcome)));
+                    if (report.Failure is { } extractFailure)
+                        lines.Add(Line(archive, extractFailure.Message));
+                    if (report.RecoveryFailure is { } extractRecovery)
+                        lines.Add(Line(PathOf(extractRecovery) ?? destination, Reason(extractRecovery)));
+                    foreach (var item in report.Items)
+                    {
+                        if (ExtractActivity.NeedsAttention(item.Outcome))
+                            lines.Add(Line(Path.Join(destination, item.Path), Reason(item.Outcome)));
+                    }
                 }
                 break;
             case ArchiveTestActivity { Report: { } report }:
@@ -775,13 +783,16 @@ internal static class OperationText
                     lines.Add(Line(Path.Join(activity.Source, problem.Path), problem.Outcome is ExtractOutcome.Damaged
                         ? "It is damaged: its data does not match the checksum the archive stores" : Reason(problem.Outcome)));
                 break;
-            case PackActivity { Report: { } report }:
-                if (report.Result is ArchiveWrite.Failed failedWrite)
-                    lines.Add(Line(failedWrite.Path, $"No archive was written: {WindowsMessage(failedWrite.HResult)}"));
-                else if (report.Result is ArchiveWrite.NameInUse)
-                    lines.Add(Line(activity.Destination, "An item with this name exists, so no archive was written"));
-                foreach (var skip in report.Skipped)
-                    lines.Add(Line(skip.Path, $"Left out: {WindowsMessage(skip.HResult)}"));
+            case PackActivity { Report: { } packed }:
+                foreach (var report in packed)
+                {
+                    if (report.Result is ArchiveWrite.Failed failedWrite)
+                        lines.Add(Line(failedWrite.Path, $"No archive was written: {WindowsMessage(failedWrite.HResult)}"));
+                    else if (report.Result is ArchiveWrite.NameInUse)
+                        lines.Add(Line(report.Target, "An item with this name exists, so no archive was written"));
+                    foreach (var skip in report.Skipped)
+                        lines.Add(Line(skip.Path, $"Left out: {WindowsMessage(skip.HResult)}"));
+                }
                 break;
             case ChecksumCreateActivity { Report: { } report }:
                 foreach (var issue in report.Issues)

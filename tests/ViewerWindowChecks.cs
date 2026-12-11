@@ -1,5 +1,6 @@
 using Syno.Files;
 using Syno.SyCo;
+using Syno.SyCo.Models;
 using Syno.SyCo.ViewModels;
 
 /// <summary>The Viewer's lasting rules, on real temporary files: one page read at a byte position,
@@ -64,6 +65,17 @@ static class ViewerWindowChecks
             Check(viewer.Notice == "Couldn’t find “missing”." && viewer.Highlights.Count == 1,
                 "A Find with no match did not say so, or dropped the selection.");
 
+            Check(viewer.GoTo("300000"), "Go to refused a line number past the end.");
+            await WaitUntilAsync(() => viewer.NoticeKind == ViewerNoticeKind.Warning && viewer.PositionText == "End", token);
+            Check(viewer.PageText.EndsWith("line 199999", StringComparison.Ordinal) &&
+                  viewer.Notice.Contains($"{200_000:N0} lines", StringComparison.Ordinal),
+                "Go to past the last line did not show the last page and say how many lines the file has.");
+            Check(!viewer.GoTo("line ten") && viewer.NoticeKind == ViewerNoticeKind.Warning,
+                "Go to took text that names no place, or did not say what it takes.");
+            // Line 150,001 holds "line 150000", where Hex below expects the page to start.
+            Check(viewer.GoTo("150001"), "Go to refused a line number.");
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 150000", StringComparison.Ordinal), token);
+
             viewer.ShowHex.Execute(null);
             await WaitUntilAsync(() => viewer.IsHex, token);
             Check(viewer.Highlights.Count == 0 && viewer.PositionText == (13 * 150_000).ToString("X8"),
@@ -117,6 +129,19 @@ static class ViewerWindowChecks
         {
             folder.Delete(recursive: true);
         }
+        CheckPlacement();
+    }
+
+    /// <summary>A saved Viewer place opens on the screen it overlaps, and a place on a removed screen falls back to the default.</summary>
+    private static void CheckPlacement()
+    {
+        (int X, int Y, int Width, int Height)[] screens = [(0, 0, 1920, 1040), (1920, 0, 1280, 984)];
+        var removed = new WindowPlacement { X = -2600, Y = 100, Width = 1000, Height = 700 };
+        Check(removed.FitIn(screens) is null, "A Viewer saved on a screen that is gone did not take its default place.");
+
+        var across = new WindowPlacement { X = 2800, Y = 600, Width = 1000, Height = 700, Maximized = true };
+        Check(across.FitIn(screens) is { X: 2200, Y: 284, Width: 1000, Height: 700, Maximized: true },
+            "A Viewer saved partly off its screen did not move fully onto that screen.");
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)

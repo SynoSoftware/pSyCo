@@ -1,7 +1,44 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Files;
 
 namespace Syno.SyCo.ViewModels;
+
+/// <summary>
+/// A checksum the person copied, as Verify from clipboard reads it: the first word of the text that is a checksum of
+/// a known length, such as the checksum at the start of a sha256sum line. The kinds are the ones of that length,
+/// and the file matches when any of them gives the checksum.
+/// </summary>
+internal abstract record PastedChecksum
+{
+    // A checksum line is short; a longer text is not read past this, so a large clipboard costs nothing.
+    private const int MaxReadChars = 4096;
+    private static readonly char[] Separators = [' ', '\t', '\r', '\n', ':', '=', '*', '(', ')'];
+
+    private PastedChecksum() { }
+
+    internal sealed record Found(string Value, ImmutableArray<ChecksumKind> Kinds) : PastedChecksum;
+
+    /// <summary>The text holds no checksum, so nothing starts; the reason says so.</summary>
+    internal sealed record Refused(string Reason) : PastedChecksum;
+
+    internal static PastedChecksum Read(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return new Refused("The clipboard holds no text. Copy a checksum first.");
+        var start = text.Length > MaxReadChars ? text[..MaxReadChars] : text;
+        foreach (var word in start.Split(Separators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var digits = word.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? word[2..] : word;
+            if (digits.Length == 0 || !digits.All(char.IsAsciiHexDigit))
+                continue;
+            ImmutableArray<ChecksumKind> kinds = [.. ChecksumKinds.WithDigits(digits.Length).Where(static kind => kind.IsSupported())];
+            if (!kinds.IsEmpty)
+                return new Found(digits.ToLowerInvariant(), kinds);
+        }
+        return new Refused("The clipboard holds no checksum. A checksum has 8, 32, 40, 64, 96 or 128 hex digits.");
+    }
+}
 
 /// <summary>
 /// The list of one Verify checksums operation: a row for each listed file as its outcome arrives, the
@@ -11,6 +48,7 @@ namespace Syno.SyCo.ViewModels;
 public sealed class ChecksumResults : INotifyPropertyChanged
 {
     private readonly string _folder;
+    private readonly string? _expected;
     private readonly List<ChecksumRow> _all = [];
     private readonly ChecksumTally _tally = new();
     private IReadOnlyList<ChecksumRow> _rows = [];
@@ -18,7 +56,15 @@ public sealed class ChecksumResults : INotifyPropertyChanged
     private RunState _run;
 
     /// <param name="folder">The folder of the checksum files; the list names the files below it by their relative path.</param>
-    internal ChecksumResults(string folder) => _folder = folder;
+    /// <param name="expected">For one file checked against a pasted checksum: that checksum, which the outcome shows beside the file's.</param>
+    internal ChecksumResults(string folder, string? expected = null)
+    {
+        _folder = folder;
+        _expected = expected;
+    }
+
+    /// <summary>The folder of the checksum files, whose panel Select marks the files with problems in.</summary>
+    internal string Folder => _folder;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -63,6 +109,8 @@ public sealed class ChecksumResults : INotifyPropertyChanged
                 RunState.Running => totals.Length == 0 ? "Reading the checksum file…" : $"Checking… {totals}",
                 RunState.Stopped => totals.Length == 0 ? "Stopped before any file was checked." : $"Stopped. {totals}",
                 RunState.Failed => totals.Length == 0 ? "Verify could not finish." : $"Verify could not finish. {totals}",
+                _ when _expected is not null && _all is [{ State: ChecksumState.Matches or ChecksumState.Different } only] =>
+                    $"{(only.State == ChecksumState.Matches ? "Matches" : "Differs")}. {only.Detail}",
                 _ when _tally.Count == 0 => "The checksum file lists no files.",
                 _ => _tally.Problems == 0 ? $"All {_tally.Count:N0} files match." : totals
             };
@@ -96,7 +144,7 @@ public sealed class ChecksumResults : INotifyPropertyChanged
         shown.AddRange(_rows);
         for (var index = _all.Count; index < checks.Count; index++)
         {
-            var row = new ChecksumRow(checks[index], _folder);
+            var row = new ChecksumRow(checks[index], _folder, _expected);
             _all.Add(row);
             _tally.Add(row.State);
             if (Shows(row))
@@ -108,7 +156,55 @@ public sealed class ChecksumResults : INotifyPropertyChanged
             Raise(nameof(Rows));
         }
         Raise(nameof(Summary));
+        Raise(nameof(HasProblems));
         RaiseEmpty();
+    }
+
+    /// <summary>A file was different, missing, unreadable or not checked, so Previous, Next and Select have a problem to act on.</summary>
+    public bool HasProblems => _tally.Problems > 0;
+
+    /// <summary>
+    /// The shown problem after <paramref name="from"/> in the list's order, or before it; from no row or a row the
+    /// filter hides, the first or the last problem. Null when no problem lies that way.
+    /// </summary>
+    internal ChecksumRow? NextProblem(ChecksumRow? from, bool forward)
+    {
+        var start = from is null ? -1 : IndexOf(from);
+        if (start < 0)
+            start = forward ? -1 : _rows.Count;
+        for (var index = start + (forward ? 1 : -1); index >= 0 && index < _rows.Count; index += forward ? 1 : -1)
+        {
+            if (_rows[index].State != ChecksumState.Matches)
+                return _rows[index];
+        }
+        return null;
+    }
+
+    /// <summary>The names of the files with problems that lie in <see cref="Folder"/> itself, which a panel of that folder lists.</summary>
+    internal IReadOnlySet<string> ProblemNames(out int problems)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        problems = 0;
+        foreach (var row in _all)
+        {
+            // A line of the checksum file that holds no checksum names the checksum file itself.
+            if (row.State == ChecksumState.Matches || row.Check.Path == row.Check.ListedIn)
+                continue;
+            problems++;
+            if (!row.Name.Contains('\\') && !Path.IsPathRooted(row.Name))
+                names.Add(row.Name);
+        }
+        return names;
+    }
+
+    private int IndexOf(ChecksumRow row)
+    {
+        for (var index = 0; index < _rows.Count; index++)
+        {
+            if (ReferenceEquals(_rows[index], row))
+                return index;
+        }
+        return -1;
     }
 
     /// <summary>Lists what the final report adds and shows the outcome. A null report means the operation failed.</summary>
@@ -146,19 +242,27 @@ public sealed class ChecksumResults : INotifyPropertyChanged
 /// <summary>One listed file and what Verify found for it.</summary>
 public sealed class ChecksumRow
 {
-    internal ChecksumRow(ChecksumCheck check, string folder)
+    /// <param name="expected">The pasted checksum the file was checked against; null for a file a checksum file lists.</param>
+    internal ChecksumRow(ChecksumCheck check, string folder, string? expected = null)
     {
         Check = check;
         State = StateOf(check.Outcome);
         var below = folder.TrimEnd('\\') + "\\";
         Name = check.Path.StartsWith(below, StringComparison.OrdinalIgnoreCase) ? check.Path[below.Length..] : check.Path;
+        Detail = (expected, check) switch
+        {
+            ({ } pasted, { Outcome: ChecksumOutcome.Match, Kind: { } kind }) => $"{KindName(kind)} {pasted}",
+            ({ } pasted, { Outcome: ChecksumOutcome.Mismatch mismatch }) => $"Clipboard {pasted}, file {mismatch.Actual}",
+            _ when State == ChecksumState.Matches => string.Empty,
+            _ => OperationText.Reason(check.Outcome)
+        };
     }
 
     internal ChecksumCheck Check { get; }
     public ChecksumState State { get; }
     public string StateText => Words(State);
     public string Name { get; }
-    public string Detail => State == ChecksumState.Matches ? string.Empty : OperationText.Reason(Check.Outcome);
+    public string Detail { get; }
     public string LineText => Check.Line == 0 ? string.Empty : Check.Line.ToString("N0");
     internal int Line => Check.Line;
 
@@ -172,6 +276,20 @@ public sealed class ChecksumRow
         ChecksumOutcome.Missing => ChecksumState.Missing,
         ChecksumOutcome.ReadFailed => ChecksumState.ReadFailed,
         _ => ChecksumState.NotChecked
+    };
+
+    internal static string KindName(ChecksumKind kind) => kind switch
+    {
+        ChecksumKind.Crc32 => "CRC32",
+        ChecksumKind.Md5 => "MD5",
+        ChecksumKind.Sha1 => "SHA1",
+        ChecksumKind.Sha256 => "SHA256",
+        ChecksumKind.Sha384 => "SHA384",
+        ChecksumKind.Sha512 => "SHA512",
+        ChecksumKind.Sha3_256 => "SHA3-256",
+        ChecksumKind.Sha3_384 => "SHA3-384",
+        ChecksumKind.Sha3_512 => "SHA3-512",
+        _ => "BLAKE3"
     };
 
     internal static string Words(ChecksumState state) => state switch

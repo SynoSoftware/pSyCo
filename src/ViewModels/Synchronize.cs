@@ -9,35 +9,42 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>Compares the source tree with the destination tree, as <see cref="FileOperations.CompareTreesAsync"/>
 /// does. A delegate, so the checks of <see cref="Synchronize"/> run without disks.</summary>
 internal delegate IAsyncEnumerable<TreeComparisonStep> CompareTrees(string source, string destination, bool listSame,
-    CancellationToken cancellationToken);
+    FileMatch match, CancellationToken cancellationToken);
 
 /// <summary>The roots and the intent that Synchronize hands to File operations.</summary>
-internal sealed record SynchronizeRequest(FolderReference Source, string Destination, bool Mirror);
+/// <param name="Compared">The comparison the person saw, which the Sync or Mirror follows.</param>
+internal sealed record SynchronizeRequest(FolderReference Source, string Destination, bool Mirror, ComparedTrees Compared);
 
 /// <summary>
 /// Synchronize folders: two roots, the comparison of their trees, the filters of its list, and the
 /// start of the Sync or Mirror. Changes go one way, from the source to the destination. A reply
 /// that no longer belongs to the shown roots, or that arrives after the window closed, is dropped.
 /// </summary>
-/// <remarks>Synchronize starts a Sync or Mirror that compares the trees again as it runs, rather than
-/// one that applies the listed rows: either tree can change between Compare and Synchronize, and
-/// Mirror's question before it deletes gives the counts it finds then.</remarks>
+/// <remarks>Synchronize starts a Sync or Mirror that follows the listed rows and the comparison's rule, and
+/// compares again each file that changed after Compare: either tree can change meanwhile. Mirror's question
+/// before it deletes gives the counts it finds then.</remarks>
 public sealed class Synchronize : INotifyPropertyChanged
 {
     // goz `core::work::BUSY`: a comparison says "Comparing…" only once it has run this long, so a
     // quick one changes the window once.
     private static readonly TimeSpan BusyDelay = TimeSpan.FromMilliseconds(300);
 
+    // The rule that the next Synchronize window of this process starts with, as the person last set it.
+    private static FileMatch s_match;
+
     private readonly CompareTrees _compare;
     private readonly Func<SynchronizeRequest, Task<bool>> _start;
     private readonly FolderReference? _panelSource;
     private readonly List<SynchronizeRow> _all = [];
     private ReadCancellation? _request;
-    private (string Source, string Destination, bool ListSame)? _comparing;
+    private (string Source, string Destination, bool ListSame, FileMatch Match)? _comparing;
     private IReadOnlyList<SynchronizeRow> _rows = [];
     // Compared or Failed; null while none is shown.
     private TreeComparisonStep? _outcome;
     private long _items;
+    private long _contentFiles;
+    private ulong _contentBytes;
+    private FileMatch _match = s_match;
     private bool _isSameListed;
     private bool _stopped;
     private bool _isBusyShown;
@@ -104,6 +111,21 @@ public sealed class Synchronize : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Same-size files are the same only when their bytes match. Another rule drops the shown comparison,
+    /// as Total Commander does, because its rows were found by the other rule.</summary>
+    public bool ByContent
+    {
+        get => _match.ByContent;
+        set => SetMatch(_match with { ByContent = value });
+    }
+
+    /// <summary>Files with the same size are the same whatever their dates.</summary>
+    public bool IgnoreDate
+    {
+        get => _match.IgnoreDate;
+        set => SetMatch(_match with { IgnoreDate = value });
+    }
+
     public bool ShowSourceOnly
     {
         get => _showSourceOnly;
@@ -145,7 +167,7 @@ public sealed class Synchronize : INotifyPropertyChanged
     public bool CanSynchronize => !_isClosed && !_isStarting && !_isBusyShown && HasRoots &&
         _outcome is TreeComparisonStep.Compared { Totals: { Conflicts: 0 } totals } && (!_mirror || totals.NotCompared == 0);
 
-    public string Summary => _isBusyShown ? (_items == 0 ? "Comparing…" : $"Comparing… {Count(_items, "item")} compared") : _outcome switch
+    public string Summary => _isBusyShown ? Busy() : _outcome switch
     {
         TreeComparisonStep.Compared compared => Describe(compared.Totals),
         // The entries listed before the failure stay, so the reason shows here as well as in the empty list.
@@ -193,7 +215,7 @@ public sealed class Synchronize : INotifyPropertyChanged
     {
         if (!CanCompare)
             return;
-        var wanted = (Source: _sourceText.Trim(), Destination: _destinationText.Trim(), ListSame: _showSame);
+        var wanted = (Source: _sourceText.Trim(), Destination: _destinationText.Trim(), ListSame: _showSame, Match: _match);
         if (_request is not null && _comparing == wanted)
             return;
 
@@ -206,7 +228,7 @@ public sealed class Synchronize : INotifyPropertyChanged
         _ = Work.ObserveAsync(ShowBusyAsync(request));
         try
         {
-            await foreach (var step in _compare(wanted.Source, wanted.Destination, wanted.ListSame, request.Token)
+            await foreach (var step in _compare(wanted.Source, wanted.Destination, wanted.ListSame, wanted.Match, request.Token)
                                .WithCancellation(request.Token))
             {
                 if (_request != request)
@@ -220,6 +242,8 @@ public sealed class Synchronize : INotifyPropertyChanged
                 if (step is TreeComparisonStep.Page page)
                 {
                     _items = page.Items;
+                    _contentFiles = page.ContentFiles;
+                    _contentBytes = page.ContentBytes;
                     Append(page.Entries);
                     if (_isBusyShown)
                         Raise(nameof(Summary));
@@ -267,10 +291,12 @@ public sealed class Synchronize : INotifyPropertyChanged
             ? panel : new FolderReference(source);
         _isStarting = true;
         RaiseActivity();
+        // Every comparison of other roots or another rule is dropped, so the shown rows belong to this rule.
+        var compared = new ComparedTrees(_match, [.. _all.Select(static row => row.Entry)]);
         bool started;
         try
         {
-            started = await _start(new SynchronizeRequest(reference, _destinationText.Trim(), _mirror));
+            started = await _start(new SynchronizeRequest(reference, _destinationText.Trim(), _mirror, compared));
         }
         finally
         {
@@ -296,6 +322,21 @@ public sealed class Synchronize : INotifyPropertyChanged
         if (_isClosed || text == root)
             return;
         root = text;
+        DropComparison();
+    }
+
+    private void SetMatch(FileMatch match)
+    {
+        if (_isClosed || match == _match)
+            return;
+        _match = s_match = match;
+        Raise(nameof(ByContent));
+        Raise(nameof(IgnoreDate));
+        DropComparison();
+    }
+
+    private void DropComparison()
+    {
         StopComparison();
         if (_outcome is not null || _stopped || _all.Count > 0)
             Clear();
@@ -346,6 +387,8 @@ public sealed class Synchronize : INotifyPropertyChanged
         _all.Clear();
         _outcome = null;
         _items = 0;
+        _contentFiles = 0;
+        _contentBytes = 0;
         _stopped = false;
         ListVersion++;
         _rows = [];
@@ -380,12 +423,25 @@ public sealed class Synchronize : INotifyPropertyChanged
         _ => _showChanged
     };
 
+    // By content reads each file pair to its end or its first difference, so its count has no total in advance.
+    private string Busy()
+    {
+        if (_items == 0)
+            return "Comparing…";
+        var compared = $"Comparing… {Count(_items, "item")} compared";
+        return _contentFiles == 0 ? compared
+            : $"{compared} · content of {Count(_contentFiles, "file")} ({ByteSize.Format(_contentBytes)}) read";
+    }
+
     private string Describe(TreeTotals totals)
     {
         List<string> parts = [];
         if (totals.Conflicts > 0)
             parts.Add($"{Count(totals.Conflicts, "conflict")} to resolve first");
         parts.Add(totals.CopyFiles == 0 ? "Nothing to copy" : $"Copy {Count(totals.CopyFiles, "file")} ({ByteSize.Format(totals.CopyBytes)})");
+        if (totals.Unreadable > 0)
+            parts.Add(totals.Unreadable == 1 ? "1 file couldn't be compared and counts as different"
+                : $"{totals.Unreadable:N0} files couldn't be compared and count as different");
         var extra = totals.DestinationOnly;
         List<string> counts = [];
         if (extra.Files != 0)

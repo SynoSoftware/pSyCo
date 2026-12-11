@@ -20,6 +20,7 @@ static class TabChecks
             var third = root.CreateSubdirectory("third").FullName;
             await CheckSavedTabsAsync(root.CreateSubdirectory("state").FullName, first, second, third);
             await CheckClosingAsync(first, second, third, deadline.Token);
+            await CheckLockNameOrderAsync(root.CreateSubdirectory("extras").FullName, first, second, third);
         }
         finally
         {
@@ -98,6 +99,66 @@ static class TabChecks
             commander.Close();
         }
     }
+
+    private static async Task CheckLockNameOrderAsync(string directory, string first, string second, string third)
+    {
+        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var shown = commander.Left;
+        var locked = commander.OpenTab(Side.Left, second, activate: false);
+        var other = commander.OpenTab(Side.Left, third, activate: false);
+        commander.ToggleLock(locked);
+        commander.CloseTab(locked);
+        commander.CloseOtherTabs(shown);
+        Check(commander.Tabs(Side.Left).All.SequenceEqual([shown, locked]) && commander.Left == shown && locked.IsLocked,
+            "A locked tab closed, or Close other tabs closed it.");
+
+        commander.ReopenClosedTab();
+        var reopened = commander.Left;
+        Check(reopened != other && reopened.Path == third && commander.Tabs(Side.Left).All.SequenceEqual([shown, locked, reopened]),
+            "Reopen closed tab did not bring back the closed tab's folder at its place.");
+        Check(!commander.CanReopenTab, "Reopen closed tab kept a tab it had reopened.");
+
+        commander.MoveTab(reopened, 0);
+        commander.RenameTab(locked, "  Project  ");
+        commander.RenameTab(shown, "Home");
+        Check(commander.Tabs(Side.Left).All.SequenceEqual([reopened, shown, locked]) && locked.Name == "Project",
+            "A tab did not move to its new place, or a given name kept its spaces.");
+        commander.ShowTab(locked);
+        var store = new ViewStateFile(directory);
+        await store.SaveAsync(Saved(commander));
+        commander.Close();
+
+        commander = new Commander((await store.LoadAsync()).State, NewEngine());
+        try
+        {
+            var left = commander.Tabs(Side.Left).All;
+            Check(left.Select(tab => tab.Path).SequenceEqual([third, first, second]) && commander.Left == left[2],
+                "A reordered side's tabs did not keep their order after a restart.");
+            Check(left[2] is { Name: "Project", IsLocked: true } && left[1] is { Name: "Home", IsLocked: false } && left[0].Name is null,
+                "A tab's given name or lock did not survive a restart.");
+            commander.RenameTab(left[1], "");
+            Check(left[1].Name is null, "An empty name did not give the tab its folder's name again.");
+        }
+        finally
+        {
+            commander.Close();
+        }
+    }
+
+    /// <summary>The tab part of the view state, as the window saves it at Exit.</summary>
+    private static ViewState Saved(Commander commander) => new()
+    {
+        LeftFolder = commander.LeftFolder,
+        RightFolder = commander.RightFolder,
+        LeftInactiveTabs = commander.InactiveTabs(Side.Left),
+        RightInactiveTabs = commander.InactiveTabs(Side.Right),
+        LeftActiveTabIndex = commander.ActiveTabIndex(Side.Left),
+        RightActiveTabIndex = commander.ActiveTabIndex(Side.Right),
+        LeftTabName = commander.Left.Name,
+        RightTabName = commander.Right.Name,
+        LeftTabLocked = commander.Left.IsLocked,
+        RightTabLocked = commander.Right.IsLocked,
+    };
 
     private static Engine NewEngine() => new(new Folders(index: null));
 

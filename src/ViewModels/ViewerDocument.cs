@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using Syno.Files;
 using Syno.SyCo.Services;
@@ -426,6 +427,126 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 ? ReadPageAsync(file, mode, encoding, new(Math.Min(offset - offset % ViewerHexRow.Width, MaxHexTop(file)), 0), token)
                 : TextPageAtAsync(file, encoding, offset, token);
         });
+    }
+
+    /// <summary>
+    /// Shows the place that <paramref name="text"/> names, as Total Commander's Lister goes to a line or an offset:
+    /// a line number in Text, a byte offset in Hex or with "0x" in either mode, or a percent of the file such as "50%".
+    /// A place past the end shows the end and says so.
+    /// </summary>
+    /// <returns>False when the text names no place; a notice then says what Go to takes.</returns>
+    internal bool GoTo(string text)
+    {
+        if (!IsShown() || _file is not { } file)
+            return false;
+        switch (ViewerTarget.Read(text, _mode))
+        {
+            case ViewerTarget.Percent { Value: > 100d }:
+                GoToEnd();
+                SetNotice("The file ends at 100%. This is its end.", ViewerNoticeKind.Warning);
+                return true;
+            case ViewerTarget.Percent percent:
+                SetNotice(null, ViewerNoticeKind.None);
+                ScrollTo(percent.Value / 100);
+                return true;
+            case ViewerTarget.Offset { Bytes: var bytes } when bytes >= file.Length:
+                GoToEnd();
+                SetNotice($"The file has {file.Length:N0} bytes, so offset {bytes:N0} is past its end. This is its end.",
+                    ViewerNoticeKind.Warning);
+                return true;
+            case ViewerTarget.Offset offset:
+                SetNotice(null, ViewerNoticeKind.None);
+                Jump((shown, token) => PageAtMatchAsync(shown, new ViewerMatch(offset.Bytes, offset.Bytes), token));
+                return true;
+            case ViewerTarget.Line line:
+                _ = Work.ObserveAsync(GoToLineAsync(line.Number));
+                return true;
+            default:
+                SetNotice(_mode == ViewerMode.Hex
+                    ? "Type an offset, such as 4096 or 0x1000, or a percent, such as 50%."
+                    : "Type a line number, an offset such as 0x1000, or a percent, such as 50%.", ViewerNoticeKind.Warning);
+                return false;
+        }
+    }
+
+    /// <summary>Counts lines from the start of the file off the window thread, with progress that Escape stops.</summary>
+    private async Task GoToLineAsync(long number)
+    {
+        if (!IsShown() || _file is not { } file)
+            return;
+        var encoding = _encoding;
+        var previous = _task;
+        await using var request = new ReadCancellation();
+        _task = request;
+        previous?.Cancel();
+        SetNotice(null, ViewerNoticeKind.None);
+        _ = Work.ObserveAsync(ShowTaskAsync(request, "Going to the line…"));
+        try
+        {
+            var (start, lines) = await FindLineAsync(file, encoding, number, request.Token);
+            // A count that ends after another encoding or mode was chosen counted other text, so it shows nothing.
+            if (_task != request || _file != file || _mode != ViewerMode.Text || _encoding != encoding)
+                return;
+            if (start is { } top)
+            {
+                Jump((shown, token) => ReadPageAsync(shown, ViewerMode.Text, encoding, new(top, 0), token));
+                return;
+            }
+            GoToEnd();
+            SetNotice($"The file has {lines:N0} lines, so line {number:N0} is past its end. This is its end.",
+                ViewerNoticeKind.Warning);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (_task == request)
+                SetNotice($"Windows couldn’t read {Name}: {Describe(error)}", ViewerNoticeKind.Error);
+        }
+        finally
+        {
+            if (_task == request)
+            {
+                _task = null;
+                SetTaskLabel(null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The byte position where line <paramref name="number"/> starts, counting from 1. A line longer than one read
+    /// comes in parts, and only a part that ends with a line break ends the line.
+    /// </summary>
+    /// <returns>A null start, with the file's number of lines, when the file has fewer lines.</returns>
+    private static async Task<(long? Start, long Lines)> FindLineAsync(ViewerFile file, ViewerEncoding encoding, long number,
+        CancellationToken token)
+    {
+        long from = file.GetTextStart(encoding);
+        if (from >= file.Length && number > 1)
+            return (null, 0);
+        // The line that starts at the position read next.
+        long line = 1;
+        while (line < number && from < file.Length)
+        {
+            var parts = await file.ReadTextPageAsync(from, ViewerFile.MaxPageRows, encoding, token);
+            if (parts.Count == 0)
+                break;
+            foreach (var part in parts)
+            {
+                if (part.ContentEnd == part.End)
+                    continue;
+                // A line break that ends the file starts no line after it.
+                if (part.End >= file.Length)
+                    return (null, line);
+                if (++line == number)
+                    return (part.End, 0);
+            }
+            from = parts[^1].End;
+        }
+        if (line == number)
+            return (from, 0);
+        return (null, line);
     }
 
     /// <summary>Puts the anchor of a selection at a cell of the page; Shift extends the selection to it.</summary>
@@ -1239,4 +1360,33 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     /// <summary>One row on screen: a line, or the part of a wrapped line from Start to End in its text.</summary>
     private readonly record struct DisplayRow(int Line, int RowInLine, int Start, int End, string Text);
+}
+
+/// <summary>A place that Go to names: a line in Text, a byte offset, or a percent of the file.</summary>
+internal abstract record ViewerTarget
+{
+    private ViewerTarget() { }
+
+    /// <param name="Number">Counted from 1.</param>
+    internal sealed record Line(long Number) : ViewerTarget;
+    internal sealed record Offset(long Bytes) : ViewerTarget;
+    internal sealed record Percent(double Value) : ViewerTarget;
+
+    /// <summary>
+    /// "50%" is a percent and "0x1F00" an offset in either mode; a plain number is a line in Text and an offset in
+    /// Hex, as the position in the status line shows. Null for text that names no place.
+    /// </summary>
+    internal static ViewerTarget? Read(string text, ViewerMode mode)
+    {
+        var place = text.Trim();
+        if (place.EndsWith('%'))
+            return double.TryParse(place[..^1], NumberStyles.Float, CultureInfo.CurrentCulture, out var percent) &&
+                   double.IsFinite(percent) && percent >= 0 ? new Percent(percent) : null;
+        if (place.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return long.TryParse(place[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var hex) &&
+                   hex >= 0 ? new Offset(hex) : null;
+        if (!long.TryParse(place, NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out var number))
+            return null;
+        return mode == ViewerMode.Hex ? new Offset(number) : number >= 1 ? new Line(number) : null;
+    }
 }

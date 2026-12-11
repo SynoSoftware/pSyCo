@@ -12,6 +12,9 @@ public sealed record Preferences
     /// <summary>The full path of the program that Edit (F4) opens a file in; empty runs the Edit command of the file's type.</summary>
     public string Editor { get; init; } = string.Empty;
 
+    /// <summary>The full path of the program that View with external viewer (Alt+F3) opens a file in; empty for none.</summary>
+    public string Viewer { get; init; } = string.Empty;
+
     /// <summary>The program that Compare by content starts; an empty program opens the Compare window.</summary>
     public ComparisonProgram Comparison { get; init; } = new();
 

@@ -47,6 +47,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal RowFilter? Filter => _filter;
     internal int HiddenCount => _shown is null ? 0 : Listed.Count - _shown.Count;
     internal EntrySort? Sort { get; set; }
+
+    /// <summary>The order kept across restarts and given to a new tab. Group order belongs to the results of Find duplicates, so it is not kept.</summary>
+    internal EntrySort? SavedSort => Sort is { Column: EntryColumn.Group } ? null : Sort;
     internal PanelColumns? Columns { get; set; }
 
     /// <summary>
@@ -76,6 +79,47 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
+
+    /// <summary>The name the person gave the tab; null shows its folder's name.</summary>
+    internal string? Name { get; private set; }
+
+    /// <summary>
+    /// Whether the tab is locked, as Total Commander's "Lock this tab": it does not close, and a move to another folder
+    /// opens that folder in a new tab instead.
+    /// </summary>
+    internal bool IsLocked { get; private set; }
+
+    /// <summary>Opens a new tab beside this locked tab for the folder that a move asks for; the commander supplies it.</summary>
+    internal Func<Tab, string, Tab>? OpenBeside { get; init; }
+
+    internal void SetName(string? name)
+    {
+        if (name == Name)
+            return;
+        Name = name;
+        PropertyChanged?.Invoke(this, new(nameof(Name)));
+    }
+
+    internal void SetLocked(bool locked)
+    {
+        if (locked == IsLocked)
+            return;
+        IsLocked = locked;
+        PropertyChanged?.Invoke(this, new(nameof(IsLocked)));
+    }
+
+    /// <summary>The new tab that takes a move to another folder from this locked tab; null when the move stays here.</summary>
+    private Tab? Redirect(FolderLocation place)
+    {
+        if (!IsLocked || _visit is null || _isClosed || OpenBeside is not { } open)
+            return null;
+        // A relative path, as the command line's cd gives, is always another folder or the same one; a new tab is harmless.
+        var path = System.IO.Path.IsPathFullyQualified(place.Path) ? place.Path : null;
+        if (path is not null && string.Equals(System.IO.Path.TrimEndingDirectorySeparator(path),
+                System.IO.Path.TrimEndingDirectorySeparator(Path), StringComparison.OrdinalIgnoreCase))
+            return null;
+        return open(this, path ?? Path);
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler? HistoryChanged;
@@ -108,6 +152,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         if (System.IO.Path.GetDirectoryName(path) is not { } folder)
             return await NavigateAsync(path);
+        if (Redirect(new FolderLocation(folder)) is { } beside)
+            return await beside.ShowEntryAsync(path);
         if (!await NavigateAsync(folder))
             return false;
         if (_visit is { } visit)
@@ -141,7 +187,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
         if (ArchiveNames.Opens(row.Name))
         {
-            await NavigateAsync(new FolderLocation(System.IO.Path.Combine(Path, row.Name)) { OpensArchive = true }, historyIndex: null);
+            await NavigateAsync(new FolderLocation(System.IO.Path.Combine(Path, row.Name)) { OpensArchive = ArchiveRequest.ByExtension },
+                historyIndex: null);
             return;
         }
 
@@ -152,8 +199,26 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
     }
 
+    /// <summary>Opens a file of the folder as an archive by its content, whatever its extension, as Ctrl+PgDn does in Total
+    /// Commander. A folder, a result or a file inside an archive opens as Enter opens it.</summary>
+    internal async Task OpenAsArchiveAsync(EntryRow row)
+    {
+        if (_search is not null || row.Entry.IsDirectory || _visit is not { Folder.Archive: null } || !CanAddress(row))
+        {
+            await OpenAsync(row);
+            return;
+        }
+        await NavigateAsync(new FolderLocation(System.IO.Path.Combine(Path, row.Name)) { OpensArchive = ArchiveRequest.ByContent },
+            historyIndex: null);
+    }
+
     /// <summary>The archive the panel shows a folder of; null for a folder on disk.</summary>
     internal OpenedArchive? Archive => _visit?.Folder.Archive;
+
+    /// <summary>The subfolders of <paramref name="folder"/>, a folder of <see cref="Path"/>, as the panel shows them.</summary>
+    /// <returns>Null when the folder cannot be read.</returns>
+    internal Task<SubfolderNames?> ReadSubfoldersAsync(string folder, int limit, CancellationToken cancellationToken) =>
+        engine.ReadSubfoldersAsync(folder, Archive, showHiddenFiles(), limit, cancellationToken);
 
     /// <summary>
     /// Writes a file of the archive into the view folder and opens that copy with its program, as Total Commander does.
@@ -213,6 +278,13 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// </summary>
     internal Task FindAsync(string text) =>
         _visit is null || _isClosed ? Task.CompletedTask : ShowAsync(PanelSearch.Find(text, Path, ReturnTo()));
+
+    /// <summary>Shows the groups of duplicate files below <paramref name="folder"/> in place of the panel's folder. A new
+    /// search replaces the one before.</summary>
+    /// <param name="start">Starts the engine's search with the stop token; null when file operations can't start.</param>
+    internal Task FindDuplicatesAsync(string folder,
+        Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>> start) =>
+        _visit is null || _isClosed ? Task.CompletedTask : ShowAsync(PanelSearch.Duplicates(folder, ReturnTo(), start));
 
     /// <summary>
     /// Shows every file below the panel's folder, Total Commander's branch view; in the branch view, shows a folder
@@ -466,16 +538,31 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         SetFilter(null);
     }
 
-    /// <summary>Hides every entry that is not marked, as Total Commander's Show only selected files does.</summary>
-    internal void ShowOnlyMarked() => ShowOnly(MarkedRows());
-
+    /// <summary>
+    /// Hides every entry that is not marked, as Total Commander's Show only selected files does; while that filter is
+    /// on, shows every entry again.
+    /// </summary>
     /// <remarks>Search results of the same name lie in different folders, which a filter by name cannot tell apart.</remarks>
-    internal void ShowOnly(IEnumerable<EntryRow> rows)
+    internal void ToggleOnlyMarked()
+    {
+        if (_search is not null)
+            return;
+        if (_filter is RowFilter.Marked)
+        {
+            ClearFilter();
+            return;
+        }
+        _quickSearch?.Close();
+        SetFilter(new RowFilter.Marked(MarkedRows().Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
+    }
+
+    /// <summary>Hides the rows a comparison found equal to their counterpart in the other panel.</summary>
+    internal void HideEqual(IReadOnlyList<EntryRow> rows)
     {
         if (_search is not null)
             return;
         _quickSearch?.Close();
-        SetFilter(new RowFilter.Names(rows.Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
+        SetFilter(new RowFilter.Equal(rows.Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
     }
 
     private static IReadOnlyList<EntryRow>? Filtered(IReadOnlyList<EntryRow> rows, RowFilter? filter)
@@ -508,6 +595,17 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>Adds the rows whose names match <paramref name="mask"/> to the marks, or takes them out.</summary>
     internal void MarkMatching(NameMask mask, bool select) => Mark(row => mask.Matches(row.Name), select);
 
+    /// <summary>Marks every shown copy of each group of duplicates but the ones <paramref name="keep"/> keeps, as Total
+    /// Commander's Select duplicate files does, and says how much deleting them frees.</summary>
+    internal void MarkDuplicates(DuplicateKeep keep)
+    {
+        if (_search is not { Kind: PanelSearchKind.Duplicates })
+            return;
+        var selection = DuplicateSelection.Choose(Rows, keep);
+        RequestMarks(selection.Marks);
+        SetStatus(ref _editMessage, selection.Describe());
+    }
+
     /// <summary>
     /// Adds the rows with the extension of the focused entry to the marks, or takes them out. A folder has no
     /// extension, as the Ext column shows, so on a folder this takes the names without one.
@@ -530,6 +628,19 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 marks.Add(row);
         }
         RequestMarks(marks);
+    }
+
+    /// <summary>Marks only the shown rows named in <paramref name="names"/>, as Verify checksums marks the files with problems.</summary>
+    /// <returns>How many rows it marked; null when the panel no longer shows <paramref name="folder"/> on disk.</returns>
+    internal int? MarkOnly(string folder, IReadOnlySet<string> names)
+    {
+        if (_visit is null || _search is not null || _isClosed || Archive is not null ||
+            !StringComparer.OrdinalIgnoreCase.Equals(System.IO.Path.TrimEndingDirectorySeparator(folder),
+                System.IO.Path.TrimEndingDirectorySeparator(Path)))
+            return null;
+        List<EntryRow> marks = [.. Rows.Where(row => !row.Entry.IsDirectory && names.Contains(row.Name) && CanAddress(row))];
+        RequestMarks(marks);
+        return marks.Count;
     }
 
     /// <summary>
@@ -812,7 +923,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                     requested = requested with { Password = password };
                     break;
                 // A file with an archive's extension that holds something else opens with its program, as Enter does.
-                case FolderRead.NotArchive notArchive when requested.OpensArchive:
+                case FolderRead.NotArchive notArchive when requested.OpensArchive == ArchiveRequest.ByContent:
+                    SetStatus(ref _listingMessage, $"“{System.IO.Path.GetFileName(notArchive.File)}” isn’t an archive that pSyCo can read.");
+                    return null;
+                case FolderRead.NotArchive notArchive when requested.OpensArchive == ArchiveRequest.ByExtension:
                     var folder = System.IO.Path.GetDirectoryName(notArchive.File) ?? notArchive.File;
                     var error = await ShellOpen.OpenAsync(notArchive.File, folder);
                     if (_request == request)
@@ -832,6 +946,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         if (_isClosed)
             return false;
+        if (Redirect(requested) is { } beside)
+            return await beside.NavigateAsync(requested, historyIndex: null);
 
         var previous = _request;
         await using var request = new ReadCancellation();

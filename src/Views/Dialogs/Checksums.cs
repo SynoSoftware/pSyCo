@@ -189,17 +189,7 @@ internal sealed partial class Dialogs
         }
     }
 
-    private static string KindName(ChecksumKind kind) => kind switch
-    {
-        ChecksumKind.Crc32 => "CRC32 (SFV)",
-        ChecksumKind.Md5 => "MD5",
-        ChecksumKind.Sha1 => "SHA1",
-        ChecksumKind.Sha256 => "SHA256",
-        ChecksumKind.Sha384 => "SHA384",
-        ChecksumKind.Sha512 => "SHA512",
-        ChecksumKind.Sha3_256 => "SHA3-256",
-        ChecksumKind.Sha3_384 => "SHA3-384",
-        ChecksumKind.Sha3_512 => "SHA3-512",
-        _ => "BLAKE3"
-    };
+    // A CRC32 checksum file is an .sfv file, which the person may know only by that name.
+    private static string KindName(ChecksumKind kind) =>
+        kind == ChecksumKind.Crc32 ? "CRC32 (SFV)" : ChecksumRow.KindName(kind);
 }

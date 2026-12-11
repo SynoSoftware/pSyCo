@@ -67,6 +67,55 @@ static class ChecksumResultsChecks
         good.End(new ChecksumVerifyReport([checks[0], Listed(@"D:\Photos\f.jpg", new ChecksumOutcome.Match(), 6)], Stopped: false));
         Require(good.Verdict == ChecksumState.Matches && good.Summary == "All 2 files match.",
             "A Verify where every file matches did not say so.");
+
+        CheckProblems(checks);
+        CheckPasted();
+    }
+
+    /// <summary>Previous and Next step through the problems only, and Select marks only what the panel's folder lists.</summary>
+    private static void CheckProblems(ChecksumCheck[] checks)
+    {
+        var results = new ChecksumResults(Folder);
+        results.Show(checks);
+        var first = results.NextProblem(null, forward: true);
+        var second = results.NextProblem(first, forward: true);
+        Require(first == results.Rows[1] && second == results.Rows[2] &&
+                results.NextProblem(results.Rows[4], forward: true) is null &&
+                results.NextProblem(null, forward: false) == results.Rows[4] &&
+                results.NextProblem(second, forward: false) == first && results.HasProblems,
+            "Next or Previous problem stopped on a matching file, skipped a problem, or went past the last one.");
+
+        var names = results.ProblemNames(out var problems);
+        Require(problems == 4 && names.SetEquals(["b.jpg", "d.jpg", "e.jpg"]),
+            "Select would mark a file below the folder, which the panel does not list, or left out a file with a problem.");
+    }
+
+    /// <summary>Verify from clipboard starts only for a checksum, and its outcome shows both checksums.</summary>
+    private static void CheckPasted()
+    {
+        const string Photo = @"D:\Photos\a.jpg";
+        const string Pasted = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        const string Actual = "0000000000000000000000000000000000000000000000000000000000000000";
+
+        Require(PastedChecksum.Read(null) is PastedChecksum.Refused { Reason.Length: > 0 } &&
+                PastedChecksum.Read("Meeting at 10, room 4") is PastedChecksum.Refused { Reason.Length: > 0 },
+            "A clipboard without a checksum did not say why Verify from clipboard starts nothing.");
+        Require(PastedChecksum.Read($"{Pasted.ToUpperInvariant()} *a.jpg") is PastedChecksum.Found { Value: Pasted } found &&
+                found.Kinds.Contains(ChecksumKind.Sha256) && !found.Kinds.Contains(ChecksumKind.Md5) &&
+                PastedChecksum.Read("0x1A2B3C4D") is PastedChecksum.Found { Value: "1a2b3c4d", Kinds: [ChecksumKind.Crc32] },
+            "A checksum on the clipboard was not read with the kinds of its length.");
+
+        var matches = new ChecksumResults(Folder, Pasted);
+        matches.End(new ChecksumVerifyReport([new(Photo,ChecksumKind.Sha256, new ChecksumOutcome.Match())], Stopped: false));
+        Require(matches.Verdict == ChecksumState.Matches && matches.Summary == $"Matches. SHA256 {Pasted}",
+            "A file that matches the pasted checksum did not say so with the checksum.");
+
+        var differs = new ChecksumResults(Folder, Pasted);
+        differs.End(new ChecksumVerifyReport([new(Photo,ChecksumKind.Sha256, new ChecksumOutcome.Mismatch(Actual))], Stopped: false));
+        Require(differs.Verdict == ChecksumState.Different &&
+                differs.Summary == $"Differs. Clipboard {Pasted}, file {Actual}" &&
+                differs.Rows[0].Detail == $"Clipboard {Pasted}, file {Actual}",
+            "A file that differs from the pasted checksum did not show both checksums.");
     }
 
     private static ChecksumCheck Listed(string path, ChecksumOutcome outcome, int line) =>

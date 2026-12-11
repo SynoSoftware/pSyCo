@@ -541,6 +541,9 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             message += $" · {report.Counts.Skipped:N0} skipped";
         if (report.Counts.LeftOut != 0)
             message += $" · {report.Counts.LeftOut:N0} left out by the filter";
+        if (report.ChangedAfterComparison != 0)
+            message += report.ChangedAfterComparison == 1 ? " · 1 item changed after the comparison and was compared again"
+                : $" · {report.ChangedAfterComparison:N0} items changed after the comparison and were compared again";
         if (report.Mirror is { } mirror)
         {
             if (mirror.Removed != 0)

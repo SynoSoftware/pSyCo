@@ -44,7 +44,7 @@ internal sealed partial class Dialogs
         {
             Content = "Each archive into its own folder",
             AccessKey = "A",
-            IsChecked = prompt.OwnFoldersByDefault,
+            IsChecked = true,
             Visibility = prompt.OffersOwnFolders ? Visibility.Visible : Visibility.Collapsed,
         };
         ToolTipService.SetToolTip(ownFolders, "Unpack each archive into a folder named after it, so the entries of several archives do not mix.");

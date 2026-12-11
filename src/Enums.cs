@@ -78,6 +78,7 @@ public enum CommandId
     ShowFolderProperties,
     OpenFolderInExplorer,
     CopyDetails,
+    CopyNamesWithDetails,
     SaveListing,
     SearchSyntax,
     About,
@@ -85,6 +86,7 @@ public enum CommandId
     ChangeAttributes,
     CreateChecksums,
     VerifyChecksums,
+    VerifyClipboardChecksum,
     SortByName,
     SortByExtension,
     SortByDate,
@@ -92,12 +94,23 @@ public enum CommandId
     CopyToSameFolder,
     ShowFolderInOtherPanel,
     OpenWith,
+    ViewExternally,
     ShowSettings,
     Pack,
     Unpack,
     BranchView,
     QuickView,
-    TestArchive
+    TestArchive,
+    LeftPathBar,
+    RightPathBar,
+    LockTab,
+    RenameTab,
+    ReopenClosedTab,
+    TabList,
+    FolderTree,
+    OpenAsArchive,
+    FindDuplicates,
+    SelectDuplicates
 }
 
 /// <summary>The window's colours. The names are the values in the settings file.</summary>
@@ -106,6 +119,16 @@ public enum Theme
     System,
     Light,
     Dark
+}
+
+/// <summary>Whether a panel opens a file as an archive, and what a file that is no archive does then.</summary>
+internal enum ArchiveRequest
+{
+    None,
+    /// <summary>Enter on a file with an archive's extension; a file that holds something else opens with its program.</summary>
+    ByExtension,
+    /// <summary>Ctrl+PgDn on any file; a file that holds no archive stays closed, and the status line says so.</summary>
+    ByContent
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }
@@ -138,7 +161,9 @@ public enum EntryColumn
     Name,
     Extension,
     Size,
-    Modified
+    Modified,
+    /// <summary>The groups of copies in the results of Find duplicates.</summary>
+    Group
 }
 
 /// <summary>What typing in a panel does: nothing yet, move the focus to a name, or narrow the listing.</summary>
@@ -158,6 +183,15 @@ internal enum PanelSearchState
     Stopped,
     Limited,
     Failed
+}
+
+/// <summary>What a panel shows in place of its folder: Find in folder's results, the branch view's every file, or
+/// the groups of duplicate files.</summary>
+internal enum PanelSearchKind
+{
+    Find,
+    Branch,
+    Duplicates
 }
 
 internal enum FolderMenu

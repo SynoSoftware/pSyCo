@@ -43,6 +43,7 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     private readonly Func<Shortcut, string> _keyText;
     private string? _saveError;
     private bool _saving;
+    private string _filter = string.Empty;
 
     internal ShortcutEditor(CommandTable commands, PreferencesFile preferences, Func<CommandId, string> caption,
         Func<Shortcut, string> keyText)
@@ -51,11 +52,37 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
         _preferences = preferences;
         _keyText = keyText;
         Rows = [.. commands.All.Select(command => new ShortcutRow(command, caption(command.Id), Join(command.DefaultShortcuts)))];
+        Shown = Rows;
         commands.ShortcutsChanged += OnShortcutsChanged;
         OnShortcutsChanged();
     }
 
     public ImmutableArray<ShortcutRow> Rows { get; }
+
+    /// <summary>
+    /// The rows whose caption or one of whose keys holds <see cref="Filter"/>, such as "copy" or "ctrl+t". The rows
+    /// stay until the filter changes, so a key the person just removed does not take its row away.
+    /// </summary>
+    public ImmutableArray<ShortcutRow> Shown { get; private set; }
+
+    public string Filter
+    {
+        get => _filter;
+        set
+        {
+            if (_filter == value)
+                return;
+            _filter = value;
+            var text = value.Trim();
+            Shown = text.Length == 0 ? Rows : [.. Rows.Where(row => Matches(row, text))];
+            PropertyChanged?.Invoke(this, new(nameof(Filter)));
+            PropertyChanged?.Invoke(this, new(nameof(Shown)));
+            // Assign and Remove act on the selected command, so it never stays selected out of sight.
+            if (Selected is { } row && !Shown.Contains(row))
+                Select(null);
+        }
+    }
+
     public ShortcutRow? Selected { get; private set; }
     public Shortcut? Key { get; private set; }
     public string KeyText => Key is { } key ? _keyText(key) : string.Empty;
@@ -148,12 +175,16 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     private void Update()
     {
         Proposal = Selected is { } row && Key is { } key ? _commands.Assign(_commands.Changes, row.Command, key, replace: false) : null;
-        foreach (var name in Shown)
+        foreach (var name in EditState)
             PropertyChanged?.Invoke(this, new(name));
     }
 
-    private static readonly string[] Shown = [nameof(Selected), nameof(Key), nameof(KeyText), nameof(CanAssign),
+    private static readonly string[] EditState = [nameof(Selected), nameof(Key), nameof(KeyText), nameof(CanAssign),
         nameof(IsTaken), nameof(CanRemove), nameof(CanReset), nameof(CanResetAll), nameof(Message)];
+
+    private bool Matches(ShortcutRow row, string text) =>
+        row.Caption.Contains(text, StringComparison.CurrentCultureIgnoreCase) ||
+        _commands.ShortcutsOf(row.Command).Any(key => _keyText(key).Contains(text, StringComparison.OrdinalIgnoreCase));
 
     private string Join(IEnumerable<Shortcut> keys) => string.Join(", ", keys.Select(_keyText));
 }

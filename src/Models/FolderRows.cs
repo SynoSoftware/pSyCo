@@ -7,8 +7,8 @@ namespace Syno.SyCo.Models;
 
 internal readonly record struct FolderLocation(string Path, string? BasePath = null)
 {
-    /// <summary>The path names an archive file to open as a folder, as Enter on it asks.</summary>
-    internal bool OpensArchive { get; init; }
+    /// <summary>Whether the path names an archive file to open as a folder, as Enter or Ctrl+PgDn on it asks.</summary>
+    internal ArchiveRequest OpensArchive { get; init; }
 
     /// <summary>The password the person gave for the archive the path lies in. It is never saved.</summary>
     internal string? Password { get; init; }
@@ -93,7 +93,9 @@ internal sealed record ResultSnapshot(IReadOnlyList<EntryRow> Shown, bool ShowHi
     internal override IReadOnlyList<EntryRow> Visible => Shown;
     private protected override bool Lists(EntryRow row) => _members.Value.Contains(row);
 }
-internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right);
+/// <summary>A comparison's result: the rows to mark on each side, and the rows equal to their counterpart.</summary>
+internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right,
+    IReadOnlyList<EntryRow> LeftSame, IReadOnlyList<EntryRow> RightSame);
 
 /// <summary>What hides entries of a panel's folder. A panel has one at most: a new filter replaces the one before.</summary>
 internal abstract record RowFilter
@@ -102,10 +104,19 @@ internal abstract record RowFilter
 
     internal abstract bool Shows(EntryRow row);
 
-    /// <summary>Shows only the entries with these names: the marked ones, or the differences of a comparison.</summary>
-    internal sealed record Names(IReadOnlySet<string> Shown) : RowFilter
+    /// <summary>
+    /// Show only selected: shows only the entries that were marked when it started. An entry unmarked since then
+    /// stays, as in Total Commander, so a mark taken off by mistake can be put back.
+    /// </summary>
+    internal sealed record Marked(IReadOnlySet<string> Shown) : RowFilter
     {
         internal override bool Shows(EntryRow row) => Shown.Contains(row.Name);
+    }
+
+    /// <summary>Hide equal entries: hides the files a comparison found equal to their counterpart in the other panel.</summary>
+    internal sealed record Equal(IReadOnlySet<string> Hidden) : RowFilter
+    {
+        internal override bool Shows(EntryRow row) => !Hidden.Contains(row.Name);
     }
 
     /// <summary>The quick filter: shows only the entries whose names contain the text, without regard to case.</summary>
@@ -294,8 +305,12 @@ public class EntryRow : INotifyPropertyChanged
     internal string Folder { get; }
     internal FolderTotals? Totals => Volatile.Read(ref _totals);
     internal bool HasIndexedSize => Totals is { Bytes: not null, Source: FolderSizeSource.Index };
-    internal bool IsHiddenOrSystem => (Entry.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0;
-    internal bool IsVisible(bool showHiddenFiles) => showHiddenFiles || !IsHiddenOrSystem;
+    internal bool IsHiddenOrSystem => !IsShown(Entry, showHiddenFiles: false);
+    internal bool IsVisible(bool showHiddenFiles) => IsShown(Entry, showHiddenFiles);
+
+    /// <summary>Whether a panel shows the entry: hidden and system entries only when it shows hidden files.</summary>
+    internal static bool IsShown(FolderEntry entry, bool showHiddenFiles) =>
+        showHiddenFiles || (entry.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0;
     public string Name => Entry.Name;
     public string Extension => Entry.IsDirectory ? string.Empty : Path.GetExtension(Name).TrimStart('.');
     public ulong? Size => Entry.Size is long bytes ? (ulong)bytes : Totals?.Bytes;
@@ -311,6 +326,9 @@ public class EntryRow : INotifyPropertyChanged
 
     /// <summary>The folder below the searched folder that holds a search result; empty for a folder's own entry.</summary>
     public virtual string Location => string.Empty;
+
+    /// <summary>The number of the group of copies that holds a result of Find duplicates, from 1; 0 for every other row.</summary>
+    public virtual int GroupOrder => 0;
 
     // A list row's accessible name is its item's text, so a screen reader reads the name.
     public override string ToString() => Name;

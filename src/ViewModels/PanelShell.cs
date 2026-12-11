@@ -7,7 +7,8 @@ namespace Syno.SyCo.ViewModels;
 /// the editor and Open with. Without a selection Properties and Show in File Explorer show the panel's folder.
 /// </summary>
 /// <param name="editor">Reads the full path of the program Edit opens files in; empty for the Edit command of the file's type.</param>
-internal sealed class PanelShell(Commander commander, Func<string, Task> showNotice, Func<string> editor)
+/// <param name="viewer">Reads the full path of the external viewer; empty when the person chose none.</param>
+internal sealed class PanelShell(Commander commander, Func<string, Task> showNotice, Func<string> editor, Func<string> viewer)
 {
     /// <summary>Shows one Properties sheet for the selected entries, or the folder's without a selection.</summary>
     internal async Task ShowPropertiesAsync() => await ShowPropertiesAsync(await CaptureAsync());
@@ -54,6 +55,21 @@ internal sealed class PanelShell(Commander commander, Func<string, Task> showNot
             return;
         var file = Path.Join(row.Folder, row.Name);
         if (ShellOpen.Describe(await ShellOpen.OpenWithAsync(file, row.Folder), row.Name) is { } failure)
+            await showNotice(failure);
+    }
+
+    /// <summary>Opens the file under the cursor in the external viewer, as Total Commander's Alt+F3 does.</summary>
+    internal async Task ViewExternallyAsync()
+    {
+        if (commander.ActiveTab.Current is not { Entry.IsDirectory: false } row)
+            return;
+        if (viewer() is not { Length: > 0 } program)
+        {
+            await showNotice("No external viewer is set. Choose one in Settings, under Context menu.");
+            return;
+        }
+        if (ShellOpen.DescribeProgram(await ShellOpen.StartAsync(program, Path.Join(row.Folder, row.Name), row.Folder), program)
+            is { } failure)
             await showNotice(failure);
     }
 

@@ -12,6 +12,7 @@ public readonly record struct EntrySort(EntryColumn Column, bool Descending = fa
     internal static string Extension(EntryRow row) => row.Extension;
     internal static ulong? Size(EntryRow row) => row.Size;
     internal static DateTimeOffset? Modified(EntryRow row) => row.Modified;
+    internal static int Group(EntryRow row) => row.GroupOrder;
 
     /// <summary>
     /// The order a click on <paramref name="column"/>'s header gives, as the panel's table decides it: the ascending
@@ -34,6 +35,7 @@ public readonly record struct EntrySort(EntryColumn Column, bool Descending = fa
             EntryColumn.Extension => TextOrder.Compare(Extension(left), Extension(right)),
             EntryColumn.Size => Comparer<ulong?>.Default.Compare(Size(left), Size(right)),
             EntryColumn.Modified => Comparer<DateTimeOffset?>.Default.Compare(Modified(left), Modified(right)),
+            EntryColumn.Group => Group(left).CompareTo(Group(right)),
             _ => throw new ArgumentOutOfRangeException(nameof(Column))
         };
     }

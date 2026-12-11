@@ -21,15 +21,17 @@ public sealed partial class ChecksumWindow : Window
     private static readonly List<ChecksumWindow> s_open = [];
 
     private readonly ChecksumVerifyActivity _activity;
+    private readonly Tab _panel;
     private readonly Window _main;
     private long _shownList;
     private bool _activatesMain = true;
 
-    private ChecksumWindow(ChecksumVerifyActivity activity, string checksumFiles, Window main)
+    private ChecksumWindow(ChecksumVerifyActivity activity, string checksumFiles, Tab panel, Window main, string? expected)
     {
         _activity = activity;
+        _panel = panel;
         _main = main;
-        Model = new ChecksumResults(activity.Source ?? string.Empty);
+        Model = new ChecksumResults(activity.Source ?? string.Empty, expected);
         InitializeComponent();
         Title = $"{checksumFiles} - Verify checksums";
         SourceText.Text = activity.Source ?? string.Empty;
@@ -52,6 +54,12 @@ public sealed partial class ChecksumWindow : Window
 
         StopButton.Click += (_, _) => Stop();
         CloseButton.Click += (_, _) => Close();
+        PreviousButton.Click += (_, _) => ShowProblem(forward: false);
+        NextButton.Click += (_, _) => ShowProblem(forward: true);
+        SelectButton.Click += (_, _) => SelectProblems();
+        // The keys of Previous and Next difference in Compare by content.
+        AddKey(VirtualKey.Up, () => ShowProblem(forward: false));
+        AddKey(VirtualKey.Down, () => ShowProblem(forward: true));
         var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
         escape.Invoked += (_, args) =>
         {
@@ -70,9 +78,12 @@ public sealed partial class ChecksumWindow : Window
 
     /// <summary>Opens the list of a Verify that File operations accepted, below and to the right of the last one.</summary>
     /// <param name="checksumFiles">The checksum file's name, or how many files the Verify reads.</param>
-    internal static void Open(ChecksumVerifyActivity activity, string checksumFiles, Window main)
+    /// <param name="panel">The panel the Verify started from, where Select marks the files with problems.</param>
+    /// <param name="expected">For one file checked against a checksum from the clipboard: that checksum.</param>
+    internal static void Open(ChecksumVerifyActivity activity, string checksumFiles, Tab panel, Window main,
+        string? expected = null)
     {
-        var window = new ChecksumWindow(activity, checksumFiles, main);
+        var window = new ChecksumWindow(activity, checksumFiles, panel, main, expected);
         ToolWindow.FollowTheme(window, main);
         if (s_open.Count == 0)
             ToolWindow.Place(window, main, 900, 600);
@@ -115,6 +126,41 @@ public sealed partial class ChecksumWindow : Window
     };
 
     private void Stop() => _ = Work.ObserveAsync(_activity.StopAsync());
+
+    private void AddKey(VirtualKey key, Action act)
+    {
+        var accelerator = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Menu };
+        accelerator.Invoked += (_, args) =>
+        {
+            args.Handled = true;
+            act();
+        };
+        Root.KeyboardAccelerators.Add(accelerator);
+    }
+
+    /// <summary>Moves the list's cursor to the next or previous file with a problem; at the last one it stays.</summary>
+    private void ShowProblem(bool forward)
+    {
+        if (Model.NextProblem(Results.Selection.Current as ChecksumRow, forward) is not { } row)
+            return;
+        Results.Selection = new Selection([row], row);
+        Results.ScrollIntoView(row);
+    }
+
+    /// <summary>
+    /// Marks the files with problems in the panel the Verify started from, as Total Commander does, when that panel
+    /// still shows their folder. Files below that folder and missing files have no row there, so the notice counts them.
+    /// </summary>
+    private void SelectProblems()
+    {
+        var names = Model.ProblemNames(out var problems);
+        SelectNotice.Text = _panel.MarkOnly(Model.Folder, names) switch
+        {
+            null => $"The panel no longer shows {Model.Folder}.",
+            int marked when marked == problems => $"Selected {marked:N0} files in the panel.",
+            int marked => $"Selected {marked:N0} of {problems:N0} files with problems. The others are missing, hidden or in other folders."
+        };
+    }
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {

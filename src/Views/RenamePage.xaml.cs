@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Kit.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,10 +8,10 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 using Syno.TableView;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
 namespace Syno.SyCo.Views;
@@ -65,7 +64,7 @@ public sealed partial class RenamePage : UserControl
     internal RenamePage(Operations operations, Dialogs dialogs, RenameRulesFile rules)
     {
         _dialogs = dialogs;
-        Model = new RenameBatch(operations.RenameAsync, operations.UndoRenameAsync, ConfirmUndoAsync, ReadClipboardAsync,
+        Model = new RenameBatch(operations.RenameAsync, operations.UndoRenameAsync, ConfirmUndoAsync, ClipboardText.ReadAsync,
             LoadRulesAsync(rules), rules.SaveAsync);
         InitializeComponent();
         _historyBoxes =
@@ -417,20 +416,6 @@ public sealed partial class RenamePage : UserControl
             PrimaryToolTip = "Give these entries their old names",
         };
         return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary;
-    }
-
-    /// <summary>The clipboard's text for [X], or null when it holds none or another program keeps it.</summary>
-    private static async Task<string?> ReadClipboardAsync()
-    {
-        try
-        {
-            var content = Clipboard.GetContent();
-            return content.Contains(StandardDataFormats.Text) ? await content.GetTextAsync() : null;
-        }
-        catch (COMException)
-        {
-            return null;
-        }
     }
 
     private static StackPanel Lines(params UIElement[] children)

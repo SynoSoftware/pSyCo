@@ -9,6 +9,9 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>The folder tabs of one side, in their order, and the one of them that the side shows.</summary>
 internal sealed record PanelTabs(ImmutableArray<Tab> All, Tab Active);
 
+/// <summary>A closed tab as Reopen closed tab restores it: its side, its place there and what the view state keeps of it.</summary>
+internal sealed record ClosedTab(Side Side, int Index, SavedTab Tab);
+
 public sealed class Commander : INotifyPropertyChanged
 {
     private readonly Engine _engine;
@@ -16,6 +19,9 @@ public sealed class Commander : INotifyPropertyChanged
     private Operations? _operations;
     private PanelTabs _left;
     private PanelTabs _right;
+    // The tabs that Reopen closed tab brings back, the last closed at the end, kept while the process runs.
+    private readonly List<ClosedTab> _closed = [];
+    private const int ClosedTabLimit = 10;
 
     public Commander(ViewState state, Engine engine)
     {
@@ -23,10 +29,14 @@ public sealed class Commander : INotifyPropertyChanged
         ActiveSide = state.ActiveSide;
         ShowHiddenFiles = state.ShowHiddenFiles;
         Favorites = state.Favorites;
-        _left = RestoreTabs(NewTab(state.LeftFolder ?? string.Empty, state.LeftRecent, state.LeftSort, state.LeftColumns),
-            state.LeftInactiveTabs, state.LeftActiveTabIndex);
-        _right = RestoreTabs(NewTab(state.RightFolder ?? string.Empty, state.RightRecent, state.RightSort, state.RightColumns),
-            state.RightInactiveTabs, state.RightActiveTabIndex);
+        var left = NewTab(state.LeftFolder ?? string.Empty, state.LeftRecent, state.LeftSort, state.LeftColumns);
+        left.SetName(state.LeftTabName);
+        left.SetLocked(state.LeftTabLocked);
+        var right = NewTab(state.RightFolder ?? string.Empty, state.RightRecent, state.RightSort, state.RightColumns);
+        right.SetName(state.RightTabName);
+        right.SetLocked(state.RightTabLocked);
+        _left = RestoreTabs(left, state.LeftInactiveTabs, state.LeftActiveTabIndex);
+        _right = RestoreTabs(right, state.RightInactiveTabs, state.RightActiveTabIndex);
     }
 
     public Side ActiveSide { get; private set; }
@@ -90,6 +100,8 @@ public sealed class Commander : INotifyPropertyChanged
     internal void SwapPanels()
     {
         (_left, _right) = (_right, _left);
+        for (var index = 0; index < _closed.Count; index++)
+            _closed[index] = _closed[index] with { Side = Opposite(_closed[index].Side) };
         ActiveSide = Opposite(ActiveSide);
         ApplyActivity();
         TabsChanged?.Invoke(this, EventArgs.Empty);
@@ -139,16 +151,66 @@ public sealed class Commander : INotifyPropertyChanged
     /// </summary>
     internal Tab OpenTab(Side side, string folder, bool activate)
     {
-        var tabs = Tabs(side);
-        var source = tabs.Active;
-        var tab = NewTab(folder, source.Recent, source.Sort, source.Columns);
+        var source = Tabs(side).Active;
+        return AddTab(side, NewTab(folder, source.Recent, source.SavedSort, source.Columns), Tabs(side).All.Length, activate);
+    }
+
+    private Tab AddTab(Side side, Tab tab, int index, bool activate)
+    {
         tab.SetActive(false);
         if (_operations is { } operations)
             tab.ObserveOperations(operations);
         TabOpened?.Invoke(this, tab);
-        SetTabs(side, new(tabs.All.Add(tab), activate ? tab : source));
+        var tabs = Tabs(side);
+        SetTabs(side, new(tabs.All.Insert(Math.Clamp(index, 0, tabs.All.Length), tab), activate ? tab : tabs.Active));
         return tab;
     }
+
+    /// <summary>A locked tab's move to another folder opens a tab in its side that shows, as in Total Commander.</summary>
+    private Tab OpenForLockedTab(Tab locked, string folder) => OpenTab(SideOf(locked), folder, activate: true);
+
+    internal bool CanReopenTab => _closed.Count > 0;
+
+    /// <summary>Opens the last closed tab again at its place in its side, with its folder, sort, columns, name and lock, and shows it.</summary>
+    internal void ReopenClosedTab()
+    {
+        if (_closed.Count == 0)
+            return;
+        var (side, index, saved) = _closed[^1];
+        _closed.RemoveAt(_closed.Count - 1);
+        AddTab(side, Restore(saved, Tabs(side).Active.Recent), index, activate: true);
+        Activate(side);
+    }
+
+    /// <summary>Moves a tab to another place among its side's tabs, as a drag in the tab strip asks.</summary>
+    internal void MoveTab(Tab tab, int index)
+    {
+        var side = SideOf(tab);
+        var tabs = Tabs(side);
+        var from = tabs.All.IndexOf(tab);
+        index = Math.Clamp(index, 0, tabs.All.Length - 1);
+        if (from >= 0 && from != index)
+            SetTabs(side, tabs with { All = tabs.All.RemoveAt(from).Insert(index, tab) });
+    }
+
+    internal void ToggleLock(Tab tab)
+    {
+        tab.SetLocked(!tab.IsLocked);
+        // Close and Close other tabs follow the lock.
+        TabsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Gives the tab a name; an empty name shows the folder's name again.</summary>
+    internal void RenameTab(Tab tab, string name)
+    {
+        var trimmed = name.Trim();
+        tab.SetName(trimmed.Length == 0 ? null : trimmed[..Math.Min(trimmed.Length, ViewState.TabNameLimit)]);
+    }
+
+    internal bool CanCloseTab(Tab tab) => !tab.IsLocked && Tabs(SideOf(tab)).All.Length > 1;
+
+    internal bool CanCloseOtherTabs(Tab tab) =>
+        Tabs(SideOf(tab)).All.Any(other => !ReferenceEquals(other, tab) && !other.IsLocked);
 
     /// <summary>
     /// Opens the folder under the active tab's cursor in a new tab behind it, as Total Commander's Ctrl+Up does. On a
@@ -181,34 +243,50 @@ public sealed class Commander : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Closes a tab; the last tab of a side stays open. A closed active tab gives way to the tab after it, or to the
-    /// one before it when it was the last. The closed tab's reads and deliveries end; the operations it started go on.
+    /// Closes a tab; a locked tab and the last tab of a side stay open. A closed active tab gives way to the tab after
+    /// it, or to the one before it when it was the last. The closed tab's reads and deliveries end; the operations it
+    /// started go on.
     /// </summary>
     internal void CloseTab(Tab tab)
     {
         var side = SideOf(tab);
         var tabs = Tabs(side);
         var index = tabs.All.IndexOf(tab);
-        if (index < 0 || tabs.All.Length == 1)
+        if (index < 0 || !CanCloseTab(tab))
             return;
         var remaining = tabs.All.RemoveAt(index);
         var shown = ReferenceEquals(tab, tabs.Active) ? remaining[Math.Min(index, remaining.Length - 1)] : tabs.Active;
         SetTabs(side, new(remaining, shown));
+        Remember(side, index, tab);
         tab.Close();
     }
 
+    /// <summary>Closes the side's other tabs except the locked ones, as Total Commander does, and shows this tab.</summary>
     internal void CloseOtherTabs(Tab tab)
     {
         var side = SideOf(tab);
         var tabs = Tabs(side);
-        if (!tabs.All.Contains(tab) || tabs.All.Length == 1)
+        if (!tabs.All.Contains(tab))
             return;
-        SetTabs(side, new([tab], tab));
-        foreach (var other in tabs.All)
+        var kept = tabs.All.Where(other => ReferenceEquals(other, tab) || other.IsLocked).ToImmutableArray();
+        if (kept.Length == tabs.All.Length)
+            return;
+        SetTabs(side, new(kept, tab));
+        for (var index = 0; index < tabs.All.Length; index++)
         {
-            if (!ReferenceEquals(other, tab))
-                other.Close();
+            var other = tabs.All[index];
+            if (kept.Contains(other))
+                continue;
+            Remember(side, index, other);
+            other.Close();
         }
+    }
+
+    private void Remember(Side side, int index, Tab tab)
+    {
+        if (_closed.Count == ClosedTabLimit)
+            _closed.RemoveAt(0);
+        _closed.Add(new ClosedTab(side, index, Save(tab)));
     }
 
     /// <summary>Ends the reads and deliveries of every tab, at Exit.</summary>
@@ -223,13 +301,23 @@ public sealed class Commander : INotifyPropertyChanged
     internal ImmutableArray<SavedTab> InactiveTabs(Side side)
     {
         var tabs = Tabs(side);
-        return [.. tabs.All.Where(tab => !ReferenceEquals(tab, tabs.Active)).Select(tab => new SavedTab(tab.Path, tab.Sort, tab.Columns))];
+        return [.. tabs.All.Where(tab => !ReferenceEquals(tab, tabs.Active)).Select(Save)];
     }
 
     internal int ActiveTabIndex(Side side) => Tabs(side).All.IndexOf(Tabs(side).Active);
 
+    private static SavedTab Save(Tab tab) => new(tab.Path, tab.SavedSort, tab.Columns, tab.Name, tab.IsLocked);
+
+    private Tab Restore(SavedTab saved, ImmutableArray<string> recent)
+    {
+        var tab = NewTab(saved.Folder, recent, saved.Sort, saved.Columns);
+        tab.SetName(saved.Name);
+        tab.SetLocked(saved.IsLocked);
+        return tab;
+    }
+
     private Tab NewTab(string folder, ImmutableArray<string> recent, EntrySort? sort, PanelColumns? columns) =>
-        new(_engine, folder, recent, () => ShowHiddenFiles) { Sort = sort, Columns = columns };
+        new(_engine, folder, recent, () => ShowHiddenFiles) { Sort = sort, Columns = columns, OpenBeside = OpenForLockedTab };
 
     /// <summary>The saved tabs stay inactive, and read nothing, until they first show.</summary>
     private PanelTabs RestoreTabs(Tab shown, ImmutableArray<SavedTab> inactive, int shownIndex)
@@ -237,7 +325,7 @@ public sealed class Commander : INotifyPropertyChanged
         var tabs = ImmutableArray.CreateBuilder<Tab>(inactive.Length + 1);
         foreach (var saved in inactive)
         {
-            var tab = NewTab(saved.Folder, shown.Recent, saved.Sort, saved.Columns);
+            var tab = Restore(saved, shown.Recent);
             tab.SetActive(false);
             tabs.Add(tab);
         }
@@ -313,12 +401,12 @@ public sealed class Commander : INotifyPropertyChanged
 
             left.RequestMarks(marks.Left);
             if (hideEqual)
-                left.ShowOnly(marks.Left);
+                left.HideEqual(marks.LeftSame);
             if (_comparison == request && right.Matches(second))
             {
                 right.RequestMarks(marks.Right);
                 if (hideEqual)
-                    right.ShowOnly(marks.Right);
+                    right.HideEqual(marks.RightSame);
             }
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)

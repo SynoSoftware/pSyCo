@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,14 +19,39 @@ public sealed partial class ShortcutEditorView : UserControl
     {
         Model = model;
         InitializeComponent();
-        CommandList.ItemsSource = model.Rows;
-        if (model.Selected is { } row)
-            CommandList.Selection = new Selection([row], row);
+        ShowRows();
         CommandList.SelectionChanged += (_, selection) =>
             Model.Select((selection.Current ?? selection.Items.FirstOrDefault()) as ShortcutRow);
         KeyBox.KeyCaptured += Model.Capture;
+        FilterBox.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Escape || FilterBox.Text.Length == 0)
+                return;
+            args.Handled = true;
+            Model.Filter = string.Empty;
+        };
+        model.PropertyChanged += OnModelChanged;
         // The model outlives this view, so the view stops observing it when Settings removes the view.
-        Unloaded += (_, _) => Bindings.StopTracking();
+        Unloaded += (_, _) =>
+        {
+            model.PropertyChanged -= OnModelChanged;
+            Bindings.StopTracking();
+        };
+    }
+
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(ShortcutEditor.Shown))
+            ShowRows();
+    }
+
+    // The table says "No commands match" only while a filter hides every command.
+    private void ShowRows()
+    {
+        var selected = Model.Selected;
+        CommandList.Placeholder = Model.Filter.Trim().Length == 0 ? Placeholder.Empty : Placeholder.NoResults;
+        CommandList.ItemsSource = Model.Shown;
+        CommandList.Selection = selected is not null ? new Selection([selected], selected) : Selection.Empty;
     }
 
     internal ShortcutEditor Model { get; }

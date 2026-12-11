@@ -29,6 +29,18 @@
                        VerticalAlignment="Center" controls:Trimming.ShowsToolTip="True"
                        AutomationProperties.LiveSetting="Polite" />
             <controls:ButtonRow Grid.Column="2">
+                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                                       IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
+                                       AutomationProperties.Name="Previous problem"
+                                       ToolTipService.ToolTip="Previous problem (Alt+Up)" />
+                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                       IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
+                                       AutomationProperties.Name="Next problem"
+                                       ToolTipService.ToolTip="Next problem (Alt+Down)" />
+                <controls:ActionButton x:Name="SelectButton" Glyph="{x:Bind icons:Segoe.SquareCheck, Mode=OneTime}" Text="Select"
+                                       AccessKey="S" IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
+                                       AutomationProperties.Name="Select the files with problems in the panel"
+                                       ToolTipService.ToolTip="Select the files with problems in the panel that shows their folder" />
                 <controls:ActionButton x:Name="StopButton" Text="Stop" AccessKey="P"
                                        ToolTipService.ToolTip="Stop after the file that is being read. The results so far stay (Esc)"
                                        IsEnabled="{x:Bind Model.IsRunning, Mode=OneWay}" />
@@ -96,10 +108,13 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <CheckBox Content="Problems only" AccessKey="O" IsChecked="{x:Bind Model.ProblemsOnly, Mode=TwoWay}"
                       ToolTipService.ToolTip="Show only the files that are different, missing, unreadable or not checked" />
-            <TextBlock x:Name="SourceText" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}"
+            <TextBlock x:Name="SelectNotice" Grid.Column="1" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="SourceText" Grid.Column="2" MaxWidth="400" Style="{StaticResource SecondaryTextStyle}"
                        VerticalAlignment="Center" TextAlignment="Right" controls:Trimming.ShowsToolTip="True" />
         </Grid>
     </Grid>

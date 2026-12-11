@@ -42,9 +42,17 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <CheckBox Content="Delete extra files (Mirror)" AccessKey="M" VerticalAlignment="Center"
-                      IsChecked="{x:Bind Model.Mirror, Mode=TwoWay}"
-                      ToolTipService.ToolTip="Synchronize then deletes what the source doesn't have. It asks first." />
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <CheckBox Content="Delete extra files (Mirror)" AccessKey="M" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.Mirror, Mode=TwoWay}"
+                          ToolTipService.ToolTip="Synchronize then deletes what the source doesn't have. It asks first." />
+                <CheckBox Content="By content" AccessKey="B" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.ByContent, Mode=TwoWay}"
+                          ToolTipService.ToolTip="Files that look the same are read and are the same only when their bytes match. Compare again after a change." />
+                <CheckBox Content="Ignore date" AccessKey="I" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.IgnoreDate, Mode=TwoWay}"
+                          ToolTipService.ToolTip="Files with the same size are the same, whatever their dates. Compare again after a change." />
+            </StackPanel>
             <controls:ButtonRow Grid.Column="1" HorizontalAlignment="Right">
                 <controls:ActionButton x:Name="CompareButton" Glyph="{x:Bind icons:Segoe.Scale, Mode=OneTime}" Text="Compare"
                                        AccessKey="C" ToolTipService.ToolTip="Compare both folders and all their subfolders (F5)"

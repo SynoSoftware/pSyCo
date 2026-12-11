@@ -1,4 +1,6 @@
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.Storage.Pickers;
 using Syno.Files;
 using Syno.Settings;
 using Syno.SyCo.Models;
@@ -18,9 +20,18 @@ internal sealed class SettingsCatalog
     private const string GlobalShortcutsTask = "globalShortcuts";
     private const string IndexServiceTask = "indexService";
 
+    /// <param name="window">The window that owns the file picker of Browse.</param>
     internal SettingsCatalog(PreferencesFile file, ShortcutEditor shortcuts, SignInStart signIn,
-        GlobalShortcutEditor globalShortcuts, IndexHealth index)
+        GlobalShortcutEditor globalShortcuts, IndexHealth index, WindowId window)
     {
+        async Task<string?> PickProgramAsync()
+        {
+            var picker = new FileOpenPicker(window);
+            foreach (var extension in new[] { ".exe", ".cmd", ".bat" })
+                picker.FileTypeFilter.Add(extension);
+            return (await picker.PickSingleFileAsync())?.Path;
+        }
+
         Value<T> Bind<T>(string key, Func<Preferences, T> read, Func<Preferences, T, Preferences> replace,
             Func<T, string?>? validate = null) =>
             new(key, read(file.Current), async value => read(await file.UpdateAsync(current => replace(current, value))), validate);
@@ -33,6 +44,8 @@ internal sealed class SettingsCatalog
         Theme = Bind("theme", static current => current.Theme, static (current, choice) => current with { Theme = choice });
         var editor = Bind("editor", static current => current.Editor,
             static (current, path) => current with { Editor = path.Trim() }, path => ProgramPath(path.Trim()));
+        var viewer = Bind("viewer", static current => current.Viewer,
+            static (current, path) => current with { Viewer = path.Trim() }, path => ProgramPath(path.Trim()));
         var comparison = Bind("comparisonTool", static current => current.Comparison,
             static (current, tool) => current with { Comparison = tool with { Program = tool.Program.Trim() } },
             tool => ProgramPath(tool.Program.Trim()));
@@ -49,8 +62,9 @@ internal sealed class SettingsCatalog
 
         var comparisonForm = new Form<ComparisonProgram>("Comparison tool", draft =>
         [
-            new Syno.Settings.Text(draft.Field("comparisonTool.program", static tool => tool.Program,
-                static (tool, program) => tool with { Program = program }, static program => ProgramPath(program.Trim())), "Program"),
+            new FilePath(draft.Field("comparisonTool.program", static tool => tool.Program,
+                static (tool, program) => tool with { Program = program }, static program => ProgramPath(program.Trim())), "Program",
+                PickProgramAsync),
             new Syno.Settings.Text(draft.Field("comparisonTool.arguments", static tool => tool.Arguments,
                 static (tool, arguments) => tool with { Arguments = arguments },
                 disabled: () => draft.Current.Program.Trim().Length == 0 ? "Enter a program first." : null), "Arguments"),
@@ -76,7 +90,11 @@ internal sealed class SettingsCatalog
             ]),
             new Category("contextMenu", "Context menu", Segoe.AppWindow, "ms-appx:///Assets/Settings/appearance.png", [],
             [
-                new Card("contextMenu.editor", Segoe.Pencil, new Syno.Settings.Text(editor, "Editor")),
+                new Card("contextMenu.editor", Segoe.Pencil, new FilePath(editor, "Editor", PickProgramAsync)),
+                new Card("contextMenu.viewer", Segoe.Eye, new FilePath(viewer, "Viewer", PickProgramAsync)
+                {
+                    Description = "View with external viewer opens the file in this program.",
+                }),
                 new Transaction<ComparisonProgram>("contextMenu.comparison", "Comparison tool", Segoe.Columns2, comparison,
                     static tool => tool.Program.Length == 0 ? "Built-in"
                         : tool.Arguments.Length == 0 ? tool.Program : $"{tool.Program} {tool.Arguments}",

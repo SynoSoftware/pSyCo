@@ -1,0 +1,33 @@
+using Kit.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Syno.SyCo.Models;
+
+namespace Syno.SyCo.Views;
+
+internal sealed partial class Dialogs
+{
+    /// <summary>Asks for the name a folder tab shows; an empty name shows the folder's name. Null when the person cancels.</summary>
+    internal async Task<string?> EditTabNameAsync(string folder, string? name)
+    {
+        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } last ? last : folder;
+        var box = new TextBox
+        {
+            Header = "Name", Text = name ?? string.Empty, PlaceholderText = folderName, MaxLength = ViewState.TabNameLimit,
+            AccessKey = "N", IsSpellCheckEnabled = false,
+        };
+        AutomationProperties.SetAutomationId(box, "TabName");
+        var dialog = new Dialog
+        {
+            Title = "Rename tab",
+            Glyph = CommandIcons.Rename,
+            Content = Lines(Fact(folder), box),
+            PrimaryButtonText = "Rename",
+            PrimaryGlyph = CommandIcons.Rename,
+            PrimaryToolTip = "Show this name on the tab. With no name, the tab shows its folder’s name.",
+        };
+        AutomationProperties.SetAutomationId(dialog, "RenameTabDialog");
+        box.Loaded += (_, _) => box.SelectAll();
+        return await ShowAsync(dialog) == ContentDialogResult.Primary ? box.Text : null;
+    }
+}

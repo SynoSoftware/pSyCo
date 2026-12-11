@@ -25,6 +25,7 @@ static class PreferencesChecks
         {
             await CheckEarlierFileAsync(root.CreateSubdirectory("earlier").FullName);
             await CheckShortcutRestartAsync(root.CreateSubdirectory("restart").FullName);
+            await CheckShortcutFilterAsync(root.CreateSubdirectory("filter").FullName);
             CheckConflict();
         }
         finally
@@ -129,6 +130,33 @@ static class PreferencesChecks
 
         await new ShortcutEditor(second.Commands, restarted, id => id.ToString(), key => key.ToString()).ResetAllAsync();
         Check((await PreferencesFile.OpenAsync(folder)).Current.Shortcuts.IsEmpty, "Reset all kept a changed shortcut.");
+    }
+
+    /// <summary>The filter above the shortcut list finds a command by its name or by the text of one of its keys.</summary>
+    private static async Task CheckShortcutFilterAsync(string folder)
+    {
+        static string KeyText(Shortcut key) => string.Concat(
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Control) ? "Ctrl+" : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? "Alt+" : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? "Shift+" : "",
+            key.Key.ToString());
+        var editor = new ShortcutEditor(Window().Commands, await PreferencesFile.OpenAsync(folder), id => id.ToString(), KeyText);
+        var search = editor.Rows.Single(row => row.Command.Id == CommandId.ShowSearch);
+        editor.Select(search);
+
+        editor.Filter = "showsearch";
+        Check(editor.Shown is [var named] && named == search && editor.Selected == search,
+            "The filter did not find a command by its name, or lost the selection that it still shows.");
+
+        editor.Filter = "ctrl+t";
+        Check(editor.Shown.Any(row => row.Command.Id == CommandId.NewTab) && !editor.Shown.Contains(search) &&
+            editor.Selected is null,
+            "The filter did not find a command by the text of its key, or kept a hidden command selected.");
+
+        editor.Filter = "no such command";
+        Check(editor.Shown.IsEmpty, "A filter that matches nothing still showed commands.");
+        editor.Filter = string.Empty;
+        Check(editor.Shown.Length == editor.Rows.Length, "Clearing the filter did not show every command again.");
     }
 
     private static void CheckConflict()

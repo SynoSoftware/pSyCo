@@ -13,16 +13,24 @@ internal sealed class PanelSummary
     private Tally _listed;
     private Tally _marked;
     private int _hidden;
+    private RowFilter? _filter;
 
-    internal string Text => _hidden == 0 ? Describe(_listed, _marked)
-        : $"{Describe(_listed, _marked)} · {_hidden:N0} hidden by filter";
+    /// <summary>While a filter is on, the line says which one, how many entries it hides and how to show them again.</summary>
+    internal string Text => _filter switch
+    {
+        null => Describe(_listed, _marked),
+        RowFilter.Marked => $"{Describe(_listed, _marked)} · Only selected, {_hidden:N0} hidden · Esc shows all",
+        RowFilter.Equal => $"{Describe(_listed, _marked)} · Differences only, {_hidden:N0} equal hidden · Esc shows all",
+        _ => $"{Describe(_listed, _marked)} · {_hidden:N0} hidden by filter · Esc shows all"
+    };
 
-    /// <param name="hidden">The entries of the folder that a filter hides, so the line never passes for the whole folder.</param>
-    internal void SetRows(IReadOnlyList<EntryRow> rows, int hidden)
+    /// <param name="hidden">The entries of the folder that <paramref name="filter"/> hides, so the line never passes for the whole folder.</param>
+    internal void SetRows(IReadOnlyList<EntryRow> rows, int hidden, RowFilter? filter)
     {
         _rows = rows;
         _listed = Tally.Of(rows);
         _hidden = hidden;
+        _filter = filter;
     }
 
     internal void SetMarks(IReadOnlyList<object> marks)

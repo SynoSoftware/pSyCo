@@ -11,12 +11,9 @@ namespace Syno.SyCo.ViewModels;
 /// <param name="Destination">The folder offered: the other panel's.</param>
 internal sealed record UnpackPrompt(ImmutableArray<string> Archives, ImmutableArray<string> Entries, string Destination)
 {
-    /// <summary>Whole archives can each go into a folder named after the archive, as Total Commander offers.</summary>
-    internal bool OffersOwnFolders => Entries.IsEmpty;
-
-    /// <summary>Several archives unpack into folders of their own unless the person says otherwise, so their entries do
-    /// not mix in one folder.</summary>
-    internal bool OwnFoldersByDefault => Archives.Length > 1;
+    /// <summary>Several whole archives can each go into a folder named after the archive, as Total Commander offers. It is
+    /// on unless the person says otherwise, so their entries do not mix in one folder.</summary>
+    internal bool OffersOwnFolders => Entries.IsEmpty && Archives.Length > 1;
 }
 
 /// <param name="Destination">As typed. Empty unpacks next to each archive; a relative path is read from the folder offered.</param>
@@ -41,8 +38,8 @@ internal sealed partial class Operations
     /// <summary>Null leaves Unpack, Pack and copying out of archives without their questions, so they do nothing.</summary>
     internal ArchiveQuestions? ArchiveQuestions { get; init; }
 
-    /// <summary>Unpacks each marked archive of the panel's folder, as Alt+F9 does: one question, then one operation for
-    /// each archive. An archive that cannot open is left out, and the others still unpack.</summary>
+    /// <summary>Unpacks each marked archive of the panel's folder, as Alt+F9 does: one question, the passwords, then one
+    /// operation for all archives. An archive that cannot open is left out and reported, and the others still unpack.</summary>
     internal Task UnpackAsync(Tab tab)
     {
         if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
@@ -61,6 +58,7 @@ internal sealed partial class Operations
             return async (session, observe) =>
             {
                 List<string> problems = [];
+                var selections = ImmutableArray.CreateBuilder<ExtractSelection>(prompt.Archives.Length);
                 foreach (var path in prompt.Archives)
                 {
                     if (token.IsCancellationRequested)
@@ -89,9 +87,16 @@ internal sealed partial class Operations
                         problems.Add(problem);
                         continue;
                     }
-                    var selection = new ExtractSelection(archive, string.Empty, names, destination, options.Policy);
-                    observe(await Task.Run(() => new ExtractActivity(session.StartExtract(selection, token), destination) { Source = path },
-                        token));
+                    selections.Add(new ExtractSelection(archive, string.Empty, names, destination, options.Policy));
+                }
+                if (selections.Count != 0 && !token.IsCancellationRequested)
+                {
+                    var started = selections.DrainToImmutable();
+                    observe(await Task.Run(() => new ExtractActivity(session.StartExtract(started, token),
+                        SourceFolder.CommonFolder(started.Select(static selection => selection.Destination)))
+                    {
+                        Source = SourceFolder.CommonFolder(started.Select(static selection => selection.Archive.Path))
+                    }, token));
                 }
                 if (problems.Count != 0 && !token.IsCancellationRequested)
                     await showFailure(problems.Count == 1 ? problems[0]
@@ -165,7 +170,7 @@ internal sealed partial class Operations
                     return;
                 }
                 var selection = new ExtractSelection(archive, folder, prompt.Entries, destination, options.Policy);
-                observe(await Task.Run(() => new ExtractActivity(session.StartExtract(selection, token), destination)
+                observe(await Task.Run(() => new ExtractActivity(session.StartExtract([selection], token), destination)
                 {
                     Source = archive.Path
                 }, token));
@@ -173,8 +178,8 @@ internal sealed partial class Operations
         });
     }
 
-    /// <summary>Packs the marked entries of the panel's folder, as Alt+F5 does: one question, then one operation for the
-    /// archive, or one for each entry when each goes into its own archive.</summary>
+    /// <summary>Packs the marked entries of the panel's folder, as Alt+F5 does: one question, then one operation that writes
+    /// the archive, or one archive for each entry when each goes into its own archive.</summary>
     internal Task PackAsync(Tab tab)
     {
         if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
@@ -204,7 +209,8 @@ internal sealed partial class Operations
                 return null;
             }
             var folder = Path.GetDirectoryName(target)!;
-            ArchiveCreation[] creations = options.EachIntoOwnArchive && entries.Length > 1
+            var separate = options.EachIntoOwnArchive && entries.Length > 1;
+            ImmutableArray<ArchiveCreation> creations = separate
                 ? [.. entries.Select(entry => new ArchiveCreation(source, [entry],
                     Path.Join(folder, ArchiveNames.ArchiveName(entry.Name, entry.IsDirectory, options.Format)), options.Format))]
                 : [new ArchiveCreation(source, entries, target, options.Format)];
@@ -215,15 +221,10 @@ internal sealed partial class Operations
                     await showFailure(problem);
                     return;
                 }
-                foreach (var creation in creations)
+                observe(await Task.Run(() => new PackActivity(session.StartCreateArchive(creations, token), separate ? folder : target)
                 {
-                    if (token.IsCancellationRequested)
-                        return;
-                    observe(await Task.Run(() => new PackActivity(session.StartCreateArchive(creation, token), creation.Target)
-                    {
-                        Source = source.Path
-                    }, token));
-                }
+                    Source = source.Path
+                }, token));
             };
         });
     }

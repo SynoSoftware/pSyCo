@@ -78,7 +78,7 @@ await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
 await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: panel filters, hidden marks, quick search order, restored marks and saved sort.");
+Console.WriteLine("PASS: panel filters, Show only selected, hidden marks, quick search order, restored marks, the copied listing and saved sort.");
 await Task.Factory.StartNew(PanelSearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search in a panel, operations on results in their own folders, the branch view, leaving them, and saved panel columns.");
@@ -88,6 +88,9 @@ Console.WriteLine("PASS: folder tabs from an older state file, saved tabs, Swap,
 await Task.Factory.StartNew(ArchiveFolderChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: an archive opens as a read-only folder, leaves to its folder, opens from a path inside it, and names Pack and Unpack outputs.");
+await Task.Factory.StartNew(PathBarChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: path bar segments of a drive, a share, a long path and an archive, the folder each opens, and a segment's subfolders.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
@@ -145,6 +148,8 @@ FileDropChecks.Check();
 Console.WriteLine("PASS: drop effect by volume and keys, own-folder and into-itself refusals, and items without paths.");
 ChecksumResultsChecks.Check();
 Console.WriteLine("PASS: Verify checksums lists each outcome as it arrives, filters problems and keeps partial results.");
+DuplicateSelectionChecks.Check();
+Console.WriteLine("PASS: Select duplicates keeps the newest or the copies in a folder and never marks a whole group.");
 await IndexHealthChecks.CheckAsync();
 Console.WriteLine("PASS: each index service state shows its words and its fix, a fix runs only on a click, and a partial drive list names the drives it lacks.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
@@ -1139,6 +1144,27 @@ static async Task CheckFolderCommandsAsync()
         var marks = await Task.WhenAll(firstMarks.Task, secondMarks.Task).WaitAsync(deadline.Token);
         Check(marks[0].Single().Name == "first.txt" && marks[1].Single().Name == "second.txt" &&
             ReferenceEquals(left.Current, visibleRow), "Comparison marks went to the wrong tab or took focus.");
+
+        // The left file of older.txt is older, so it is not marked, yet it differs and stays shown.
+        var stamp = DateTime.UtcNow.AddDays(-2);
+        foreach (var (folderPath, name, text, days) in new[] { (first.FullName, "equal.txt", "same", 0),
+            (second.FullName, "equal.txt", "same", 0), (first.FullName, "older.txt", "old", 0), (second.FullName, "older.txt", "new", 1) })
+        {
+            var path = Path.Join(folderPath, name);
+            await File.WriteAllTextAsync(path, text, deadline.Token);
+            File.SetLastWriteTimeUtc(path, stamp.AddDays(days));
+        }
+        await Task.WhenAll(left.NavigateAsync(first.FullName), right.NavigateAsync(second.FullName))
+            .WaitAsync(deadline.Token);
+        await commander.HideEqualEntriesAsync().WaitAsync(deadline.Token);
+        static string[] Names(Tab tab) => [.. tab.Rows.Select(row => row.Name).Order(StringComparer.Ordinal)];
+        Check(Names(left).SequenceEqual(["first.txt", "hidden", "older.txt", "visible"]) &&
+            Names(right).SequenceEqual(["older.txt", "second.txt", "system", "visible"]) &&
+            left.Filter is RowFilter.Equal && right.Filter is RowFilter.Equal,
+            "Hide equal entries hid an entry that differs or showed an equal file.");
+        left.ClearFilter();
+        Check(left.Rows.Any(row => row.Name == "equal.txt") && right.Rows.All(row => row.Name != "equal.txt"),
+            "Showing all entries in one panel did not show its equal file or cleared the other panel's filter.");
     }
     finally
     {
@@ -1506,9 +1532,34 @@ static async Task CheckPanelFiltersAsync()
             "Quick search did not follow the order the panel shows.");
         search.Close();
 
-        tab.ShowOnly([gamma]);
-        Check(tab.Rows.Single() == gamma && tab.CaptureSelection() is { } only && !only.Contains(alpha),
-            "Show only selected left another entry addressable.");
+        tab.SetMarksAndFocus([gamma], gamma);
+        tab.ToggleOnlyMarked();
+        var summary = new PanelSummary();
+        summary.SetRows(tab.Rows, tab.HiddenCount, tab.Filter);
+        Check(tab.Rows.Single() == gamma && tab.CaptureSelection() is { } only && !only.Contains(alpha) &&
+            summary.Text.Contains("Only selected, 3 hidden · Esc shows all", StringComparison.Ordinal),
+            "Show only selected left another entry addressable, or the status line did not say that it hides entries.");
+        tab.SetMarksAndFocus([], gamma);
+        Check(tab.Rows.Single() == gamma, "Show only selected hid an entry whose mark was taken off.");
+        tab.SetMarksAndFocus([gamma], gamma);
+        tab.ToggleOnlyMarked();
+        summary.SetRows(tab.Rows, tab.HiddenCount, tab.Filter);
+        Check(tab.Filter is null && tab.Rows.Count == names.Length && tab.Marks.SequenceEqual([gamma]) &&
+            !summary.Text.Contains("hidden", StringComparison.Ordinal),
+            "Show only selected a second time did not show every entry again with the marks kept.");
+
+        var file = tab.Rows.Single(row => row.Name == "beta.txt");
+        var folder = new EntryRow(new FolderEntry("docs", FileAttributes.Directory, null,
+            new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero)), root.FullName);
+        var copied = PanelListing.Text([folder, file], fullPaths: false).Split("\r\n");
+        static string Stamp(EntryRow row) =>
+            row.Modified!.Value.ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Check(copied[0] == "Extension\tSize\tDate Modified\tAttributes\tFilename" &&
+            copied[1] == $"\t\t{Stamp(folder)}\t{(uint)FileAttributes.Directory}\tdocs" &&
+            copied[2] == $"txt\t{file.Size}\t{Stamp(file)}\t{(uint)file.Entry.Attributes}\tbeta.txt",
+            "Copy name with details did not give the columns in order for a folder and a file.");
+        Check(PanelListing.Text([file], fullPaths: true).Split("\r\n")[1].EndsWith("\t" + Path.Join(root.FullName, "beta.txt"), StringComparison.Ordinal),
+            "Copy path with details did not end the line with the entry's full path.");
 
         var store = new ViewStateFile(root.CreateSubdirectory("state").FullName);
         await store.SaveAsync(new ViewState { RightSort = new EntrySort(EntryColumn.Size, Descending: true) });

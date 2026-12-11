@@ -41,6 +41,7 @@ public sealed class ViewStateFile(string directory)
             return new(new ViewState
             {
                 Placement = ReadPlacement(Read(root, "placement")),
+                ViewerPlacement = ReadPlacement(Read(root, "viewerPlacement")),
                 ActiveSide = activeSide.ValueKind == JsonValueKind.String && activeSide.ValueEquals(nameof(Side.Right))
                     ? Side.Right : Side.Left,
                 LeftFolder = ReadFolder(Read(root, "leftFolder")),
@@ -55,6 +56,10 @@ public sealed class ViewStateFile(string directory)
                 RightInactiveTabs = rightTabs,
                 LeftActiveTabIndex = leftActiveTab,
                 RightActiveTabIndex = rightActiveTab,
+                LeftTabName = ReadTabName(Read(root, "leftTabName")),
+                RightTabName = ReadTabName(Read(root, "rightTabName")),
+                LeftTabLocked = Read(root, "leftTabLocked").ValueKind == JsonValueKind.True,
+                RightTabLocked = Read(root, "rightTabLocked").ValueKind == JsonValueKind.True,
                 Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
@@ -162,7 +167,8 @@ public sealed class ViewStateFile(string directory)
             if (value.ValueKind == JsonValueKind.Object && ReadFolder(Read(value, "folder")) is { } folder &&
                 Path.IsPathFullyQualified(folder))
             {
-                tabs.Add(new SavedTab(folder, ReadSort(Read(value, "sort")), ReadColumns(Read(value, "columns"))));
+                tabs.Add(new SavedTab(folder, ReadSort(Read(value, "sort")), ReadColumns(Read(value, "columns")),
+                    ReadTabName(Read(value, "name")), Read(value, "locked").ValueKind == JsonValueKind.True));
                 if (position < saved)
                     before++;
             }
@@ -172,6 +178,10 @@ public sealed class ViewStateFile(string directory)
             return ([], 0);
         return (tabs.ToImmutable(), before);
     }
+
+    /// <summary>An unreadable or too long name reads as none, so the tab shows its folder's name.</summary>
+    private static string? ReadTabName(JsonElement value) =>
+        ReadFolder(value) is { Length: > 0 and <= ViewState.TabNameLimit } name ? name : null;
 
     private static string? ReadColumnId(JsonElement value) => value.ValueKind == JsonValueKind.String &&
         value.GetString() is { Length: > 0 and <= ColumnIdLimit } id ? id : null;
@@ -248,18 +258,27 @@ public sealed class ViewStateFile(string directory)
         WriteTabs(writer, "rightInactiveTabs", state.RightInactiveTabs);
         writer.WriteNumber("leftActiveTabIndex", state.LeftActiveTabIndex);
         writer.WriteNumber("rightActiveTabIndex", state.RightActiveTabIndex);
+        WriteFolder(writer, "leftTabName", state.LeftTabName);
+        WriteFolder(writer, "rightTabName", state.RightTabName);
+        writer.WriteBoolean("leftTabLocked", state.LeftTabLocked);
+        writer.WriteBoolean("rightTabLocked", state.RightTabLocked);
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
-        if (state.Placement is { } placement)
-        {
-            writer.WriteStartObject("placement");
-            writer.WriteNumber("x", placement.X);
-            writer.WriteNumber("y", placement.Y);
-            writer.WriteNumber("width", placement.Width);
-            writer.WriteNumber("height", placement.Height);
-            writer.WriteBoolean("maximized", placement.Maximized);
-            writer.WriteEndObject();
-        }
+        WritePlacement(writer, "placement", state.Placement);
+        WritePlacement(writer, "viewerPlacement", state.ViewerPlacement);
+        writer.WriteEndObject();
+    }
+
+    private static void WritePlacement(Utf8JsonWriter writer, string name, WindowPlacement? placement)
+    {
+        if (placement is null)
+            return;
+        writer.WriteStartObject(name);
+        writer.WriteNumber("x", placement.X);
+        writer.WriteNumber("y", placement.Y);
+        writer.WriteNumber("width", placement.Width);
+        writer.WriteNumber("height", placement.Height);
+        writer.WriteBoolean("maximized", placement.Maximized);
         writer.WriteEndObject();
     }
 
@@ -307,6 +326,9 @@ public sealed class ViewStateFile(string directory)
             WriteFolder(writer, "folder", tab.Folder);
             WriteSort(writer, "sort", tab.Sort);
             WriteColumns(writer, "columns", tab.Columns);
+            WriteFolder(writer, "name", tab.Name);
+            if (tab.IsLocked)
+                writer.WriteBoolean("locked", true);
             writer.WriteEndObject();
         }
         writer.WriteEndArray();

@@ -19,10 +19,10 @@
             </Grid.ColumnDefinitions>
             <TabView x:Name="LeftTabs" Visibility="Collapsed" AutomationProperties.Name="Left folder tabs"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
-                     CanReorderTabs="False" CanDragTabs="False" AllowDropTabs="False" />
+                     CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
             <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed" AutomationProperties.Name="Right folder tabs"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
-                     CanReorderTabs="False" CanDragTabs="False" AllowDropTabs="False" />
+                     CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
             <Thumb x:Name="Divider" Grid.Column="1" Grid.RowSpan="2" IsTabStop="True"
                    AutomationProperties.Name="Resize folder panels">
                 <Thumb.Template>

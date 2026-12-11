@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Syno.Files;
 using Syno.Index;
@@ -69,7 +70,7 @@ public sealed class Engine
             var opening = changedOnDisk ? await open.ReopenAsync(cancellationToken).ConfigureAwait(false) : new ArchiveOpening.Opened(open);
             return await ListArchiveAsync(open.Path, inner, opening, previous, cancellationToken).ConfigureAwait(false);
         }
-        if (location.OpensArchive)
+        if (location.OpensArchive != ArchiveRequest.None)
             return await OpenArchiveAsync(path, string.Empty, location.Password, cancellationToken).ConfigureAwait(false);
 
         var listing = await (changedOnDisk ? _folders.RefreshAsync(path, cancellationToken)
@@ -144,6 +145,53 @@ public sealed class Engine
         return null;
     }
 
+    /// <summary>
+    /// The subfolders of <paramref name="folder"/>: from <paramref name="archive"/> when the folder lies in it, else
+    /// through <see cref="Folders.ReadSubfoldersAsync"/>, which watches no folder.
+    /// </summary>
+    /// <returns>Null when the folder cannot be read.</returns>
+    internal Task<SubfolderNames?> ReadSubfoldersAsync(string folder, OpenedArchive? archive, bool showHiddenFiles, int limit,
+        CancellationToken cancellationToken) => Task.Run<SubfolderNames?>(async () =>
+    {
+        if (archive is null || FolderRows.InnerPath(archive.Path, folder) is not { } inner)
+        {
+            var read = await _folders.ReadSubfoldersAsync(folder, showHiddenFiles, cancellationToken).ConfigureAwait(false);
+            return read is { Failure: not null, Names.Count: 0 } ? null
+                : new([.. read.Names.Take(limit)], read.Names.Count, read.Failure is null);
+        }
+        var listing = await archive.ListAsync(inner, cancellationToken).ConfigureAwait(false);
+        await using (listing.ConfigureAwait(false))
+            return listing.Completeness == ListingCompleteness.Unavailable ? null
+                : CollectSubfolders(listing, showHiddenFiles, limit, cancellationToken);
+    }, cancellationToken);
+
+    private static SubfolderNames CollectSubfolders(FolderListing listing, bool showHiddenFiles, int limit,
+        CancellationToken cancellationToken)
+    {
+        var names = ImmutableArray.CreateBuilder<string>(limit);
+        var total = 0;
+        var isComplete = listing.Completeness == ListingCompleteness.Complete;
+        for (var offset = 0; ; )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var page = listing.ReadPage(offset, FolderListing.PageLimit);
+            foreach (var row in page.Rows.Span)
+            {
+                // A listing holds its folders before its files.
+                if (!row.Entry.IsDirectory)
+                    return new(names.ToImmutable(), total, isComplete);
+                if (row.IsGone || !EntryRow.IsShown(row.Entry, showHiddenFiles))
+                    continue;
+                if (names.Count < limit)
+                    names.Add(row.Entry.Name);
+                total++;
+            }
+            offset += page.Rows.Length;
+            if (page.Rows.Length == 0 || offset >= page.Total)
+                return new(names.ToImmutable(), total, isComplete);
+        }
+    }
+
     private static FolderRows Project(FolderListing listing, FolderRows? previous, OpenedArchive? archive,
         CancellationToken cancellationToken)
     {
@@ -183,7 +231,8 @@ public sealed class Engine
         {
             var differences = FolderComparison.Compare(left.Visible.Select(row => row.Entry),
                 right.Visible.Select(row => row.Entry), cancellationToken);
-            return new PanelMarks(RowsFor(left.Folder, differences.Left), RowsFor(right.Folder, differences.Right));
+            return new PanelMarks(RowsFor(left.Folder, differences.Left), RowsFor(right.Folder, differences.Right),
+                RowsFor(left.Folder, differences.LeftSame), RowsFor(right.Folder, differences.RightSame));
 
             IReadOnlyList<EntryRow> RowsFor(FolderRows folder, IReadOnlyList<string> names)
             {

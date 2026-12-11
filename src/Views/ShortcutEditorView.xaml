@@ -10,11 +10,17 @@
     <!-- Every command with its keys. The line below the list edits the chosen command's keys. -->
     <Grid RowSpacing="8">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="400" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Border BorderThickness="1"
+        <TextBox x:Name="FilterBox" Width="280" HorizontalAlignment="Left" PlaceholderText="Filter by name or key"
+                 IsSpellCheckEnabled="False"
+                 Text="{x:Bind Model.Filter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                 AutomationProperties.Name="Filter commands" AutomationProperties.AutomationId="ShortcutFilter"
+                 ToolTipService.ToolTip="Show the commands whose name or key holds this text, such as copy or ctrl+t (Esc clears)" />
+        <Border Grid.Row="1" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
@@ -46,10 +52,13 @@
                         </table:Column.CellTemplate>
                     </table:Column>
                 </table:Table.Columns>
+                <table:Table.NoResultsContent>
+                    <controls:EmptyState Title="No commands match" Detail="Press Esc in the filter to see every command." />
+                </table:Table.NoResultsContent>
             </table:Table>
         </Border>
 
-        <Grid Grid.Row="1" ColumnSpacing="8">
+        <Grid Grid.Row="2" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="200" />
                 <ColumnDefinition Width="*" />
@@ -80,7 +89,7 @@
             </controls:ButtonRow>
         </Grid>
 
-        <TextBlock Grid.Row="2" Text="{x:Bind Model.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+        <TextBlock Grid.Row="3" Text="{x:Bind Model.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                    controls:Trimming.ShowsToolTip="True"
                    AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ShortcutMessage" />
     </Grid>

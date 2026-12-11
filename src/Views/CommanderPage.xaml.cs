@@ -3,6 +3,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Syno.SyCo.Services;
@@ -115,6 +116,13 @@ public sealed partial class CommanderPage : UserControl
 
     internal void EditPath(Side side) => PanelAt(side).EditPath();
 
+    internal void FocusPathBar(Side side)
+    {
+        // Activating first shows a panel that Quick View covered.
+        _commander.Activate(side);
+        PanelAt(side).FocusPathBar();
+    }
+
     private FolderPanel ActivePanel => PanelAt(_commander.ActiveSide);
 
     private FolderPanel PanelAt(Side side) => PanelFor(_commander.Tab(side));
@@ -213,8 +221,8 @@ public sealed partial class CommanderPage : UserControl
 
     private TabViewItem StripItem(Tab tab)
     {
-        var item = new TabViewItem { Header = FolderName(tab.Path), Tag = tab };
-        ToolTipService.SetToolTip(item, tab.Path);
+        var item = new TabViewItem { Tag = tab };
+        ShowItem(item, tab);
         item.ContextRequested += (_, args) =>
         {
             args.Handled = true;
@@ -227,8 +235,59 @@ public sealed partial class CommanderPage : UserControl
         return item;
     }
 
+    /// <summary>A locked tab shows a lock before its name and has no close button, because it does not close.</summary>
+    private static void ShowItem(TabViewItem item, Tab tab)
+    {
+        item.Header = Title(tab);
+        item.IsClosable = !tab.IsLocked;
+        item.IconSource = tab.IsLocked ? new FontIconSource { Glyph = Segoe.Lock } : null;
+        ToolTipService.SetToolTip(item, tab.IsLocked ? $"{tab.Path} (locked)" : tab.Path);
+    }
+
+    /// <summary>The name a tab shows: the one the person gave it, or its folder's name.</summary>
+    private static string Title(Tab tab) => tab.Name ?? FolderName(tab.Path);
+
     private static string FolderName(string path) =>
         Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
+
+    /// <summary>
+    /// Shows the tabs of both sides as a menu, left side first, as Total Commander's Ctrl+Shift+A does; the shown tab
+    /// of each side is checked. Choosing a tab shows it and makes its side active.
+    /// </summary>
+    internal void ShowTabList()
+    {
+        var menu = new MenuFlyout();
+        foreach (var side in Sides)
+        {
+            var tabs = _commander.Tabs(side);
+            if (side == Side.Right)
+                menu.Items.Add(new MenuFlyoutSeparator());
+            foreach (var tab in tabs.All)
+            {
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = Title(tab),
+                    GroupName = side.ToString(),
+                    IsChecked = ReferenceEquals(tab, tabs.Active),
+                    Icon = tab.IsLocked ? new FontIcon { Glyph = Segoe.Lock } : null,
+                };
+                ToolTipService.SetToolTip(item, tab.Path);
+                item.Click += (_, _) =>
+                {
+                    // The tab may have closed, or Swap may have moved it, while the menu was open.
+                    var tabSide = _commander.SideOf(tab);
+                    if (!_commander.Tabs(tabSide).All.Contains(tab))
+                        return;
+                    _commander.ShowTab(tab);
+                    _commander.Activate(tabSide);
+                    if (!PanelAt(tabSide).FocusListing())
+                        FocusShownPanel();
+                };
+                menu.Items.Add(item);
+            }
+        }
+        menu.ShowAt(ActivePanel, new FlyoutShowOptions { Position = new Windows.Foundation.Point(24, 24) });
+    }
 
     /// <summary>A strip stays with its side, so after Swap it shows the tabs that moved to that side.</summary>
     private void AttachStrip(TabView strip, Side side)
@@ -243,6 +302,20 @@ public sealed partial class CommanderPage : UserControl
             if (args.Tab.Tag is Tab tab)
                 _commander.CloseTab(tab);
         };
+        // A drag in the strip removes the tab and inserts it at its new place; the order is the commander's, so the
+        // strip reports the move after the drag has finished changing its items.
+        strip.TabItemsChanged += (_, args) =>
+        {
+            if (_isShowingTabs || args.CollectionChange != Windows.Foundation.Collections.CollectionChange.ItemInserted ||
+                strip.TabItems[(int)args.Index] is not TabViewItem { Tag: Tab tab } item)
+                return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var index = strip.TabItems.IndexOf(item);
+                if (index >= 0 && _commander.Tabs(side).All.Contains(tab))
+                    _commander.MoveTab(tab, index);
+            });
+        };
         strip.GotFocus += (_, _) => _commander.Activate(side);
         // A click on a tab leaves the keyboard in its listing, as a click on the panel does.
         strip.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) =>
@@ -255,16 +328,14 @@ public sealed partial class CommanderPage : UserControl
 
     private void OnTabChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName != nameof(Tab.Path) || sender is not Tab tab)
+        if (args.PropertyName is not (nameof(Tab.Path) or nameof(Tab.Name) or nameof(Tab.IsLocked)) || sender is not Tab tab)
             return;
         if (ReferenceEquals(tab, _commander.ActiveTab))
             WorkingFolder.Text = tab.Path;
         foreach (var item in LeftTabs.TabItems.Concat(RightTabs.TabItems).OfType<TabViewItem>())
         {
-            if (!ReferenceEquals(item.Tag, tab))
-                continue;
-            item.Header = FolderName(tab.Path);
-            ToolTipService.SetToolTip(item, tab.Path);
+            if (ReferenceEquals(item.Tag, tab))
+                ShowItem(item, tab);
         }
     }
 

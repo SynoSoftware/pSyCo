@@ -20,6 +20,7 @@ using Windows.Foundation;
 using Windows.Graphics;
 using Windows.System;
 using Windows.UI.Core;
+using WindowPlacement = Syno.SyCo.Models.WindowPlacement;
 
 namespace Syno.SyCo.Views;
 
@@ -53,6 +54,8 @@ public sealed partial class ViewerWindow : Window
     private bool _activatesMain = true;
     private bool _sawF3Released;
     private bool _isClosed;
+    private WindowPlacement? _restoredPlacement;
+    private bool _maximized;
 
     private ViewerWindow(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
     {
@@ -85,6 +88,8 @@ public sealed partial class ViewerWindow : Window
         FindNextButton.Click += (_, _) => Find(forward: true);
         FindPreviousButton.Click += (_, _) => Find(forward: false);
         CloseFindButton.Click += (_, _) => HideFind();
+        GoToItem.Click += (_, _) => ShowGoTo();
+        CloseGoToButton.Click += (_, _) => HideGoTo();
         Closed += OnClosed;
     }
 
@@ -100,11 +105,24 @@ public sealed partial class ViewerWindow : Window
     /// <summary>Opens a new Viewer of the file at the index in the files; Next file and Previous file show the others.</summary>
     internal static ViewerWindow Open(ImmutableArray<string> files, int index, Window main) => Open(files, index, main, null);
 
+    /// <summary>
+    /// Where the last Viewer that closed was, in its restored size, and whether it was maximized. The first Viewer
+    /// opens there while it lies on a screen; the main window loads and saves it with the view state.
+    /// </summary>
+    internal static WindowPlacement? Placement { get; set; }
+
     private static ViewerWindow Open(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
     {
         var window = new ViewerWindow(files, index, main, archiveFile);
         ToolWindow.FollowTheme(window, main);
-        if (s_open.Count == 0)
+        if (s_open.Count == 0 && Placement?.FitIn(WorkAreas()) is { } saved)
+        {
+            window.AppWindow.MoveAndResize(new RectInt32(saved.X, saved.Y, saved.Width, saved.Height));
+            window.RememberPlacement();
+            if (saved.Maximized && window.AppWindow.Presenter is OverlappedPresenter presenter)
+                presenter.Maximize();
+        }
+        else if (s_open.Count == 0)
             ToolWindow.Place(window, main, 1000, 700);
         else
         {
@@ -113,9 +131,43 @@ public sealed partial class ViewerWindow : Window
             window.AppWindow.MoveAndResize(new RectInt32(last.Position.X + step, last.Position.Y + step,
                 last.Size.Width, last.Size.Height));
         }
+        window.RememberPlacement();
+        window.AppWindow.Changed += (_, change) =>
+        {
+            if (change.DidPositionChange || change.DidSizeChange || change.DidPresenterChange)
+                window.RememberPlacement();
+        };
         s_open.Add(window);
         window.Activate();
         return window;
+    }
+
+    // Each screen's work area in screen pixels; Windows gives a work area within its screen's bounds.
+    private static List<(int X, int Y, int Width, int Height)> WorkAreas()
+    {
+        var displays = DisplayArea.FindAll();
+        var areas = new List<(int X, int Y, int Width, int Height)>(displays.Count);
+        for (var index = 0; index < displays.Count; index++)
+        {
+            var work = displays[index].WorkArea;
+            areas.Add((work.X, work.Y, work.Width, work.Height));
+        }
+        return areas;
+    }
+
+    // A minimized Viewer keeps the place it had; a maximized one keeps its restored size for the next start.
+    private void RememberPlacement()
+    {
+        if (_isClosed || AppWindow.Presenter is not OverlappedPresenter presenter ||
+            presenter.State == OverlappedPresenterState.Minimized)
+            return;
+        if (presenter.State == OverlappedPresenterState.Restored)
+            _restoredPlacement = new WindowPlacement
+            {
+                X = AppWindow.Position.X, Y = AppWindow.Position.Y,
+                Width = AppWindow.Size.Width, Height = AppWindow.Size.Height,
+            };
+        _maximized = presenter.State == OverlappedPresenterState.Maximized;
     }
 
     /// <summary>Closes every Viewer, for Exit; none of them activates the main window.</summary>
@@ -305,11 +357,38 @@ public sealed partial class ViewerWindow : Window
         _ => throw new ArgumentOutOfRangeException(nameof(encoding))
     };
 
+    // Find and Go to share the bar above the page, so one of them shows at a time.
     private void ShowFind()
     {
+        GoToBar.Visibility = Visibility.Collapsed;
         FindBar.Visibility = Visibility.Visible;
         FindBox.Focus(FocusState.Programmatic);
         FindBox.SelectAll();
+    }
+
+    private void ShowGoTo()
+    {
+        if (!Model.IsPageShown)
+            return;
+        FindBar.Visibility = Visibility.Collapsed;
+        GoToBox.PlaceholderText = Model.IsHex ? "Offset or percent, such as 0x1000 or 50%" : "Line, 0x offset or percent, such as 50%";
+        GoToBar.Visibility = Visibility.Visible;
+        GoToBox.Focus(FocusState.Programmatic);
+        GoToBox.SelectAll();
+    }
+
+    private void HideGoTo()
+    {
+        // Focus moves first, because Windows drops the focus of a control that hides.
+        Document.Focus(FocusState.Programmatic);
+        GoToBar.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Goes to the place typed; text that names no place keeps the bar open, and the status line says why.</summary>
+    private void GoTo()
+    {
+        if (Model.GoTo(GoToBox.Text))
+            HideGoTo();
     }
 
     private void HideFind()
@@ -338,6 +417,7 @@ public sealed partial class ViewerWindow : Window
             return;
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
         var inFind = ReferenceEquals(focused, FindBox);
+        var inGoTo = ReferenceEquals(focused, GoToBox);
         var onPage = ReferenceEquals(focused, Document);
         var control = IsDown(VirtualKey.Control);
         var shift = IsDown(VirtualKey.Shift);
@@ -352,6 +432,8 @@ public sealed partial class ViewerWindow : Window
                     return;
                 if (inFind)
                     HideFind();
+                else if (inGoTo)
+                    HideGoTo();
                 else
                     Close();
                 return;
@@ -375,10 +457,16 @@ public sealed partial class ViewerWindow : Window
             case VirtualKey.Enter when inFind:
                 Find(forward: !shift);
                 return;
-            case VirtualKey.C when control && !shift && !inFind:
+            case VirtualKey.G when control && !shift:
+                ShowGoTo();
+                return;
+            case VirtualKey.Enter when inGoTo:
+                GoTo();
+                return;
+            case VirtualKey.C when control && !shift && !inFind && !inGoTo:
                 Model.Copy.Execute(null);
                 return;
-            case VirtualKey.A when control && !shift && !inFind:
+            case VirtualKey.A when control && !shift && !inFind && !inGoTo:
                 Model.SelectAll.Execute(null);
                 return;
             case VirtualKey.Home when control && !shift && onPage:
@@ -585,6 +673,8 @@ public sealed partial class ViewerWindow : Window
     {
         _isClosed = true;
         s_open.Remove(this);
+        if (_restoredPlacement is { } placement)
+            Placement = placement with { Maximized = _maximized };
         Model.PropertyChanged -= OnModelChanged;
         _ = Work.ObserveAsync(Model.CloseAsync());
         // Windows would otherwise activate whichever window was behind the Viewer. A main window

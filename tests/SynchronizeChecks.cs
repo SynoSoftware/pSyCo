@@ -54,8 +54,9 @@ static class SynchronizeChecks
         Check(model.Rows.Count == 3, "Showing Same did not list the same file.");
 
         await model.SynchronizeAsync().WaitAsync(token);
-        Check(requests is [{ Mirror: true, Destination: @"D:\Backup", Source.Identity: { } passed }] && passed == identity,
-            "Synchronize did not start a Mirror of the panel's folder with its identity.");
+        Check(requests is [{ Mirror: true, Destination: @"D:\Backup", Source.Identity: { } passed, Compared.Entries.Count: 3 }] &&
+              passed == identity,
+            "Synchronize did not start a Mirror of the panel's folder with its identity and the listed entries.");
 
         var shown = model.Rows;
         comparing = model.CompareAsync();
@@ -94,6 +95,12 @@ static class SynchronizeChecks
         await comparing.WaitAsync(token);
         Check(model.State == SynchronizeState.Failed && model.CanRetry && model.EmptyDetail.Length > 0,
             "A comparison that failed did not say why or offer Retry.");
+
+        model.ByContent = true;
+        Check(model.State == SynchronizeState.NotCompared,
+            "Another rule kept the comparison that the earlier rule found, so Synchronize could act on it.");
+        // The rule is remembered for the next window of the process, so the checks after this one start from the default.
+        model.ByContent = false;
 
         comparing = model.CompareAsync();
         await source.Started.Reader.ReadAsync(token);
@@ -141,7 +148,7 @@ static class SynchronizeChecks
         internal void End() => _found.Writer.TryComplete();
 
         internal async IAsyncEnumerable<TreeComparisonStep> CompareAsync(string source, string destination, bool listSame,
-            [EnumeratorCancellation] CancellationToken cancellationToken)
+            FileMatch match, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var found = _found = Channel.CreateUnbounded<TreeComparisonStep>();
             Started.Writer.TryWrite(listSame);

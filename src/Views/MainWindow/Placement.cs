@@ -22,10 +22,10 @@ public sealed partial class MainWindow
                 DisplayAreaFallback.Nearest);
         if (display is not null)
         {
-            var outer = display.OuterBounds;
+            // The work area is in desktop coordinates, as a window's position is.
             var work = display.WorkArea;
-            var left = outer.X + work.X;
-            var top = outer.Y + work.Y;
+            var left = work.X;
+            var top = work.Y;
             var width = Math.Min(Math.Max(saved?.Width ?? 1100, 640), work.Width);
             var height = Math.Min(Math.Max(saved?.Height ?? 680, 420), work.Height);
             var x = Math.Clamp(saved?.X ?? left + (work.Width - width) / 2, left, left + work.Width - width);
@@ -142,19 +142,25 @@ public sealed partial class MainWindow
                 Height = bounds.Height,
                 Maximized = _placementState == OverlappedPresenterState.Maximized
             } : null,
+            // Exit closed the Viewers above, so this is the place of the last one that closed.
+            ViewerPlacement = ViewerWindow.Placement,
             ActiveSide = commander.ActiveSide,
             LeftFolder = commander.LeftFolder,
             RightFolder = commander.RightFolder,
             LeftRecent = commander.Left.Recent,
             RightRecent = commander.Right.Recent,
-            LeftSort = commander.Left.Sort,
-            RightSort = commander.Right.Sort,
+            LeftSort = commander.Left.SavedSort,
+            RightSort = commander.Right.SavedSort,
             LeftColumns = commander.Left.Columns,
             RightColumns = commander.Right.Columns,
             LeftInactiveTabs = commander.InactiveTabs(Side.Left),
             RightInactiveTabs = commander.InactiveTabs(Side.Right),
             LeftActiveTabIndex = commander.ActiveTabIndex(Side.Left),
             RightActiveTabIndex = commander.ActiveTabIndex(Side.Right),
+            LeftTabName = commander.Left.Name,
+            RightTabName = commander.Right.Name,
+            LeftTabLocked = commander.Left.IsLocked,
+            RightTabLocked = commander.Right.IsLocked,
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter

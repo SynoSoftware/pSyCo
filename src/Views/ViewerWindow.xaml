@@ -29,6 +29,8 @@
                 <MenuFlyoutItem x:Name="FindItem" Text="Find…" KeyboardAcceleratorTextOverride="F7" />
                 <MenuFlyoutItem x:Name="FindNextItem" Text="Find next" KeyboardAcceleratorTextOverride="F3" />
                 <MenuFlyoutItem x:Name="FindPreviousItem" Text="Find previous" KeyboardAcceleratorTextOverride="Shift+F3" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem x:Name="GoToItem" Text="Go to…" KeyboardAcceleratorTextOverride="Ctrl+G" />
             </MenuBarItem>
             <MenuBarItem Title="View" AccessKey="V">
                 <RadioMenuFlyoutItem Text="Text" GroupName="Mode" Command="{x:Bind Model.ShowText, Mode=OneTime}"
@@ -85,6 +87,19 @@
                                        Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
                                        AutomationProperties.Name="Close Find"
                                        ToolTipService.ToolTip="Close Find (Esc)" />
+            </Grid>
+            <Grid x:Name="GoToBar" ColumnSpacing="8" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="GoToBox" Width="280" IsSpellCheckEnabled="False" AutomationProperties.Name="Go to"
+                         ToolTipService.ToolTip="Enter goes there; Esc closes" />
+                <controls:ActionButton x:Name="CloseGoToButton" Grid.Column="1" IconOnly="True"
+                                       Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
+                                       AutomationProperties.Name="Close Go to"
+                                       ToolTipService.ToolTip="Close Go to (Esc)" />
             </Grid>
             <Border Grid.Row="1" BorderThickness="1"
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"

@@ -33,6 +33,13 @@ public sealed class SynchronizeRow : INotifyPropertyChanged
     /// <summary>Why the row is a conflict or was not compared; null for the other rows.</summary>
     public string? ActionDetail => Entry.Difference switch
     {
+        TreeDifference.Changed => Entry.Failure switch
+        {
+            null => null,
+            EntryEditOutcome.Refused { WindowsError: var error } =>
+                $"Couldn't compare the contents, so it counts as different: {new Win32Exception(error).Message}",
+            _ => "Couldn't compare the contents, so it counts as different: a read failed."
+        },
         TreeDifference.KindConflict =>
             "A file on one side has the name of a folder on the other. Rename or remove one of them, then compare again.",
         TreeDifference.NotCompared => Entry.Failure switch
