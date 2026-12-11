@@ -9,6 +9,9 @@ public sealed record Preferences
 {
     public Theme Theme { get; init; } = Theme.System;
 
+    /// <summary>The tag of the language the person chose, such as nl; null follows Windows (<see cref="Strings.Choose"/>).</summary>
+    public string? Language { get; init; }
+
     /// <summary>The full path of the program that Edit (F4) opens a file in; empty runs the Edit command of the file's type.</summary>
     public string Editor { get; init; } = string.Empty;
 

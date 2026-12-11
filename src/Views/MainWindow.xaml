@@ -36,15 +36,26 @@
                 <Image Source="ms-appx:///Assets/pSyCo.Mark.png" Width="24" Height="24" Margin="10,0,4,0"
                        VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
                 <Button x:Name="BackButton" Style="{StaticResource CaptionButton}" Visibility="Collapsed"
-                        AutomationProperties.AutomationId="Back" AutomationProperties.Name="Back">
+                        AutomationProperties.AutomationId="Back"
+                        AutomationProperties.Name="{x:Bind Catalogue.Text.Get('commands', 'back'), Mode=OneWay}">
                     <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" Glyph="{x:Bind icons:Segoe.ArrowLeft}" FontSize="16" />
                 </Button>
                 <MenuBar x:Name="Menus" VerticalAlignment="Center">
-                    <MenuBarItem x:Name="FileMenu" Title="File" AccessKey="F" IsAccessKeyScope="True" />
-                    <MenuBarItem x:Name="EditMenu" Title="Edit" AccessKey="E" IsAccessKeyScope="True" />
-                    <MenuBarItem x:Name="ViewMenu" Title="View" AccessKey="V" IsAccessKeyScope="True" />
-                    <MenuBarItem x:Name="GoMenu" Title="Go" AccessKey="G" IsAccessKeyScope="True" />
-                    <MenuBarItem x:Name="HelpMenu" Title="Help" AccessKey="H" IsAccessKeyScope="True" />
+                    <MenuBarItem x:Name="FileMenu" IsAccessKeyScope="True"
+                                 Title="{x:Bind Catalogue.Text.Get('menu', 'file'), Mode=OneWay}"
+                                 AccessKey="{x:Bind Catalogue.Text.Get('menu', 'file_key'), Mode=OneWay}" />
+                    <MenuBarItem x:Name="EditMenu" IsAccessKeyScope="True"
+                                 Title="{x:Bind Catalogue.Text.Get('menu', 'edit'), Mode=OneWay}"
+                                 AccessKey="{x:Bind Catalogue.Text.Get('menu', 'edit_key'), Mode=OneWay}" />
+                    <MenuBarItem x:Name="ViewMenu" IsAccessKeyScope="True"
+                                 Title="{x:Bind Catalogue.Text.Get('menu', 'view'), Mode=OneWay}"
+                                 AccessKey="{x:Bind Catalogue.Text.Get('menu', 'view_key'), Mode=OneWay}" />
+                    <MenuBarItem x:Name="GoMenu" IsAccessKeyScope="True"
+                                 Title="{x:Bind Catalogue.Text.Get('menu', 'go'), Mode=OneWay}"
+                                 AccessKey="{x:Bind Catalogue.Text.Get('menu', 'go_key'), Mode=OneWay}" />
+                    <MenuBarItem x:Name="HelpMenu" IsAccessKeyScope="True"
+                                 Title="{x:Bind Catalogue.Text.Get('menu', 'help'), Mode=OneWay}"
+                                 AccessKey="{x:Bind Catalogue.Text.Get('menu', 'help_key'), Mode=OneWay}" />
                 </MenuBar>
             </StackPanel>
             <Button x:Name="ThemeButton" Grid.Column="3" Style="{StaticResource CaptionButton}" Click="OnSwitchTheme"
@@ -54,7 +65,7 @@
         </Grid>
         <Grid x:Name="PageHost" Grid.Row="1" />
         <StackPanel x:Name="KeyBar" Grid.Row="2" Padding="10,0,10,8" Orientation="Horizontal"
-                    Spacing="6" AutomationProperties.Name="Keyboard commands">
+                    Spacing="6" AutomationProperties.Name="{x:Bind Catalogue.Text.Get('window', 'key_bar'), Mode=OneWay}">
             <controls:ActionButton x:Name="RenameKey" />
             <controls:ActionButton x:Name="ViewKey" />
             <controls:ActionButton x:Name="CopyKey" />

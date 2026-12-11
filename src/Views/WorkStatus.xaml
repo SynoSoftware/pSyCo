@@ -3,8 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Kit.Controls"
-    xmlns:icons="using:Syno"
-    AutomationProperties.Name="Status">
+    xmlns:icons="using:Syno">
     <!-- The bar keeps its height while idle, so starting or ending work never moves the page above it. -->
     <Grid Height="40" Padding="10,0,10,8" ColumnSpacing="8">
         <Grid.ColumnDefinitions>
@@ -32,14 +31,15 @@
         </Grid>
         <controls:ActionButton x:Name="Questions" Grid.Column="1" Visibility="Collapsed"
                                Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
-                               ToolTipService.ToolTip="Answer the questions in File operations"
+                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'questions_tip'), Mode=OneWay}"
                                AutomationProperties.AutomationId="OperationQuestions" />
-        <controls:ActionButton x:Name="Open" Grid.Column="2" Text="Operations"
+        <controls:ActionButton x:Name="Open" Grid.Column="2"
                                Glyph="{x:Bind icons:Segoe.ListChecks, Mode=OneTime}"
-                               ToolTipService.ToolTip="Open File operations"
+                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'open_tip'), Mode=OneWay}"
                                AutomationProperties.AutomationId="ShowOperations" />
         <!-- A newer release that the automatic check found: quiet, at the bar's right end, never a dialog. -->
-        <controls:ActionButton x:Name="Update" Grid.Column="3" Text="Update" Visibility="Collapsed"
+        <controls:ActionButton x:Name="Update" Grid.Column="3" Visibility="Collapsed"
+                               Text="{x:Bind Catalogue.Text.Get('status', 'update'), Mode=OneWay}"
                                Glyph="{x:Bind icons:Segoe.Download, Mode=OneTime}"
                                AutomationProperties.AutomationId="UpdateAvailable" />
     </Grid>

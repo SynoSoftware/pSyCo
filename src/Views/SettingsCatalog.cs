@@ -42,6 +42,9 @@ internal sealed class SettingsCatalog
             ? null : $"Enter a number from 1 to {FileOperations.MaximumPerDevice}.";
 
         Theme = Bind("theme", static current => current.Theme, static (current, choice) => current with { Theme = choice });
+        // The choice that applies, so a saved tag the window does not ship shows as Windows default.
+        Language = Bind("language", static current => Strings.Match(current.Language),
+            static (current, language) => current with { Language = language });
         var editor = Bind("editor", static current => current.Editor,
             static (current, path) => current with { Editor = path.Trim() }, path => ProgramPath(path.Trim()));
         var viewer = Bind("viewer", static current => current.Viewer,
@@ -70,19 +73,15 @@ internal sealed class SettingsCatalog
         // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
         var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync) { Disabled = () => signIn.ReadError };
 
-        var comparisonForm = new Form<ComparisonProgram>("Comparison tool", draft =>
-        [
-            new FilePath(draft.Field("comparisonTool.program", static tool => tool.Program,
-                static (tool, program) => tool with { Program = program }, static program => ProgramPath(program.Trim())), "Program",
-                PickProgramAsync),
-            new Syno.Settings.Text(draft.Field("comparisonTool.arguments", static tool => tool.Arguments,
-                static (tool, arguments) => tool with { Arguments = arguments },
-                disabled: () => draft.Current.Program.Trim().Length == 0 ? "Enter a program first." : null), "Arguments"),
-        ]);
-
-        Catalog = new([
+        // Built again for each language, so the page reads its labels in the language it shows; the values stay.
+        _build = () => new([
             new Category("general", "General", Segoe.Settings, "ms-appx:///Assets/Settings/general.png", [],
             [
+                new Card("general.language", Segoe.Languages, new Choice<string?>(Language, Strings.Get("languages", "title"),
+                [
+                    new(Strings.Get("languages", "windows_default"), null),
+                    .. Strings.Languages.Select(static tag => new Option<string?>(Strings.LanguageName(tag), tag)),
+                ])),
                 new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, "Theme",
                     [new("Windows default", SyCo.Theme.System), new("Light", SyCo.Theme.Light), new("Dark", SyCo.Theme.Dark)])),
                 new Group("general.formats", "Formats",
@@ -131,7 +130,15 @@ internal sealed class SettingsCatalog
                 new Transaction<ComparisonProgram>("contextMenu.comparison", "Comparison tool", Segoe.Columns2, comparison,
                     static tool => tool.Program.Length == 0 ? "Built-in"
                         : tool.Arguments.Length == 0 ? tool.Program : $"{tool.Program} {tool.Arguments}",
-                    comparisonForm),
+                    new Form<ComparisonProgram>("Comparison tool", draft =>
+                    [
+                        new FilePath(draft.Field("comparisonTool.program", static tool => tool.Program,
+                            static (tool, program) => tool with { Program = program }, static program => ProgramPath(program.Trim())),
+                            "Program", PickProgramAsync),
+                        new Syno.Settings.Text(draft.Field("comparisonTool.arguments", static tool => tool.Arguments,
+                            static (tool, arguments) => tool with { Arguments = arguments },
+                            disabled: () => draft.Current.Program.Trim().Length == 0 ? "Enter a program first." : null), "Arguments"),
+                    ])),
             ]),
             new Category("keyboard", "Keyboard", Segoe.KeyRound, "ms-appx:///Assets/Settings/general.png", [],
             [
@@ -163,9 +170,15 @@ internal sealed class SettingsCatalog
     /// <summary>The theme, which the title bar's theme button also changes.</summary>
     internal Value<Theme> Theme { get; }
 
+    /// <summary>The language, which the View menu's Language items also change.</summary>
+    internal Value<string?> Language { get; }
+
     /// <summary>Whether the Commander page shows the key bar, which the View menu also changes.</summary>
     internal Value<bool> KeyBar { get; }
 
-    internal Catalog Catalog { get; }
+    private readonly Func<Catalog> _build;
+
+    /// <summary>The pages with their labels in the current language.</summary>
+    internal Catalog Build() => _build();
     internal IReadOnlyDictionary<string, Func<FrameworkElement>> Tasks { get; }
 }

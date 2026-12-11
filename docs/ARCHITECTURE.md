@@ -398,8 +398,8 @@ uses (`winui3/release/<version>`), and the build never uses it.
 
 ### Application folders
 
-Group the app by role in `src/`. The project file, `App`, manifest and
-`Enums.cs` live at the source root. Put all app enums in `Enums.cs` in the
+Group the app by role in `src/`. The project file, `App`, manifest,
+`Enums.cs`, `Strings.cs` and `Catalogue.cs` live at the source root. Put all app enums in `Enums.cs` in the
 app's root namespace. Start folders flat and group related files when the
 folder grows. When a type needs several files, keep its parts under a folder
 named for the type and retain its namespace, as in `Views/MainWindow/Chrome.cs`.
@@ -472,7 +472,7 @@ label and preserve its accessible name.
 
 | Region | WinUI composition |
 | --- | --- |
-| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, and at the right the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The caption buttons use TinyTorrent2's caption button style. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. TinyTorrent2's page picker and caption search are not copied: there is no page picker, and search is a page. Its language button comes with the second language in stage 5. |
+| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, and at the right the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The caption buttons use TinyTorrent2's caption button style. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. TinyTorrent2's page picker and caption search are not copied: there is no page picker, and search is a page. Its language button comes with the second language in stage 5; until then View > Language and Settings choose the language ([Language](#language)). |
 | Pages | One `Grid` row. Each page is one `UserControl`, created when it first shows and then kept loaded, so returning keeps focus, scroll and selection. A hidden page's owners are inactive ([publication and activity](#publication-and-activity)). |
 | Panel path row | A `DropDownButton` with a `MenuFlyout` for drives and recent folders, and an `AutoSuggestBox` for the editable path and its completion. |
 | Panel listing | `Syno.TableView` `Table`, bound to the active tab's rows. An archive folder uses the same table. |
@@ -586,7 +586,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `Shell.MainWindow` | Chrome, the page views, dialogs, focus movement between regions, splitter mechanics and the order of the Close and Exit steps. |
 | `ViewModels.MainViewModel` | The shown page, its navigation history and the active list: the active panel's tab on the Commander page, or the results on the Search page. Also the context for command availability, the message bar and the model steps of Close and Exit. |
 | `Views.WorkStatus` | The status bar. It reads the ordered items of `Services.Work` and `Operations.State` and owns only how they look. |
-| `CommandTable` | The one command table: identity, caption key, the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
+| `CommandTable` | The one command table: identity, which names the caption ([Language](#language)), the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
 | `ViewModels.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
 | `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. |
 | `Panels.Panel` | One side: its ordered tabs and the active tab. |
@@ -603,6 +603,50 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 
 The model holds facts and identities, not display strings. Views format sizes,
 dates and captions from the current language and region.
+
+### Language
+
+The window's text lives in one catalogue, `src/Resources/en.json`, embedded in
+the assembly. Another language is `<tag>.json` with the same keys. Keys are
+grouped by surface in one level, in snake_case, such as `menu.file`. A message
+is one whole key with numbered placeholders, `{0}`, so a translation can
+reorder them. A counted message has `_one` and `_other` forms. An access key is
+its own message, `menu.file_key`. A command's caption is `commands.<its
+CommandId in snake_case>`.
+
+- **One reader and one decision.** `Strings` (`src/Strings.cs`) reads the
+  catalogues, looks a message up in the language and then its parent language,
+  and shows the dotted key when both lack it. `Strings.Apply` decides the
+  language from the `language` setting: the saved tag or its parent, else the
+  first Windows display language that ships or its parent, else English. A saved
+  tag that does not ship counts as Windows default. A catalogue that does not
+  parse, or repeats a key, fails `LanguageChecks`, which also finds every key the
+  C# calls and the XAML bindings ask for.
+- **Two places choose it:** View > Language and the first row of
+  Settings > General. Both list Windows default and every shipped language, also
+  while only English ships, and both write the same setting.
+- **The model holds facts, the view asks the catalogue.** A view model or the
+  engine gives a fact, a code or a typed outcome; the view turns it into text.
+- **A change of language changes every caption at once, and nothing else.** XAML
+  keeps a fixed caption at its element as
+  `{x:Bind Catalogue.Text.Get('menu', 'file'), Mode=OneWay}`, where `Catalogue`
+  is the view's member that returns `Catalogue.Shared`, as TinyTorrent2's
+  `Model.Text` does. On `Strings.Changed`, `Catalogue` announces `Text`, so x:Bind
+  reads again only the bindings whose path holds it. Text that code builds, such
+  as menus made in code, text that depends on state and a tooltip with a
+  shortcut, is set in the view's one `ApplyText` method, which also runs on
+  `Strings.Changed`. No folder is read again and no search runs, and the
+  selection, the scroll position and the focus stay. The Settings page takes
+  the new language the next time it shows. A lookup is two dictionary reads, and
+  no text is looked up per frame; rows look their text up again only when the
+  language changes.
+- **What stays English:** the search syntax, which means the same in every
+  language; paths, names and other data; the messages Windows and libraries
+  give; and Windows' own dialogs. Numbers and dates follow the Windows region,
+  which the language does not change.
+- **The pseudo-language** `qps-ploc` exists only in Debug builds: English with
+  accented letters, made longer, with placeholders and access keys kept. Choose
+  it in View > Language to find clipped controls.
 
 ### One process, one main window
 

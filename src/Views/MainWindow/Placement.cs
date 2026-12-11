@@ -112,6 +112,7 @@ public sealed partial class MainWindow
         _operations.RecoveryRequired -= ShowInterruptedOperations;
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
         _preferences.Changed -= ApplyPreferences;
+        Strings.Changed -= ApplyText;
         _commander.CancelFolderReads();
         if (_searchModel is { } search)
             _ = Work.ObserveAsync(search.CloseAsync());

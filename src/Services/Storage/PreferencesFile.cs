@@ -111,6 +111,9 @@ internal sealed class PreferencesFile
                 case "theme":
                     preferences = preferences with { Theme = ReadEnum(value, preferences.Theme) };
                     break;
+                case "language":
+                    preferences = preferences with { Language = ReadLanguage(value) };
+                    break;
                 case "editor":
                     preferences = preferences with { Editor = ReadText(value) ?? preferences.Editor };
                     break;
@@ -191,6 +194,12 @@ internal sealed class PreferencesFile
     private static string? ReadText(JsonNode? value) =>
         value is JsonValue text && text.TryGetValue(out string? read) && read.Length <= MaxTextChars ? read : null;
 
+    // Any well-formed tag stays, so a language a later version saved survives this version's saves; the window
+    // chooses Windows default for a tag it does not ship.
+    private static string? ReadLanguage(JsonNode? value) =>
+        ReadText(value) is { Length: > 0 and <= 35 } tag && tag.All(static letter => char.IsAsciiLetterOrDigit(letter) || letter == '-')
+            ? tag : null;
+
     private static Shortcut? ReadGlobalShortcut(JsonNode? value) =>
         ReadText(value) is { } text && ParseShortcut(text) is { } key && GlobalShortcuts.Accepts(key) ? key : null;
 
@@ -263,6 +272,8 @@ internal sealed class PreferencesFile
         {
             writer.WriteStartObject();
             writer.WriteString("theme", preferences.Theme.ToString());
+            if (preferences.Language is { } language)
+                writer.WriteString("language", language);
             writer.WriteString("editor", preferences.Editor);
             writer.WriteString("viewer", preferences.Viewer);
             writer.WriteStartObject("comparisonTool");

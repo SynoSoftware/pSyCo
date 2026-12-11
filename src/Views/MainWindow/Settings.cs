@@ -18,10 +18,12 @@ public sealed partial class MainWindow
     private readonly SettingsCatalog _settings;
     private SettingsView? _settingsView;
 
-    /// <summary>Gives the saved settings to their owners: the window's theme, the commands' keys, the engine's limits and the window's presence in Windows.</summary>
+    /// <summary>Gives the saved settings to their owners: the language, the window's theme, the commands' keys, the engine's limits and the window's presence in Windows.</summary>
     private void ApplyPreferences()
     {
         var preferences = _preferences.Current;
+        Strings.Apply(preferences.Language);
+        ShowLanguageChoice();
         Root.RequestedTheme = preferences.Theme switch
         {
             Theme.Light => ElementTheme.Light,
@@ -67,7 +69,7 @@ public sealed partial class MainWindow
 
     private ToggleMenuFlyoutItem KeyBarItem()
     {
-        var item = new ToggleMenuFlyoutItem { Text = "Function key bar", IsChecked = _preferences.Current.ShowKeyBar };
+        var item = new ToggleMenuFlyoutItem { Text = Strings.Get("menu", "key_bar"), IsChecked = _preferences.Current.ShowKeyBar };
         item.Click += (sender, args) => _ = Work.ObserveAsync(ShowKeyBarAsync(item.IsChecked));
         _keyBarItem = item;
         return item;
@@ -96,14 +98,23 @@ public sealed partial class MainWindow
         engine.SetPerDevice(OperationLane.Deletes, preferences.DeletesPerDevice);
     }
 
-    /// <summary>Shows or hides the Settings page, which is created when it first shows. Leaving it saves a value still being typed.</summary>
+    /// <summary>The language of the Settings page's labels; null before the page first shows.</summary>
+    private string? _settingsLanguage;
+
+    /// <summary>
+    /// Shows or hides the Settings page, which is created when it first shows. Leaving it saves a value still being
+    /// typed. The page takes a changed language when it shows again, because building its rows again while it shows
+    /// would take the focus from the list the person just chose the language in.
+    /// </summary>
     private void ShowSettingsPage(bool shown)
     {
-        if (shown && _settingsView is null)
+        if (shown && _settingsLanguage != Strings.Language)
         {
-            _settingsView = new SettingsView();
-            _settingsView.Configure(_settings.Catalog, _settings.Tasks);
-            PageHost.Children.Add(_settingsView);
+            var created = _settingsView ?? new SettingsView();
+            created.Configure(_settings.Build(), _settings.Tasks);
+            _settingsLanguage = Strings.Language;
+            if (_settingsView is null)
+                PageHost.Children.Add(_settingsView = created);
         }
         _indexHealth.SetViewing(IndexViewer.SettingsPage, shown);
         if (_settingsView is not { } view)

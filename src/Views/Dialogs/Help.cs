@@ -11,7 +11,8 @@ namespace Syno.SyCo.Views;
 
 internal sealed partial class Dialogs
 {
-    // The index query syntax that Syno.Index's parser accepts, in the words of gozler-ui's Help > Search syntax.
+    // The index query syntax that Syno.Index's parser accepts, in the words of gozler-ui's Help > Search syntax. It
+    // stays English in every language, because a query means the same in every language.
     private static readonly (string Heading, (string Term, string Meaning)[] Entries)[] SearchSyntax =
     [
         ("Search terms",
@@ -61,7 +62,7 @@ internal sealed partial class Dialogs
             foreach (var (term, meaning) in entries)
                 lines.Children.Add(SyntaxEntry(term, meaning));
         }
-        var dialog = InformationDialog("Search syntax", Segoe.CircleQuestionMark, lines);
+        var dialog = InformationDialog(Strings.Caption(CommandId.SearchSyntax), Segoe.CircleQuestionMark, lines);
         AutomationProperties.SetAutomationId(dialog, "SearchSyntaxDialog");
         await ShowAsync(dialog);
     }
@@ -75,14 +76,14 @@ internal sealed partial class Dialogs
             NavigateUri = new Uri("https://github.com/SynoSoftware/pSyCo"),
             Padding = new Thickness(0),
         };
-        ToolTipService.SetToolTip(repository, "Open pSyCo’s source and releases in the browser");
-        var dialog = InformationDialog("About pSyCo", Segoe.Info, Lines(
-            Sentence("A two-panel file manager for Windows."),
-            Fact($"pSyCo {ReleaseVersion.RunningText}"),
-            Fact($"File engine (Syno.Files) {ReleaseVersion.TextOf(typeof(FileSearch).Assembly)}"),
-            Fact($"Index client (Syno.Index) {ReleaseVersion.TextOf(typeof(IndexClient).Assembly)}"),
-            Fact($".NET {Environment.Version}"),
-            Fact("MIT License. Copyright © 2026 Synapse N.V."),
+        ToolTipService.SetToolTip(repository, Strings.Get("help", "about_repository_tip"));
+        var dialog = InformationDialog(Strings.Caption(CommandId.About), Segoe.Info, Lines(
+            Sentence(Strings.Get("help", "about_summary")),
+            Fact(Strings.Format("help", "about_version", ReleaseVersion.RunningText)),
+            Fact(Strings.Format("help", "about_engine", ReleaseVersion.TextOf(typeof(FileSearch).Assembly))),
+            Fact(Strings.Format("help", "about_index", ReleaseVersion.TextOf(typeof(IndexClient).Assembly))),
+            Fact(Strings.Format("help", "about_runtime", Environment.Version)),
+            Fact(Strings.Get("help", "about_license")),
             repository));
         AutomationProperties.SetAutomationId(dialog, "AboutDialog");
         await ShowAsync(dialog);
@@ -94,7 +95,7 @@ internal sealed partial class Dialogs
         Title = title,
         Glyph = glyph,
         Content = content,
-        CloseButtonText = "Close",
+        CloseButtonText = Strings.Get("buttons", "close"),
         CloseToolTip = null,
         Unasked = true,
     };

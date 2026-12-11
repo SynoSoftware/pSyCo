@@ -21,6 +21,9 @@ public sealed partial class WorkStatus : UserControl
     private OperationActivity? _latestResult;
     private string? _notice;
     private int _unfinished;
+    private string? _updateVersion;
+    // What the action button does: stop the shown operation (true) or hide the shown message (false); null before either.
+    private bool? _actionStops;
 
     internal WorkStatus(Operations operations, ICommand showOperations)
     {
@@ -35,6 +38,28 @@ public sealed partial class WorkStatus : UserControl
             if (change.PropertyName == nameof(Operations.Recovery))
                 Show();
         };
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        ApplyText();
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the text that code builds from the bar's state in the current language; the operations it shows do not
+    /// change. The bar's own name is set here too: neither owner app binds an attribute of a control's root element, so
+    /// that form is unproven.
+    /// </summary>
+    private void ApplyText()
+    {
+        AutomationProperties.SetName(this, Strings.Get("status", "name"));
+        ShowUpdateText();
+        ShowActionText();
         Show();
     }
 
@@ -55,9 +80,17 @@ public sealed partial class WorkStatus : UserControl
     internal void ShowUpdate(string version, ICommand checkForUpdates)
     {
         Update.Command = checkForUpdates;
-        ToolTipService.SetToolTip(Update, $"pSyCo {version} is available. Check for updates opens its page.");
-        AutomationProperties.SetHelpText(Update, $"pSyCo {version} is available");
+        _updateVersion = version;
+        ShowUpdateText();
         Update.Visibility = Visibility.Visible;
+    }
+
+    private void ShowUpdateText()
+    {
+        if (_updateVersion is not { } version)
+            return;
+        ToolTipService.SetToolTip(Update, Strings.Format("status", "update_tip", version));
+        AutomationProperties.SetHelpText(Update, Strings.Format("status", "update_name", version));
     }
 
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs change)
@@ -117,8 +150,8 @@ public sealed partial class WorkStatus : UserControl
             questions += item.Questions.Count + (item is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
         }
 
-        Open.Text = active == 0 ? "Operations" : active == 1 ? "1 operation" : $"{active:N0} operations";
-        Questions.Text = questions == 1 ? "1 question" : $"{questions:N0} questions";
+        Open.Text = active == 0 ? Strings.Get("status", "operations") : Strings.FormatCount("status", "operations", active);
+        Questions.Text = Strings.FormatCount("status", "questions", questions);
         Questions.Visibility = questions == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         _shown = running ?? waiting ?? _latestResult;
@@ -128,10 +161,7 @@ public sealed partial class WorkStatus : UserControl
         else if (_shown is { HasEnded: false } activity)
             ShowActivity(activity);
         else if (interrupted != 0)
-            ShowText(Segoe.History, Tone.Caution, interrupted == 1
-                ? "1 operation was interrupted. Continue or dismiss it in File operations."
-                : $"{interrupted:N0} operations were interrupted. Continue or dismiss them in File operations.",
-                canClose: false);
+            ShowText(Segoe.History, Tone.Caution, Strings.FormatCount("status", "interrupted", interrupted), canClose: false);
         else if (_shown is { } result)
             ShowText(CommandIcons.For(result.Kind), Tone.Neutral, result.Message, canClose: true);
         else
@@ -154,9 +184,9 @@ public sealed partial class WorkStatus : UserControl
         Progress.IsIndeterminate = fraction is null;
         Progress.Value = fraction ?? 0;
         Percent.Visibility = Progress.Visibility;
-        Percent.Text = fraction is { } known ? $"{Math.Floor(known * 100):N0}%" : string.Empty;
+        Percent.Text = fraction is { } known ? Strings.Format("status", "percent", Math.Floor(known * 100)) : string.Empty;
 
-        ShowAction(CommandIcons.Stop, "Stop", "Stop this operation. Finished items stay.", activity.CanAct);
+        ShowAction(stops: true, activity.CanAct);
     }
 
     private void ShowText(string glyph, Tone tone, string text, bool canClose)
@@ -169,7 +199,7 @@ public sealed partial class WorkStatus : UserControl
         Percent.Visibility = Visibility.Collapsed;
         Act.Visibility = canClose ? Visibility.Visible : Visibility.Collapsed;
         if (canClose)
-            ShowAction(Segoe.X, "Hide", "Hide this message", enabled: true);
+            ShowAction(stops: false, enabled: true);
     }
 
     private void SetText(string text)
@@ -178,15 +208,23 @@ public sealed partial class WorkStatus : UserControl
             Message.Text = text;
     }
 
-    private void ShowAction(string glyph, string word, string effect, bool enabled)
+    private void ShowAction(bool stops, bool enabled)
     {
         Act.Visibility = Visibility.Visible;
         Act.IsEnabled = enabled;
-        if (Act.Glyph == glyph)
+        if (_actionStops == stops)
             return;
-        Act.Glyph = glyph;
-        Act.Text = word;
-        ToolTipService.SetToolTip(Act, effect);
+        _actionStops = stops;
+        ShowActionText();
+    }
+
+    private void ShowActionText()
+    {
+        if (_actionStops is not { } stops)
+            return;
+        Act.Glyph = stops ? CommandIcons.Stop : Segoe.X;
+        Act.Text = stops ? Strings.Get("status", "stop") : Strings.Get("status", "hide");
+        ToolTipService.SetToolTip(Act, stops ? Strings.Get("status", "stop_tip") : Strings.Get("status", "hide_tip"));
     }
 
     private void RunAction()

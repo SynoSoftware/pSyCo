@@ -160,6 +160,8 @@ ChecksumResultsChecks.Check();
 Console.WriteLine("PASS: Verify checksums lists each outcome as it arrives, filters problems and keeps partial results.");
 DuplicateSelectionChecks.Check();
 Console.WriteLine("PASS: Select duplicates keeps the newest or the copies in a folder and never marks a whole group.");
+LanguageChecks.Check();
+Console.WriteLine("PASS: the catalogue parses without repeated keys, holds every key the source asks for and no other, counted pairs agree, and the language falls back from the saved choice to its parent, Windows, then English.");
 FileIconChecks.Check();
 Console.WriteLine("PASS: one icon per extension in any case, own icons for folders and files without one, one per display scale, and a bounded cache.");
 await IndexHealthChecks.CheckAsync();

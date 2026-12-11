@@ -82,17 +82,23 @@ public sealed partial class MainWindow
 
     private void UpdateCaptionColors()
     {
-        var dark = Root.ActualTheme == ElementTheme.Dark;
-        var action = dark ? "Switch to Light theme" : "Switch to Dark theme";
-        ThemeIcon.Glyph = dark ? Segoe.Lightbulb : Segoe.LightbulbOff;
-        AutomationProperties.SetName(ThemeButton, action);
-        ToolTipService.SetToolTip(ThemeButton, action);
+        ShowThemeButton();
         if (!ExtendsContentIntoTitleBar)
             return;
 
+        var dark = Root.ActualTheme == ElementTheme.Dark;
         var titleBar = AppWindow.TitleBar;
         titleBar.PreferredTheme = dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
         titleBar.ButtonBackgroundColor = Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+    }
+
+    private void ShowThemeButton()
+    {
+        var dark = Root.ActualTheme == ElementTheme.Dark;
+        var action = dark ? Strings.Get("window", "light_theme") : Strings.Get("window", "dark_theme");
+        ThemeIcon.Glyph = dark ? Segoe.Lightbulb : Segoe.LightbulbOff;
+        AutomationProperties.SetName(ThemeButton, action);
+        ToolTipService.SetToolTip(ThemeButton, action);
     }
 }

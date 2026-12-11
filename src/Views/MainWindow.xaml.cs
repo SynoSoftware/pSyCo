@@ -127,13 +127,15 @@ public sealed partial class MainWindow : Window
             NotificationMenu);
         ObservePresence();
         _settings = new SettingsCatalog(preferences,
-            new ShortcutEditor(_model.Commands, preferences, CaptionFor, key => ShortcutText(key)), signIn,
+            new ShortcutEditor(_model.Commands, preferences, Strings.Caption, key => ShortcutText(key)), signIn,
             new GlobalShortcutEditor(preferences, _globalShortcuts, key => ShortcutText(key)), index: _indexHealth,
             window: AppWindow.Id);
         preferences.Changed += ApplyPreferences;
         ApplyPreferences();
         _model.Commands.ShortcutsChanged += RefreshShortcuts;
-        RefreshShortcuts();
+        InstallAccelerators();
+        Strings.Changed += ApplyText;
+        ApplyText();
         _model.PropertyChanged += OnPageChanged;
         Root.Loaded += OnLoaded;
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnPointerPressed), true);
@@ -357,18 +359,60 @@ public sealed partial class MainWindow : Window
                     break;
             }
         }
+        ViewMenu.Items.Add(new MenuFlyoutSeparator());
+        ViewMenu.Items.Add(LanguageMenu());
         PageKey.Command = CommandFor(CommandId.ShowSearch);
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the captions that code builds: the menus' items, the key bar and the tooltips with a shortcut. The XAML's
+    /// fixed captions follow the language through their bindings. Nothing else changes: no folder is read again, no
+    /// search runs, and the selection, the scroll position and the focus stay.
+    /// </summary>
+    private void ApplyText()
+    {
+        foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu, HelpMenu })
+        {
+            foreach (var item in menu.Items.OfType<MenuFlyoutItem>())
+            {
+                if (item.Command is Command command)
+                    item.Text = MenuText(command.Id);
+            }
+        }
+        if (_keyBarItem is { } keyBar)
+            keyBar.Text = Strings.Get("menu", "key_bar");
+        if (_languageMenu is { } languages)
+        {
+            languages.Text = Strings.Get("languages", "title");
+            foreach (var item in languages.Items.OfType<RadioMenuFlyoutItem>())
+                item.Text = item.Tag is string tag ? Strings.LanguageName(tag) : Strings.Get("languages", "windows_default");
+        }
+        ShowThemeButton();
+        ShowShortcuts();
     }
 
     private void RefreshShortcuts()
     {
-        var commands = _model.Commands;
-        Root.KeyboardAccelerators.Clear();
-        foreach (var shortcut in commands.Shortcuts)
-            InstallAccelerator(shortcut);
+        InstallAccelerators();
+        ShowShortcuts();
+    }
 
-        var back = ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command));
-        ToolTipService.SetToolTip(BackButton, back.Length == 0 ? "Back" : $"Back ({back})");
+    private void InstallAccelerators()
+    {
+        Root.KeyboardAccelerators.Clear();
+        foreach (var shortcut in _model.Commands.Shortcuts)
+            InstallAccelerator(shortcut);
+    }
+
+    /// <summary>The keys that the menus, the key bar and Back's tooltip show beside the captions.</summary>
+    private void ShowShortcuts()
+    {
+        var commands = _model.Commands;
+        ToolTipService.SetToolTip(BackButton, WithShortcut(Strings.Caption(CommandId.Back),
+            ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command))));
 
         foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu, HelpMenu })
         {
@@ -402,26 +446,60 @@ public sealed partial class MainWindow : Window
             _commander.FocusPathBar(side);
     }
 
+    private static MenuFlyoutItem MenuItem(Command command) => new() { Command = command, Text = MenuText(command.Id) };
+
     // An ellipsis marks a command that asks something before it acts.
-    private static MenuFlyoutItem MenuItem(Command command) => new()
+    private static string MenuText(CommandId id) => id is CommandId.Rename or CommandId.Copy or CommandId.Move
+        or CommandId.NewFolder or CommandId.Delete
+        or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
+        or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
+        or CommandId.OpenWith or CommandId.CopyToSameFolder
+        or CommandId.CreateChecksums
+        or CommandId.Pack or CommandId.Unpack
+        or CommandId.RenameTab
+        or CommandId.FindDuplicates or CommandId.SelectDuplicates
+        ? Strings.Caption(id) + "…" : Strings.Caption(id);
+
+    /// <summary>A caption with the shortcut that runs it, as a tooltip shows them.</summary>
+    private static string WithShortcut(string caption, string shortcut) =>
+        shortcut.Length == 0 ? caption : Strings.Format("keys", "tip", caption, shortcut);
+
+    /// <summary>View > Language: Windows default, then each shipped language. Both it and Settings write the setting.</summary>
+    private MenuFlyoutSubItem? _languageMenu;
+
+    private MenuFlyoutSubItem LanguageMenu()
     {
-        Command = command,
-        Text = command.Id is CommandId.Rename or CommandId.Copy or CommandId.Move or CommandId.NewFolder or CommandId.Delete
-            or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
-            or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
-            or CommandId.OpenWith or CommandId.CopyToSameFolder
-            or CommandId.CreateChecksums
-            or CommandId.Pack or CommandId.Unpack
-            or CommandId.RenameTab
-            or CommandId.FindDuplicates or CommandId.SelectDuplicates
-            ? CaptionFor(command.Id) + "…" : CaptionFor(command.Id)
-    };
+        var menu = new MenuFlyoutSubItem();
+        string?[] choices = [null, .. Strings.Languages];
+        foreach (var language in choices)
+        {
+            var item = new RadioMenuFlyoutItem { GroupName = "Language", Tag = language };
+            item.Click += (sender, args) => _ = Work.ObserveAsync(ChooseLanguageAsync(language));
+            menu.Items.Add(item);
+        }
+        _languageMenu = menu;
+        return menu;
+    }
+
+    private async Task ChooseLanguageAsync(string? language)
+    {
+        await _settings.Language.Submit(language);
+        // A save that failed keeps the language, so the items show it again.
+        ShowLanguageChoice();
+    }
+
+    private void ShowLanguageChoice()
+    {
+        var chosen = Strings.Match(_preferences.Current.Language);
+        foreach (var item in _languageMenu?.Items.OfType<RadioMenuFlyoutItem>() ?? [])
+            item.IsChecked = item.Tag as string == chosen;
+    }
 
     /// <summary>Lock tab with a check that shows whether the tab the menu acts on is locked.</summary>
     private ToggleMenuFlyoutItem LockItem(Command command) => new()
     {
         Command = command,
-        Text = CaptionFor(command.Id),
+        Text = Strings.Caption(command.Id),
         IsChecked = _model.Commander.ActiveTab.IsLocked,
     };
 
@@ -489,7 +567,7 @@ public sealed partial class MainWindow : Window
         var item = new ToggleMenuFlyoutItem
         {
             Command = command,
-            Text = CaptionFor(command.Id),
+            Text = Strings.Caption(command.Id),
             IsChecked = commander.ShowHiddenFiles,
         };
         commander.PropertyChanged += (_, change) =>
@@ -623,115 +701,12 @@ public sealed partial class MainWindow : Window
     private void UpdateKey(ActionButton button)
     {
         var command = (Command)button.Command;
-        var caption = CaptionFor(command.Id);
+        var caption = Strings.Caption(command.Id);
         var shortcut = ShortcutText(_model.Commands.PrimaryShortcut(command));
         button.Glyph = CommandIcons.For(command.Id);
-        button.Text = shortcut.Length == 0 ? caption : $"{shortcut}  {caption}";
+        button.Text = shortcut.Length == 0 ? caption : Strings.Format("keys", "button", shortcut, caption);
         AutomationProperties.SetName(button, caption);
     }
-
-    private static string CaptionFor(CommandId id) => id switch
-    {
-        CommandId.Back => "Back",
-        CommandId.ShowCommander => "Commander",
-        CommandId.ShowSearch => "Search",
-        CommandId.ShowOperations => "File operations",
-        CommandId.ShowSettings => "Settings",
-        CommandId.NewFolder => "New folder",
-        CommandId.Rename => "Rename",
-        CommandId.Copy => "Copy",
-        CommandId.Move => "Move",
-        CommandId.Delete => "Delete",
-        CommandId.CalculateFolderSizes => "Calculate folder sizes",
-        CommandId.CalculatePanelSizes => "Calculate all folder sizes",
-        CommandId.RefreshFolder => "Refresh",
-        CommandId.ToggleHiddenFiles => "Show hidden and system files",
-        CommandId.OpenTerminal => "Open terminal",
-        CommandId.SwapPanels => "Swap panels",
-        CommandId.MarkDifferences => "Mark differences",
-        CommandId.Exit => "Exit",
-        CommandId.FolderBack => "Folder back",
-        CommandId.FolderForward => "Folder forward",
-        CommandId.ParentFolder => "Parent folder",
-        CommandId.DriveRoot => "Drive or share root",
-        CommandId.LeftDrives => "Left drives and recent folders",
-        CommandId.RightDrives => "Right drives and recent folders",
-        CommandId.FolderHistory => "Folder history",
-        CommandId.Favorites => "Favorites",
-        CommandId.EditPath => "Edit path",
-        CommandId.SelectAll => "Select all",
-        CommandId.InvertSelection => "Invert selection",
-        CommandId.SelectByMask => "Select",
-        CommandId.UnselectByMask => "Unselect",
-        CommandId.CutToClipboard => "Cut",
-        CommandId.CopyToClipboard => "Copy",
-        CommandId.PasteFromClipboard => "Paste",
-        CommandId.CopyPaths => "Copy path",
-        CommandId.CopyNames => "Copy name",
-        CommandId.ShowProperties => "Properties",
-        CommandId.ShowInExplorer => "Show in File Explorer",
-        CommandId.View => "View",
-        CommandId.MultiRename => "Multi-Rename",
-        CommandId.SynchronizeFolders => "Synchronize folders",
-        CommandId.CompareByContent => "Compare by content",
-        CommandId.Edit => "Edit",
-        CommandId.ShowFolderProperties => "Folder properties",
-        CommandId.OpenFolderInExplorer => "Open in File Explorer",
-        CommandId.CopyDetails => "Copy path with details",
-        CommandId.CopyNamesWithDetails => "Copy name with details",
-        CommandId.SaveListing => "Save listing",
-        CommandId.SearchSyntax => "Search syntax",
-        CommandId.About => "About pSyCo",
-        CommandId.CheckForUpdates => "Check for updates",
-        CommandId.NewFile => "New file",
-        CommandId.ChangeAttributes => "Attributes",
-        CommandId.Pack => "Pack",
-        CommandId.Unpack => "Unpack",
-        CommandId.TestArchive => "Test archive",
-        CommandId.OpenAsArchive => "Open as archive",
-        CommandId.LeftPathBar => "Left path bar",
-        CommandId.RightPathBar => "Right path bar",
-        CommandId.CreateChecksums => "Create checksums",
-        CommandId.VerifyChecksums => "Verify checksums",
-        CommandId.VerifyClipboardChecksum => "Verify checksum from clipboard",
-        CommandId.QuickFilter => "Quick filter",
-        CommandId.FindInPanel => "Find in folder",
-        CommandId.FindDuplicates => "Find duplicates",
-        CommandId.SelectDuplicates => "Select duplicates",
-        CommandId.BranchView => "Branch view",
-        CommandId.QuickView => "Quick View",
-        CommandId.SeparateTree => "Folder tree in other panel",
-        CommandId.TreeInPanel => "Folder tree in this panel",
-        CommandId.Inspector => "Inspector",
-        CommandId.ShowOnlyMarked => "Show only selected",
-        CommandId.HideEqualEntries => "Hide equal entries",
-        CommandId.ShowAllEntries => "Show all entries",
-        CommandId.SelectSameExtension => "Select same extension",
-        CommandId.UnselectSameExtension => "Unselect same extension",
-        CommandId.RestoreSelection => "Restore selection",
-        CommandId.ShowInLeftPanel => "Show in left panel",
-        CommandId.ShowInRightPanel => "Show in right panel",
-        CommandId.NewTab => "New tab",
-        CommandId.OpenInNewTab => "Open in new tab",
-        CommandId.NextTab => "Next tab",
-        CommandId.PreviousTab => "Previous tab",
-        CommandId.CloseTab => "Close tab",
-        CommandId.CloseOtherTabs => "Close other tabs",
-        CommandId.ShowFolderInOtherPanel => "Same folder in other panel",
-        CommandId.SortByName => "Sort by name",
-        CommandId.SortByExtension => "Sort by extension",
-        CommandId.SortByDate => "Sort by date",
-        CommandId.SortBySize => "Sort by size",
-        CommandId.CopyToSameFolder => "Copy here",
-        CommandId.OpenWith => "Open with",
-        CommandId.ViewExternally => "View with external viewer",
-        CommandId.LockTab => "Lock tab",
-        CommandId.RenameTab => "Rename tab",
-        CommandId.ReopenClosedTab => "Reopen closed tab",
-        CommandId.TabList => "Tab list",
-        CommandId.FolderTree => "Folder tree",
-        _ => throw new ArgumentOutOfRangeException(nameof(id))
-    };
 
     private static string ShortcutText(Shortcut? shortcut) => shortcut switch
     {

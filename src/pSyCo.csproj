@@ -23,6 +23,7 @@
     <Content Include="..\lib\Settings\sample\Assets\Settings\*.png;..\lib\Settings\sample\Assets\Settings\LICENSE"
              Link="Assets\Settings\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Resources\*.json" LogicalName="%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="PresentationChecks" />
     <ProjectReference Include="..\lib\Files\src\Files.csproj" />
     <ProjectReference Include="..\lib\Settings\src\Settings.csproj" />

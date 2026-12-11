@@ -28,13 +28,12 @@ public sealed class Command : ICommand
     internal Command(CommandId id, Action execute, Func<bool>? canExecute = null)
     {
         Id = id;
-        CaptionKey = $"Command.{id}";
         _execute = execute;
         _canExecute = canExecute;
     }
 
+    /// <summary>The command's identity, which also names its caption (<see cref="Strings.Caption"/>).</summary>
     public CommandId Id { get; }
-    public string CaptionKey { get; }
     internal IReadOnlyList<Shortcut> DefaultShortcuts { get; init; } = [];
     public bool RunsInEditor { get; init; }
 
