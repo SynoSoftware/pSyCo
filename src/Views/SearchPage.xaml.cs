@@ -11,6 +11,7 @@ using Syno.TableView;
 using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI.Core;
+using Windows.UI.Text;
 
 namespace Syno.SyCo.Views;
 
@@ -20,7 +21,7 @@ public sealed partial class SearchPage : UserControl
     private static readonly QueryMatch[] MatchModes =
         [QueryMatch.WordStart, QueryMatch.NameStart, QueryMatch.Anywhere, QueryMatch.WholeWords, QueryMatch.Regex];
 
-    private static readonly (string Label, string Extension, SearchExportFormat Format)[] ExportFormats =
+    internal static readonly (string Label, string Extension, SearchExportFormat Format)[] ExportFormats =
     [
         ("Comma-separated values", ".csv", SearchExportFormat.Csv),
         ("Tab-separated values", ".tsv", SearchExportFormat.Tsv),
@@ -72,6 +73,12 @@ public sealed partial class SearchPage : UserControl
         AddMenuItem("Copy path", Segoe.Link, "Ctrl+Shift+C", () => model.CanCopy, () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
         AddMenuItem("Copy name", CommandIcons.Rename, string.Empty, () => model.CanCopy,
             () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
+        AddMenuItem("Copy to folder…", CommandIcons.For(CommandId.Copy), "F5", () => model.CanOperate,
+            () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
+        AddMenuItem("Move to folder…", CommandIcons.For(CommandId.Move), "F6", () => model.CanOperate,
+            () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
+        AddMenuItem("Delete", CommandIcons.For(CommandId.Delete), "F8", () => model.CanOperate,
+            () => _ = Work.ObserveAsync(model.DeleteAsync()));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         AddMenuItem("Properties", Segoe.Info, "Alt+Enter", () => model.CanShowProperties,
             () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
@@ -115,6 +122,14 @@ public sealed partial class SearchPage : UserControl
         return true;
     }
 
+    /// <summary>Shows <paramref name="text"/> in the search box and searches for it at once, as Enter does.</summary>
+    internal async Task FindNowAsync(string text)
+    {
+        Query.Text = text;
+        _ = Work.ObserveAsync(Model.FindAsync(text));
+        await Model.SubmitAsync();
+    }
+
     internal void SetShown(bool shown)
     {
         if (!shown)
@@ -130,6 +145,12 @@ public sealed partial class SearchPage : UserControl
     public static string NoticeName(bool isError) => isError ? "Error" : "Warning";
 
     public static string ExportGlyph(bool isError) => isError ? Segoe.CircleX : string.Empty;
+
+    /// <summary>A row that a Move or Delete took shows struck through.</summary>
+    public static TextDecorations TakenDecorations(bool isTaken) => isTaken ? TextDecorations.Strikethrough : TextDecorations.None;
+
+    // About the ratio of Fluent's disabled text to primary text, so a taken row reads gray in both themes.
+    public static double TakenOpacity(bool isTaken) => isTaken ? 0.4 : 1;
 
     private static int NotRead(ResultRow row) => row.Position;
 
@@ -242,7 +263,8 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    // The page's own keys, which work in the search box too: Refresh and Export.
+    // The page's own keys, which work in the search box too: Refresh, Export, and Total Commander's
+    // F5 Copy, F6 Move and F8 Delete of the selected results, as on the Commander page.
     private void OnPageKeyDown(object sender, KeyRoutedEventArgs args)
     {
         var control = IsDown(VirtualKey.Control);
@@ -250,10 +272,21 @@ public sealed partial class SearchPage : UserControl
             return;
         switch (args.Key)
         {
-            case VirtualKey.F5 when !control:
             case VirtualKey.R when control:
                 args.Handled = true;
                 _ = Work.ObserveAsync(Model.RefreshAsync());
+                break;
+            case VirtualKey.F5 when !control:
+                args.Handled = true;
+                _ = Work.ObserveAsync(Model.CopyToFolderAsync());
+                break;
+            case VirtualKey.F6 when !control:
+                args.Handled = true;
+                _ = Work.ObserveAsync(Model.MoveToFolderAsync());
+                break;
+            case VirtualKey.F8 when !control:
+                args.Handled = true;
+                _ = Work.ObserveAsync(Model.DeleteAsync());
                 break;
             case VirtualKey.S when control:
                 args.Handled = true;
@@ -285,6 +318,11 @@ public sealed partial class SearchPage : UserControl
             case VirtualKey.C when control && shift:
                 args.Handled = true;
                 _ = Work.ObserveAsync(Model.CopyPathsAsync());
+                break;
+            // A list key, so the search box keeps Delete for its text.
+            case VirtualKey.Delete when !control && !alt:
+                args.Handled = true;
+                _ = Work.ObserveAsync(Model.DeleteAsync());
                 break;
             case VirtualKey.Escape:
                 args.Handled = Query.Focus(FocusState.Keyboard);

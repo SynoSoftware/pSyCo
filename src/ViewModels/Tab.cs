@@ -24,6 +24,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private EntryRow? _current;
     private IReadOnlyList<object> _marks = [];
     private IReadOnlyList<string> _visibleFolders = [];
+    private RowFilter? _filter;
+    private IReadOnlyList<EntryRow>? _shown;
+    private SavedMarks? _restorable;
+    private QuickSearch? _quickSearch;
     private string? _listingMessage;
     private string? _editMessage;
     private string? _sizeMessage;
@@ -31,7 +35,13 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private int _freeSpaceRead;
 
     public string Path { get; private set; } = path;
-    public IReadOnlyList<EntryRow> Rows => _visit?.View.Rows(showHiddenFiles()) ?? [];
+    /// <summary>The rows the panel shows: the folder's listing without the entries <see cref="Filter"/> hides.</summary>
+    public IReadOnlyList<EntryRow> Rows => _shown ?? Listed;
+    private IReadOnlyList<EntryRow> Listed => _visit?.View.Rows(showHiddenFiles()) ?? [];
+    internal RowFilter? Filter => _filter;
+    internal int HiddenCount => _shown is null ? 0 : Listed.Count - _shown.Count;
+    internal EntrySort? Sort { get; set; }
+    internal QuickSearch QuickSearch => _quickSearch ??= new(this);
     public string? Message => _editMessage ?? _sizeMessage ?? _listingMessage;
     internal ImmutableArray<string> Recent { get; private set; } = recent;
     internal ImmutableArray<string> History { get; private set; } = [];
@@ -45,6 +55,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal bool IsMeasuring => _visit?.Measurement is not null;
     internal bool CanCompare => _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
     internal bool HasSelection => _visit is { IsAvailable: true } && (_marks.Count != 0 || Current is not null);
+    internal bool HasMarks => _marks.Count != 0;
     internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
@@ -109,9 +120,14 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             ProjectTaken(visit);
     }
 
+    /// <summary>An operation took entries of this folder, so their rows leave the panel and Num / can mark them again.</summary>
     private void OnEntriesTaken(OperationFolders folders)
     {
-        if (_visit is { Projecting: false } visit && folders.IsSource(visit.Folder.Listing.Reference))
+        if (_visit is not { } visit || !folders.IsSource(visit.Folder.Listing.Reference))
+            return;
+        if (folders.Taken is { } taken)
+            _restorable = new(Path, taken.Select(static entry => entry.Name));
+        if (!visit.Projecting)
             ProjectTaken(visit);
     }
 
@@ -135,13 +151,19 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal void PublishVisibility()
     {
         if (_visit is { } visit && !ReferenceEquals(visit.View.Rows(true), visit.View.Rows(false)))
+        {
+            _shown = Filtered(Listed, _filter);
             PropertyChanged?.Invoke(this, new(nameof(Rows)));
+        }
     }
 
     internal void SetMarksAndFocus(IReadOnlyList<object> marks, EntryRow? row)
     {
         var hadSelection = HasSelection;
+        var hadMarks = HasMarks;
         _marks = marks;
+        if (hadMarks != HasMarks)
+            PropertyChanged?.Invoke(this, new(nameof(HasMarks)));
         if (!ReferenceEquals(_current, row))
         {
             _current = row;
@@ -152,14 +174,75 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     internal PanelSnapshot? CaptureSelection() => _visit is { IsAvailable: true } visit
-        ? new PanelSnapshot(visit.View, showHiddenFiles(), _marks, Current) : null;
+        ? new PanelSnapshot(visit.View, showHiddenFiles(), _marks, Current, _filter) : null;
 
     internal PanelSnapshot? CaptureComparison() => CanCompare ? CaptureSelection() : null;
 
-    internal bool Matches(PanelSnapshot snapshot) => CanCompare && ReferenceEquals(Rows, snapshot.Visible) &&
+    internal bool Matches(PanelSnapshot snapshot) => CanCompare && ReferenceEquals(Listed, snapshot.Visible) &&
         ReferenceEquals(_marks, snapshot.Marks) && ReferenceEquals(Current, snapshot.Focus);
 
     internal void RequestMarks(IReadOnlyList<EntryRow> marks) => MarksRequested?.Invoke(this, marks);
+
+    /// <summary>Replaces the panel's filter; null shows every entry again.</summary>
+    /// <remarks>
+    /// The panel's table keeps marks on shown rows only, and <see cref="PanelSnapshot.Contains"/> refuses hidden rows,
+    /// so no operation acts on an entry a filter hides. The panel says when a filter hides marked entries, and
+    /// Num / (<see cref="RestoreMarks"/>) marks them again once they show.
+    /// </remarks>
+    internal void SetFilter(RowFilter? filter)
+    {
+        if (Equals(filter, _filter))
+            return;
+
+        // A longer quick filter text can only hide more, so it reads the rows the shorter one shows.
+        var source = filter is RowFilter.Text next && _filter is RowFilter.Text previous && next.Narrows(previous)
+            ? _shown : null;
+        _filter = filter;
+        _shown = Filtered(source ?? Listed, filter);
+        var hidden = 0;
+        foreach (var mark in _marks)
+        {
+            if (mark is EntryRow row && filter?.Shows(row) == false)
+                hidden++;
+        }
+        if (hidden > 0)
+        {
+            _restorable = new(Path, _marks.OfType<EntryRow>().Select(static row => row.Name).ToArray());
+            SetStatus(ref _editMessage, hidden == 1
+                ? "A marked entry is hidden, so it is no longer marked. Num / marks it again."
+                : $"{hidden:N0} marked entries are hidden, so they are no longer marked. Num / marks them again.");
+        }
+        PropertyChanged?.Invoke(this, new(nameof(Rows)));
+    }
+
+    /// <summary>Shows every entry again and ends a quick filter that is being typed.</summary>
+    internal void ClearFilter()
+    {
+        _quickSearch?.Close();
+        SetFilter(null);
+    }
+
+    /// <summary>Hides every entry that is not marked, as Total Commander's Show only selected files does.</summary>
+    internal void ShowOnlyMarked() => ShowOnly(MarkedRows());
+
+    internal void ShowOnly(IEnumerable<EntryRow> rows)
+    {
+        _quickSearch?.Close();
+        SetFilter(new RowFilter.Names(rows.Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
+    }
+
+    private static IReadOnlyList<EntryRow>? Filtered(IReadOnlyList<EntryRow> rows, RowFilter? filter)
+    {
+        if (filter is null)
+            return null;
+        List<EntryRow> shown = [];
+        foreach (var row in rows)
+        {
+            if (filter.Shows(row))
+                shown.Add(row);
+        }
+        return shown;
+    }
 
     internal void MarkAll() => RequestMarks(Rows);
 
@@ -176,16 +259,58 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>Adds the rows whose names match <paramref name="mask"/> to the marks, or takes them out.</summary>
-    internal void MarkMatching(NameMask mask, bool select)
+    internal void MarkMatching(NameMask mask, bool select) => Mark(row => mask.Matches(row.Name), select);
+
+    /// <summary>
+    /// Adds the rows with the extension of the focused entry to the marks, or takes them out. A folder has no
+    /// extension, as the Ext column shows, so on a folder this takes the names without one.
+    /// </summary>
+    internal void MarkSameExtension(bool select)
+    {
+        if (Current is not { } focus)
+            return;
+        var extension = focus.Extension;
+        Mark(row => string.Equals(row.Extension, extension, StringComparison.OrdinalIgnoreCase), select);
+    }
+
+    private void Mark(Func<EntryRow, bool> matches, bool select)
     {
         var marked = MarkedRows();
         List<EntryRow> marks = [];
         foreach (var row in Rows)
         {
-            if (mask.Matches(row.Name) ? select : marked.Contains(row))
+            if (matches(row) ? select : marked.Contains(row))
                 marks.Add(row);
         }
         RequestMarks(marks);
+    }
+
+    /// <summary>
+    /// Marks again, and only, the entries the last operation took from this folder, or the marks a filter hid,
+    /// whichever came last, as Total Commander's Restore selection does.
+    /// </summary>
+    internal void RestoreMarks()
+    {
+        if (_visit is not { } visit)
+            return;
+        if (_restorable is not { } saved || !StringComparer.OrdinalIgnoreCase.Equals(saved.Folder, Path))
+        {
+            SetStatus(ref _editMessage, "No earlier selection in this folder.");
+            return;
+        }
+
+        List<EntryRow> marks = [];
+        var total = 0;
+        foreach (var name in saved.Names)
+        {
+            total++;
+            if (visit.Folder.Find(name) is { } row && CanAddress(row) && _filter?.Shows(row) != false)
+                marks.Add(row);
+        }
+        RequestMarks(marks);
+        var missing = total - marks.Count;
+        SetStatus(ref _editMessage, missing == 0 ? null
+            : $"Selected {marks.Count:N0} of {total:N0}. {missing:N0} {(missing == 1 ? "entry isn’t" : "entries aren’t")} shown in this folder.");
     }
 
     private HashSet<EntryRow> MarkedRows()
@@ -489,6 +614,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         if (pathChanged)
         {
             _visibleFolders = [];
+            _filter = null;
+            _quickSearch?.Close();
             SetMarksAndFocus([], null);
         }
         PublishRows(visit);
@@ -545,6 +672,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     private void PublishRows(Visit visit)
     {
+        _shown = Filtered(Listed, _filter);
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
         _ = Work.ObserveAsync(ReadFreeSpaceAsync(visit.Folder.Listing.Folder));
         if (_visit == visit)
@@ -603,10 +731,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 if (_visit != visit || visit.Folder != folder)
                     return false;
 
-                var previous = Rows;
+                var previous = Listed;
                 var focus = Current;
                 visit.View = view;
-                if (!ReferenceEquals(previous, Rows))
+                if (!ReferenceEquals(previous, Listed))
                     PublishRows(visit);
                 if (_visit == visit && focus != Current)
                 {
@@ -788,6 +916,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     private sealed record Reveal(string Name);
+    private sealed record SavedMarks(string Folder, IEnumerable<string> Names);
     private sealed record EndedWork(OperationFolders Folders, long Version);
 
     private sealed class Visit(FolderView view)

@@ -15,8 +15,8 @@ public sealed class Commander : INotifyPropertyChanged
         ActiveSide = state.ActiveSide;
         ShowHiddenFiles = state.ShowHiddenFiles;
         Favorites = state.Favorites;
-        Left = new(engine, state.LeftFolder ?? string.Empty, state.LeftRecent, () => ShowHiddenFiles);
-        Right = new(engine, state.RightFolder ?? string.Empty, state.RightRecent, () => ShowHiddenFiles);
+        Left = new(engine, state.LeftFolder ?? string.Empty, state.LeftRecent, () => ShowHiddenFiles) { Sort = state.LeftSort };
+        Right = new(engine, state.RightFolder ?? string.Empty, state.RightRecent, () => ShowHiddenFiles) { Sort = state.RightSort };
     }
 
     public Side ActiveSide { get; private set; }
@@ -95,7 +95,28 @@ public sealed class Commander : INotifyPropertyChanged
         }
     }
 
-    internal async Task MarkDifferencesAsync()
+    /// <summary>
+    /// Shows in the panel at <paramref name="side"/> the folder under the active panel's cursor, or the folder that
+    /// holds the file under it with the file focused, as Total Commander's Ctrl+Left and Ctrl+Right do. The active
+    /// panel stays active.
+    /// </summary>
+    internal Task ShowInPanelAsync(Side side)
+    {
+        var source = ActiveTab;
+        var target = Tab(side);
+        if (!source.HasFolder)
+            return Task.CompletedTask;
+        if (source.Current is not { } row)
+            return ReferenceEquals(source, target) ? Task.CompletedTask : target.NavigateAsync(source.Path);
+        if (source.ChildPath(row) is { } folder)
+            return target.NavigateAsync(folder);
+        return ReferenceEquals(source, target) ? Task.CompletedTask : target.ShowEntryAsync(Path.Join(source.Path, row.Name));
+    }
+
+    /// <summary>Marks the differences, as <see cref="MarkDifferencesAsync"/> does, and hides the equal entries in both panels.</summary>
+    internal Task HideEqualEntriesAsync() => MarkDifferencesAsync(hideEqual: true);
+
+    internal async Task MarkDifferencesAsync(bool hideEqual = false)
     {
         var left = Left;
         var right = Right;
@@ -112,8 +133,14 @@ public sealed class Commander : INotifyPropertyChanged
                 return;
 
             left.RequestMarks(marks.Left);
+            if (hideEqual)
+                left.ShowOnly(marks.Left);
             if (_comparison == request && right.Matches(second))
+            {
                 right.RequestMarks(marks.Right);
+                if (hideEqual)
+                    right.ShowOnly(marks.Right);
+            }
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
         {

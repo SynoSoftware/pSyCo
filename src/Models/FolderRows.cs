@@ -6,11 +6,16 @@ using Syno.Files;
 namespace Syno.SyCo.Models;
 
 internal readonly record struct FolderLocation(string Path, string? BasePath = null);
-internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus)
+internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus,
+    RowFilter? Filter = null)
 {
     internal FolderRows Folder => View.Folder;
+
+    /// <summary>The folder's rows that the hidden-files setting shows, including those a filter hides.</summary>
     internal IReadOnlyList<EntryRow> Visible => View.Rows(ShowHidden);
-    internal bool Contains(EntryRow row) => View.Contains(row, ShowHidden);
+
+    /// <summary>Whether the panel shows the row, so an operation never acts on an entry a filter hides.</summary>
+    internal bool Contains(EntryRow row) => View.Contains(row, ShowHidden) && Filter?.Shows(row) != false;
 
     internal IEnumerable<FolderEntry> SelectedEntries(CancellationToken token)
     {
@@ -34,6 +39,29 @@ internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnly
     }
 }
 internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right);
+
+/// <summary>What hides entries of a panel's folder. A panel has one at most: a new filter replaces the one before.</summary>
+internal abstract record RowFilter
+{
+    private RowFilter() { }
+
+    internal abstract bool Shows(EntryRow row);
+
+    /// <summary>Shows only the entries with these names: the marked ones, or the differences of a comparison.</summary>
+    internal sealed record Names(IReadOnlySet<string> Shown) : RowFilter
+    {
+        internal override bool Shows(EntryRow row) => Shown.Contains(row.Name);
+    }
+
+    /// <summary>The quick filter: shows only the entries whose names contain the text, without regard to case.</summary>
+    internal sealed record Text(string Value) : RowFilter
+    {
+        internal override bool Shows(EntryRow row) => row.Name.Contains(Value, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether every name this filter shows is also shown by <paramref name="wider"/>.</summary>
+        internal bool Narrows(Text wider) => Value.Contains(wider.Value, StringComparison.OrdinalIgnoreCase);
+    }
+}
 
 internal abstract record CompareTargets
 {

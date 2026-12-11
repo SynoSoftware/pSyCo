@@ -26,34 +26,34 @@
             </DropDownButton>
             <AutoSuggestBox x:Name="PathBox" Grid.Column="1" />
         </Grid>
-        <Border Grid.Row="1" BorderThickness="1"
+        <Border x:Name="ListingFrame" Grid.Row="1" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
             <table:Table x:Name="Listing" IsTabStop="True">
                 <table:Table.Columns>
-                    <table:Column DisplayName="Name" Width="180">
+                    <table:Column Id="Name" DisplayName="Name" Width="180">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Ext" Width="52">
+                    <table:Column Id="Extension" DisplayName="Ext" Width="52">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind Extension}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Size" Width="72" CellAlignment="Right">
+                    <table:Column Id="Size" DisplayName="Size" Width="72" CellAlignment="Right">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Date modified" Width="128">
+                    <table:Column Id="Modified" DisplayName="Date modified" Width="128">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind ModifiedText}" TextTrimming="CharacterEllipsis" />

@@ -44,6 +44,7 @@
                     <MenuBarItem x:Name="EditMenu" Title="Edit" AccessKey="E" IsAccessKeyScope="True" />
                     <MenuBarItem x:Name="ViewMenu" Title="View" AccessKey="V" IsAccessKeyScope="True" />
                     <MenuBarItem x:Name="GoMenu" Title="Go" AccessKey="G" IsAccessKeyScope="True" />
+                    <MenuBarItem x:Name="HelpMenu" Title="Help" AccessKey="H" IsAccessKeyScope="True" />
                 </MenuBar>
             </StackPanel>
             <Button x:Name="ThemeButton" Grid.Column="3" Style="{StaticResource CaptionButton}" Click="OnSwitchTheme"
@@ -55,6 +56,7 @@
         <StackPanel x:Name="KeyBar" Grid.Row="2" Padding="10,0,10,8" Orientation="Horizontal"
                     Spacing="6" AutomationProperties.Name="Keyboard commands">
             <controls:ActionButton x:Name="RenameKey" />
+            <controls:ActionButton x:Name="ViewKey" />
             <controls:ActionButton x:Name="CopyKey" />
             <controls:ActionButton x:Name="MoveKey" />
             <controls:ActionButton x:Name="NewFolderKey" />

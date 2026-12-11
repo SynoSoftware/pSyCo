@@ -59,7 +59,10 @@
                     <table:Column x:Name="NameColumn" Id="name" DisplayName="Name" Width="220" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
+                                <TextBlock Text="{x:Bind Name, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource IdentityTextStyle}"
                                            controls:Trimming.ShowsToolTip="True" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -67,7 +70,10 @@
                     <table:Column x:Name="PathColumn" Id="path" DisplayName="Path" Width="320">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind Folder, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                                <TextBlock Text="{x:Bind Folder, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource SecondaryTextStyle}"
                                            controls:Trimming.ShowsToolTip="True" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -76,7 +82,10 @@
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind SizeText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -85,7 +94,10 @@
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -93,7 +105,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -101,7 +116,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind Extension, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="{x:Bind Extension, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -109,7 +127,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind AttributesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="{x:Bind AttributesText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -117,7 +138,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind FilesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind FilesText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -126,7 +150,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind FoldersText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind FoldersText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -135,7 +162,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind WritesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind WritesText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
@@ -144,7 +174,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind WrittenText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind WrittenText, Mode=OneWay}"
+                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                           Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>

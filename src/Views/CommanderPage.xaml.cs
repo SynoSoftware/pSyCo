@@ -58,6 +58,9 @@ public sealed partial class CommanderPage : UserControl
     /// <summary>A row of either panel asks for its menu. The window owns the commands, so it builds the menu.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? EntryMenuRequested;
 
+    /// <summary>The empty area of either panel's listing asks for the folder's menu.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
+
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
     internal Task LoadFoldersAsync() => Task.WhenAll(_first.LoadAsync(), _second.LoadAsync());
@@ -157,6 +160,13 @@ public sealed partial class CommanderPage : UserControl
             }), true);
         panel.ListKeyDown += OnListKey;
         panel.EntryMenuRequested += (target, position) => EntryMenuRequested?.Invoke(target, position);
+        // The menu acts on the active panel, so the panel the person points at becomes it.
+        panel.FolderAreaMenuRequested += (target, position) =>
+        {
+            panel.FocusListing();
+            _commander.Activate(_commander.SideOf(tab));
+            FolderAreaMenuRequested?.Invoke(target, position);
+        };
         PanelsGrid.Children.Add(panel);
         return panel;
     }

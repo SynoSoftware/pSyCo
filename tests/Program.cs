@@ -70,6 +70,9 @@ Console.WriteLine("PASS: independent folder sizes, live refresh, stale replies, 
 await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
+await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: panel filters, hidden marks, quick search order, restored marks and saved sort.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
@@ -113,6 +116,8 @@ CheckOperationRate();
 Console.WriteLine("PASS: operation rate sampling and reset after a pause.");
 CheckTaskbarProgress();
 Console.WriteLine("PASS: weighted taskbar progress, mixed units, and unknown totals.");
+StartRequestChecks.Check();
+Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: on-demand folder sizes, captured marks, indexed totals, and Stop.");
@@ -1433,6 +1438,70 @@ static async Task CheckViewStateAsync()
     finally
     {
         directory.Delete(recursive: true);
+    }
+}
+
+static async Task CheckPanelFiltersAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-PanelFilters-");
+    string[] names = ["alpha.txt", "Alpha2.md", "beta.txt", "gamma.log"];
+    foreach (var name in names)
+        File.WriteAllText(Path.Join(root.FullName, name), name);
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+    var tab = commander.Left;
+    IReadOnlyList<EntryRow> requested = [];
+    tab.MarksRequested += (_, marks) => requested = marks;
+    try
+    {
+        await tab.NavigateAsync(root.FullName).WaitAsync(deadline.Token);
+        await WaitForRowsAsync(tab, deadline.Token, [.. names.Order(StringComparer.Ordinal)]);
+        EntryRow Row(string name) => tab.Rows.Single(row => row.Name == name);
+        var alpha = Row("alpha.txt");
+        var gamma = Row("gamma.log");
+
+        tab.SetMarksAndFocus([alpha, gamma], alpha);
+        var search = tab.QuickSearch;
+        search.StartFilter();
+        foreach (var character in "txt")
+            search.Type(character);
+        Check(search.Type('z') is null && search.Text == "txt",
+            "The quick filter took a character after which no name matched.");
+        Check(tab.Rows.Select(row => row.Name).Order(StringComparer.Ordinal).SequenceEqual(["alpha.txt", "beta.txt"]) &&
+            tab.HiddenCount == 2 && tab.Message?.Contains("hidden", StringComparison.Ordinal) == true,
+            "The quick filter showed the wrong entries or did not say that it hid a marked entry.");
+        Check(tab.CaptureSelection() is { } snapshot && snapshot.SelectedPaths(deadline.Token) is [var target] &&
+            target == Path.Join(root.FullName, "alpha.txt"),
+            "An operation would act on a marked entry that the filter hides.");
+
+        search.Cancel();
+        Check(tab.Filter is null && tab.Rows.Count == names.Length && search.Mode == QuickSearchMode.Closed,
+            "Esc left the quick filter applied.");
+        tab.RestoreMarks();
+        Check(requested.Select(row => row.Name).Order(StringComparer.Ordinal).SequenceEqual(["alpha.txt", "gamma.log"]),
+            "Restore selection did not mark again the entries the filter hid.");
+
+        tab.Sort = new EntrySort(EntryColumn.Name, Descending: true);
+        Check(search.Type('a')?.Name == "Alpha2.md" && search.Step(Row("Alpha2.md"), forward: true)?.Name == "alpha.txt" &&
+            search.Step(Row("alpha.txt"), forward: true) is null,
+            "Quick search did not follow the order the panel shows.");
+        search.Close();
+
+        tab.ShowOnly([gamma]);
+        Check(tab.Rows.Single() == gamma && tab.CaptureSelection() is { } only && !only.Contains(alpha),
+            "Show only selected left another entry addressable.");
+
+        var store = new ViewStateFile(root.CreateSubdirectory("state").FullName);
+        await store.SaveAsync(new ViewState { RightSort = new EntrySort(EntryColumn.Size, Descending: true) });
+        var loaded = (await store.LoadAsync()).State;
+        Check(loaded.LeftSort is null && loaded.RightSort == new EntrySort(EntryColumn.Size, Descending: true),
+            "A panel's sort did not survive a restart.");
+    }
+    finally
+    {
+        tab.Close();
+        commander.Right.Close();
+        root.Delete(recursive: true);
     }
 }
 

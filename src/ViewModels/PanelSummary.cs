@@ -12,13 +12,17 @@ internal sealed class PanelSummary
     private IReadOnlyList<object> _marks = [];
     private Tally _listed;
     private Tally _marked;
+    private int _hidden;
 
-    internal string Text => Describe(_listed, _marked);
+    internal string Text => _hidden == 0 ? Describe(_listed, _marked)
+        : $"{Describe(_listed, _marked)} · {_hidden:N0} hidden by filter";
 
-    internal void SetRows(IReadOnlyList<EntryRow> rows)
+    /// <param name="hidden">The entries of the folder that a filter hides, so the line never passes for the whole folder.</param>
+    internal void SetRows(IReadOnlyList<EntryRow> rows, int hidden)
     {
         _rows = rows;
         _listed = Tally.Of(rows);
+        _hidden = hidden;
     }
 
     internal void SetMarks(IReadOnlyList<object> marks)

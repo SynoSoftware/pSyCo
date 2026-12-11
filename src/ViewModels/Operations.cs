@@ -12,11 +12,42 @@ internal sealed record DeletePrompt(FolderReference Folder, ImmutableArray<Folde
     internal bool HasFolders => (Attributes & FileAttributes.Directory) != 0;
     internal FileAttributes ProtectedAttributes => Attributes & FileOperations.ProtectedAttributes;
     internal DeleteOverlaps? Overlaps { get; init; }
+
+    /// <summary>What the question adds for search results; null for a panel's Delete.</summary>
+    internal ResultsDelete? Results { get; init; }
 }
+
+/// <summary>What the Delete question adds for search results, which can come from many folders and
+/// include rows the person never saw.</summary>
+/// <param name="Size">The files' known total size and how many sizes are unknown; null when no file is selected.</param>
+/// <param name="HasUnseen">Some rows were not on screen, so Delete waits for the typed <see cref="Word"/>.</param>
+/// <param name="Unlisted">Says that matches past the listed rows stay; null when it does not apply.</param>
+internal sealed record ResultsDelete(int Folders, string? Size, bool HasUnseen, string? Unlisted)
+{
+    internal const string Word = "delete";
+
+    internal static bool Confirms(string typed) =>
+        string.Equals(typed.Trim(), Word, StringComparison.CurrentCultureIgnoreCase);
+}
+
+/// <summary>Search results that one operation request acts on: their entries, and the same entries
+/// grouped by the folder that holds them, because each operation has one source folder.</summary>
+internal sealed record ResultSelection(ImmutableArray<FolderSelection> Folders, ImmutableArray<FolderEntry> Entries,
+    FileAttributes Attributes);
+
+internal sealed record FolderSelection(FolderReference Folder, ImmutableArray<FolderEntry> Entries);
+
+/// <summary>The operations that started for search results, and the folder a Copy or Move goes to.</summary>
+internal sealed record ResultOperations(ImmutableArray<OperationFolders> Started, string? Destination);
 
 internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Folder,
     ImmutableArray<FolderEntry> Entries, string Destination)
 {
+    /// <summary>How many folders the entries come from; search results can name many.</summary>
+    internal int Folders { get; init; } = 1;
+
+    internal string From => Folders > 1 ? $"From {Folders:N0} folders" : $"From {Folder.Path}";
+
     internal FolderReference? SynchronizationSource => Kind == FileOperationKind.Copy &&
         Entries is [{ IsDirectory: true } entry] && (entry.Attributes & FileAttributes.ReparsePoint) == 0
         ? new FolderReference(Path.Join(Folder.Path, entry.Name), entry.Identity)
@@ -292,6 +323,124 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
     }
 
+    /// <summary>Asks the Copy or Move question once for search results and starts one operation for each
+    /// folder they come from. A null <paramref name="destination"/> offers the active panel's folder.</summary>
+    /// <param name="selection">Holds at least one folder.</param>
+    /// <returns>Null when the person cancelled or nothing could start.</returns>
+    internal Task<ResultOperations?> TransferEntriesAsync(FileOperationKind kind, ResultSelection selection, string? destination)
+    {
+        if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            throw new ArgumentOutOfRangeException(nameof(kind));
+        if (confirmTransfer is not { } confirm)
+            return Task.FromResult<ResultOperations?>(null);
+
+        var prompt = new TransferPrompt(kind, selection.Folders[0].Folder, selection.Entries,
+            destination ?? commander.ActiveTab.Path) { Folders = selection.Folders.Length };
+        return RequestEntriesAsync(async () =>
+        {
+            if (await confirm(prompt) is not { } options)
+                return null;
+            if (prompt.ReadDestination(options.Destination) is not TransferDestination.Input.Accepted accepted)
+            {
+                await showFailure("Enter a valid destination path.");
+                return null;
+            }
+            var choice = new TransferChoice(options, accepted.Destination);
+            return new EntriesStart((session, token) => StartEntryTransfers(session, prompt, selection, choice, token),
+                accepted.Destination is TransferDestination.Folder folder ? folder.Path : null);
+        });
+    }
+
+    /// <summary>Asks the Delete question once for search results and starts one Delete for each folder
+    /// they come from. Nothing goes to the Recycle Bin.</summary>
+    /// <param name="selection">Holds at least one folder.</param>
+    /// <returns>Null when the person cancelled or nothing could start.</returns>
+    internal Task<ResultOperations?> DeleteEntriesAsync(ResultSelection selection, ResultsDelete facts)
+    {
+        // Queue holds a Delete by its folder's file identity, which search results lack, so the question
+        // has no overlap review and offers Delete only.
+        var prompt = new DeletePrompt(selection.Folders[0].Folder, selection.Entries, selection.Attributes) { Results = facts };
+        return RequestEntriesAsync(async () => await confirmDelete(prompt) == DeleteChoice.Delete
+            ? new EntriesStart((session, token) => StartEntryDeletes(session, selection, token), null)
+            : null);
+    }
+
+    private async Task<ResultOperations?> RequestEntriesAsync(Func<Task<EntriesStart?>> ask)
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested || _confirming)
+            return null;
+
+        FileOperations session;
+        EntriesStart start;
+        ImmutableArray<OperationFolders> started;
+        _confirming = true;
+        try
+        {
+            if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
+                return null;
+            if (await ask() is not { } accepted || token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } opened)
+                return null;
+            session = opened;
+            start = accepted;
+            started = await Task.Run(() => accepted.Start(opened, token), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested)
+                await showFailure("File operations could not open their recovery folder.");
+            return null;
+        }
+        finally
+        {
+            _confirming = false;
+        }
+
+        foreach (var folders in started)
+            _ = Work.ObserveAsync(ObserveAsync(folders.Activity, session, folders.Source, token));
+        return started.IsEmpty ? null : new(started, start.Destination);
+    }
+
+    private static ImmutableArray<OperationFolders> StartEntryTransfers(FileOperations session, TransferPrompt prompt,
+        ResultSelection selection, TransferChoice choice, CancellationToken token)
+    {
+        var started = ImmutableArray.CreateBuilder<OperationFolders>();
+        foreach (var folder in selection.Folders)
+        {
+            // An operation that started must be observed, so closing stops the loop rather than throwing.
+            if (token.IsCancellationRequested)
+                break;
+            if (prompt.Kind == FileOperationKind.Move && choice.Destination is TransferDestination.Folder target &&
+                IsSameFolder(folder.Folder.Path, target.Path))
+                continue;
+            var activity = StartTransfer(session, prompt with { Folder = folder.Folder, Entries = folder.Entries }, choice, token);
+            started.Add(new(activity, folder.Folder, folder.Entries));
+        }
+        return started.ToImmutable();
+    }
+
+    private static ImmutableArray<OperationFolders> StartEntryDeletes(FileOperations session, ResultSelection selection,
+        CancellationToken token)
+    {
+        var started = ImmutableArray.CreateBuilder<OperationFolders>();
+        foreach (var folder in selection.Folders)
+        {
+            // An operation that started must be observed, so closing stops the loop rather than throwing.
+            if (token.IsCancellationRequested)
+                break;
+            var activity = new DeleteActivity(session.StartDelete(folder.Folder, folder.Entries, token))
+            {
+                Source = folder.Folder.Path
+            };
+            started.Add(new(activity, folder.Folder, folder.Entries));
+        }
+        return started.ToImmutable();
+    }
+
     private static (List<TransferActivity> Started, int Skipped) StartTransfers(FileOperations session,
         FileOperationKind kind, IReadOnlyList<string> paths, string destination, CancellationToken token)
     {
@@ -315,9 +464,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         var target = new TransferDestination.Folder(destination);
         foreach (var (folder, entries) in folders)
         {
-            var inPlace = StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(folder),
-                Path.TrimEndingDirectorySeparator(destination));
-            // Entries moved into the folder that holds them are already where the person wants them.
+            var inPlace = IsSameFolder(folder, destination);
             if (inPlace && kind == FileOperationKind.Move)
                 continue;
             var selection = new TransferSelection(new FolderReference(folder), target, entries.DrainToImmutable(),
@@ -329,6 +476,12 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
         return (started, skipped);
     }
+
+    /// <summary>Entries moved into the folder that holds them are already where the person wants them,
+    /// so a Move skips that folder and a Copy keeps both.</summary>
+    private static bool IsSameFolder(string source, string destination) =>
+        StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(source),
+            Path.TrimEndingDirectorySeparator(destination));
 
     private static FolderEntry? ReadEntry(string path)
     {
@@ -746,4 +899,6 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
 
     private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes);
     private sealed record TransferChoice(TransferOptions Options, TransferDestination Destination);
+    private sealed record EntriesStart(Func<FileOperations, CancellationToken, ImmutableArray<OperationFolders>> Start,
+        string? Destination);
 }

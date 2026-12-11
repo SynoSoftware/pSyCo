@@ -1,6 +1,8 @@
 using Syno.Files;
 using Syno.Index;
 using Syno.SyCo;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 
 /// <summary>Search's lasting rules, driven through a fake index so no gozlerd runs.</summary>
@@ -85,6 +87,67 @@ static class SearchChecks
 
         await CheckSelectionAsync(token);
         await CheckRefreshAsync(token);
+        await CheckDeleteAsync(token);
+    }
+
+    /// <summary>Delete from the results acts only on the files the person selected, takes each file
+    /// once, and asks for the typed word when a selected row is not on screen.</summary>
+    private static async Task CheckDeleteAsync(CancellationToken token)
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-SearchDelete-");
+        var folder = Path.Join(root.FullName, "open1");
+        Directory.CreateDirectory(folder);
+        foreach (var name in Enumerable.Range(0, 10).Select(static number => $"{number}.txt").Append("new0.txt"))
+            File.WriteAllText(Path.Join(folder, name), name);
+        string FileOf(string name) => Path.Join(folder, name);
+
+        var commander = new Commander(new ViewState { LeftFolder = root.FullName, RightFolder = root.FullName },
+            new Engine(new Folders(index: null)));
+        List<DeletePrompt> prompts = [];
+        var operations = new Operations(commander, FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"),
+            cancellationToken: token), prompt =>
+        {
+            prompts.Add(prompt);
+            return Task.FromResult(prompt.Results is { HasUnseen: true } ? DeleteChoice.Cancel : DeleteChoice.Delete);
+        }, message => throw new InvalidOperationException(message));
+        var index = new FakeIndex(total: 10) { Root = root.FullName };
+        var search = new Search(index, _ => Task.CompletedTask, operations);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        operations.Ended += _ => ended.TrySetResult();
+        try
+        {
+            await search.FindAsync("report").WaitAsync(token);
+            var rows = search.Rows;
+            await search.ReadVisibleAsync([.. rows]).WaitAsync(token);
+            await search.SelectAsync([rows[5], rows[7]], rows[5]).WaitAsync(token);
+            index.Inserted = 1;
+            await search.RefreshAsync().WaitAsync(token);
+            await search.DeleteAsync().WaitAsync(token);
+            await ended.Task.WaitAsync(token);
+            Check(prompts is [{ Entries: [{ Name: "5.txt" }], Results.HasUnseen: false }] && !File.Exists(FileOf("5.txt")) &&
+                  File.Exists(FileOf("4.txt")) && File.Exists(FileOf("6.txt")) && File.Exists(FileOf("7.txt")),
+                "A Delete after a refresh acted on files the refresh moved into the selected positions.");
+
+            await search.SelectAsync([rows[6]], rows[6]).WaitAsync(token);
+            await search.DeleteAsync().WaitAsync(token);
+            Check(prompts.Count == 1 && rows[6].IsTaken && !search.CanOperate,
+                "A row that a Delete took was offered to a second Delete.");
+
+            await search.ReadVisibleAsync([rows[0]]).WaitAsync(token);
+            await search.SelectAsync([rows[1], rows[2]], rows[1]).WaitAsync(token);
+            await search.DeleteAsync().WaitAsync(token);
+            Check(prompts is [_, { Results.HasUnseen: true }] && File.Exists(FileOf("0.txt")) && File.Exists(FileOf("1.txt")) &&
+                  ResultsDelete.Confirms(" Delete") && !ResultsDelete.Confirms("delet"),
+                "A Delete of rows that were not on screen skipped the typed word.");
+        }
+        finally
+        {
+            await search.CloseAsync();
+            await operations.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            commander.Left.Close();
+            commander.Right.Close();
+            root.Delete(recursive: true);
+        }
     }
 
     private static async Task CheckSelectionAsync(CancellationToken token)
@@ -148,6 +211,9 @@ static class SearchChecks
         internal int Opened { get; private set; }
         internal int Sorts { get; private set; }
 
+        /// <summary>The folder that holds the folders named by request.</summary>
+        internal string Root { get; init; } = @"C:\";
+
         /// <summary>How many new files a refresh finds before the first one, in a new snapshot.</summary>
         internal uint Inserted { get; set; }
 
@@ -202,7 +268,7 @@ static class SearchChecks
             {
                 var file = position < inserted ? $"new{position}" : (position - inserted).ToString();
                 ulong? bytes = position % 100 == 99 ? null : position - Math.Min(position, inserted);
-                rows.Add(new SearchRow($@"C:\{label}\{file}.txt", false, bytes, null, null, null));
+                rows.Add(new SearchRow(Path.Join(Root, label, $"{file}.txt"), false, bytes, null, null, null));
             }
             return new SearchPage(offset, listed, rows, new SearchSnapshot(1u + inserted), IndexReady: true,
                 HasIncompleteCoverage: false, HasPendingMetadata: false, MatchesChanged: false, [], [], []);

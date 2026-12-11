@@ -44,6 +44,8 @@ public sealed class ViewStateFile(string directory)
                 RightFolder = ReadFolder(Read(root, "rightFolder")),
                 LeftRecent = ReadFolders(Read(root, "leftRecent"), ViewState.SavedRecentLimit),
                 RightRecent = ReadFolders(Read(root, "rightRecent"), ViewState.SavedRecentLimit),
+                LeftSort = ReadSort(Read(root, "leftSort")),
+                RightSort = ReadSort(Read(root, "rightSort")),
                 Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
@@ -86,6 +88,20 @@ public sealed class ViewStateFile(string directory)
             Height = height,
             Maximized = Read(value, "maximized").ValueKind == JsonValueKind.True
         };
+    }
+
+    /// <summary>A missing or unknown sort reads as the listing's own order, so the panel still opens.</summary>
+    private static EntrySort? ReadSort(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return null;
+        var column = Read(value, "column");
+        foreach (var known in Enum.GetValues<EntryColumn>())
+        {
+            if (column.ValueKind == JsonValueKind.String && column.ValueEquals(known.ToString()))
+                return new EntrySort(known, Read(value, "descending").ValueKind == JsonValueKind.True);
+        }
+        return null;
     }
 
     private static string? ReadFolder(JsonElement value)
@@ -152,6 +168,8 @@ public sealed class ViewStateFile(string directory)
         WriteFolder(writer, "rightFolder", state.RightFolder);
         WriteFolders(writer, "leftRecent", state.LeftRecent);
         WriteFolders(writer, "rightRecent", state.RightRecent);
+        WriteSort(writer, "leftSort", state.LeftSort);
+        WriteSort(writer, "rightSort", state.RightSort);
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
         if (state.Placement is { } placement)
@@ -171,6 +189,16 @@ public sealed class ViewStateFile(string directory)
     {
         if (folder is not null)
             writer.WriteBase64String(name, PathBytes(folder));
+    }
+
+    private static void WriteSort(Utf8JsonWriter writer, string name, EntrySort? sort)
+    {
+        if (sort is not { } order)
+            return;
+        writer.WriteStartObject(name);
+        writer.WriteString("column", order.Column.ToString());
+        writer.WriteBoolean("descending", order.Descending);
+        writer.WriteEndObject();
     }
 
     private static void WriteFolders(Utf8JsonWriter writer, string name, ImmutableArray<string> folders)

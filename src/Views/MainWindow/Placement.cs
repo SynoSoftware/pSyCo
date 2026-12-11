@@ -139,6 +139,8 @@ public sealed partial class MainWindow
             RightFolder = commander.RightFolder,
             LeftRecent = commander.Left.Recent,
             RightRecent = commander.Right.Recent,
+            LeftSort = commander.Left.Sort,
+            RightSort = commander.Right.Sort,
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter

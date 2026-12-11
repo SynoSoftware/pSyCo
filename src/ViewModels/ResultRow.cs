@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Index;
 
@@ -23,10 +24,22 @@ public sealed class ResultRow : INotifyPropertyChanged
         ('U', (FileAttributes)0x10_0000), ('P', (FileAttributes)0x8_0000), ('M', (FileAttributes)0x40_0000)
     ];
 
-    internal ResultRow(int position) => Position = position;
+    private static readonly PropertyChangedEventArgs TakenChanged = new(nameof(IsTaken));
+
+    private readonly TakenPaths _taken;
+
+    internal ResultRow(int position, TakenPaths taken)
+    {
+        Position = position;
+        _taken = taken;
+    }
 
     internal int Position { get; }
     internal SearchRow? Entry { get; private set; }
+
+    /// <summary>A Move or Delete has taken this row's entry, so the row shows struck through and no
+    /// other operation takes it.</summary>
+    public bool IsTaken => Entry?.Path is { } path && _taken.Contains(path);
 
     public string Name => Entry switch
     {
@@ -98,4 +111,38 @@ public sealed class ResultRow : INotifyPropertyChanged
         Entry = entry;
         PropertyChanged?.Invoke(this, Filled);
     }
+
+    internal void PublishTaken() => PropertyChanged?.Invoke(this, TakenChanged);
+}
+
+/// <summary>
+/// The paths of the entries that Moves and Deletes have taken, which a search list shows struck
+/// through. Each set is complete before it is added and never changes after, so a snapshot can be
+/// read off the UI thread.
+/// </summary>
+internal sealed class TakenPaths
+{
+    private ImmutableArray<HashSet<string>> _sets = [];
+
+    internal ImmutableArray<HashSet<string>> Snapshot => _sets;
+
+    internal bool IsEmpty => _sets.IsEmpty;
+
+    internal bool Contains(string path) => Contains(_sets, path);
+
+    internal static bool Contains(ImmutableArray<HashSet<string>> sets, string path)
+    {
+        foreach (var set in sets)
+        {
+            if (set.Contains(path))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Adds the paths that one request has taken until the next <see cref="Replace"/>.</summary>
+    internal void Add(HashSet<string> paths) => _sets = _sets.Add(paths);
+
+    internal void Replace(HashSet<string> paths) =>
+        _sets = paths.Count == 0 ? ImmutableArray<HashSet<string>>.Empty : ImmutableArray.Create(paths);
 }

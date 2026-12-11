@@ -70,6 +70,9 @@ internal sealed record CommandActions
     internal Action<string>? View { get; init; }
     internal Func<Tab, Task>? MultiRename { get; init; }
     internal Action? SynchronizeFolders { get; init; }
+    internal PanelListing? Listing { get; init; }
+    internal Func<Task>? ShowSearchSyntax { get; init; }
+    internal Func<Task>? ShowAbout { get; init; }
 }
 
 public sealed class CommandTable
@@ -156,6 +159,51 @@ public sealed class CommandTable
                 commander.ActiveTab.MarkMatching(mask, select);
         }
 
+        bool HasFocus() => IsCommander() && commander.ActiveTab.Current is not null;
+        var selectSameExtension = new Command(CommandId.SelectSameExtension,
+            () => commander.ActiveTab.MarkSameExtension(select: true), HasFocus)
+        {
+            DefaultShortcuts = [new(VirtualKey.Add, VirtualKeyModifiers.Menu)],
+        };
+        var unselectSameExtension = new Command(CommandId.UnselectSameExtension,
+            () => commander.ActiveTab.MarkSameExtension(select: false), HasFocus)
+        {
+            DefaultShortcuts = [new(VirtualKey.Subtract, VirtualKeyModifiers.Menu)],
+        };
+        var showOnlyMarked = new Command(CommandId.ShowOnlyMarked, () => commander.ActiveTab.ShowOnlyMarked(),
+            () => IsCommander() && commander.ActiveTab.HasMarks);
+        var hideEqual = new Command(CommandId.HideEqualEntries, () => _ = Work.ObserveAsync(commander.HideEqualEntriesAsync()),
+            () => IsCommander() && commander.Left.CanCompare && commander.Right.CanCompare);
+        var showAll = new Command(CommandId.ShowAllEntries, () => commander.ActiveTab.ClearFilter(),
+            () => IsCommander() && commander.ActiveTab.Filter is not null)
+        {
+            DefaultShortcuts = [new(VirtualKey.F10, VirtualKeyModifiers.Control)],
+        };
+        Command[] panelView =
+        [
+            selectSameExtension,
+            unselectSameExtension,
+            new(CommandId.RestoreSelection, () => commander.ActiveTab.RestoreMarks(), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Divide)],
+            },
+            new(CommandId.QuickFilter, () => commander.ActiveTab.QuickSearch.StartFilter(), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.S, VirtualKeyModifiers.Control)],
+            },
+            showOnlyMarked,
+            hideEqual,
+            showAll,
+            new(CommandId.ShowInLeftPanel, () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Left)), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Left, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.ShowInRightPanel, () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Right)), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Control)],
+            },
+        ];
+
         // These act on the marked entries, or on the cursor's entry when nothing is marked.
         List<Command> onTargets = [.. transfers];
         Command[] clipboard = [];
@@ -191,6 +239,25 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.Enter, VirtualKeyModifiers.Menu)],
             },
+            new(CommandId.OpenFolderInExplorer, () => _ = Work.ObserveAsync(windows.OpenFolderInExplorerAsync()), HasFolder),
+            new(CommandId.ShowFolderProperties, () => _ = Work.ObserveAsync(windows.ShowFolderPropertiesAsync()), HasFolder),
+        ];
+        var edit = actions.Shell is not { } editor ? null : new Command(CommandId.Edit,
+            () => _ = Work.ObserveAsync(editor.EditAsync()), HasFile)
+        {
+            DefaultShortcuts = [new(VirtualKey.F4)], RunsInEditor = true,
+        };
+        Command[] listing = actions.Listing is not { } rows ? [] :
+        [
+            new(CommandId.CopyDetails, () => _ = Work.ObserveAsync(rows.CopyAsync()), HasFolder),
+            new(CommandId.SaveListing, () => _ = Work.ObserveAsync(rows.SaveAsync()), HasFolder),
+        ];
+        Command[] help =
+        [
+            .. (actions.ShowSearchSyntax is not { } showSyntax ? Array.Empty<Command>() :
+                [new(CommandId.SearchSyntax, () => _ = Work.ObserveAsync(showSyntax()))]),
+            .. (actions.ShowAbout is not { } showAbout ? Array.Empty<Command>() :
+                [new(CommandId.About, () => _ = Work.ObserveAsync(showAbout()))]),
         ];
 
         var view = actions.View is not { } showViewer ? null : new Command(CommandId.View, () =>
@@ -225,6 +292,7 @@ public sealed class CommandTable
             },
             new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
             .. (view is null ? Array.Empty<Command>() : new[] { view }),
+            .. (edit is null ? Array.Empty<Command>() : new[] { edit }),
             rename,
             .. (multiRename is null ? Array.Empty<Command>() : new[] { multiRename }),
             .. transfers,
@@ -235,11 +303,13 @@ public sealed class CommandTable
             },
             .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
             .. clipboard,
+            .. listing,
             .. selection,
             .. shell,
             calculateSizes,
             calculatePanelSizes,
             markDifferences,
+            .. panelView,
             .. (synchronize is null ? Array.Empty<Command>() : new[] { synchronize }),
             new(CommandId.RefreshFolder, () => commander.ActiveTab.Refresh(),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
@@ -297,6 +367,7 @@ public sealed class CommandTable
                     DefaultShortcuts = [new(VirtualKey.L, VirtualKeyModifiers.Control)], RunsInEditor = true,
                 },
             ]),
+            .. help,
         ]);
         _defaults = All.SelectMany(command => command.DefaultShortcuts.Select(shortcut => (shortcut, command)))
             .GroupBy(binding => binding.shortcut, binding => binding.command)
@@ -319,6 +390,25 @@ public sealed class CommandTable
         commander.Right.HistoryChanged += (_, _) => Refresh();
         commander.Left.PropertyChanged += OnTabChanged;
         commander.Right.PropertyChanged += OnTabChanged;
+        commander.Left.PropertyChanged += OnPanelViewChanged;
+        commander.Right.PropertyChanged += OnPanelViewChanged;
+
+        void OnPanelViewChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+        {
+            if (change.PropertyName is nameof(Tab.Rows) or nameof(Tab.CanCompare))
+                hideEqual.Refresh();
+            if (!ReferenceEquals(sender, commander.ActiveTab))
+                return;
+            if (change.PropertyName is nameof(Tab.Current) or nameof(Tab.Rows))
+            {
+                selectSameExtension.Refresh();
+                unselectSameExtension.Refresh();
+            }
+            if (change.PropertyName is nameof(Tab.HasMarks) or nameof(Tab.Rows))
+                showOnlyMarked.Refresh();
+            if (change.PropertyName is nameof(Tab.Rows))
+                showAll.Refresh();
+        }
 
         void OnTabChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
         {
@@ -330,6 +420,7 @@ public sealed class CommandTable
             {
                 rename.Refresh();
                 view?.Refresh();
+                edit?.Refresh();
             }
             if (change.PropertyName is nameof(Tab.HasSelection) or nameof(Tab.Rows) or nameof(Tab.CanCompare))
             {

@@ -12,7 +12,9 @@ using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
 using Windows.UI.Core;
+using Column = Syno.TableView.Column;
 using ItemInvokedEventArgs = Syno.TableView.ItemInvokedEventArgs;
+using SortDirection = Syno.TableView.SortDirection;
 
 namespace Syno.SyCo.Views;
 
@@ -22,6 +24,7 @@ public sealed partial class FolderPanel : UserControl
     private readonly PanelSummary _summary = new();
     private bool _summaryRecountQueued;
     private bool _isShown = true;
+    private VirtualKey _lastKey;
     private MenuFlyoutItem? _driveStatus;
     private MenuFlyout? _placesMenu;
 
@@ -31,10 +34,25 @@ public sealed partial class FolderPanel : UserControl
         InitializeComponent();
         PathBox.Text = tab.Path;
         Listing.Schema<EntryRow>().Key(row => (row.Folder, row.Name))
-            .SortKey(Listing.Columns[0], row => row.Name, StringComparer.OrdinalIgnoreCase)
-            .SortKey(Listing.Columns[1], row => row.Extension, StringComparer.OrdinalIgnoreCase)
-            .SortKey(Listing.Columns[2], row => row.Size)
-            .SortKey(Listing.Columns[3], row => row.Modified);
+            .SortKey(ColumnOf(EntryColumn.Name), EntrySort.Name, EntrySort.TextOrder)
+            .SortKey(ColumnOf(EntryColumn.Extension), EntrySort.Extension, EntrySort.TextOrder)
+            .SortKey(ColumnOf(EntryColumn.Size), EntrySort.Size)
+            .SortKey(ColumnOf(EntryColumn.Modified), EntrySort.Modified);
+        if (tab.Sort is { } sort)
+            Listing.Sort = new Syno.TableView.Sort(ColumnOf(sort.Column),
+                sort.Descending ? SortDirection.Descending : SortDirection.Ascending);
+        Listing.LayoutChanged += (_, _) => tab.Sort = Listing.Sort is { } shown && Enum.TryParse<EntryColumn>(shown.Column.Id, out var column)
+            ? new EntrySort(column, shown.Direction == SortDirection.Descending) : null;
+        tab.QuickSearch.Changed += (_, _) => ShowSummary();
+        ListingFrame.PreviewKeyDown += OnTypingKey;
+        Listing.CharacterReceived += OnCharacter;
+        Listing.LosingFocus += (_, args) =>
+        {
+            if (args.NewFocusedElement is not DependencyObject next || !IsWithin(next, Listing))
+                tab.QuickSearch.Close();
+        };
+        Listing.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => tab.QuickSearch.Close()), true);
         tab.PropertyChanged += OnTabChanged;
         tab.HistoryChanged += (_, _) => ShowDrive();
         tab.SizesChanged += OnSizesChanged;
@@ -44,6 +62,14 @@ public sealed partial class FolderPanel : UserControl
         PathBox.PreviewKeyDown += OnPathKeyDown;
         Listing.ItemInvoked += OpenEntry;
         Listing.ItemContextRequested += (_, request) => EntryMenuRequested?.Invoke(request.Target, request.Position);
+        // The table leaves a request from its empty area unhandled, so it reaches the listing.
+        Listing.ContextRequested += (_, args) =>
+        {
+            if (args.Handled)
+                return;
+            args.Handled = true;
+            FolderAreaMenuRequested?.Invoke(Listing, args.TryGetPosition(Listing, out var point) ? point : null);
+        };
         Listing.SelectionChanged += (_, selection) =>
         {
             tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
@@ -71,6 +97,9 @@ public sealed partial class FolderPanel : UserControl
 
     /// <summary>A row asks for its menu, at a point of that row or, from the keyboard, at the row.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? EntryMenuRequested;
+
+    /// <summary>The listing's empty area asks for the folder's menu, at a point of the listing or, from the keyboard, at the listing.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
     internal Tab Tab => _tab;
 
     internal void SetSide(Side side)
@@ -149,15 +178,95 @@ public sealed partial class FolderPanel : UserControl
         FocusListing();
     }
 
-    private bool IsFocusWithin(UIElement area)
+    private bool IsFocusWithin(UIElement area) =>
+        FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsWithin(focused, area);
+
+    private static bool IsWithin(DependencyObject element, UIElement area)
     {
-        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element is not null;
-             element = VisualTreeHelper.GetParent(element))
+        for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
         {
-            if (ReferenceEquals(element, area))
+            if (ReferenceEquals(node, area))
                 return true;
         }
         return false;
+    }
+
+    private Column ColumnOf(EntryColumn column) =>
+        Listing.Columns.First(candidate => candidate.Id == column.ToString());
+
+    /// <summary>
+    /// The keys of an open quick search, before the table takes them: Backspace and Space edit the text,
+    /// Up and Down go to the other matches, Esc ends it. A key that acts elsewhere ends it and then acts.
+    /// With no quick search, Esc shows the entries a filter hides.
+    /// </summary>
+    private void OnTypingKey(object sender, KeyRoutedEventArgs args)
+    {
+        _lastKey = args.Key;
+        var search = _tab.QuickSearch;
+        var plain = !IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Menu);
+        if (search.Mode == QuickSearchMode.Closed)
+        {
+            if (args.Key == VirtualKey.Escape && plain && _tab.Filter is not null)
+            {
+                args.Handled = true;
+                _tab.ClearFilter();
+            }
+            return;
+        }
+
+        switch (args.Key)
+        {
+            case VirtualKey.Escape:
+                search.Cancel();
+                break;
+            case VirtualKey.Back when plain:
+                ShowCursor(search.Erase());
+                break;
+            case VirtualKey.Space when plain:
+                ShowCursor(search.Type(' '));
+                break;
+            case VirtualKey.Up or VirtualKey.Down when plain && search.Mode == QuickSearchMode.Jump:
+                ShowCursor(search.Step(_tab.Current, forward: args.Key == VirtualKey.Down));
+                break;
+            default:
+                if (EndsTyping(args.Key))
+                    search.Close();
+                return;
+        }
+        args.Handled = true;
+    }
+
+    private static bool EndsTyping(VirtualKey key) => key is VirtualKey.Enter or VirtualKey.Tab or VirtualKey.Left
+        or VirtualKey.Right or VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Home or VirtualKey.End
+        or VirtualKey.Insert or VirtualKey.Delete or VirtualKey.Application or VirtualKey.Add or VirtualKey.Subtract
+        or VirtualKey.Multiply or VirtualKey.Divide || (int)key is >= (int)VirtualKey.F1 and <= (int)VirtualKey.F24;
+
+    /// <summary>
+    /// A typed character starts or extends quick search. Space is typed by <see cref="OnTypingKey"/>, because the
+    /// table marks with it. Ctrl or Alt alone with a key is a command, and AltGr, which is both, types. The number
+    /// pad's operators are the selection commands.
+    /// </summary>
+    private void OnCharacter(UIElement sender, CharacterReceivedRoutedEventArgs args)
+    {
+        var character = args.Character;
+        if (char.IsControl(character) || character == ' ' || IsDown(VirtualKey.Control) != IsDown(VirtualKey.Menu) ||
+            _lastKey is VirtualKey.Add or VirtualKey.Subtract or VirtualKey.Multiply or VirtualKey.Divide)
+            return;
+
+        args.Handled = true;
+        ShowCursor(_tab.QuickSearch.Type(character));
+    }
+
+    private void ShowCursor(EntryRow? row)
+    {
+        if (row is null)
+            return;
+        Listing.ScrollIntoView(row);
+        Listing.Selection = new(Listing.Selection.Items, row);
+        // Setting the cursor does not move keyboard focus, and a reveal can arrive after the
+        // table has placed focus on another row of the new listing.
+        if (IsFocusWithin(Listing))
+            FocusListing();
     }
 
     private void OpenEntry(object? sender, ItemInvokedEventArgs args)
@@ -192,7 +301,7 @@ public sealed partial class FolderPanel : UserControl
                 break;
             case nameof(Tab.Rows):
                 Listing.ItemsSource = _tab.Rows;
-                _summary.SetRows(_tab.Rows);
+                _summary.SetRows(_tab.Rows, _tab.HiddenCount);
                 _summary.SetMarks(Listing.Selection.Items);
                 ShowSummary();
                 break;
@@ -213,15 +322,8 @@ public sealed partial class FolderPanel : UserControl
 
     private void OnRevealRequested(object? sender, EntryRow row)
     {
-        if (!_isShown)
-            return;
-
-        Listing.ScrollIntoView(row);
-        Listing.Selection = new(Listing.Selection.Items, row);
-        // Setting the cursor does not move keyboard focus, and a reveal can arrive after the
-        // table has placed focus on another row of the new listing.
-        if (IsFocusWithin(Listing))
-            FocusListing();
+        if (_isShown)
+            ShowCursor(row);
     }
 
     internal void ShowLocations(FolderMenu kind, Commander commander)
@@ -373,9 +475,16 @@ public sealed partial class FolderPanel : UserControl
         _tab.SetVisibleFolders(names);
     }
 
+    /// <summary>The status line, which an open quick search takes over with its text.</summary>
     private void ShowSummary()
     {
-        var text = _summary.Text;
+        var search = _tab.QuickSearch;
+        var text = search.Mode switch
+        {
+            QuickSearchMode.Jump => $"Find: {search.Text}",
+            QuickSearchMode.Filter => $"Filter: {search.Text} · {_summary.Text}",
+            _ => _summary.Text
+        };
         if (Summary.Text != text)
             Summary.Text = text;
     }

@@ -25,7 +25,7 @@ public sealed partial class MainWindow : Window
     private readonly CommanderPage _commander;
     // The key bar's commands, in the order of its buttons.
     private static readonly CommandId[] KeyBarOrder =
-        [CommandId.Rename, CommandId.Copy, CommandId.Move, CommandId.NewFolder, CommandId.Delete];
+        [CommandId.Rename, CommandId.View, CommandId.Copy, CommandId.Move, CommandId.NewFolder, CommandId.Delete];
 
     private readonly Dialogs _dialogs;
     private readonly Operations _operations;
@@ -45,7 +45,7 @@ public sealed partial class MainWindow : Window
         _store = store;
         _index = index;
         InitializeComponent();
-        _commanderKeys = [RenameKey, CopyKey, MoveKey, NewFolderKey, DeleteKey];
+        _commanderKeys = [RenameKey, ViewKey, CopyKey, MoveKey, NewFolderKey, DeleteKey];
 
         var commander = new Commander(state, new Engine(new Folders(index)));
         _dialogs = new Dialogs(Root);
@@ -61,10 +61,14 @@ public sealed partial class MainWindow : Window
                 View = path => ViewerWindow.Open(path, this),
                 MultiRename = OpenMultiRenameAsync,
                 SynchronizeFolders = ShowSynchronize,
+                Listing = new PanelListing(commander, ShowNoticeAsync, PickListingFileAsync),
+                ShowSearchSyntax = _dialogs.ShowSearchSyntaxAsync,
+                ShowAbout = _dialogs.ShowAboutAsync,
             });
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
+        _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
         PageHost.Children.Add(_commander);
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
         StatusHost.Children.Add(_status);
@@ -175,6 +179,7 @@ public sealed partial class MainWindow : Window
                     BackButton.Command = command;
                     break;
                 case CommandId.Rename:
+                case CommandId.View:
                 case CommandId.Copy:
                 case CommandId.Move:
                 case CommandId.NewFolder:
@@ -182,12 +187,22 @@ public sealed partial class MainWindow : Window
                     FileMenu.Items.Add(MenuItem(command));
                     _commanderKeys[Array.IndexOf(KeyBarOrder, command.Id)].Command = command;
                     break;
+                case CommandId.SearchSyntax:
+                case CommandId.About:
+                    HelpMenu.Items.Add(MenuItem(command));
+                    break;
+                // Only the menu of a panel's empty area shows these, where the person points at the folder itself.
+                case CommandId.OpenFolderInExplorer:
+                case CommandId.ShowFolderProperties:
+                    break;
                 case CommandId.Exit:
                     FileMenu.Items.Add(new MenuFlyoutSeparator());
                     FileMenu.Items.Add(MenuItem(command));
                     break;
-                case CommandId.View:
+                // Eight key-bar buttons with their words do not fit the narrowest window, so Edit has no button.
+                case CommandId.Edit:
                 case CommandId.MultiRename:
+                case CommandId.SaveListing:
                 case CommandId.ShowProperties:
                 case CommandId.ShowInExplorer:
                 case CommandId.CalculateFolderSizes:
@@ -201,6 +216,7 @@ public sealed partial class MainWindow : Window
                 case CommandId.PasteFromClipboard:
                 case CommandId.CopyPaths:
                 case CommandId.CopyNames:
+                case CommandId.CopyDetails:
                 case CommandId.SelectAll:
                 case CommandId.InvertSelection:
                 case CommandId.SelectByMask:
@@ -208,6 +224,21 @@ public sealed partial class MainWindow : Window
                     if (command.Id == CommandId.SelectAll)
                         EditMenu.Items.Add(new MenuFlyoutSeparator());
                     EditMenu.Items.Add(MenuItem(command));
+                    break;
+                case CommandId.SelectSameExtension:
+                case CommandId.UnselectSameExtension:
+                case CommandId.RestoreSelection:
+                    EditMenu.Items.Add(MenuItem(command));
+                    break;
+                case CommandId.QuickFilter:
+                case CommandId.ShowOnlyMarked:
+                case CommandId.HideEqualEntries:
+                case CommandId.ShowAllEntries:
+                    if (command.Id == CommandId.QuickFilter)
+                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
+                    ViewMenu.Items.Add(MenuItem(command));
+                    if (command.Id == CommandId.ShowAllEntries)
+                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
                     break;
                 case CommandId.ShowCommander:
                 case CommandId.ShowSearch:
@@ -238,7 +269,7 @@ public sealed partial class MainWindow : Window
         var back = ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command));
         ToolTipService.SetToolTip(BackButton, back.Length == 0 ? "Back" : $"Back ({back})");
 
-        foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu })
+        foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu, HelpMenu })
         {
             foreach (var item in menu.Items.OfType<MenuFlyoutItem>())
             {
@@ -270,23 +301,39 @@ public sealed partial class MainWindow : Window
         Command = command,
         Text = command.Id is CommandId.Rename or CommandId.Copy or CommandId.Move or CommandId.NewFolder or CommandId.Delete
             or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
+            or CommandId.SaveListing
             ? CaptionFor(command.Id) + "…" : CaptionFor(command.Id)
     };
 
+    /// <summary>The menu of a panel's rows.</summary>
+    private void ShowEntryMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
+    [
+        CommandId.View, CommandId.Edit, null,
+        CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.PasteFromClipboard, CommandId.CopyPaths, null,
+        CommandId.Rename, CommandId.Delete, null,
+        CommandId.ShowInExplorer, CommandId.ShowProperties,
+    ]);
+
     /// <summary>
-    /// The menu of a panel's rows. Its items are the window's commands, so each acts and is
-    /// enabled as its key and its menu bar item are.
+    /// The menu of a panel's empty area, below its last row: the acts on the folder itself that
+    /// Total Commander and File Explorer both offer there.
     /// </summary>
-    private void ShowEntryMenu(FrameworkElement target, Windows.Foundation.Point? position)
+    private void ShowFolderAreaMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
+    [
+        CommandId.RefreshFolder, null,
+        CommandId.PasteFromClipboard, null,
+        CommandId.NewFolder, null,
+        CommandId.SelectAll, null,
+        CommandId.OpenTerminal, CommandId.OpenFolderInExplorer, CommandId.ShowFolderProperties,
+    ]);
+
+    /// <summary>
+    /// A context menu of the window's commands, so each item acts and is enabled as its key and its
+    /// menu bar item are. A null item is a separator.
+    /// </summary>
+    private void ShowCommandMenu(FrameworkElement target, Windows.Foundation.Point? position, CommandId?[] items)
     {
         var menu = new MenuFlyout();
-        CommandId?[] items =
-        [
-            CommandId.View, null,
-            CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.PasteFromClipboard, CommandId.CopyPaths, null,
-            CommandId.Rename, CommandId.Delete, null,
-            CommandId.ShowInExplorer, CommandId.ShowProperties,
-        ];
         var shortcuts = _model.Commands;
         foreach (var id in items)
         {
@@ -371,7 +418,7 @@ public sealed partial class MainWindow : Window
         // A page is created when it first shows and then stays loaded, so returning keeps its focus and scroll.
         if (page == PageId.Search && _search is null)
         {
-            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync);
+            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations);
             PageHost.Children.Add(_search = new SearchPage(_searchModel, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
         }
         if (page == PageId.Operations && _operationsPage is null)
@@ -488,6 +535,22 @@ public sealed partial class MainWindow : Window
         CommandId.View => "View",
         CommandId.MultiRename => "Multi-Rename",
         CommandId.SynchronizeFolders => "Synchronize folders",
+        CommandId.Edit => "Edit",
+        CommandId.ShowFolderProperties => "Folder properties",
+        CommandId.OpenFolderInExplorer => "Open in File Explorer",
+        CommandId.CopyDetails => "Copy details",
+        CommandId.SaveListing => "Save listing",
+        CommandId.SearchSyntax => "Search syntax",
+        CommandId.About => "About pSyCo",
+        CommandId.QuickFilter => "Quick filter",
+        CommandId.ShowOnlyMarked => "Show only selected",
+        CommandId.HideEqualEntries => "Hide equal entries",
+        CommandId.ShowAllEntries => "Show all entries",
+        CommandId.SelectSameExtension => "Select same extension",
+        CommandId.UnselectSameExtension => "Unselect same extension",
+        CommandId.RestoreSelection => "Restore selection",
+        CommandId.ShowInLeftPanel => "Show in left panel",
+        CommandId.ShowInRightPanel => "Show in right panel",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
@@ -506,6 +569,7 @@ public sealed partial class MainWindow : Window
                 VirtualKey.Add => "Num +",
                 VirtualKey.Subtract => "Num -",
                 VirtualKey.Multiply => "Num *",
+                VirtualKey.Divide => "Num /",
                 _ => key.Key.ToString()
             }),
         null => string.Empty

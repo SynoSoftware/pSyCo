@@ -68,19 +68,28 @@ public sealed partial class Search : INotifyPropertyChanged
     private bool _isShown = true;
     private bool _isClosed;
 
-    internal Search(FileSearch files, Func<string, Task> showInCommander)
-        : this(new FileSearchSource(files), showInCommander) { }
+    internal Search(FileSearch files, Func<string, Task> showInCommander, Operations? operations = null)
+        : this(new FileSearchSource(files), showInCommander, operations) { }
 
-    internal Search(IResultSource source, Func<string, Task> showInCommander)
+    /// <param name="operations">The window's file operations; null leaves Copy to folder, Move to folder and Delete out.</param>
+    internal Search(IResultSource source, Func<string, Task> showInCommander, Operations? operations = null)
     {
         _source = source;
         _showInCommander = showInCommander;
+        _operations = operations;
+        if (operations is null)
+            return;
+        operations.EntriesTaken += OnEntriesTaken;
+        operations.Ended += OnOperationEnded;
+        if (!operations.Taken.IsEmpty)
+            PublishTaken();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>Raised when the rows at the selected positions now hold other files, as after a
-    /// refresh. The view selects the given row, the focused file at its new position, or nothing.</summary>
+    /// refresh, or when operations took every selected row. The model has already selected the given
+    /// row, the focused file at its new position, or nothing; the view shows the same.</summary>
     internal event Action<ResultRow?>? SelectionReplaced;
 
     /// <summary>The rows of the shown answer, one per position; an entry fills in when its window is read.</summary>
@@ -120,17 +129,23 @@ public sealed partial class Search : INotifyPropertyChanged
             if (_selected.Length == 0)
                 return string.Empty;
             var text = $"{_selected.Length:N0} selected";
-            if (_selection.Unread > 0 || _selection.Files == 0)
-                return text;
-            if (_selection.Files > _selection.UnknownSizes)
-                text += $", {ByteSize.Format(_selection.Bytes)}";
-            return _selection.UnknownSizes switch
-            {
-                0 => text,
-                1 => text + ", 1 size unknown",
-                var unknown => text + $", {unknown:N0} sizes unknown"
-            };
+            return _selection.Unread == 0 && SizeOf(_selection.Files, _selection.UnknownSizes, _selection.Bytes) is { } size
+                ? $"{text}, {size}" : text;
         }
+    }
+
+    /// <returns>The files' known total size and how many sizes are unknown, as "12.4 MiB, 1 size
+    /// unknown"; null when there is no file.</returns>
+    private static string? SizeOf(int files, int unknownSizes, ulong bytes)
+    {
+        if (files == 0)
+            return null;
+        List<string> parts = [];
+        if (files > unknownSizes)
+            parts.Add(ByteSize.Format(bytes));
+        if (unknownSizes > 0)
+            parts.Add(unknownSizes == 1 ? "1 size unknown" : $"{unknownSizes:N0} sizes unknown");
+        return string.Join(", ", parts);
     }
 
     /// <summary>The one line about the shown answer: a failed action, a query that does not
@@ -174,8 +189,8 @@ public sealed partial class Search : INotifyPropertyChanged
     /// <summary>Exactly one entry is selected, read and not gone.</summary>
     public bool CanShowProperties => _selection is { Count: 1, Unread: 0, Gone: 0 };
 
-    /// <summary>The selected rows, or the current row when none is selected.</summary>
-    private ResultRow[] Targets => _selected.Length > 0 || _current is null ? _selected : [_current];
+    /// <summary>The selected rows, or the current row when none is selected and no operation took it.</summary>
+    private ResultRow[] Targets => _selected.Length > 0 || _current is null || _current.IsTaken ? _selected : [_current];
 
     /// <summary>Searches for <paramref name="text"/> once typing pauses.</summary>
     /// <returns>Completes when the text's outcome shows, or when a newer request replaced it.</returns>
@@ -254,7 +269,7 @@ public sealed partial class Search : INotifyPropertyChanged
     {
         // The table can still name rows of the answer this one replaced.
         _current = current is not null && Holds(current) ? current : null;
-        _selected = [.. items.OfType<ResultRow>().Where(Holds)];
+        _selected = [.. items.OfType<ResultRow>().Where(row => Holds(row) && !row.IsTaken)];
         _selectedWindows = [.. _selected.Select(row => row.Position / WindowRows)];
         PublishSelection();
         return _selected.Length > 0 ? ReadWindowsAsync() : Task.CompletedTask;
@@ -302,10 +317,10 @@ public sealed partial class Search : INotifyPropertyChanged
         if (!CanShowProperties || Targets[0].Entry is not { Path: { } path })
             return;
         SetActionError(null);
-        var error = await ShellItem.ShowPropertiesAsync(path);
+        var failure = await ShellItem.ShowPropertiesAsync([path]);
         if (_isClosed)
             return;
-        SetActionError(ShellOpen.Describe(error, ResultRow.NameOf(path)));
+        SetActionError(failure is { } failed ? ShellOpen.Describe(failed.Error, ResultRow.NameOf(failed.Path)) : null);
     }
 
     /// <summary>Puts each selected entry's full path, in double quotes, on its own line of the
@@ -347,13 +362,15 @@ public sealed partial class Search : INotifyPropertyChanged
         _ = Work.ObserveAsync(ReadWindowsAsync());
     }
 
-    /// <summary>Cancels every search, read and export. Nothing is retained that needs releasing:
-    /// a disk walk that arrives is disposed when it arrives, and an export deletes its partial file.</summary>
+    /// <summary>Cancels every search, read and export, and stops observing file operations. Nothing is
+    /// retained that needs releasing: a disk walk that arrives is disposed when it arrives, and an
+    /// export deletes its partial file.</summary>
     internal Task CloseAsync()
     {
         _isClosed = true;
         Stop();
         CancelExport();
+        StopObservingOperations();
         return Task.CompletedTask;
     }
 
@@ -432,7 +449,7 @@ public sealed partial class Search : INotifyPropertyChanged
             }
             if (opening is SearchOpening.Filesystem disk)
                 await disk.Search.DisposeAsync();
-            var answer = await Task.Run(() => Answer.From(opening, query!), request.Token);
+            var answer = await Task.Run(() => Answer.From(opening, query!, _taken), request.Token);
             if (_request != request)
                 return false;
 
@@ -494,8 +511,7 @@ public sealed partial class Search : INotifyPropertyChanged
             answer.Loaded.Clear();
             if (!AcceptWindow(answer, opening, replacesSelection: false))
                 return;
-            var current = focused is null ? null : answer.Find(focused, offset);
-            SelectionReplaced?.Invoke(current);
+            ReplaceSelection(focused is null ? null : answer.Find(focused, offset));
             _ = Work.ObserveAsync(ReadWindowsAsync());
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
@@ -568,6 +584,7 @@ public sealed partial class Search : INotifyPropertyChanged
         _selectedWindows = [];
         PublishSelection();
         Present();
+        ReleaseEnded();
         if (answer?.Current is not null)
             StartTicks();
     }
@@ -685,11 +702,23 @@ public sealed partial class Search : INotifyPropertyChanged
         answer.Fill(page);
         answer.Coverage = Describe(page, null);
         Present();
-        if (moved && replacesSelection && _selected.Length > 0)
-            SelectionReplaced?.Invoke(null);
+        if (moved && replacesSelection && (_selected.Length > 0 || _current is not null))
+            ReplaceSelection(null);
         else if (Touches(page))
             PublishSelection();
         return true;
+    }
+
+    /// <summary>Selects <paramref name="row"/> alone, or nothing, here and in the view, when the
+    /// selected positions now hold other files. The model does not wait for the view, so no act
+    /// reaches a file the person did not select.</summary>
+    private void ReplaceSelection(ResultRow? row)
+    {
+        _current = row;
+        _selected = row is null ? [] : [row];
+        _selectedWindows = row is null ? [] : [row.Position / WindowRows];
+        PublishSelection();
+        SelectionReplaced?.Invoke(row);
     }
 
     /// <returns>True when the page holds a selected row or the current row.</returns>
@@ -707,6 +736,7 @@ public sealed partial class Search : INotifyPropertyChanged
         Raise(nameof(CanOpenLocation));
         Raise(nameof(CanCopy));
         Raise(nameof(CanShowProperties));
+        Raise(nameof(CanOperate));
     }
 
     private static async Task ReleaseAsync(SearchOpening opening)
@@ -812,12 +842,15 @@ public sealed partial class Search : INotifyPropertyChanged
     /// further reads continue from.</summary>
     private sealed class Answer
     {
-        private Answer(ResultRow[] slots, ulong total, SearchQuery query)
+        private readonly TakenPaths _taken;
+
+        private Answer(ResultRow[] slots, ulong total, SearchQuery query, TakenPaths taken)
         {
             Slots = slots;
             Rows = Array.AsReadOnly(slots);
             Total = total;
             Query = query;
+            _taken = taken;
         }
 
         internal ResultRow[] Slots { get; private set; }
@@ -841,13 +874,14 @@ public sealed partial class Search : INotifyPropertyChanged
         /// <summary>The next window read also asks whether the matches changed since the snapshot.</summary>
         internal bool CheckMatches { get; set; }
 
-        internal static Answer From(SearchOpening opening, SearchQuery query)
+        internal static Answer From(SearchOpening opening, SearchQuery query, TakenPaths taken)
         {
             switch (opening)
             {
                 case SearchOpening.Indexed indexed:
                 {
-                    var answer = new Answer(Positions(Math.Min(indexed.Page.Total, RowLimit)), indexed.Page.Total, query)
+                    var answer = new Answer(Positions(Math.Min(indexed.Page.Total, RowLimit), taken), indexed.Page.Total, query,
+                        taken)
                     {
                         Current = indexed,
                         Coverage = Describe(indexed.Page, null)
@@ -860,7 +894,7 @@ public sealed partial class Search : INotifyPropertyChanged
                     // A disk walk needs a scope, which this page does not set yet, so it lists
                     // the first page and says that the walk stopped there.
                     var rows = disk.Page.Rows;
-                    var answer = new Answer(Positions((ulong)rows.Count), (ulong)rows.Count, query)
+                    var answer = new Answer(Positions((ulong)rows.Count, taken), (ulong)rows.Count, query, taken)
                     {
                         Coverage = disk.Page.HasMore ? $"Showing the first {rows.Count:N0} found in the folder" : string.Empty
                     };
@@ -869,7 +903,7 @@ public sealed partial class Search : INotifyPropertyChanged
                     return answer;
                 }
                 case SearchOpening.Unavailable failed:
-                    return new Answer([], 0, query) { Failure = failed.Index };
+                    return new Answer([], 0, query, taken) { Failure = failed.Index };
                 default:
                     throw new InvalidOperationException("Unknown search outcome.");
             }
@@ -910,7 +944,7 @@ public sealed partial class Search : INotifyPropertyChanged
             var kept = Math.Min(count, Slots.Length);
             Array.Copy(Slots, slots, kept);
             for (var position = kept; position < count; position++)
-                slots[position] = new ResultRow(position);
+                slots[position] = new ResultRow(position, _taken);
             Slots = slots;
             Rows = Array.AsReadOnly(slots);
             Loaded.RemoveWhere(window => window * WindowRows >= count);
@@ -923,11 +957,11 @@ public sealed partial class Search : INotifyPropertyChanged
             Reads = null;
         }
 
-        private static ResultRow[] Positions(ulong count)
+        private static ResultRow[] Positions(ulong count, TakenPaths taken)
         {
             var rows = new ResultRow[(int)count];
             for (var position = 0; position < rows.Length; position++)
-                rows[position] = new ResultRow(position);
+                rows[position] = new ResultRow(position, taken);
             return rows;
         }
     }

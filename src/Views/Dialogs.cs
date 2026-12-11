@@ -105,11 +105,24 @@ internal sealed partial class Dialogs(FrameworkElement host)
 
     internal async Task<DeleteChoice> ConfirmDeleteAsync(DeletePrompt prompt)
     {
-        var lines = Lines(Fact(prompt.Folder.Path));
+        var lines = Lines(Fact(prompt.Results is { Folders: > 1 } many ? $"In {many.Folders:N0} folders" : prompt.Folder.Path));
+        if (prompt.Results?.Size is { } size)
+            lines.Children.Add(Fact(size));
         if (prompt.HasFolders)
             lines.Children.Add(Sentence("Folders are deleted with everything in them."));
         if (ProtectedKinds(prompt.ProtectedAttributes) is { } kinds)
             lines.Children.Add(Sentence($"The selection includes {kinds} items."));
+        if (prompt.Results?.Unlisted is { } unlisted)
+            lines.Children.Add(Sentence(unlisted));
+        TextBox? word = null;
+        if (prompt.Results is { HasUnseen: true })
+        {
+            // Search reaches files on every drive, so a selection the person did not see waits for a typed word.
+            lines.Children.Add(Sentence("Some of them aren’t on screen. They won’t go to the Recycle Bin."));
+            word = new TextBox { Header = $"Type “{ResultsDelete.Word}” to confirm", AccessKey = "T", IsSpellCheckEnabled = false };
+            AutomationProperties.SetAutomationId(word, "DeleteWord");
+            lines.Children.Add(word);
+        }
 
         var queued = prompt.Overlaps is { CanQueue: true, Transfers.IsEmpty: false } ? prompt.Overlaps : null;
         if (queued is not null)
@@ -129,6 +142,11 @@ internal sealed partial class Dialogs(FrameworkElement host)
             dialog.PrimaryGlyph = Segoe.Trash2;
             dialog.PrimaryToolTip = "Delete now. Nothing goes to the Recycle Bin.";
             dialog.Destructive = true;
+            if (word is not null)
+            {
+                dialog.IsPrimaryButtonEnabled = false;
+                word.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = ResultsDelete.Confirms(word.Text);
+            }
             return await ShowAsync(dialog) == ContentDialogResult.Primary ? DeleteChoice.Delete : DeleteChoice.Cancel;
         }
 

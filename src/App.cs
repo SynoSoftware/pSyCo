@@ -2,7 +2,9 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Syno.Files;
 using Syno.Index;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.Views;
 
@@ -11,6 +13,7 @@ namespace Syno.SyCo;
 public sealed partial class App : Application
 {
     private MainWindow? _window;
+    private RunningInstance? _instance;
 
     public App() => InitializeComponent();
 
@@ -18,14 +21,33 @@ public sealed partial class App : Application
 
     private async Task LaunchAsync()
     {
-        var arguments = Environment.GetCommandLineArgs();
-        var option = Array.IndexOf(arguments, "--data-dir");
-        var configuredDirectory = option >= 0 && option + 1 < arguments.Length ? arguments[option + 1] : null;
+        var arguments = Environment.GetCommandLineArgs()[1..];
+        var currentDirectory = Environment.CurrentDirectory;
+        var request = StartRequest.Parse(arguments, currentDirectory);
         // Keep the original data directory for saved tabs and window placement.
         var directories = await Task.Run(() => (
-            Data: configuredDirectory ?? Path.Combine(KnownFolder(Environment.SpecialFolder.LocalApplicationData),
+            Data: request.DataFolder ?? Path.Combine(KnownFolder(Environment.SpecialFolder.LocalApplicationData),
                 "SynapseCommander"),
             Home: KnownFolder(Environment.SpecialFolder.UserProfile)));
+
+        // One process holds a data folder; a later start that names the same folder hands its command line to it.
+        switch (await RunningInstance.ClaimAsync(directories.Data, currentDirectory, arguments))
+        {
+            case InstanceClaim.HandedOff:
+                Exit();
+                return;
+            case InstanceClaim.Unanswered unanswered:
+                await RunningInstance.ShowUnansweredAsync(unanswered, directories.Data);
+                Exit();
+                return;
+            case InstanceClaim.Claimed claimed:
+                _instance = claimed.Instance;
+                break;
+            case InstanceClaim.Unlocked unlocked:
+                request = request with { Problems = request.Problems.Add(unlocked.Problem) };
+                break;
+        }
+
         var store = new ViewStateFile(directories.Data);
         var loaded = await store.LoadAsync();
         if (loaded.Error is { } error)
@@ -40,7 +62,12 @@ public sealed partial class App : Application
         var index = new IndexClient();
         var operations = FileOperations.OpenAsync(Path.Combine(directories.Data, "Operations"), index);
         _window = new MainWindow(store, state, index, operations);
-        _window.Activate();
+        _window.Accept(request);
+        if (_instance is { } instance)
+        {
+            instance.Listen(_window.Accept);
+            _window.Closed += (_, _) => instance.StopListening();
+        }
     }
 
     private static string KnownFolder(Environment.SpecialFolder folder) =>

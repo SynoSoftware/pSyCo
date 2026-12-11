@@ -29,18 +29,30 @@ internal static class ShellItem
         return first;
     });
 
-    /// <summary>Shows the shell's Properties dialog of one entry. The dialog runs on the shell's
-    /// own thread, so this returns once Windows has accepted the request.</summary>
-    /// <returns>0, or the Windows error.</returns>
-    internal static Task<int> ShowPropertiesAsync(string path) => RunStaAsync(() =>
+    /// <summary>Shows the shell's Properties dialog of the entries: one entry's own, or one sheet for
+    /// several entries of one folder. The dialog runs on the shell's own thread, so this returns once
+    /// Windows has accepted the request.</summary>
+    /// <returns>The first entry Windows could not name or show, or null when every entry showed.</returns>
+    internal static Task<ShellFailure?> ShowPropertiesAsync(IReadOnlyList<string> paths) => RunStaAsync<ShellFailure?>(() =>
     {
-        // The index can be behind the disk, so a missing entry is reported as Open reports it.
-        if (!Path.Exists(path))
-            return ErrorFileNotFound;
-        if (SHObjectProperties(0, ShopFilePath, path, null))
-            return 0;
-        var error = Marshal.GetLastPInvokeError();
-        return error == 0 ? ErrorGeneralFailure : error;
+        if (paths is [var path])
+        {
+            // The index can be behind the disk, so a missing entry is reported as Open reports it.
+            if (!Path.Exists(path))
+                return new ShellFailure(path, ErrorFileNotFound);
+            if (SHObjectProperties(0, ShopFilePath, path, null))
+                return null;
+            var error = Marshal.GetLastPInvokeError();
+            return new ShellFailure(path, error == 0 ? ErrorGeneralFailure : error);
+        }
+
+        ShellFailure? first = null;
+        foreach (var folder in paths.GroupBy(entry => Path.GetDirectoryName(entry) ?? entry, StringComparer.OrdinalIgnoreCase))
+        {
+            var failure = ShowSheet(folder.Key, [.. folder]);
+            first ??= failure;
+        }
+        return first;
     });
 
     /// <summary>Puts <paramref name="text"/> on the clipboard as Unicode text. A clipboard that
@@ -101,6 +113,47 @@ internal static class ShellItem
         }
         finally
         {
+            foreach (var item in items)
+                Marshal.FreeCoTaskMem(item);
+            Marshal.FreeCoTaskMem(parent);
+        }
+    }
+
+    /// <summary>One Properties sheet for the entries of <paramref name="folder"/> that Windows can name.</summary>
+    private static ShellFailure? ShowSheet(string folder, string[] entries)
+    {
+        ShellFailure? first = null;
+        List<nint> items = [];
+        nint parent = 0;
+        nint data = 0;
+        try
+        {
+            foreach (var entry in entries)
+            {
+                var result = SHParseDisplayName(entry, 0, out var item, 0, out _);
+                if (result < 0)
+                    first ??= new(entry, Win32Error(result));
+                else
+                    items.Add(item);
+            }
+            if (items.Count == 0)
+                return first;
+
+            var parsed = SHParseDisplayName(folder, 0, out parent, 0, out _);
+            if (parsed < 0)
+                return first ?? new(folder, Win32Error(parsed));
+            var created = SHCreateDataObject(parent, (uint)items.Count, [.. items.Select(ILFindLastID)], 0,
+                DataObjectInterface, out data);
+            if (created < 0)
+                return first ?? new(entries[0], Win32Error(created));
+            var shown = SHMultiFileProperties(data, 0);
+            return shown < 0 ? first ?? new(entries[0], Win32Error(shown)) : first;
+        }
+        finally
+        {
+            // The sheet holds its own reference to the data object.
+            if (data != 0)
+                Marshal.Release(data);
             foreach (var item in items)
                 Marshal.FreeCoTaskMem(item);
             Marshal.FreeCoTaskMem(parent);
@@ -186,6 +239,7 @@ internal static class ShellItem
     private const int ErrorFileNotFound = 2;
     private const int ErrorGeneralFailure = 31;
     private const int ErrorClipboardBusy = 1418;
+    private static readonly Guid DataObjectInterface = new("0000010e-0000-0000-C000-000000000046");
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHParseDisplayName(string pszName, nint pbc, out nint ppidl, uint sfgaoIn, out uint psfgaoOut);
@@ -199,6 +253,12 @@ internal static class ShellItem
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SHObjectProperties(nint hwnd, uint shopObjectType, string pszObjectName, string? pszPropertyPage);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHCreateDataObject(nint pidlFolder, uint cidl, nint[] apidl, nint pdtInner, in Guid riid, out nint ppv);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHMultiFileProperties(nint pdtobj, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern nint CreateWindowExW(uint dwExStyle, string lpClassName, string? lpWindowName, uint dwStyle,

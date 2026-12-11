@@ -18,6 +18,8 @@ internal static class CommandIcons
         CommandId.Move => Segoe.FolderInput,
         CommandId.NewFolder => NewFolder,
         CommandId.Delete => Segoe.Trash2,
+        CommandId.View => Segoe.Eye,
+        CommandId.Edit => Segoe.Pencil,
         CommandId.ShowSearch => Segoe.Search,
         CommandId.ShowOperations => Segoe.ListChecks,
         CommandId.Back => Segoe.ArrowLeft,

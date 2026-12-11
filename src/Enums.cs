@@ -55,7 +55,23 @@ public enum CommandId
     ShowInExplorer,
     View,
     MultiRename,
-    SynchronizeFolders
+    SynchronizeFolders,
+    QuickFilter,
+    ShowOnlyMarked,
+    HideEqualEntries,
+    ShowAllEntries,
+    SelectSameExtension,
+    UnselectSameExtension,
+    RestoreSelection,
+    ShowInLeftPanel,
+    ShowInRightPanel,
+    Edit,
+    ShowFolderProperties,
+    OpenFolderInExplorer,
+    CopyDetails,
+    SaveListing,
+    SearchSyntax,
+    About
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }
@@ -79,6 +95,23 @@ internal enum FolderSizeSource
     Index,
     Disk,
     PartialDisk
+}
+
+/// <summary>A panel's sortable column. The names are the columns' ids in the panel's table and in the saved view state.</summary>
+public enum EntryColumn
+{
+    Name,
+    Extension,
+    Size,
+    Modified
+}
+
+/// <summary>What typing in a panel does: nothing yet, move the focus to a name, or narrow the listing.</summary>
+internal enum QuickSearchMode
+{
+    Closed,
+    Jump,
+    Filter
 }
 
 internal enum FolderMenu

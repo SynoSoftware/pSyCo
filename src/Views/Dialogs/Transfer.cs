@@ -52,7 +52,7 @@ internal sealed partial class Dialogs
         var effect = Fact(Policies[0].Effect);
         AutomationProperties.SetLiveSetting(effect, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
-        var lines = Lines(Fact($"From {prompt.Folder.Path}"), destination, issue.Line);
+        var lines = Lines(Fact(prompt.From), destination, issue.Line);
         RadioButtons? methods = null;
         if (prompt.SynchronizationSource is not null)
         {
