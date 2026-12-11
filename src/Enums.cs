@@ -10,7 +10,8 @@ public enum PageId
 {
     Commander,
     Search,
-    Operations
+    Operations,
+    MultiRename
 }
 
 public enum CommandId
@@ -40,7 +41,21 @@ public enum CommandId
     Delete,
     Copy,
     Move,
-    EditPath
+    EditPath,
+    SelectAll,
+    InvertSelection,
+    SelectByMask,
+    UnselectByMask,
+    CutToClipboard,
+    CopyToClipboard,
+    PasteFromClipboard,
+    CopyPaths,
+    CopyNames,
+    ShowProperties,
+    ShowInExplorer,
+    View,
+    MultiRename,
+    SynchronizeFolders
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }
@@ -97,4 +112,62 @@ internal enum SearchState
     NoMatches,
     InvalidQuery,
     Unavailable
+}
+
+/// <summary>What Multi-Rename does with one entry of its list.</summary>
+public enum RenameItemState
+{
+    Waiting,
+    Changed,
+    Numbered,
+    Unchanged,
+    Invalid,
+    Failed
+}
+
+/// <summary>The column that orders Multi-Rename's list, and so its counter.</summary>
+internal enum RenameSortKey
+{
+    Name,
+    Extension,
+    Size,
+    Modified,
+    Location
+}
+
+/// <summary>How one entry of Synchronize folders' comparison differs between the source and the destination.</summary>
+internal enum SynchronizeDifference
+{
+    SourceOnly,
+    Changed,
+    Same,
+    DestinationOnly,
+    KindConflict
+}
+
+/// <summary>What Synchronize folders' list shows.</summary>
+internal enum SynchronizeState
+{
+    NotCompared,
+    Comparing,
+    Compared,
+    Stopped,
+    Failed
+}
+
+/// <summary>What a Viewer's document area shows.</summary>
+public enum ViewerState
+{
+    Opening,
+    Shown,
+    Failed
+}
+
+/// <summary>What the one line in a Viewer's status bar says.</summary>
+public enum ViewerNoticeKind
+{
+    None,
+    Progress,
+    Warning,
+    Error
 }

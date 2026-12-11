@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.ViewModels;
 
 namespace Syno.SyCo.Views;
@@ -18,6 +19,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
     private readonly SemaphoreSlim _turn = new(1, 1);
     private ContentDialog? _active;
     private bool _closed;
+    private string _mask = "*";
 
     static Dialogs()
     {
@@ -63,6 +65,41 @@ internal sealed partial class Dialogs(FrameworkElement host)
             dialog.IsPrimaryButtonEnabled = valid && name.Text != original;
             dialog.Footer = name.Text.Length == 0 ? new DialogFooter.Detail("Enter a name.")
                 : valid && name.Text == original ? new DialogFooter.Detail("Enter a different name.") : null;
+        }
+    }
+
+    /// <summary>Asks for the mask of Select or Unselect. The last mask stays for the next question.</summary>
+    internal async Task<NameMask?> EditMaskAsync(bool select)
+    {
+        var names = new TextBox
+        {
+            Header = "Names", Text = _mask, PlaceholderText = "*.jpg;*.png", AccessKey = "N", IsSpellCheckEnabled = false,
+        };
+        ToolTipService.SetToolTip(names, "Separate names with a semicolon. Names after | are left out: *.jpg;*.png|thumb*");
+        AutomationProperties.SetAutomationId(names, "SelectionMask");
+        var dialog = new Dialog
+        {
+            Title = select ? "Select" : "Unselect",
+            Glyph = Segoe.SquareCheck,
+            Content = Lines(names),
+            PrimaryButtonText = select ? "Select" : "Unselect",
+            PrimaryGlyph = Segoe.SquareCheck,
+            PrimaryToolTip = select ? "Add the matching items to the selection" : "Take the matching items out of the selection",
+        };
+        AutomationProperties.SetAutomationId(dialog, "SelectionMaskDialog");
+        names.Loaded += (_, _) => names.SelectAll();
+        names.TextChanged += (_, _) => Check();
+        Check();
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary)
+            return null;
+        _mask = names.Text;
+        return NameMask.Parse(_mask);
+
+        void Check()
+        {
+            var valid = NameMask.Parse(names.Text) is not null;
+            dialog.IsPrimaryButtonEnabled = valid;
+            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name or a wildcard.");
         }
     }
 

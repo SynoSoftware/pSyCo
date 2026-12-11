@@ -1,0 +1,141 @@
+<Window
+    x:Class="Syno.SyCo.Views.ViewerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+    <Grid x:Name="Root" Background="{ThemeResource LayerFillColorDefaultBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <MenuBar x:Name="Menus">
+            <MenuBarItem Title="File" AccessKey="F">
+                <MenuFlyoutItem Text="Reload" Command="{x:Bind Model.Reload, Mode=OneTime}" KeyboardAcceleratorTextOverride="F2" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem x:Name="CloseItem" Text="Close" KeyboardAcceleratorTextOverride="Esc" />
+            </MenuBarItem>
+            <MenuBarItem Title="Edit" AccessKey="E">
+                <MenuFlyoutItem Text="Copy" Command="{x:Bind Model.Copy, Mode=OneTime}" KeyboardAcceleratorTextOverride="Ctrl+C" />
+                <MenuFlyoutItem Text="Select all" Command="{x:Bind Model.SelectAll, Mode=OneTime}" KeyboardAcceleratorTextOverride="Ctrl+A" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem x:Name="FindItem" Text="Find…" KeyboardAcceleratorTextOverride="F7" />
+                <MenuFlyoutItem x:Name="FindNextItem" Text="Find next" KeyboardAcceleratorTextOverride="F3" />
+                <MenuFlyoutItem x:Name="FindPreviousItem" Text="Find previous" KeyboardAcceleratorTextOverride="Shift+F3" />
+            </MenuBarItem>
+            <MenuBarItem Title="View" AccessKey="V">
+                <RadioMenuFlyoutItem Text="Text" GroupName="Mode" Command="{x:Bind Model.ShowText, Mode=OneTime}"
+                                     KeyboardAcceleratorTextOverride="1" IsChecked="{x:Bind Model.IsText, Mode=OneWay}" />
+                <RadioMenuFlyoutItem Text="Hex" GroupName="Mode" Command="{x:Bind Model.ShowHex, Mode=OneTime}"
+                                     KeyboardAcceleratorTextOverride="3" IsChecked="{x:Bind Model.IsHex, Mode=OneWay}" />
+                <MenuFlyoutSeparator />
+                <ToggleMenuFlyoutItem Text="Wrap long lines" Command="{x:Bind Model.ToggleWrap, Mode=OneTime}"
+                                      KeyboardAcceleratorTextOverride="W" IsChecked="{x:Bind Model.Wrap, Mode=OneWay}" />
+            </MenuBarItem>
+            <MenuBarItem x:Name="EncodingMenu" Title="Encoding" AccessKey="N" />
+        </MenuBar>
+        <Grid Grid.Row="1" Padding="10,0,10,8" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid x:Name="FindBar" ColumnSpacing="8" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="FindBox" PlaceholderText="Find" IsSpellCheckEnabled="False"
+                         Text="{x:Bind Model.FindText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="Find" />
+                <controls:ActionButton x:Name="FindPreviousButton" Grid.Column="1" IconOnly="True"
+                                       Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                                       AutomationProperties.Name="Find previous"
+                                       ToolTipService.ToolTip="Find previous (Shift+F3)" />
+                <controls:ActionButton x:Name="FindNextButton" Grid.Column="2" IconOnly="True"
+                                       Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                       AutomationProperties.Name="Find next"
+                                       ToolTipService.ToolTip="Find next (F3 or Enter)" />
+                <CheckBox Grid.Column="3" Content="Match case" AccessKey="C" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
+                          IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
+                <CheckBox Grid.Column="4" Content="Whole words" AccessKey="W" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}"
+                          IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
+                <CheckBox Grid.Column="5" Content="Hex bytes" AccessKey="H" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.HexBytes, Mode=TwoWay}"
+                          ToolTipService.ToolTip="Find bytes typed as hex pairs, such as 4D 5A" />
+                <controls:ActionButton x:Name="CloseFindButton" Grid.Column="6" IconOnly="True"
+                                       Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
+                                       AutomationProperties.Name="Close Find"
+                                       ToolTipService.ToolTip="Close Find (Esc)" />
+            </Grid>
+            <Border Grid.Row="1" BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer x:Name="Document" IsTabStop="True" UseSystemFocusVisuals="True"
+                                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                  ZoomMode="Disabled" Padding="10,8" Background="Transparent"
+                                  Visibility="{x:Bind Model.IsPageShown, Mode=OneWay}"
+                                  AutomationProperties.Name="{x:Bind Model.Name, Mode=OneTime}">
+                        <TextBlock x:Name="Page" Style="{StaticResource IdentifierTextStyle}"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                   TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
+                                   LineStackingStrategy="BlockLineHeight" />
+                    </ScrollViewer>
+                    <ScrollBar x:Name="Scroller" Grid.Column="1" Orientation="Vertical" IndicatorMode="MouseIndicator"
+                               Visibility="{x:Bind Model.IsPageShown, Mode=OneWay}"
+                               IsEnabled="{x:Bind Model.CanScroll, Mode=OneWay}"
+                               AutomationProperties.Name="Position in the file" />
+                    <controls:EmptyState Grid.ColumnSpan="2" Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
+                                         Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}"
+                                         Visibility="{x:Bind local:ViewerWindow.VisibleUnless(Model.IsPageShown), Mode=OneWay}">
+                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
+                                               Command="{x:Bind Model.Reload, Mode=OneTime}"
+                                               ToolTipService.ToolTip="Open the file again (F2)"
+                                               Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
+                    </controls:EmptyState>
+                </Grid>
+            </Border>
+            <Grid Grid.Row="2" MinHeight="20" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{x:Bind Model.EncodingName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Model.SizeText, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                <Grid Grid.Column="2" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <controls:StatusIcon Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
+                                         Tone="{x:Bind local:ViewerWindow.NoticeTone(Model.NoticeKind), Mode=OneWay}"
+                                         Text="{x:Bind local:ViewerWindow.NoticeName(Model.NoticeKind), Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                               controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+                </Grid>
+                <TextBlock Grid.Column="3" Text="{x:Bind Model.PositionText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                           AutomationProperties.Name="Position" />
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

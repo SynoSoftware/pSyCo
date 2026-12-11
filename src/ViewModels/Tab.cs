@@ -28,6 +28,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private string? _editMessage;
     private string? _sizeMessage;
     private bool _isClosed;
+    private int _freeSpaceRead;
 
     public string Path { get; private set; } = path;
     public IReadOnlyList<EntryRow> Rows => _visit?.View.Rows(showHiddenFiles()) ?? [];
@@ -38,6 +39,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal bool CanGoBack => HistoryIndex > 0;
     internal bool CanGoForward => HistoryIndex + 1 < History.Length;
     internal bool HasFolder => _visit is not null;
+
+    /// <summary>The bytes free on the folder's volume as last read; null while Windows has not said.</summary>
+    internal ulong? FreeBytes { get; private set; }
     internal bool IsMeasuring => _visit?.Measurement is not null;
     internal bool CanCompare => _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
     internal bool HasSelection => _visit is { IsAvailable: true } && (_marks.Count != 0 || Current is not null);
@@ -156,6 +160,44 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         ReferenceEquals(_marks, snapshot.Marks) && ReferenceEquals(Current, snapshot.Focus);
 
     internal void RequestMarks(IReadOnlyList<EntryRow> marks) => MarksRequested?.Invoke(this, marks);
+
+    internal void MarkAll() => RequestMarks(Rows);
+
+    internal void InvertMarks()
+    {
+        var marked = MarkedRows();
+        List<EntryRow> marks = [];
+        foreach (var row in Rows)
+        {
+            if (!marked.Contains(row))
+                marks.Add(row);
+        }
+        RequestMarks(marks);
+    }
+
+    /// <summary>Adds the rows whose names match <paramref name="mask"/> to the marks, or takes them out.</summary>
+    internal void MarkMatching(NameMask mask, bool select)
+    {
+        var marked = MarkedRows();
+        List<EntryRow> marks = [];
+        foreach (var row in Rows)
+        {
+            if (mask.Matches(row.Name) ? select : marked.Contains(row))
+                marks.Add(row);
+        }
+        RequestMarks(marks);
+    }
+
+    private HashSet<EntryRow> MarkedRows()
+    {
+        HashSet<EntryRow> marked = [];
+        foreach (var mark in _marks)
+        {
+            if (mark is EntryRow row)
+                marked.Add(row);
+        }
+        return marked;
+    }
 
     internal async Task MeasureSizesAsync(FolderSizeScope scope)
     {
@@ -487,9 +529,24 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         return (end < 0 ? rest : rest[..end]).ToString();
     }
 
+    /// <summary>
+    /// Reads the free space again each time the listing is published, because that is when the folder changed.
+    /// Only the newest read is kept, so a share that answers late never overwrites a newer figure.
+    /// </summary>
+    private async Task ReadFreeSpaceAsync(string folder)
+    {
+        var read = ++_freeSpaceRead;
+        var free = await Task.Run(() => DiskSpace.ReadFree(folder));
+        if (read != _freeSpaceRead || _isClosed || FreeBytes == free)
+            return;
+        FreeBytes = free;
+        PropertyChanged?.Invoke(this, new(nameof(FreeBytes)));
+    }
+
     private void PublishRows(Visit visit)
     {
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
+        _ = Work.ObserveAsync(ReadFreeSpaceAsync(visit.Folder.Listing.Folder));
         if (_visit == visit)
             SetStatus(ref _listingMessage, visit.Folder.Listing.Completeness == ListingCompleteness.Incomplete
                 ? "Some entries could not be read." : null);

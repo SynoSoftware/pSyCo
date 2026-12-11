@@ -17,16 +17,36 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="Query" PlaceholderText="Find files and folders" IsSpellCheckEnabled="False"
                      AutomationProperties.Name="Search" />
-            <controls:ButtonRow Grid.Column="1">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <ToggleButton x:Name="MatchCaseToggle" Content="Match case" AccessKey="C"
+                              IsChecked="{x:Bind Model.MatchCase, Mode=OneTime}"
+                              ToolTipService.ToolTip="Find only names with the same capital and small letters (Alt+C)" />
+                <ToggleButton x:Name="MatchPathToggle" Content="Match path" AccessKey="P"
+                              IsChecked="{x:Bind Model.MatchPath, Mode=OneTime}"
+                              ToolTipService.ToolTip="Match the words in the whole path, not only in the name (Alt+P)" />
+                <ComboBox x:Name="MatchMode" AccessKey="A" AutomationProperties.Name="Match"
+                          ToolTipService.ToolTip="Where each typed word must match (Alt+A)">
+                    <x:String>Start of words</x:String>
+                    <x:String>Start of name</x:String>
+                    <x:String>Anywhere</x:String>
+                    <x:String>Whole words</x:String>
+                    <x:String>Regular expression</x:String>
+                </ComboBox>
+            </StackPanel>
+            <controls:ButtonRow Grid.Column="2">
                 <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
                                        ToolTipService.ToolTip="Open with its program (Enter)"
                                        IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
                 <controls:ActionButton x:Name="LocateButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}" Text="Locate"
                                        ToolTipService.ToolTip="Show in Commander (Ctrl+Enter)"
                                        IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
+                <controls:ActionButton x:Name="ExportButton" Glyph="{x:Bind icons:Segoe.Upload, Mode=OneTime}" Text="Export"
+                                       ToolTipService.ToolTip="Save every match, not only the listed rows, to a CSV, TSV or text file (Ctrl+S)"
+                                       IsEnabled="{x:Bind Model.CanExport, Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
         <Border Grid.Row="1" BorderThickness="1"
@@ -36,7 +56,7 @@
             <table:Table x:Name="Results" SortMode="External" IsTabStop="True"
                          AutomationProperties.Name="Search results">
                 <table:Table.Columns>
-                    <table:Column x:Name="NameColumn" DisplayName="Name" Width="220" CanHide="False">
+                    <table:Column x:Name="NameColumn" Id="name" DisplayName="Name" Width="220" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
                                 <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
@@ -44,7 +64,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="PathColumn" DisplayName="Path" Width="320">
+                    <table:Column x:Name="PathColumn" Id="path" DisplayName="Path" Width="320">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
                                 <TextBlock Text="{x:Bind Folder, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
@@ -52,7 +72,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SizeColumn" DisplayName="Size" Width="96" CellAlignment="Right"
+                    <table:Column x:Name="SizeColumn" Id="size" DisplayName="Size" Width="96" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -61,11 +81,71 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="ModifiedColumn" DisplayName="Date modified" ShortName="Modified" Width="140"
+                    <table:Column x:Name="ModifiedColumn" Id="modified" DisplayName="Date modified" ShortName="Modified" Width="140"
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
                                 <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="CreatedColumn" Id="created" DisplayName="Date created" ShortName="Created" Width="140"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="ExtensionColumn" Id="extension" DisplayName="Extension" ShortName="Ext" Width="72"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind Extension, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="AttributesColumn" Id="attributes" DisplayName="Attributes" Width="88"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind AttributesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="FilesColumn" Id="files" DisplayName="Files" Width="80" CellAlignment="Right"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind FilesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="FoldersColumn" Id="folders" DisplayName="Folders" Width="80" CellAlignment="Right"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind FoldersText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="WritesColumn" Id="writes" DisplayName="Writes" Width="80" CellAlignment="Right"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind WritesText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="WrittenColumn" Id="written" DisplayName="Written" Width="110" CellAlignment="Right"
+                                  CanShrink="False" CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind WrittenText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -80,25 +160,45 @@
                 </table:Table.EmptyContent>
             </table:Table>
         </Border>
-        <Grid Grid.Row="2" MinHeight="20" ColumnSpacing="12">
+        <!-- As tall as the export's Cancel, so the line does not move when an export starts. -->
+        <Grid Grid.Row="2" MinHeight="32" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                       AutomationProperties.LiveSetting="Polite" />
-            <Grid Grid.Column="1" ColumnSpacing="8">
+                       VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.SelectionSummary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+            <Grid Grid.Column="2" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <controls:StatusIcon
+                    VerticalAlignment="Center"
                     Glyph="{x:Bind local:SearchPage.NoticeGlyph(Model.Notice, Model.IsNoticeError), Mode=OneWay}"
                     Tone="{x:Bind local:SearchPage.NoticeTone(Model.IsNoticeError), Mode=OneWay}"
                     Text="{x:Bind local:SearchPage.NoticeName(Model.IsNoticeError), Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                           controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+                           VerticalAlignment="Center" controls:Trimming.ShowsToolTip="True"
+                           AutomationProperties.LiveSetting="Polite" />
             </Grid>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8">
+                <controls:StatusIcon
+                    VerticalAlignment="Center"
+                    Glyph="{x:Bind local:SearchPage.ExportGlyph(Model.IsExportError), Mode=OneWay}"
+                    Tone="Critical" Text="Error" />
+                <TextBlock Text="{x:Bind Model.ExportStatus, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                           VerticalAlignment="Center" MaxWidth="480" controls:Trimming.ShowsToolTip="True"
+                           AutomationProperties.LiveSetting="Polite" />
+                <controls:ActionButton x:Name="CancelExportButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Cancel"
+                                       IconOnly="True"
+                                       ToolTipService.ToolTip="Stop the export and delete the partial file"
+                                       Visibility="{x:Bind Model.IsExporting, Mode=OneWay}" />
+            </StackPanel>
         </Grid>
     </Grid>
 </UserControl>

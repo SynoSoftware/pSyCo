@@ -772,7 +772,7 @@ internal static class OperationText
         _ => "Not deleted"
     };
 
-    private static string Reason(EntryEditOutcome outcome) => outcome switch
+    internal static string Reason(EntryEditOutcome outcome) => outcome switch
     {
         EntryEditOutcome.Applied => "Done",
         EntryEditOutcome.Unchanged => "Unchanged",

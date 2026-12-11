@@ -36,6 +36,8 @@ public sealed partial class MainWindow : Window
     private SearchPage? _search;
     private Search? _searchModel;
     private OperationsPage? _operationsPage;
+    private RenamePage? _renamePage;
+    private SynchronizeWindow? _synchronize;
     private Control? _commanderFocus;
 
     public MainWindow(ViewStateFile store, ViewState state, IndexClient index, Task<OpenedFileOperations> opening)
@@ -51,9 +53,18 @@ public sealed partial class MainWindow : Window
             _dialogs.ConfirmTransferAsync);
         commander.ObserveOperations(_operations);
         _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync,
-            _operations.DeleteAsync, _operations.TransferAsync, EditPath);
+            _operations.DeleteAsync, _operations.TransferAsync, EditPath, new CommandActions
+            {
+                Clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync),
+                Shell = new PanelShell(commander, ShowNoticeAsync),
+                RequestMask = _dialogs.EditMaskAsync,
+                View = path => ViewerWindow.Open(path, this),
+                MultiRename = OpenMultiRenameAsync,
+                SynchronizeFolders = ShowSynchronize,
+            });
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
+        _commander.EntryMenuRequested += ShowEntryMenu;
         PageHost.Children.Add(_commander);
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
         StatusHost.Children.Add(_status);
@@ -78,7 +89,7 @@ public sealed partial class MainWindow : Window
         Root.Loaded -= OnLoaded;
         Root.XamlRoot.Changed += OnRootChanged;
         UpdateCaption();
-        _ = Work.ObserveAsync(SetWindowIconAsync());
+        _ = Work.ObserveAsync(ToolWindow.SetIconAsync(this));
         _commander.FocusActivePanel();
 #if DEBUG
         StartDispatcherWatch();
@@ -115,6 +126,42 @@ public sealed partial class MainWindow : Window
         return _model.Commander.ActiveTab.ShowEntryAsync(path);
     }
 
+    // The page is created with its first capture, because it has nothing to show before one.
+    private async Task OpenMultiRenameAsync(Tab tab)
+    {
+        if (await _operations.CaptureRenameAsync(tab) is not { } draft || _isClosing)
+            return;
+        if (_renamePage is null)
+            PageHost.Children.Add(_renamePage = new RenamePage(_operations, _dialogs));
+        _renamePage.Open(draft);
+        _model.Show(PageId.MultiRename);
+    }
+
+    /// <summary>Opens Synchronize folders from the active panel's folder to the other panel's, one window at a time.</summary>
+    private void ShowSynchronize()
+    {
+        if (_isClosing)
+            return;
+        if (_synchronize is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var commander = _model.Commander;
+        var active = commander.ActiveTab;
+        var other = ReferenceEquals(active, commander.Left) ? commander.Right : commander.Left;
+        var model = new Synchronize(new MirrorReviewSource(_operations.ReviewMirrorAsync), _operations.SynchronizeAsync,
+            active.HasFolder ? new FolderReference(active.Path) : null, other.HasFolder ? other.Path : string.Empty);
+        var window = new SynchronizeWindow(model);
+        ToolWindow.FollowTheme(window, this);
+        ToolWindow.Place(window, this, 1100, 700);
+        _ = Work.ObserveAsync(ToolWindow.SetIconAsync(window));
+        window.Closed += (_, _) => _synchronize = null;
+        _synchronize = window;
+        window.Activate();
+    }
+
     private Command CommandFor(CommandId id) => _model.Commands.All.Single(command => command.Id == id);
 
     private void ConfigureCommands()
@@ -136,10 +183,31 @@ public sealed partial class MainWindow : Window
                     _commanderKeys[Array.IndexOf(KeyBarOrder, command.Id)].Command = command;
                     break;
                 case CommandId.Exit:
+                    FileMenu.Items.Add(new MenuFlyoutSeparator());
+                    FileMenu.Items.Add(MenuItem(command));
+                    break;
+                case CommandId.View:
+                case CommandId.MultiRename:
+                case CommandId.ShowProperties:
+                case CommandId.ShowInExplorer:
                 case CommandId.CalculateFolderSizes:
                 case CommandId.CalculatePanelSizes:
                 case CommandId.OpenTerminal:
+                case CommandId.SynchronizeFolders:
                     FileMenu.Items.Add(MenuItem(command));
+                    break;
+                case CommandId.CutToClipboard:
+                case CommandId.CopyToClipboard:
+                case CommandId.PasteFromClipboard:
+                case CommandId.CopyPaths:
+                case CommandId.CopyNames:
+                case CommandId.SelectAll:
+                case CommandId.InvertSelection:
+                case CommandId.SelectByMask:
+                case CommandId.UnselectByMask:
+                    if (command.Id == CommandId.SelectAll)
+                        EditMenu.Items.Add(new MenuFlyoutSeparator());
+                    EditMenu.Items.Add(MenuItem(command));
                     break;
                 case CommandId.ShowCommander:
                 case CommandId.ShowSearch:
@@ -170,7 +238,7 @@ public sealed partial class MainWindow : Window
         var back = ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command));
         ToolTipService.SetToolTip(BackButton, back.Length == 0 ? "Back" : $"Back ({back})");
 
-        foreach (var menu in new[] { FileMenu, ViewMenu, GoMenu })
+        foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu })
         {
             foreach (var item in menu.Items.OfType<MenuFlyoutItem>())
             {
@@ -201,8 +269,43 @@ public sealed partial class MainWindow : Window
     {
         Command = command,
         Text = command.Id is CommandId.Rename or CommandId.Copy or CommandId.Move or CommandId.NewFolder or CommandId.Delete
+            or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
             ? CaptionFor(command.Id) + "…" : CaptionFor(command.Id)
     };
+
+    /// <summary>
+    /// The menu of a panel's rows. Its items are the window's commands, so each acts and is
+    /// enabled as its key and its menu bar item are.
+    /// </summary>
+    private void ShowEntryMenu(FrameworkElement target, Windows.Foundation.Point? position)
+    {
+        var menu = new MenuFlyout();
+        CommandId?[] items =
+        [
+            CommandId.View, null,
+            CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.PasteFromClipboard, CommandId.CopyPaths, null,
+            CommandId.Rename, CommandId.Delete, null,
+            CommandId.ShowInExplorer, CommandId.ShowProperties,
+        ];
+        var shortcuts = _model.Commands;
+        foreach (var id in items)
+        {
+            if (id is not { } known)
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+                continue;
+            }
+            if (shortcuts.All.FirstOrDefault(command => command.Id == known) is not { } command)
+                continue;
+            var item = MenuItem(command);
+            item.KeyboardAcceleratorTextOverride = ShortcutText(shortcuts.PrimaryShortcut(command));
+            menu.Items.Add(item);
+        }
+        if (position is { } point)
+            menu.ShowAt(target, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
+        else
+            menu.ShowAt(target);
+    }
 
     private ToggleMenuFlyoutItem HiddenFilesItem(Command command)
     {
@@ -269,7 +372,7 @@ public sealed partial class MainWindow : Window
         if (page == PageId.Search && _search is null)
         {
             _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync);
-            PageHost.Children.Add(_search = new SearchPage(_searchModel));
+            PageHost.Children.Add(_search = new SearchPage(_searchModel, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
         }
         if (page == PageId.Operations && _operationsPage is null)
             PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _dialogs.ConfirmContinueDeleteAsync));
@@ -290,6 +393,11 @@ public sealed partial class MainWindow : Window
         {
             _operationsPage.Visibility = Shown(page == PageId.Operations);
             _operationsPage.SetShown(page == PageId.Operations);
+        }
+        if (_renamePage is not null)
+        {
+            _renamePage.Visibility = Shown(page == PageId.MultiRename);
+            _renamePage.SetShown(page == PageId.MultiRename);
         }
         _commander.SetShown(page == PageId.Commander);
 
@@ -312,6 +420,8 @@ public sealed partial class MainWindow : Window
                 return _search!.FocusQuery();
             case PageId.Operations:
                 return _operationsPage!.FocusContent();
+            case PageId.MultiRename:
+                return _renamePage!.FocusContent();
             default:
                 // Keyboard state, so a restored row shows its focus visual, which is the panel's cursor.
                 if (_commanderFocus?.Focus(FocusState.Keyboard) != true)
@@ -364,6 +474,20 @@ public sealed partial class MainWindow : Window
         CommandId.FolderHistory => "Folder history",
         CommandId.Favorites => "Favorites",
         CommandId.EditPath => "Edit path",
+        CommandId.SelectAll => "Select all",
+        CommandId.InvertSelection => "Invert selection",
+        CommandId.SelectByMask => "Select",
+        CommandId.UnselectByMask => "Unselect",
+        CommandId.CutToClipboard => "Cut",
+        CommandId.CopyToClipboard => "Copy",
+        CommandId.PasteFromClipboard => "Paste",
+        CommandId.CopyPaths => "Copy path",
+        CommandId.CopyNames => "Copy name",
+        CommandId.ShowProperties => "Properties",
+        CommandId.ShowInExplorer => "Show in File Explorer",
+        CommandId.View => "View",
+        CommandId.MultiRename => "Multi-Rename",
+        CommandId.SynchronizeFolders => "Synchronize folders",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
@@ -379,6 +503,9 @@ public sealed partial class MainWindow : Window
                 VirtualKey.Back => "Backspace",
                 VirtualKey.PageUp => "PgUp",
                 VirtualKey.PageDown => "PgDn",
+                VirtualKey.Add => "Num +",
+                VirtualKey.Subtract => "Num -",
+                VirtualKey.Multiply => "Num *",
                 _ => key.Key.ToString()
             }),
         null => string.Empty

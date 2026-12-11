@@ -41,6 +41,7 @@
                 </Button>
                 <MenuBar x:Name="Menus" VerticalAlignment="Center">
                     <MenuBarItem x:Name="FileMenu" Title="File" AccessKey="F" IsAccessKeyScope="True" />
+                    <MenuBarItem x:Name="EditMenu" Title="Edit" AccessKey="E" IsAccessKeyScope="True" />
                     <MenuBarItem x:Name="ViewMenu" Title="View" AccessKey="V" IsAccessKeyScope="True" />
                     <MenuBarItem x:Name="GoMenu" Title="Go" AccessKey="G" IsAccessKeyScope="True" />
                 </MenuBar>

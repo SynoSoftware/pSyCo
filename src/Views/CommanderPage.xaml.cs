@@ -55,6 +55,9 @@ public sealed partial class CommanderPage : UserControl
         Divider.KeyDown += OnDividerKey;
     }
 
+    /// <summary>A row of either panel asks for its menu. The window owns the commands, so it builds the menu.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?>? EntryMenuRequested;
+
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
     internal Task LoadFoldersAsync() => Task.WhenAll(_first.LoadAsync(), _second.LoadAsync());
@@ -153,6 +156,7 @@ public sealed partial class CommanderPage : UserControl
                     panel.FocusListing();
             }), true);
         panel.ListKeyDown += OnListKey;
+        panel.EntryMenuRequested += (target, position) => EntryMenuRequested?.Invoke(target, position);
         PanelsGrid.Children.Add(panel);
         return panel;
     }

@@ -11,11 +11,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     internal MainViewModel(Action exit, Commander commander, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete = null,
-        Func<Tab, FileOperationKind, Task>? requestTransfer = null, Action<Side>? editPath = null)
+        Func<Tab, FileOperationKind, Task>? requestTransfer = null, Action<Side>? editPath = null,
+        CommandActions? actions = null)
     {
         Commander = commander;
         CommandLine = new(commander, CommandPrompt.LaunchAsync);
-        Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer, editPath);
+        Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer, editPath, actions);
     }
 
     public PageId Page => _history[^1];

@@ -9,26 +9,36 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>The index reads behind <see cref="Search"/>, so its checks can answer without gozlerd.</summary>
 internal interface IResultSource
 {
-    Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, CancellationToken cancellationToken);
-    Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range, CancellationToken cancellationToken);
-    Task<SearchOpening> SortAsync(SearchOpening.Indexed current, SearchSort order, SearchRange range,
+    Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, SearchFields fields, CancellationToken cancellationToken);
+    Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range, bool checkMatches, SearchFields fields,
+        CancellationToken cancellationToken);
+    Task<SearchOpening> SortAsync(SearchOpening.Indexed current, SearchSort order, SearchRange range, SearchFields fields,
+        CancellationToken cancellationToken);
+    Task<SearchOpening> RefreshAsync(SearchOpening.Indexed current, SearchRange range, SearchFields fields,
+        CancellationToken cancellationToken);
+    Task<SearchExportOutcome> ExportAsync(SearchQuery query, SearchExport export, IProgress<ulong> progress,
         CancellationToken cancellationToken);
 }
 
 /// <summary>
-/// The Search page's state: the typed text, the answer the index gave for it, and the result
-/// windows read for the rows on screen. A reply that no longer belongs to the latest request, or
-/// that arrives while the page is hidden, is dropped.
+/// The Search page's state: the typed text and match options, the answer the index gave for them,
+/// the result windows read for the rows on screen and the selection, and the acts on the selected
+/// entries. A reply that no longer belongs to the latest request, or that arrives while the page
+/// is hidden, is dropped.
 /// </summary>
-public sealed class Search : INotifyPropertyChanged
+public sealed partial class Search : INotifyPropertyChanged
 {
     // gozler-ui's delay: a search starts 150 ms after the last keystroke, and "Searching…" shows
     // only for a search that has not answered in 300 ms, so a fast answer changes the page once.
     private static readonly TimeSpan TypingDelay = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan QuietDelay = TimeSpan.FromMilliseconds(300);
-    private static readonly QueryOptions Options = new(Match: QueryMatch.WordStart);
+    // gozler-ui's live tick: the rows on screen are read again this often while the page shows.
+    private static readonly TimeSpan LiveInterval = TimeSpan.FromSeconds(3);
     private static readonly SearchRange FirstWindow = new(0, SearchRange.Limit);
     private const int WindowRows = (int)SearchRange.Limit;
+
+    // File Explorer asks before it opens more than 15 items, so Open file location stops there.
+    private const int OpenLimit = 15;
 
     /// <summary>
     /// The most rows one answer lists. The table holds one row object per position, so a broader
@@ -39,13 +49,20 @@ public sealed class Search : INotifyPropertyChanged
     private readonly IResultSource _source;
     private readonly Func<string, Task> _showInCommander;
     private ReadCancellation? _request;
+    private ReadCancellation? _ticks;
     private Answer? _answer;
     private string _text = string.Empty;
+    private QueryOptions _options = new(MatchPath: true, Match: QueryMatch.WordStart);
     private string _settledText = string.Empty;
+    private QueryOptions? _settledOptions;
+    private SearchFields _fields = SearchFields.Basic;
     private QuerySyntaxException? _queryError;
     private string? _actionError;
     private SearchSort _order;
     private ResultRow? _current;
+    private ResultRow[] _selected = [];
+    private HashSet<int> _selectedWindows = [];
+    private SelectionFacts _selection;
     private IReadOnlyList<object> _realized = [];
     private bool _isSearching;
     private bool _isShown = true;
@@ -62,6 +79,10 @@ public sealed class Search : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    /// <summary>Raised when the rows at the selected positions now hold other files, as after a
+    /// refresh. The view selects the given row, the focused file at its new position, or nothing.</summary>
+    internal event Action<ResultRow?>? SelectionReplaced;
+
     /// <summary>The rows of the shown answer, one per position; an entry fills in when its window is read.</summary>
     public IReadOnlyList<ResultRow> Rows => _answer?.Rows ?? [];
 
@@ -70,6 +91,10 @@ public sealed class Search : INotifyPropertyChanged
     internal long ListVersion { get; private set; }
 
     internal string Text => _text;
+
+    public bool MatchCase => _options.MatchCase;
+    public bool MatchPath => _options.MatchPath;
+    public QueryMatch Match => _options.Match;
 
     internal SearchState State => _answer switch
     {
@@ -85,6 +110,28 @@ public sealed class Search : INotifyPropertyChanged
             ? $"First {answer.Slots.Length:N0} of {answer.Total:N0} results"
             : answer.Total == 1 ? "1 result" : $"{answer.Total:N0} results"
         : string.Empty;
+
+    /// <summary>How many rows are selected and, once every selected row is read, the files' total
+    /// size and how many sizes are unknown: "3 selected, 12.4 MiB, 1 size unknown".</summary>
+    public string SelectionSummary
+    {
+        get
+        {
+            if (_selected.Length == 0)
+                return string.Empty;
+            var text = $"{_selected.Length:N0} selected";
+            if (_selection.Unread > 0 || _selection.Files == 0)
+                return text;
+            if (_selection.Files > _selection.UnknownSizes)
+                text += $", {ByteSize.Format(_selection.Bytes)}";
+            return _selection.UnknownSizes switch
+            {
+                0 => text,
+                1 => text + ", 1 size unknown",
+                var unknown => text + $", {unknown:N0} sizes unknown"
+            };
+        }
+    }
 
     /// <summary>The one line about the shown answer: a failed action, a query that does not
     /// parse while older results stay listed, or what the answer is missing.</summary>
@@ -118,6 +165,18 @@ public sealed class Search : INotifyPropertyChanged
     /// <summary>The current row names an entry that Open and Show in Commander can act on.</summary>
     public bool CanAct => _current?.Entry is { IsGone: false };
 
+    /// <summary>The selected entries, at most 15, are read, so Explorer can show them.</summary>
+    public bool CanOpenLocation => _selection is { Unread: 0, Count: > 0 and <= OpenLimit } && _selection.Gone < _selection.Count;
+
+    /// <summary>The selected entries are read, so their paths or names can be copied.</summary>
+    public bool CanCopy => _selection is { Unread: 0, Count: > 0 } && _selection.Gone < _selection.Count;
+
+    /// <summary>Exactly one entry is selected, read and not gone.</summary>
+    public bool CanShowProperties => _selection is { Count: 1, Unread: 0, Gone: 0 };
+
+    /// <summary>The selected rows, or the current row when none is selected.</summary>
+    private ResultRow[] Targets => _selected.Length > 0 || _current is null ? _selected : [_current];
+
     /// <summary>Searches for <paramref name="text"/> once typing pauses.</summary>
     /// <returns>Completes when the text's outcome shows, or when a newer request replaced it.</returns>
     internal Task FindAsync(string text)
@@ -128,16 +187,35 @@ public sealed class Search : INotifyPropertyChanged
         return RunAsync(text, delay: text.Length > 0);
     }
 
+    /// <summary>Searches again with these match options when they differ from the current ones.</summary>
+    internal Task SetMatchAsync(QueryMatch match, bool matchCase, bool matchPath)
+    {
+        var options = _options with { Match = match, MatchCase = matchCase, MatchPath = matchPath };
+        if (_isClosed || options == _options)
+            return Task.CompletedTask;
+        _options = options;
+        return CatchUpAsync();
+    }
+
     /// <summary>Searches for the typed text at once when its outcome is not shown yet, as Enter does.</summary>
     /// <returns>True when the typed text's results are listed.</returns>
     internal async Task<bool> SubmitAsync()
     {
-        if (_settledText != _text && !await RunAsync(_text, delay: false))
+        if (!IsSettled && !await RunAsync(_text, delay: false))
             return false;
-        return _settledText == _text && State == SearchState.Found;
+        return IsSettled && State == SearchState.Found;
     }
 
     internal Task RetryAsync() => RunAsync(_text, delay: false);
+
+    /// <summary>Runs the shown search again. The rows stay in place and are read again, and the
+    /// focused file stays focused where it is still on screen.</summary>
+    internal Task RefreshAsync()
+    {
+        if (_isClosed || !_isShown)
+            return Task.CompletedTask;
+        return IsSettled && _answer is { Current: not null } answer ? RefreshAnswerAsync(answer) : RunAsync(_text, delay: false);
+    }
 
     internal Task SortAsync(SearchSort order)
     {
@@ -147,6 +225,22 @@ public sealed class Search : INotifyPropertyChanged
         return CatchUpAsync();
     }
 
+    /// <summary>The facts the shown columns need. A fact the read rows lack is read again for them.</summary>
+    internal Task SetFieldsAsync(SearchFields fields)
+    {
+        // The selection's total reads the sizes whatever columns show.
+        fields |= SearchFields.Size;
+        if (_isClosed || fields == _fields)
+            return Task.CompletedTask;
+        var added = fields & ~_fields;
+        _fields = fields;
+        if (added == 0 || _answer is not { Current: not null } answer)
+            return Task.CompletedTask;
+        answer.StopReading();
+        answer.Loaded.Clear();
+        return ReadWindowsAsync();
+    }
+
     /// <summary>The rows the table realizes; the windows that hold them are read.</summary>
     internal Task ReadVisibleAsync(IReadOnlyList<object> realized)
     {
@@ -154,14 +248,16 @@ public sealed class Search : INotifyPropertyChanged
         return ReadWindowsAsync();
     }
 
-    internal void Select(ResultRow? current)
+    /// <summary>Accepts the table's selection. The windows of selected rows not read yet are read,
+    /// so the size and the acts on the selection follow when they arrive.</summary>
+    internal Task SelectAsync(IReadOnlyList<object> items, ResultRow? current)
     {
-        if (ReferenceEquals(_current, current))
-            return;
-        var couldAct = CanAct;
-        _current = current;
-        if (couldAct != CanAct)
-            Raise(nameof(CanAct));
+        // The table can still name rows of the answer this one replaced.
+        _current = current is not null && Holds(current) ? current : null;
+        _selected = [.. items.OfType<ResultRow>().Where(Holds)];
+        _selectedWindows = [.. _selected.Select(row => row.Position / WindowRows)];
+        PublishSelection();
+        return _selected.Length > 0 ? ReadWindowsAsync() : Task.CompletedTask;
     }
 
     internal bool Holds(ResultRow row) => _answer?.Holds(row) == true;
@@ -188,6 +284,52 @@ public sealed class Search : INotifyPropertyChanged
     internal Task ShowInCommanderAsync(ResultRow row) =>
         row.Entry is { Path: { } path } ? _showInCommander(path) : Task.CompletedTask;
 
+    /// <summary>Opens Explorer at the selected entries, each selected in its folder.</summary>
+    internal async Task OpenLocationAsync()
+    {
+        if (!CanOpenLocation)
+            return;
+        SetActionError(null);
+        var failure = await ShellItem.ShowInExplorerAsync(TargetPaths(Targets));
+        if (_isClosed)
+            return;
+        SetActionError(failure is { } failed ? ShellOpen.Describe(failed.Error, ResultRow.NameOf(failed.Path)) : null);
+    }
+
+    /// <summary>Shows the shell's Properties dialog of the selected entry.</summary>
+    internal async Task ShowPropertiesAsync()
+    {
+        if (!CanShowProperties || Targets[0].Entry is not { Path: { } path })
+            return;
+        SetActionError(null);
+        var error = await ShellItem.ShowPropertiesAsync(path);
+        if (_isClosed)
+            return;
+        SetActionError(ShellOpen.Describe(error, ResultRow.NameOf(path)));
+    }
+
+    /// <summary>Puts each selected entry's full path, in double quotes, on its own line of the
+    /// clipboard, as File Explorer's Copy as path does.</summary>
+    internal Task CopyPathsAsync() => CopyAsync(static path => $"\"{path}\"");
+
+    /// <summary>Puts each selected entry's name on its own line of the clipboard.</summary>
+    internal Task CopyNamesAsync() => CopyAsync(ResultRow.NameOf);
+
+    private async Task CopyAsync(Func<string, string> line)
+    {
+        if (!CanCopy)
+            return;
+        var rows = Targets;
+        SetActionError(null);
+        var text = await Task.Run(() => string.Join("\r\n", TargetPaths(rows).Select(line)));
+        var error = await ShellItem.CopyTextAsync(text);
+        if (_isClosed)
+            return;
+        SetActionError(ShellItem.DescribeClipboard(error));
+    }
+
+    private static string[] TargetPaths(ResultRow[] rows) => [.. rows.Select(row => row.Entry?.Path).OfType<string>()];
+
     /// <summary>While hidden the page does no work, and replies that arrive are dropped. Shown
     /// again, it searches for text that has no outcome yet and reads the rows on screen.</summary>
     internal void SetShown(bool shown)
@@ -200,24 +342,30 @@ public sealed class Search : INotifyPropertyChanged
             Stop();
             return;
         }
+        StartTicks();
         _ = Work.ObserveAsync(CatchUpAsync());
         _ = Work.ObserveAsync(ReadWindowsAsync());
     }
 
-    /// <summary>Cancels every search and read. Nothing is retained that needs releasing: a disk
-    /// walk that arrives is disposed when it arrives.</summary>
+    /// <summary>Cancels every search, read and export. Nothing is retained that needs releasing:
+    /// a disk walk that arrives is disposed when it arrives, and an export deletes its partial file.</summary>
     internal Task CloseAsync()
     {
         _isClosed = true;
         Stop();
+        CancelExport();
         return Task.CompletedTask;
     }
+
+    private bool IsSettled => _settledText == _text && _settledOptions == _options;
 
     private void Stop()
     {
         var request = _request;
         _request = null;
         request?.Cancel();
+        _ticks?.Cancel();
+        _ticks = null;
         _answer?.StopReading();
         if (_isSearching)
         {
@@ -226,10 +374,10 @@ public sealed class Search : INotifyPropertyChanged
         }
     }
 
-    /// <summary>Runs what the shown answer lacks: the typed text, or the chosen order.</summary>
+    /// <summary>Runs what the shown answer lacks: the typed text with the current options, or the chosen order.</summary>
     private Task CatchUpAsync()
     {
-        if (_settledText != _text)
+        if (!IsSettled)
             return RunAsync(_text, delay: false);
         if (_answer is { Current: { } current, Slots.Length: > 1 } && current.Order != _order)
             return RunAsync(_settledText, delay: false, current);
@@ -242,6 +390,7 @@ public sealed class Search : INotifyPropertyChanged
         if (_isClosed || !_isShown)
             return false;
 
+        var options = _options;
         var previous = _request;
         await using var request = new ReadCancellation();
         _request = request;
@@ -251,31 +400,31 @@ public sealed class Search : INotifyPropertyChanged
             if (delay)
                 await Task.Delay(TypingDelay, request.Token);
 
-            SearchQuery? query = null;
+            var query = reorder?.Query;
             if (reorder is null)
             {
                 if (string.IsNullOrWhiteSpace(text))
                 {
-                    SettleText(text, null);
+                    SettleText(text, options, null);
                     ShowAnswer(null);
                     return true;
                 }
                 try
                 {
-                    query = SearchQuery.Parse(text, Options);
+                    query = SearchQuery.Parse(text, options);
                 }
                 catch (QuerySyntaxException error)
                 {
-                    SettleText(text, error);
+                    SettleText(text, options, error);
                     Present();
                     return true;
                 }
             }
 
             _ = Work.ObserveAsync(ShowSearchingAsync(request));
-            var opening = await (query is null
-                ? _source.SortAsync(reorder!, _order, FirstWindow, request.Token)
-                : _source.OpenAsync(query, _order, request.Token));
+            var opening = await (reorder is null
+                ? _source.OpenAsync(query!, _order, _fields, request.Token)
+                : _source.SortAsync(reorder, _order, FirstWindow, _fields, request.Token));
             if (_request != request)
             {
                 await ReleaseAsync(opening);
@@ -283,12 +432,12 @@ public sealed class Search : INotifyPropertyChanged
             }
             if (opening is SearchOpening.Filesystem disk)
                 await disk.Search.DisposeAsync();
-            var answer = await Task.Run(() => Answer.From(opening), request.Token);
+            var answer = await Task.Run(() => Answer.From(opening, query!), request.Token);
             if (_request != request)
                 return false;
 
             if (reorder is null)
-                SettleText(text, null);
+                SettleText(text, options, null);
             _isSearching = false;
             ShowAnswer(answer);
             return true;
@@ -321,9 +470,87 @@ public sealed class Search : INotifyPropertyChanged
         }
     }
 
-    private void SettleText(string text, QuerySyntaxException? error)
+    /// <summary>Asks for the current matches in the same order and takes them into the shown rows,
+    /// so the list keeps its place. The window on screen is read first.</summary>
+    private async Task RefreshAnswerAsync(Answer answer)
+    {
+        var previous = _request;
+        await using var request = new ReadCancellation();
+        _request = request;
+        previous?.Cancel();
+        try
+        {
+            var offset = VisibleWindows(answer) is { } windows ? windows.First * WindowRows : 0;
+            var opening = await _source.RefreshAsync(answer.Current!, new SearchRange((uint)offset, SearchRange.Limit),
+                _fields, request.Token);
+            if (_request != request || _answer != answer)
+            {
+                await ReleaseAsync(opening);
+                return;
+            }
+
+            var focused = _current?.Entry?.Path;
+            answer.StopReading();
+            answer.Loaded.Clear();
+            if (!AcceptWindow(answer, opening, replacesSelection: false))
+                return;
+            var current = focused is null ? null : answer.Find(focused, offset);
+            SelectionReplaced?.Invoke(current);
+            _ = Work.ObserveAsync(ReadWindowsAsync());
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (_request == request)
+                _request = null;
+        }
+    }
+
+    private void StartTicks()
+    {
+        if (_ticks is not null || _isClosed || !_isShown)
+            return;
+        var ticks = _ticks = new ReadCancellation();
+        _ = Work.ObserveAsync(TickAsync(ticks));
+    }
+
+    private async Task TickAsync(ReadCancellation ticks)
+    {
+        await using var owned = ticks;
+        using var timer = new PeriodicTimer(LiveInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ticks.Token))
+                await ReadLiveAsync();
+        }
+        catch (OperationCanceledException) when (ticks.Token.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>One live tick: the rows on screen are read again, and that read asks whether the
+    /// matches changed. Sorted by Writes or Written, the search runs again, because a new writer
+    /// rises only in a new search.</summary>
+    private Task ReadLiveAsync()
+    {
+        if (_request is not null || _answer is not { Current: not null } answer)
+            return Task.CompletedTask;
+        if (_order.Key is SearchSortKey.Writes or SearchSortKey.Written)
+            return RefreshAnswerAsync(answer);
+        if (VisibleWindows(answer) is not { } windows)
+            return Task.CompletedTask;
+        for (var window = windows.First; window <= windows.Last; window++)
+            answer.Loaded.Remove(window);
+        answer.CheckMatches = true;
+        return ReadWindowsAsync();
+    }
+
+    private void SettleText(string text, QueryOptions options, QuerySyntaxException? error)
     {
         _settledText = text;
+        _settledOptions = options;
         _queryError = error;
         _actionError = null;
         _isSearching = false;
@@ -336,8 +563,13 @@ public sealed class Search : INotifyPropertyChanged
         previous?.StopReading();
         ListVersion++;
         Raise(nameof(Rows));
-        Select(null);
+        _current = null;
+        _selected = [];
+        _selectedWindows = [];
+        PublishSelection();
         Present();
+        if (answer?.Current is not null)
+            StartTicks();
     }
 
     private Task ReadWindowsAsync()
@@ -359,14 +591,21 @@ public sealed class Search : INotifyPropertyChanged
             while (_answer == answer && answer.Reads == reads && NextWindow(answer) is { } offset)
             {
                 var range = new SearchRange((uint)offset, (uint)Math.Min(WindowRows, answer.Slots.Length - offset));
-                var opening = await _source.ReadAsync(answer.Current!, range, reads.Token);
+                var checkMatches = answer.CheckMatches;
+                answer.CheckMatches = false;
+                var opening = await _source.ReadAsync(answer.Current!, range, checkMatches, _fields, reads.Token);
                 if (_answer != answer || answer.Reads != reads)
                 {
                     await ReleaseAsync(opening);
                     return;
                 }
-                if (!AcceptWindow(answer, opening))
+                if (!AcceptWindow(answer, opening, replacesSelection: true))
                     return;
+                if (checkMatches && answer.Current!.Page.MatchesChanged && _request is null)
+                {
+                    _ = Work.ObserveAsync(RefreshAnswerAsync(answer));
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) when (reads.Token.IsCancellationRequested)
@@ -379,8 +618,8 @@ public sealed class Search : INotifyPropertyChanged
         }
     }
 
-    /// <returns>The offset of the first unread window that holds a row on screen.</returns>
-    private int? NextWindow(Answer answer)
+    /// <returns>The first and last window that hold a row on screen, or null when no row of this answer is.</returns>
+    private (int First, int Last)? VisibleWindows(Answer answer)
     {
         int first = int.MaxValue, last = -1;
         foreach (var item in _realized)
@@ -391,16 +630,33 @@ public sealed class Search : INotifyPropertyChanged
                 last = Math.Max(last, row.Position);
             }
         }
-        for (var window = first / WindowRows; window <= last / WindowRows; window++)
+        return last < 0 ? null : (first / WindowRows, last / WindowRows);
+    }
+
+    /// <returns>The offset of the first unread window that holds a row on screen, then of one that
+    /// holds a selected row.</returns>
+    private int? NextWindow(Answer answer)
+    {
+        if (VisibleWindows(answer) is { } windows)
         {
-            if (!answer.Loaded.Contains(window))
+            for (var window = windows.First; window <= windows.Last; window++)
+            {
+                if (!answer.Loaded.Contains(window))
+                    return window * WindowRows;
+            }
+        }
+        foreach (var window in _selectedWindows)
+        {
+            if (!answer.Loaded.Contains(window) && window * WindowRows < answer.Slots.Length)
                 return window * WindowRows;
         }
         return null;
     }
 
+    /// <param name="replacesSelection">A new snapshot moves files to other positions, so the
+    /// selection is replaced, unless the caller replaces it itself.</param>
     /// <returns>True when reading may go on.</returns>
-    private bool AcceptWindow(Answer answer, SearchOpening opening)
+    private bool AcceptWindow(Answer answer, SearchOpening opening, bool replacesSelection)
     {
         if (opening is not SearchOpening.Indexed indexed)
         {
@@ -419,19 +675,38 @@ public sealed class Search : INotifyPropertyChanged
         var page = indexed.Page;
         // Only windows of one retained snapshot share positions, so the other windows are read
         // again; their rows keep the old values until then.
-        if (page.Snapshot is { } snapshot && snapshot != answer.Current!.Page.Snapshot)
+        var moved = page.Snapshot is { } snapshot && snapshot != answer.Current!.Page.Snapshot;
+        if (moved)
             answer.Loaded.Clear();
         answer.Current = indexed;
         answer.ReadFailure = null;
         if (answer.Resize(page.Total))
             Raise(nameof(Rows));
-        var couldAct = CanAct;
         answer.Fill(page);
         answer.Coverage = Describe(page, null);
         Present();
-        if (couldAct != CanAct)
-            Raise(nameof(CanAct));
+        if (moved && replacesSelection && _selected.Length > 0)
+            SelectionReplaced?.Invoke(null);
+        else if (Touches(page))
+            PublishSelection();
         return true;
+    }
+
+    /// <returns>True when the page holds a selected row or the current row.</returns>
+    private bool Touches(SearchPage page)
+    {
+        var window = (int)page.Offset / WindowRows;
+        return _selectedWindows.Contains(window) || _current is { } current && current.Position / WindowRows == window;
+    }
+
+    private void PublishSelection()
+    {
+        _selection = SelectionFacts.Measure(Targets);
+        Raise(nameof(SelectionSummary));
+        Raise(nameof(CanAct));
+        Raise(nameof(CanOpenLocation));
+        Raise(nameof(CanCopy));
+        Raise(nameof(CanShowProperties));
     }
 
     private static async Task ReleaseAsync(SearchOpening opening)
@@ -450,7 +725,10 @@ public sealed class Search : INotifyPropertyChanged
     }
 
     private static readonly string[] Presented =
-        [nameof(Summary), nameof(Notice), nameof(IsNoticeError), nameof(EmptyTitle), nameof(EmptyDetail), nameof(CanRetry)];
+    [
+        nameof(Summary), nameof(Notice), nameof(IsNoticeError), nameof(EmptyTitle), nameof(EmptyDetail), nameof(CanRetry),
+        nameof(CanExport)
+    ];
 
     private void Present()
     {
@@ -473,39 +751,81 @@ public sealed class Search : INotifyPropertyChanged
         _ => $"The index service failed: {failure.Message}"
     };
 
-    /// <summary>What the answer is missing, so a partial answer says so.</summary>
-    private static string Describe(SearchPage page, IndexFailure? readFailure)
+    private static string Describe(SearchPage page, IndexFailure? readFailure) =>
+        Describe(new SearchCoverage(page.IndexReady, page.HasIncompleteCoverage, page.HasPendingMetadata, page.HasPartialWrites,
+            page.SkippedParts, page.ExcludedScopes, page.MissingScopes), readFailure is not null);
+
+    /// <summary>What an answer or an export is missing, so a partial answer says so.</summary>
+    private static string Describe(SearchCoverage coverage, bool readFailed = false)
     {
         List<string> gaps = [];
-        if (readFailure is not null)
+        if (readFailed)
             gaps.Add("The index stopped answering, so some rows aren't read");
-        if (!page.IndexReady)
+        if (!coverage.IndexReady)
             gaps.Add("The index is still being built");
-        else if (page.HasIncompleteCoverage)
+        else if (coverage.HasIncompleteCoverage)
             gaps.Add("Some drives aren't fully indexed");
-        if (page.MissingScopes.Count > 0)
-            gaps.Add($"Not indexed: {string.Join(", ", page.MissingScopes)}");
-        if (page.SkippedParts.Count > 0)
-            gaps.Add($"Ignored by the index: {string.Join(", ", page.SkippedParts)}");
-        if (page.HasPendingMetadata)
+        if (coverage.MissingScopes.Count > 0)
+            gaps.Add($"Not indexed: {string.Join(", ", coverage.MissingScopes)}");
+        if (coverage.SkippedParts.Count > 0)
+            gaps.Add($"Ignored by the index: {string.Join(", ", coverage.SkippedParts)}");
+        if (coverage.HasPendingMetadata)
             gaps.Add("Some sizes and dates aren't read yet");
         return string.Join(" · ", gaps);
+    }
+
+    /// <summary>What the selected rows, or the current row, hold: how many, how many are not read
+    /// yet or gone, and the total of the files' known sizes.</summary>
+    private readonly record struct SelectionFacts(int Count, int Unread, int Gone, int Files, int UnknownSizes, ulong Bytes)
+    {
+        internal static SelectionFacts Measure(ResultRow[] rows)
+        {
+            int unread = 0, gone = 0, files = 0, unknown = 0;
+            ulong bytes = 0;
+            foreach (var row in rows)
+            {
+                switch (row.Entry)
+                {
+                    case null:
+                        unread++;
+                        break;
+                    case { IsGone: true }:
+                        gone++;
+                        break;
+                    case { IsDirectory: true }:
+                        break;
+                    case { Bytes: { } size }:
+                        files++;
+                        bytes += size;
+                        break;
+                    default:
+                        files++;
+                        unknown++;
+                        break;
+                }
+            }
+            return new(rows.Length, unread, gone, files, unknown, bytes);
+        }
     }
 
     /// <summary>One answer in one order: its rows, the windows read, and the index state that
     /// further reads continue from.</summary>
     private sealed class Answer
     {
-        private Answer(ResultRow[] slots, ulong total)
+        private Answer(ResultRow[] slots, ulong total, SearchQuery query)
         {
             Slots = slots;
             Rows = Array.AsReadOnly(slots);
             Total = total;
+            Query = query;
         }
 
         internal ResultRow[] Slots { get; private set; }
         internal IReadOnlyList<ResultRow> Rows { get; private set; }
         internal ulong Total { get; private set; }
+
+        /// <summary>The search this answer lists, which Export runs again without a row limit.</summary>
+        internal SearchQuery Query { get; }
 
         /// <summary>The index answer that later windows are read from; null when the rows are all
         /// there is, as for a failure or a disk walk.</summary>
@@ -518,13 +838,16 @@ public sealed class Search : INotifyPropertyChanged
         internal ReadCancellation? Reads { get; set; }
         internal Task Reading { get; set; } = Task.CompletedTask;
 
-        internal static Answer From(SearchOpening opening)
+        /// <summary>The next window read also asks whether the matches changed since the snapshot.</summary>
+        internal bool CheckMatches { get; set; }
+
+        internal static Answer From(SearchOpening opening, SearchQuery query)
         {
             switch (opening)
             {
                 case SearchOpening.Indexed indexed:
                 {
-                    var answer = new Answer(Positions(Math.Min(indexed.Page.Total, RowLimit)), indexed.Page.Total)
+                    var answer = new Answer(Positions(Math.Min(indexed.Page.Total, RowLimit)), indexed.Page.Total, query)
                     {
                         Current = indexed,
                         Coverage = Describe(indexed.Page, null)
@@ -537,7 +860,7 @@ public sealed class Search : INotifyPropertyChanged
                     // A disk walk needs a scope, which this page does not set yet, so it lists
                     // the first page and says that the walk stopped there.
                     var rows = disk.Page.Rows;
-                    var answer = new Answer(Positions((ulong)rows.Count), (ulong)rows.Count)
+                    var answer = new Answer(Positions((ulong)rows.Count), (ulong)rows.Count, query)
                     {
                         Coverage = disk.Page.HasMore ? $"Showing the first {rows.Count:N0} found in the folder" : string.Empty
                     };
@@ -546,13 +869,24 @@ public sealed class Search : INotifyPropertyChanged
                     return answer;
                 }
                 case SearchOpening.Unavailable failed:
-                    return new Answer([], 0) { Failure = failed.Index };
+                    return new Answer([], 0, query) { Failure = failed.Index };
                 default:
                     throw new InvalidOperationException("Unknown search outcome.");
             }
         }
 
         internal bool Holds(ResultRow row) => row.Position < Slots.Length && ReferenceEquals(Slots[row.Position], row);
+
+        /// <returns>The row of the window at <paramref name="offset"/> that holds <paramref name="path"/>.</returns>
+        internal ResultRow? Find(string path, int offset)
+        {
+            for (var position = offset; position < Math.Min(offset + WindowRows, Slots.Length); position++)
+            {
+                if (string.Equals(Slots[position].Entry?.Path, path, StringComparison.OrdinalIgnoreCase))
+                    return Slots[position];
+            }
+            return null;
+        }
 
         internal void Fill(SearchPage page)
         {
@@ -600,15 +934,24 @@ public sealed class Search : INotifyPropertyChanged
 
     private sealed class FileSearchSource(FileSearch files) : IResultSource
     {
-        public Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, CancellationToken cancellationToken) =>
-            files.OpenAsync(query, order, cancellationToken: cancellationToken);
-
-        public Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range,
+        public Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, SearchFields fields,
             CancellationToken cancellationToken) =>
-            Task.Run(() => files.ReadAsync(current, range, cancellationToken: cancellationToken), cancellationToken);
+            files.OpenAsync(query, order, fields: fields, cancellationToken: cancellationToken);
+
+        public Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range, bool checkMatches,
+            SearchFields fields, CancellationToken cancellationToken) =>
+            Task.Run(() => files.ReadAsync(current, range, checkMatches, fields, cancellationToken), cancellationToken);
 
         public Task<SearchOpening> SortAsync(SearchOpening.Indexed current, SearchSort order, SearchRange range,
+            SearchFields fields, CancellationToken cancellationToken) =>
+            Task.Run(() => files.SortAsync(current, order, range, fields, cancellationToken), cancellationToken);
+
+        public Task<SearchOpening> RefreshAsync(SearchOpening.Indexed current, SearchRange range, SearchFields fields,
             CancellationToken cancellationToken) =>
-            Task.Run(() => files.SortAsync(current, order, range, cancellationToken: cancellationToken), cancellationToken);
+            Task.Run(() => files.RefreshAsync(current, range, fields, cancellationToken), cancellationToken);
+
+        public Task<SearchExportOutcome> ExportAsync(SearchQuery query, SearchExport export, IProgress<ulong> progress,
+            CancellationToken cancellationToken) =>
+            files.ExportAsync(query, export, progress, cancellationToken);
     }
 }

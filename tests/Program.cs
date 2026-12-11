@@ -72,7 +72,13 @@ await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: search paging, stale replies, query errors and hidden-page replies.");
+Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
+await Task.Factory.StartNew(SynchronizeChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Synchronize folders compares, filters, drops late replies, stops and starts Sync or Mirror.");
+await Task.Factory.StartNew(ViewerWindowChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and release.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");

@@ -19,6 +19,8 @@ namespace Syno.SyCo.Views;
 public sealed partial class FolderPanel : UserControl
 {
     private readonly Tab _tab;
+    private readonly PanelSummary _summary = new();
+    private bool _summaryRecountQueued;
     private bool _isShown = true;
     private MenuFlyoutItem? _driveStatus;
     private MenuFlyout? _placesMenu;
@@ -41,7 +43,13 @@ public sealed partial class FolderPanel : UserControl
         PathBox.QuerySubmitted += (_, args) => Work.ObserveAsync(SubmitPathAsync(args.QueryText));
         PathBox.PreviewKeyDown += OnPathKeyDown;
         Listing.ItemInvoked += OpenEntry;
-        Listing.SelectionChanged += (_, selection) => tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
+        Listing.ItemContextRequested += (_, request) => EntryMenuRequested?.Invoke(request.Target, request.Position);
+        Listing.SelectionChanged += (_, selection) =>
+        {
+            tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
+            _summary.SetMarks(selection.Items);
+            ShowSummary();
+        };
         StopSizing.Click += (_, _) => tab.StopMeasuring();
         Listing.RealizedItemsChanged += (_, items) => ObserveVisibleRows(items);
         Listing.PreviewKeyDown += OnListKeyDown;
@@ -60,6 +68,9 @@ public sealed partial class FolderPanel : UserControl
     }
 
     internal event EventHandler<KeyRoutedEventArgs>? ListKeyDown;
+
+    /// <summary>A row asks for its menu, at a point of that row or, from the keyboard, at the row.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?>? EntryMenuRequested;
     internal Tab Tab => _tab;
 
     internal void SetSide(Side side)
@@ -181,6 +192,12 @@ public sealed partial class FolderPanel : UserControl
                 break;
             case nameof(Tab.Rows):
                 Listing.ItemsSource = _tab.Rows;
+                _summary.SetRows(_tab.Rows);
+                _summary.SetMarks(Listing.Selection.Items);
+                ShowSummary();
+                break;
+            case nameof(Tab.FreeBytes):
+                FreeSpace.Text = _tab.FreeBytes is { } free ? $"{ByteSize.Format(free)} free" : string.Empty;
                 break;
             case nameof(Tab.Message):
                 Status.Text = _tab.Message ?? string.Empty;
@@ -356,8 +373,23 @@ public sealed partial class FolderPanel : UserControl
         _tab.SetVisibleFolders(names);
     }
 
+    private void ShowSummary()
+    {
+        var text = _summary.Text;
+        if (Summary.Text != text)
+            Summary.Text = text;
+    }
+
     private void OnSizesChanged(object? sender, IReadOnlyList<EntryRow> rows)
     {
+        // Sizes can arrive one folder at a time, so many arrivals share one recount.
+        if (!_summaryRecountQueued)
+            _summaryRecountQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _summaryRecountQueued = false;
+                _summary.RefreshSizes();
+                ShowSummary();
+            });
         if (ReferenceEquals(Listing.Sort?.Column, Listing.Columns[2]))
             Listing.RefreshView(rows);
     }

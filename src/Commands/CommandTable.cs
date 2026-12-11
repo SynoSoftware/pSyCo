@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
@@ -53,6 +54,24 @@ public sealed class Command : ICommand
     }
 }
 
+/// <summary>
+/// What the commands ask of the window and of other features, beyond the constructor's own
+/// delegates. A member left null leaves its commands out of the table.
+/// </summary>
+internal sealed record CommandActions
+{
+    internal PanelClipboard? Clipboard { get; init; }
+    internal PanelShell? Shell { get; init; }
+
+    /// <summary>Asks for the mask of Select (true) or Unselect; null when the person cancels.</summary>
+    internal Func<bool, Task<NameMask?>>? RequestMask { get; init; }
+
+    /// <summary>Opens the file at this path in a Viewer window.</summary>
+    internal Action<string>? View { get; init; }
+    internal Func<Tab, Task>? MultiRename { get; init; }
+    internal Action? SynchronizeFolders { get; init; }
+}
+
 public sealed class CommandTable
 {
     private readonly Dictionary<Shortcut, Command[]> _defaults;
@@ -60,10 +79,13 @@ public sealed class CommandTable
 
     internal CommandTable(MainViewModel window, Action exit, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete,
-        Func<Tab, FileOperationKind, Task>? requestTransfer, Action<Side>? editPath)
+        Func<Tab, FileOperationKind, Task>? requestTransfer, Action<Side>? editPath, CommandActions? actions = null)
     {
         var commander = window.Commander;
+        actions ??= new();
         bool IsCommander() => window.Page == PageId.Commander;
+        bool HasFolder() => IsCommander() && commander.ActiveTab.HasFolder;
+        bool HasFile() => IsCommander() && commander.ActiveTab.Current is { Entry.IsDirectory: false };
         bool CanOpenRoot() => IsCommander() && commander.ActiveTab.Root is { } root && commander.ActiveTab.Path != root;
         bool CanMeasure() => IsCommander() && commander.ActiveTab is { HasFolder: true, IsMeasuring: false };
         bool HasTargets() => IsCommander() && commander.ActiveTab.HasSelection;
@@ -106,6 +128,89 @@ public sealed class CommandTable
             },
         ];
 
+        Command[] selection =
+        [
+            new(CommandId.SelectAll, () => commander.ActiveTab.MarkAll(), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.A, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.InvertSelection, () => commander.ActiveTab.InvertMarks(), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Multiply)],
+            },
+            .. (actions.RequestMask is not { } requestMask ? Array.Empty<Command>() :
+            [
+                new(CommandId.SelectByMask, () => _ = Work.ObserveAsync(MarkByMaskAsync(requestMask, select: true)), HasFolder)
+                {
+                    DefaultShortcuts = [new(VirtualKey.Add)],
+                },
+                new(CommandId.UnselectByMask, () => _ = Work.ObserveAsync(MarkByMaskAsync(requestMask, select: false)), HasFolder)
+                {
+                    DefaultShortcuts = [new(VirtualKey.Subtract)],
+                },
+            ]),
+        ];
+        async Task MarkByMaskAsync(Func<bool, Task<NameMask?>> requestMask, bool select)
+        {
+            if (await requestMask(select) is { } mask)
+                commander.ActiveTab.MarkMatching(mask, select);
+        }
+
+        // These act on the marked entries, or on the cursor's entry when nothing is marked.
+        List<Command> onTargets = [.. transfers];
+        Command[] clipboard = [];
+        if (actions.Clipboard is { } files)
+        {
+            clipboard =
+            [
+                new(CommandId.CutToClipboard, () => _ = Work.ObserveAsync(files.PutFilesAsync(move: true)), HasTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.X, VirtualKeyModifiers.Control)],
+                },
+                new(CommandId.CopyToClipboard, () => _ = Work.ObserveAsync(files.PutFilesAsync(move: false)), HasTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.C, VirtualKeyModifiers.Control), new(VirtualKey.Insert, VirtualKeyModifiers.Control)],
+                },
+                new(CommandId.PasteFromClipboard, () => _ = Work.ObserveAsync(files.PasteAsync()), HasFolder)
+                {
+                    DefaultShortcuts = [new(VirtualKey.V, VirtualKeyModifiers.Control), new(VirtualKey.Insert, VirtualKeyModifiers.Shift)],
+                },
+                new(CommandId.CopyPaths, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: true)), HasTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
+                },
+                new(CommandId.CopyNames, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: false)), HasTargets),
+            ];
+            onTargets.AddRange(clipboard.Where(static command => command.Id != CommandId.PasteFromClipboard));
+        }
+
+        Command[] shell = actions.Shell is not { } windows ? [] :
+        [
+            new(CommandId.ShowInExplorer, () => _ = Work.ObserveAsync(windows.ShowInExplorerAsync()), HasFolder),
+            new(CommandId.ShowProperties, () => _ = Work.ObserveAsync(windows.ShowPropertiesAsync()), HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Enter, VirtualKeyModifiers.Menu)],
+            },
+        ];
+
+        var view = actions.View is not { } showViewer ? null : new Command(CommandId.View, () =>
+        {
+            if (commander.ActiveTab.Current is { Entry.IsDirectory: false } row)
+                showViewer(Path.Join(row.Folder, row.Name));
+        }, HasFile)
+        {
+            DefaultShortcuts = [new(VirtualKey.F3)], RunsInEditor = true,
+        };
+        var multiRename = actions.MultiRename is not { } openMultiRename ? null : new Command(CommandId.MultiRename,
+            () => _ = Work.ObserveAsync(openMultiRename(commander.ActiveTab)), HasTargets)
+        {
+            DefaultShortcuts = [new(VirtualKey.M, VirtualKeyModifiers.Control)], RunsInEditor = true,
+        };
+        if (multiRename is not null)
+            onTargets.Add(multiRename);
+        var synchronize = actions.SynchronizeFolders is not { } showSynchronize ? null
+            : new Command(CommandId.SynchronizeFolders, showSynchronize, IsCommander);
+
         All = Array.AsReadOnly<Command>([
             new(CommandId.Back, window.Back, () => window.CanGoBack)
             {
@@ -119,7 +224,9 @@ public sealed class CommandTable
                 RunsInEditor = true,
             },
             new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
+            .. (view is null ? Array.Empty<Command>() : new[] { view }),
             rename,
+            .. (multiRename is null ? Array.Empty<Command>() : new[] { multiRename }),
             .. transfers,
             new(CommandId.NewFolder, () => EditName(EntryNameAction.CreateFolder),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
@@ -127,9 +234,13 @@ public sealed class CommandTable
                 DefaultShortcuts = [new(VirtualKey.F7)], RunsInEditor = true,
             },
             .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
+            .. clipboard,
+            .. selection,
+            .. shell,
             calculateSizes,
             calculatePanelSizes,
             markDifferences,
+            .. (synchronize is null ? Array.Empty<Command>() : new[] { synchronize }),
             new(CommandId.RefreshFolder, () => commander.ActiveTab.Refresh(),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
             {
@@ -216,12 +327,15 @@ public sealed class CommandTable
             if (!ReferenceEquals(sender, commander.ActiveTab))
                 return;
             if (change.PropertyName is nameof(Tab.Current) or nameof(Tab.Rows))
+            {
                 rename.Refresh();
+                view?.Refresh();
+            }
             if (change.PropertyName is nameof(Tab.HasSelection) or nameof(Tab.Rows) or nameof(Tab.CanCompare))
             {
                 delete?.Refresh();
-                foreach (var transfer in transfers)
-                    transfer.Refresh();
+                foreach (var command in onTargets)
+                    command.Refresh();
             }
             if (change.PropertyName is nameof(Tab.IsMeasuring) or nameof(Tab.Rows))
             {

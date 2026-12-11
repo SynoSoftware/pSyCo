@@ -1,0 +1,253 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.RenamePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
+    xmlns:table="using:Syno.TableView"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
+    <!-- The rules stand in the left pane; the entries with their new names
+         take the rest, with the status and the commands under them. -->
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource OverlayCornerRadius}">
+            <ScrollViewer x:Name="RulesPane" VerticalScrollBarVisibility="Auto">
+                <StackPanel Padding="16" Spacing="24">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Multi-Rename" Style="{StaticResource SurfaceTitleTextStyle}"
+                                   AutomationProperties.HeadingLevel="Level1" />
+                        <controls:ActionButton Text="Reset" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
+                                               HorizontalAlignment="Stretch"
+                                               Command="{x:Bind Model.Reset, Mode=OneTime}"
+                                               ToolTipService.ToolTip="Set every rule to its default and drop the names typed in the list" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="NameBox" Header="Name" AccessKey="M" IsSpellCheckEnabled="False"
+                                     Text="{x:Bind Model.NameMask, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTipService.ToolTip="The new name. [N] is the old name, [C] the counter (Alt+M)" />
+                            <controls:ActionButton x:Name="NameInsert" Grid.Column="1" VerticalAlignment="Bottom"
+                                                   Text="Insert" Glyph="{x:Bind icons:Segoe.Plus, Mode=OneTime}"
+                                                   ToolTipService.ToolTip="Insert a placeholder at the caret in Name" />
+                        </Grid>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ExtensionBox" Header="Extension" AccessKey="X" IsSpellCheckEnabled="False"
+                                     Text="{x:Bind Model.ExtensionMask, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTipService.ToolTip="The new extension. [E] is the old one; empty leaves out the dot (Alt+X)" />
+                            <controls:ActionButton x:Name="ExtensionInsert" Grid.Column="1" VerticalAlignment="Bottom"
+                                                   Text="Insert" Glyph="{x:Bind icons:Segoe.Plus, Mode=OneTime}"
+                                                   ToolTipService.ToolTip="Insert a placeholder at the caret in Extension" />
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Search and replace" Style="{StaticResource GroupTitleTextStyle}"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBox Header="Search for" AccessKey="S" IsSpellCheckEnabled="False"
+                                 Text="{x:Bind Model.SearchFor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTipService.ToolTip="* is any characters and ? one. | separates pairs, such as ä|ö (Alt+S)" />
+                        <TextBox Header="Replace with" AccessKey="E" IsSpellCheckEnabled="False"
+                                 Text="{x:Bind Model.ReplaceWith, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTipService.ToolTip="| separates pairs, such as ae|oe. With a regular expression, $1 is the first group (Alt+E)" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <CheckBox Content="Match case" IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
+                                      ToolTipService.ToolTip="Find only text with the same upper and lower case" />
+                            <CheckBox Grid.Row="1" Content="First only" IsChecked="{x:Bind Model.FirstOnly, Mode=TwoWay}"
+                                      ToolTipService.ToolTip="Replace only the first match of each pair" />
+                            <CheckBox Grid.Row="2" Content="Extension too" IsChecked="{x:Bind Model.IncludeExtension, Mode=TwoWay}"
+                                      ToolTipService.ToolTip="Search the extension too, not only the name" />
+                            <CheckBox Grid.Column="1" Content="Regular expression"
+                                      IsChecked="{x:Bind Model.RegularExpression, Mode=TwoWay}"
+                                      ToolTipService.ToolTip="Search for takes the syntax of Search's regex:" />
+                            <CheckBox Grid.Row="1" Grid.Column="1" Content="Whole name"
+                                      IsChecked="{x:Bind Model.WholeName, Mode=TwoWay}"
+                                      IsEnabled="{x:Bind Model.RegularExpression, Mode=OneWay}"
+                                      ToolTipService.ToolTip="Replace the whole name when the regular expression matches" />
+                        </Grid>
+                    </StackPanel>
+
+                    <ComboBox Header="Case" AccessKey="A" HorizontalAlignment="Stretch"
+                              SelectedIndex="{x:Bind Model.CaseIndex, Mode=TwoWay}"
+                              ToolTipService.ToolTip="Changes the case of the new name last (Alt+A)">
+                        <x:String>Unchanged</x:String>
+                        <x:String>All lowercase</x:String>
+                        <x:String>All UPPERCASE</x:String>
+                        <x:String>First letter uppercase</x:String>
+                        <x:String>First of each word uppercase</x:String>
+                        <x:String>First of each word uppercase (English in Titles)</x:String>
+                    </ComboBox>
+
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Counter [C]" Style="{StaticResource GroupTitleTextStyle}"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <NumberBox Header="Start" AccessKey="T" Minimum="-999999999" Maximum="999999999"
+                                       ValidationMode="InvalidInputOverwritten"
+                                       Value="{x:Bind Model.CounterStart, Mode=TwoWay}"
+                                       ToolTipService.ToolTip="The first row's number (Alt+T)" />
+                            <NumberBox Grid.Column="1" Header="Step" AccessKey="P" Minimum="-999999999" Maximum="999999999"
+                                       ValidationMode="InvalidInputOverwritten"
+                                       Value="{x:Bind Model.CounterStep, Mode=TwoWay}"
+                                       ToolTipService.ToolTip="Added for each row (Alt+P)" />
+                            <ComboBox Grid.Column="2" Header="Digits" AccessKey="D" HorizontalAlignment="Stretch"
+                                      SelectedIndex="{x:Bind Model.DigitsIndex, Mode=TwoWay}"
+                                      ToolTipService.ToolTip="Zeros fill the number to this many digits. Auto takes the digits of the largest number (Alt+D)">
+                                <x:String>1</x:String>
+                                <x:String>2</x:String>
+                                <x:String>3</x:String>
+                                <x:String>4</x:String>
+                                <x:String>5</x:String>
+                                <x:String>6</x:String>
+                                <x:String>7</x:String>
+                                <x:String>8</x:String>
+                                <x:String>9</x:String>
+                                <x:String>10</x:String>
+                                <x:String>Auto</x:String>
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <Grid Grid.Column="1" Padding="10,8" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Border BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}">
+                <table:Table x:Name="Entries" SortMode="External" IsTabStop="True"
+                             AutomationProperties.Name="Entries and their new names">
+                    <table:Table.Columns>
+                        <table:Column x:Name="OldNameColumn" DisplayName="Old name" Width="200" CanHide="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind OldName, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="NewNameColumn" DisplayName="New name" Width="200" CanHide="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind NewName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="StatusColumn" DisplayName="Status" Width="180"
+                                      CanShrink="False" CanGrow="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <controls:StatusIcon Glyph="{x:Bind local:RenamePage.StateGlyph(State), Mode=OneWay}"
+                                                             Tone="{x:Bind local:RenamePage.StateTone(State), Mode=OneWay}" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneWay}"
+                                                   Style="{StaticResource BodyTextStyle}"
+                                                   controls:Trimming.ShowsToolTip="True" />
+                                    </Grid>
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="ExtensionColumn" DisplayName="Ext." Width="64"
+                                      CanShrink="False" CanGrow="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind Extension, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="SizeColumn" DisplayName="Size" Width="96" CellAlignment="Right"
+                                      CanShrink="False" CanGrow="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind SizeText, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                               TextAlignment="Right" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="ModifiedColumn" DisplayName="Date modified" ShortName="Date" Width="140"
+                                      CanShrink="False" CanGrow="False">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind ModifiedText, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                        <table:Column x:Name="LocationColumn" DisplayName="Location" Width="200">
+                            <table:Column.CellTemplate>
+                                <DataTemplate x:DataType="viewmodels:RenameItem">
+                                    <TextBlock Text="{x:Bind Location, Mode=OneTime}" Style="{StaticResource SecondaryTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </DataTemplate>
+                            </table:Column.CellTemplate>
+                        </table:Column>
+                    </table:Table.Columns>
+                    <table:Table.EmptyContent>
+                        <controls:EmptyState Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
+                                             Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}" />
+                    </table:Table.EmptyContent>
+                </table:Table>
+            </Border>
+
+            <Grid Grid.Row="1" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <controls:StatusIcon Glyph="{x:Bind local:RenamePage.ErrorGlyph(Model.IsStatusError), Mode=OneWay}"
+                                         Tone="Critical" Text="Error" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind Model.Status, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                               controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+                </Grid>
+                <controls:ButtonRow Grid.Column="1">
+                    <controls:ActionButton Text="Undo" Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}" AccessKey="U"
+                                           Command="{x:Bind Model.Undo, Mode=OneTime}"
+                                           ToolTipService.ToolTip="Give the entries of the last Multi-Rename their old names (Alt+U)" />
+                    <controls:ActionButton Text="Rename" Glyph="{x:Bind local:RenamePage.RenameGlyph, Mode=OneTime}"
+                                           Command="{x:Bind Model.Rename, Mode=OneTime}"
+                                           ToolTipService.ToolTip="Rename the entries that get a new name. Nothing is replaced (Enter)" />
+                </controls:ButtonRow>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

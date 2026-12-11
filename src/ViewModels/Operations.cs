@@ -37,6 +37,8 @@ internal abstract record TransferOptions(string Destination)
     internal sealed record Mirror(string Destination) : TransferOptions(Destination);
 }
 
+internal readonly record struct PathTransfers(int Started, int Skipped);
+
 internal sealed record RenameDraft(ImmutableArray<RenameRow> Rows, RenameNameLookup Known);
 
 internal sealed record OperationFolders(OperationActivity Activity, FolderReference Source, IEnumerable<FolderEntry>? Taken = null)
@@ -170,6 +172,180 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
 
         var destination = ReferenceEquals(tab, commander.Left) ? commander.Right.Path : commander.Left.Path;
         return RequestAsync(tab, (selection, token) => PrepareTransferAsync(selection, kind, destination, token));
+    }
+
+    /// <summary>
+    /// Starts Copy or Move of entries named by path into <paramref name="destination"/>, one operation for
+    /// each folder the entries come from. It asks nothing, because a paste has no question: a file that
+    /// already exists is asked about in File operations, and a copy into its own folder keeps both.
+    /// </summary>
+    /// <returns>How many operations started and how many paths were left out because Windows could not
+    /// read them; null when nothing could start.</returns>
+    internal async Task<PathTransfers?> TransferPathsAsync(FileOperationKind kind, IReadOnlyList<string> paths,
+        string destination)
+    {
+        if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            throw new ArgumentOutOfRangeException(nameof(kind));
+
+        var token = _closing.Token;
+        if (token.IsCancellationRequested || _confirming || paths.Count == 0)
+            return null;
+
+        FileOperations session;
+        List<TransferActivity> started;
+        int skipped;
+        _confirming = true;
+        try
+        {
+            if (await OpenForNewWorkAsync() is not { } opened)
+                return null;
+            session = opened;
+            (started, skipped) = await Task.Run(() => StartTransfers(session, kind, paths, destination, token), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested)
+                await showFailure("File operations could not open their recovery folder.");
+            return null;
+        }
+        finally
+        {
+            _confirming = false;
+        }
+
+        foreach (var activity in started)
+            _ = Work.ObserveAsync(ObserveAsync(activity, session, new(activity.Source!), token));
+        return new(started.Count, skipped);
+    }
+
+    /// <summary>Renames the captured rows to the names the Multi-Rename page shows, as an operation of the queue.</summary>
+    /// <returns>The batch's report, or null when it did not start or the window closed.</returns>
+    internal Task<RenameReport?> RenameAsync(ImmutableArray<RenameRow> rows, ImmutableArray<RenameName> names) =>
+        RunRenameAsync(session => session.StartRename(rows, names, _closing.Token),
+            rows.IsDefaultOrEmpty ? string.Empty : rows[0].Parent);
+
+    /// <summary>Gives the entries of a finished Multi-Rename batch their old names.</summary>
+    internal Task<RenameReport?> UndoRenameAsync(RenameReport report, string folder) =>
+        RunRenameAsync(session => session.UndoRename(report, _closing.Token), folder);
+
+    private async Task<RenameReport?> RunRenameAsync(Func<FileOperations, Operation<RenameProgress, RenameReport>> start,
+        string folder)
+    {
+        if (await StartAsync(session => new RenameActivity(start(session)) { Source = folder }) is not var (activity, session))
+            return null;
+        await ObserveAsync(activity, session, new FolderReference(folder), _closing.Token);
+        return activity.Report;
+    }
+
+    /// <summary>Reviews the destination's extra entries for Synchronize folders. Dispose an available review.</summary>
+    internal async Task<MirrorReviewOutcome> ReviewMirrorAsync(string source, string destination,
+        CancellationToken cancellationToken)
+    {
+        var session = (await RestoreSessionAsync()).Operations;
+        return await session.ReviewMirrorAsync(source, destination, cancellationToken);
+    }
+
+    /// <summary>Starts the Sync or Mirror that Synchronize folders asks for.</summary>
+    /// <returns>False when File operations did not accept it, such as while interrupted operations wait.</returns>
+    internal async Task<bool> SynchronizeAsync(SynchronizeRequest request)
+    {
+        var token = _closing.Token;
+        var kind = request.Mirror ? FileOperationKind.Mirror : FileOperationKind.Sync;
+        if (await StartAsync(session => new TransferActivity(request.Mirror
+                    ? session.StartMirror(request.Source, request.Destination, token)
+                    : session.StartSync(request.Source, request.Destination, token),
+                kind, new TransferDestination.Typed(request.Destination)) { Source = request.Source.Path })
+            is not var (activity, session))
+            return false;
+        _ = Work.ObserveAsync(ObserveAsync(activity, session, request.Source, token));
+        return true;
+    }
+
+    /// <summary>Starts an operation that asks the person nothing, off the UI thread.</summary>
+    /// <returns>Null when File operations did not accept new work or the window is closing.</returns>
+    private async Task<(TActivity Activity, FileOperations Session)?> StartAsync<TActivity>(
+        Func<FileOperations, TActivity> start) where TActivity : OperationActivity
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested)
+            return null;
+        try
+        {
+            if (await OpenForNewWorkAsync() is not { } session)
+                return null;
+            var activity = await Task.Run(() => start(session), token);
+            return token.IsCancellationRequested ? null : (activity, session);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested)
+                await showFailure("File operations could not open their recovery folder.");
+            return null;
+        }
+    }
+
+    private static (List<TransferActivity> Started, int Skipped) StartTransfers(FileOperations session,
+        FileOperationKind kind, IReadOnlyList<string> paths, string destination, CancellationToken token)
+    {
+        var skipped = 0;
+        Dictionary<string, ImmutableArray<FolderEntry>.Builder> folders = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            token.ThrowIfCancellationRequested();
+            var entryPath = Path.TrimEndingDirectorySeparator(path);
+            if (Path.GetDirectoryName(entryPath) is not { Length: > 0 } folder || ReadEntry(entryPath) is not { } entry)
+            {
+                skipped++;
+                continue;
+            }
+            if (!folders.TryGetValue(folder, out var entries))
+                folders.Add(folder, entries = ImmutableArray.CreateBuilder<FolderEntry>());
+            entries.Add(entry);
+        }
+
+        List<TransferActivity> started = [];
+        var target = new TransferDestination.Folder(destination);
+        foreach (var (folder, entries) in folders)
+        {
+            var inPlace = StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(folder),
+                Path.TrimEndingDirectorySeparator(destination));
+            // Entries moved into the folder that holds them are already where the person wants them.
+            if (inPlace && kind == FileOperationKind.Move)
+                continue;
+            var selection = new TransferSelection(new FolderReference(folder), target, entries.DrainToImmutable(),
+                inPlace ? ExistingFiles.KeepBoth : ExistingFiles.Ask);
+            var operation = kind == FileOperationKind.Copy
+                ? session.StartCopy(selection, token)
+                : session.StartMove(selection, token);
+            started.Add(new(operation, kind, target) { Source = folder });
+        }
+        return (started, skipped);
+    }
+
+    private static FolderEntry? ReadEntry(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            // A missing entry reads as -1, not as an exception.
+            if ((int)info.Attributes == -1)
+                return null;
+            var isFolder = (info.Attributes & FileAttributes.Directory) != 0;
+            return new(info.Name, info.Attributes, isFolder ? null : info.Length, info.LastWriteTimeUtc);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Security.SecurityException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private async Task RequestAsync(Tab tab, Func<Selection, CancellationToken, Task<OperationActivity?>> prepare)

@@ -66,9 +66,60 @@ static class SearchChecks
             "A broad answer held more rows than the limit or hid how many it left out.");
         await broad.ReadVisibleAsync([broad.Rows[^1]]).WaitAsync(token);
         Check(broad.Rows[^1].Name == $"{Search.RowLimit - 1}.txt", "The last listed row of a broad answer was not read.");
+        await broad.CloseAsync();
+
+        held = index.Hold();
+        var opened = index.Opened;
+        var unmatched = search.SetMatchAsync(QueryMatch.Anywhere, matchCase: true, matchPath: false);
+        await held.Started.Task.WaitAsync(token);
+        await search.SetMatchAsync(QueryMatch.WholeWords, matchCase: true, matchPath: false).WaitAsync(token);
+        shown = search.Rows;
+        held.Reply.SetResult(index.Answer(0, label: "unmatched"));
+        await unmatched.WaitAsync(token);
+        Check(index.Opened == opened + 2 && ReferenceEquals(search.Rows, shown) && search.Rows[0].Folder != @"C:\unmatched",
+            "A match option did not search again, or the reply for the older options replaced the newer results.");
 
         await search.FindAsync(string.Empty).WaitAsync(token);
         Check(search.State == SearchState.Waiting && search.Rows.Count == 0, "Clearing the box kept the results.");
+        await search.CloseAsync();
+
+        await CheckSelectionAsync(token);
+        await CheckRefreshAsync(token);
+    }
+
+    private static async Task CheckSelectionAsync(CancellationToken token)
+    {
+        var index = new FakeIndex(total: 1_000);
+        var search = new Search(index, _ => Task.CompletedTask);
+        await search.FindAsync("report").WaitAsync(token);
+        var rows = search.Rows;
+        await search.SelectAsync([rows[1], rows[2], rows[99], rows[600]], rows[1]).WaitAsync(token);
+        Check(index.Reads.Contains(new SearchRange(512, 256)) && rows[600].Name == "600.txt",
+            "A selected row that was never on screen was not read.");
+        Check(search.SelectionSummary == "4 selected, 603 B, 1 size unknown" && search.CanCopy && !search.CanShowProperties,
+            "The selection did not total the known sizes and count the unknown one.");
+
+        await search.SelectAsync([rows[3]], rows[3]).WaitAsync(token);
+        Check(search.CanShowProperties && search.CanOpenLocation, "One read entry could not show its properties or location.");
+        await search.CloseAsync();
+    }
+
+    private static async Task CheckRefreshAsync(CancellationToken token)
+    {
+        var index = new FakeIndex(total: 1_000);
+        var search = new Search(index, _ => Task.CompletedTask);
+        await search.FindAsync("report").WaitAsync(token);
+        var version = search.ListVersion;
+        var rows = search.Rows;
+        await search.ReadVisibleAsync([rows[4], rows[5], rows[6]]).WaitAsync(token);
+        await search.SelectAsync([rows[5]], rows[5]).WaitAsync(token);
+        ResultRow? replaced = null;
+        search.SelectionReplaced += row => replaced = row;
+        index.Inserted = 1;
+        await search.RefreshAsync().WaitAsync(token);
+        Check(search.ListVersion == version && ReferenceEquals(search.Rows[0], rows[0]) && search.Rows.Count == 1_001,
+            "A refresh replaced the rows instead of taking the new matches into them.");
+        Check(replaced is { Position: 6, Name: "5.txt" }, "A refresh lost the focused file that is still listed.");
         await search.CloseAsync();
     }
 
@@ -87,52 +138,73 @@ static class SearchChecks
             throw new InvalidOperationException(message);
     }
 
-    /// <summary>An index that answers <c>total</c> rows named by position, in folders named by request.</summary>
+    /// <summary>An index that answers <c>total</c> rows named by position, in folders named by request.
+    /// Every hundredth file's size is unknown.</summary>
     private sealed class FakeIndex(ulong total) : IResultSource
     {
         private Held? _held;
-        private int _opened;
 
         internal List<SearchRange> Reads { get; } = [];
+        internal int Opened { get; private set; }
         internal int Sorts { get; private set; }
+
+        /// <summary>How many new files a refresh finds before the first one, in a new snapshot.</summary>
+        internal uint Inserted { get; set; }
 
         internal Held Hold() => _held = new Held();
 
-        public Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, CancellationToken cancellationToken)
+        public Task<SearchOpening> OpenAsync(SearchQuery query, SearchSort order, SearchFields fields,
+            CancellationToken cancellationToken)
         {
-            _opened++;
+            Opened++;
             if (_held is { } held)
             {
                 _held = null;
                 held.Started.SetResult();
                 return ReplyAsync(held);
             }
-            return Task.FromResult<SearchOpening>(new SearchOpening.Indexed(query, order, Answer(0, $"open{_opened}")));
+            return Task.FromResult<SearchOpening>(new SearchOpening.Indexed(query, order, Answer(0, $"open{Opened}")));
 
             async Task<SearchOpening> ReplyAsync(Held waiting) =>
                 new SearchOpening.Indexed(query, order, await waiting.Reply.Task);
         }
 
-        public Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range,
-            CancellationToken cancellationToken)
+        public Task<SearchOpening> ReadAsync(SearchOpening.Indexed current, SearchRange range, bool checkMatches,
+            SearchFields fields, CancellationToken cancellationToken)
         {
             Reads.Add(range);
             return Task.FromResult<SearchOpening>(current with { Page = Answer(range.Offset, "read", range.Count) });
         }
 
         public Task<SearchOpening> SortAsync(SearchOpening.Indexed current, SearchSort order, SearchRange range,
-            CancellationToken cancellationToken)
+            SearchFields fields, CancellationToken cancellationToken)
         {
             Sorts++;
             return Task.FromResult<SearchOpening>(current with { Order = order, Page = Answer(0, "sorted") });
         }
 
-        internal SearchPage Answer(uint offset, string label, uint count = SearchRange.Limit)
+        public Task<SearchOpening> RefreshAsync(SearchOpening.Indexed current, SearchRange range, SearchFields fields,
+            CancellationToken cancellationToken)
         {
+            var label = Path.GetFileName(Path.GetDirectoryName(current.Page.Rows[0].Path))!;
+            return Task.FromResult<SearchOpening>(current with { Page = Answer(range.Offset, label, range.Count, Inserted) });
+        }
+
+        public Task<SearchExportOutcome> ExportAsync(SearchQuery query, SearchExport export, IProgress<ulong> progress,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<SearchExportOutcome>(new SearchExportOutcome.Cancelled());
+
+        internal SearchPage Answer(uint offset, string label, uint count = SearchRange.Limit, uint inserted = 0)
+        {
+            var listed = total + inserted;
             var rows = new List<SearchRow>();
-            for (var position = (ulong)offset; position < Math.Min(total, offset + (ulong)count); position++)
-                rows.Add(new SearchRow($@"C:\{label}\{position}.txt", false, position, null, null, null));
-            return new SearchPage(offset, total, rows, new SearchSnapshot(1u), IndexReady: true,
+            for (var position = (ulong)offset; position < Math.Min(listed, offset + (ulong)count); position++)
+            {
+                var file = position < inserted ? $"new{position}" : (position - inserted).ToString();
+                ulong? bytes = position % 100 == 99 ? null : position - Math.Min(position, inserted);
+                rows.Add(new SearchRow($@"C:\{label}\{file}.txt", false, bytes, null, null, null));
+            }
+            return new SearchPage(offset, listed, rows, new SearchSnapshot(1u + inserted), IndexReady: true,
                 HasIncompleteCoverage: false, HasPendingMetadata: false, MatchesChanged: false, [], [], []);
         }
     }

@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Files;
 
@@ -20,6 +21,16 @@ internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnly
             if (target is EntryRow row && Contains(row))
                 yield return row.Entry;
         }
+    }
+
+    /// <summary>The full paths of <see cref="SelectedEntries"/>, for the acts that name entries by path.</summary>
+    internal ImmutableArray<string> SelectedPaths(CancellationToken token)
+    {
+        var folder = Folder.Listing.Folder;
+        var paths = ImmutableArray.CreateBuilder<string>();
+        foreach (var entry in SelectedEntries(token))
+            paths.Add(Path.Join(folder, entry.Name));
+        return paths.DrainToImmutable();
     }
 }
 internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right);

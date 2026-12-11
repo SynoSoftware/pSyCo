@@ -12,6 +12,17 @@ public sealed class ResultRow : INotifyPropertyChanged
     // An empty name tells a bound cell that every property changed.
     private static readonly PropertyChangedEventArgs Filled = new(string.Empty);
 
+    // FileAttributes has no names for Unpinned (U), Pinned (P) and Recall on data access (M).
+    private static readonly (char Letter, FileAttributes Attribute)[] AttributeLetters =
+    [
+        ('R', FileAttributes.ReadOnly), ('H', FileAttributes.Hidden), ('S', FileAttributes.System),
+        ('D', FileAttributes.Directory), ('A', FileAttributes.Archive), ('V', FileAttributes.IntegrityStream),
+        ('X', FileAttributes.NoScrubData), ('N', FileAttributes.Normal), ('T', FileAttributes.Temporary),
+        ('L', FileAttributes.ReparsePoint), ('C', FileAttributes.Compressed), ('O', FileAttributes.Offline),
+        ('I', FileAttributes.NotContentIndexed), ('E', FileAttributes.Encrypted),
+        ('U', (FileAttributes)0x10_0000), ('P', (FileAttributes)0x8_0000), ('M', (FileAttributes)0x40_0000)
+    ];
+
     internal ResultRow(int position) => Position = position;
 
     internal int Position { get; }
@@ -21,8 +32,12 @@ public sealed class ResultRow : INotifyPropertyChanged
     {
         null => string.Empty,
         { Path: null } => "No longer exists",
-        { Path: { } path } => Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path
+        { Path: { } path } => NameOf(path)
     };
+
+    /// <returns>The last part of <paramref name="path"/>, or the whole path of a drive's root.</returns>
+    internal static string NameOf(string path) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
 
     public string Folder => Entry?.Path is { } path ? Path.GetDirectoryName(path) ?? string.Empty : string.Empty;
 
@@ -36,6 +51,40 @@ public sealed class ResultRow : INotifyPropertyChanged
 
     public string ModifiedText => Entry is { IsGone: false, Modified: { } modified }
         ? modified.ToLocalTime().ToString("g") : string.Empty;
+
+    public string CreatedText => Entry is { IsGone: false, Details.Created: { } created }
+        ? created.ToLocalTime().ToString("g") : string.Empty;
+
+    public string Extension => Entry is { IsDirectory: false, Path: { } path } ? Path.GetExtension(path).TrimStart('.') : string.Empty;
+
+    /// <summary>The attribute letters in es's order, as gozler prints them.</summary>
+    public string AttributesText
+    {
+        get
+        {
+            if (Entry is not { IsGone: false, Attributes: { } attributes })
+                return string.Empty;
+            Span<char> letters = stackalloc char[AttributeLetters.Length];
+            var count = 0;
+            foreach (var (letter, attribute) in AttributeLetters)
+            {
+                if ((attributes & attribute) != 0)
+                    letters[count++] = letter;
+            }
+            return new string(letters[..count]);
+        }
+    }
+
+    public string FilesText => Entry is { IsGone: false, Details.Files: { } files } ? files.ToString("N0") : string.Empty;
+
+    public string FoldersText => Entry is { IsGone: false, Details.Folders: { } folders } ? folders.ToString("N0") : string.Empty;
+
+    /// <summary>The writes of the last hour; empty for none or unknown ones.</summary>
+    public string WritesText => Entry is { IsGone: false, Details.Writes: { Count: > 0 } writes } ? writes.Count.ToString("N0") : string.Empty;
+
+    /// <summary>The bytes the writes are known to have put on the disk, after "≥ " when that is only the least.</summary>
+    public string WrittenText => Entry is { IsGone: false, Details.Writes: { Count: > 0, Bytes: { } bytes } writes }
+        ? (writes.BytesAtLeast ? "≥ " : string.Empty) + bytes.ToString("N0") : string.Empty;
 
     // A list row's accessible name is its item's text, so a screen reader reads the name.
     public override string ToString() => Name;

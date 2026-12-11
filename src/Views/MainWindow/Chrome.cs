@@ -4,7 +4,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Syno.SyCo.Services.Desktop;
 using Windows.Foundation;
 using Windows.Graphics;
 
@@ -14,19 +13,6 @@ public sealed partial class MainWindow
 {
     private InputNonClientPointerSource? _captionInput;
     private bool _captionUpdateQueued;
-
-    private async Task SetWindowIconAsync()
-    {
-        var icon = await Task.Run(WindowIcon.Load);
-        if (_isClosing || icon.IsInvalid)
-        {
-            icon.Dispose();
-            return;
-        }
-
-        Closed += (_, _) => icon.Dispose();
-        AppWindow.SetIcon(Win32Interop.GetIconIdFromIcon(icon.DangerousGetHandle()));
-    }
 
     private void InitializeCaption()
     {

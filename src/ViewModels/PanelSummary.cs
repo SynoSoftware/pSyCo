@@ -1,0 +1,77 @@
+using Syno.SyCo.Models;
+
+namespace Syno.SyCo.ViewModels;
+
+/// <summary>
+/// The text of a panel's status line: how many entries the panel lists or has marked, and their size.
+/// It counts the listing once per listing and the marks once per change of the marks, so a cursor move costs nothing.
+/// </summary>
+internal sealed class PanelSummary
+{
+    private IReadOnlyList<EntryRow> _rows = [];
+    private IReadOnlyList<object> _marks = [];
+    private Tally _listed;
+    private Tally _marked;
+
+    internal string Text => Describe(_listed, _marked);
+
+    internal void SetRows(IReadOnlyList<EntryRow> rows)
+    {
+        _rows = rows;
+        _listed = Tally.Of(rows);
+    }
+
+    internal void SetMarks(IReadOnlyList<object> marks)
+    {
+        if (ReferenceEquals(_marks, marks))
+            return;
+        _marks = marks;
+        _marked = Tally.Of(marks);
+    }
+
+    /// <summary>Counts again after folder sizes arrived for rows that are already listed.</summary>
+    internal void RefreshSizes()
+    {
+        _listed = Tally.Of(_rows);
+        _marked = Tally.Of(_marks);
+    }
+
+    /// <summary>
+    /// A size that is not known never hides the sizes that are: "14 items · (3.4 GiB, 12 unknown)".
+    /// </summary>
+    internal static string Describe(Tally listed, Tally marked)
+    {
+        var counted = marked.Items == 0 ? listed : marked;
+        var count = marked.Items != 0 ? $"{marked.Items:N0} of {listed.Items:N0} selected"
+            : listed.Items == 1 ? "1 item" : $"{listed.Items:N0} items";
+        if (counted.Items == 0)
+            return count;
+        if (counted.Unknown == 0)
+            return $"{count} · {ByteSize.Format(counted.Bytes)}";
+        return counted.Unknown == counted.Items
+            ? $"{count} · ({counted.Unknown:N0} unknown)"
+            : $"{count} · ({ByteSize.Format(counted.Bytes)}, {counted.Unknown:N0} unknown)";
+    }
+
+    /// <param name="Unknown">The entries, folders in practice, whose size is not read yet.</param>
+    internal readonly record struct Tally(int Items, ulong Bytes, int Unknown)
+    {
+        internal static Tally Of(IReadOnlyList<object> rows)
+        {
+            ulong bytes = 0;
+            var items = 0;
+            var unknown = 0;
+            for (var index = 0; index < rows.Count; index++)
+            {
+                if (rows[index] is not EntryRow row)
+                    continue;
+                items++;
+                if (row.Size is { } size)
+                    bytes += size;
+                else
+                    unknown++;
+            }
+            return new(items, bytes, unknown);
+        }
+    }
+}

@@ -1,0 +1,115 @@
+using Syno.Files;
+using Syno.SyCo;
+using Syno.SyCo.ViewModels;
+
+/// <summary>The Viewer's lasting rules, on real temporary files: one page read at a byte position,
+/// navigation, Find, Copy, a file that cannot open, and release of the file when the window closes.</summary>
+static class ViewerWindowChecks
+{
+    internal static async Task CheckAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var folder = Directory.CreateTempSubdirectory("psyco-viewer-");
+        try
+        {
+            // 200,000 lines of 13 bytes, so line n starts at byte 13 * n.
+            var log = Path.Combine(folder.FullName, "app.log");
+            await File.WriteAllTextAsync(log, string.Concat(Enumerable.Range(0, 200_000).Select(n => $"line {n:D6}\r\n")), token);
+            string? clipboard = null;
+            var viewer = new ViewerDocument(log, text =>
+            {
+                clipboard = text;
+                return Task.FromResult(true);
+            });
+            viewer.Resize(10, 80);
+            await viewer.OpenAsync().WaitAsync(token);
+            Check(viewer.State == ViewerState.Shown && viewer.Mode == ViewerMode.Text && viewer.EncodingName == "UTF-8" &&
+                  viewer.PageText.StartsWith("line 000000\nline 000001", StringComparison.Ordinal) &&
+                  viewer.PageText.Split('\n').Length == 10 && viewer.PositionText == "Top" &&
+                  viewer.SizeText == $"{2_600_000:N0} bytes",
+                "A text file did not open at its start in UTF-8 with one page of rows.");
+
+            viewer.GoToEnd();
+            await WaitUntilAsync(() => viewer.PositionText == "End", token);
+            Check(viewer.PageText.EndsWith("line 199999", StringComparison.Ordinal),
+                "End did not show the file's last line at the bottom.");
+
+            viewer.ScrollTo(0.5);
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 100000", StringComparison.Ordinal), token);
+            Check(viewer.PositionText == "50%", "A jump to the middle of the file did not show the middle.");
+
+            viewer.ScrollRows(1);
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 100001", StringComparison.Ordinal), token);
+            viewer.ScrollPages(1);
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 100011", StringComparison.Ordinal), token);
+            viewer.ScrollRows(-11);
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 100000", StringComparison.Ordinal), token);
+
+            viewer.GoToStart();
+            await WaitUntilAsync(() => viewer.PositionText == "Top", token);
+            viewer.FindText = "line 150000";
+            viewer.FindNext.Execute(null);
+            await WaitUntilAsync(() => viewer.PageText.StartsWith("line 150000", StringComparison.Ordinal), token);
+            Check(viewer.Highlights is [{ Start: 0, Length: 11 }] && viewer.Copy.CanExecute(null),
+                "Find did not select the match and show its line at the top.");
+
+            viewer.Copy.Execute(null);
+            await WaitUntilAsync(() => clipboard is not null, token);
+            Check(clipboard == "line 150000", "Copy did not put the selected text on the clipboard.");
+
+            viewer.FindText = "missing";
+            viewer.FindNext.Execute(null);
+            await WaitUntilAsync(() => viewer.NoticeKind == ViewerNoticeKind.Warning, token);
+            Check(viewer.Notice == "Couldn’t find “missing”." && viewer.Highlights.Count == 1,
+                "A Find with no match did not say so, or dropped the selection.");
+
+            viewer.ShowHex.Execute(null);
+            await WaitUntilAsync(() => viewer.IsHex, token);
+            Check(viewer.Highlights.Count == 0 && viewer.PositionText == (13 * 150_000).ToString("X8"),
+                "Hex did not show the shown byte's row, or kept a part of the text selected.");
+
+            await viewer.CloseAsync().WaitAsync(token);
+            // The handle is closed, so nothing else holds the file.
+            using (File.Open(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+            }
+
+            var binary = Path.Combine(folder.FullName, "image.bin");
+            await File.WriteAllBytesAsync(binary, [0x4D, 0x5A, 0x00, 0x01, .. new byte[60]], token);
+            var hex = new ViewerDocument(binary, _ => Task.FromResult(true));
+            hex.Resize(10, 80);
+            await hex.OpenAsync().WaitAsync(token);
+            Check(hex.IsHex && hex.PageText.StartsWith("00000000  4D 5A 00 01", StringComparison.Ordinal) &&
+                  hex.PageText.Split('\n').Length == 4 && hex.PositionText == "00000000",
+                "A file with a zero byte did not open as Hex rows of 16 bytes.");
+            await hex.CloseAsync().WaitAsync(token);
+
+            var missing = new ViewerDocument(Path.Combine(folder.FullName, "missing.txt"), _ => Task.FromResult(true));
+            await missing.OpenAsync().WaitAsync(token);
+            Check(missing.State == ViewerState.Failed && missing.CanRetry &&
+                  missing.EmptyTitle == "Windows couldn’t open missing.txt" && missing.EmptyDetail.Length > 0,
+                "A file that does not open did not say why, with Retry.");
+            await missing.CloseAsync().WaitAsync(token);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)
+    {
+        while (!condition())
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

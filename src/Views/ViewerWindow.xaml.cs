@@ -1,0 +1,533 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Kit.Controls;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Syno.Files;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
+using Syno.SyCo.ViewModels;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace Syno.SyCo.Views;
+
+/// <summary>
+/// The Viewer: one file as Text or Hex, in a top-level window that no window owns, as Total
+/// Commander's Lister is, so it has its own taskbar button. Its keys are its own. Closing it
+/// activates the main window, so F3, Esc, Down, F3 walks through a folder's files.
+/// </summary>
+public sealed partial class ViewerWindow : Window
+{
+    // The scroll bar's range stands for the file's length, so its value is a fraction of the file.
+    private const double ScrollRange = 1_000_000;
+    // Windows scrolls 3 rows for each 120 units of the wheel.
+    private const int WheelPerRow = 40;
+
+    private static readonly List<ViewerWindow> s_open = [];
+
+    private readonly Window _main;
+    private readonly List<(RadioMenuFlyoutItem Item, ViewerEncoding Encoding)> _encodingItems = [];
+    private double _cellWidth;
+    private double _lineHeight;
+    private int _wheel;
+    private (int Row, int Column)? _dragCell;
+    private bool _activatesMain = true;
+    private bool _sawF3Released;
+    private bool _isClosed;
+
+    private ViewerWindow(string path, Window main)
+    {
+        _main = main;
+        Model = new ViewerDocument(path, PutOnClipboardAsync);
+        InitializeComponent();
+        Title = Model.Title;
+        BuildEncodingMenu();
+
+        Model.PropertyChanged += OnModelChanged;
+        Root.Loaded += OnLoaded;
+        Root.PreviewKeyDown += OnKeyDown;
+        Root.KeyUp += (_, args) => _sawF3Released |= args.Key == VirtualKey.F3;
+        Document.SizeChanged += (_, _) => ResizeDocument();
+        // The scroll viewer handles pointer input for panning, so its handled events are observed too.
+        Document.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnPointerPressed), true);
+        Document.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnPointerMoved), true);
+        Document.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnPointerReleased), true);
+        Document.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
+        Document.PointerCaptureLost += (_, _) => _dragCell = null;
+        Scroller.Scroll += OnScroll;
+
+        CloseItem.Click += (_, _) => Close();
+        FindItem.Click += (_, _) => ShowFind();
+        FindNextItem.Click += (_, _) => Find(forward: true);
+        FindPreviousItem.Click += (_, _) => Find(forward: false);
+        FindNextButton.Click += (_, _) => Find(forward: true);
+        FindPreviousButton.Click += (_, _) => Find(forward: false);
+        CloseFindButton.Click += (_, _) => HideFind();
+        Closed += OnClosed;
+    }
+
+    internal ViewerDocument Model { get; }
+
+    /// <summary>Opens a new Viewer of a file, below and to the right of the last one, so the two never
+    /// cover each other exactly.</summary>
+    /// <param name="main">The window that activates when this Viewer closes.</param>
+    internal static ViewerWindow Open(string path, Window main)
+    {
+        var window = new ViewerWindow(path, main);
+        ToolWindow.FollowTheme(window, main);
+        if (s_open.Count == 0)
+            ToolWindow.Place(window, main, 1000, 700);
+        else
+        {
+            var last = s_open[^1].AppWindow;
+            var step = last.TitleBar.Height > 0 ? last.TitleBar.Height : 32;
+            window.AppWindow.MoveAndResize(new RectInt32(last.Position.X + step, last.Position.Y + step,
+                last.Size.Width, last.Size.Height));
+        }
+        s_open.Add(window);
+        window.Activate();
+        return window;
+    }
+
+    /// <summary>Closes every Viewer, for Exit; none of them activates the main window.</summary>
+    internal static void CloseAll()
+    {
+        foreach (var window in s_open.ToArray())
+        {
+            window._activatesMain = false;
+            window.Close();
+        }
+    }
+
+    public static Visibility VisibleUnless(bool shown) => shown ? Visibility.Collapsed : Visibility.Visible;
+
+    public static string NoticeGlyph(ViewerNoticeKind kind) => kind switch
+    {
+        ViewerNoticeKind.Warning => Segoe.TriangleAlert,
+        ViewerNoticeKind.Error => Segoe.CircleX,
+        _ => string.Empty
+    };
+
+    public static Tone NoticeTone(ViewerNoticeKind kind) => kind == ViewerNoticeKind.Error ? Tone.Critical : Tone.Caution;
+
+    public static string NoticeName(ViewerNoticeKind kind) => kind switch
+    {
+        ViewerNoticeKind.Warning => "Warning",
+        ViewerNoticeKind.Error => "Error",
+        _ => string.Empty
+    };
+
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        Root.Loaded -= OnLoaded;
+        MeasureCell();
+        ResizeDocument();
+        UpdateScrolling();
+        Document.Focus(FocusState.Programmatic);
+        _ = Work.ObserveAsync(ToolWindow.SetIconAsync(this));
+        _ = Work.ObserveAsync(Model.OpenAsync());
+    }
+
+    // Rows and columns follow from one cell of the monospace font, so a row of the page is one
+    // line of the text block and a cell is found from a point without asking the layout.
+    private void MeasureCell()
+    {
+        const int sample = 64;
+        var probe = new TextBlock { Style = Page.Style, Text = new string('0', sample) };
+        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        _cellWidth = probe.DesiredSize.Width / sample;
+        _lineHeight = Math.Ceiling(probe.DesiredSize.Height);
+        Page.LineHeight = _lineHeight;
+    }
+
+    private void ResizeDocument()
+    {
+        if (_lineHeight <= 0 || _cellWidth <= 0)
+            return;
+        var padding = Document.Padding;
+        var height = Document.ActualHeight - padding.Top - padding.Bottom;
+        var width = Document.ActualWidth - padding.Left - padding.Right;
+        Model.Resize((int)(height / _lineHeight), (int)(width / _cellWidth));
+    }
+
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (_isClosed)
+            return;
+        switch (args.PropertyName)
+        {
+            case nameof(ViewerDocument.PageText):
+                RenderPage();
+                break;
+            case nameof(ViewerDocument.Wrap):
+            case nameof(ViewerDocument.IsHex):
+                UpdateScrolling();
+                break;
+            case nameof(ViewerDocument.EncodingName):
+                foreach (var (item, encoding) in _encodingItems)
+                    item.IsChecked = Model.IsText && encoding == Model.Encoding;
+                break;
+            case nameof(ViewerDocument.IsPageShown) when !Model.IsPageShown && Document.FocusState != FocusState.Unfocused:
+                // The page hides, and Windows would drop its focus; Retry takes it.
+                RetryButton.Focus(FocusState.Programmatic);
+                break;
+            case nameof(ViewerDocument.IsPageShown) when Model.IsPageShown && RetryButton.FocusState != FocusState.Unfocused:
+                Document.Focus(FocusState.Programmatic);
+                break;
+        }
+    }
+
+    private void RenderPage()
+    {
+        Page.Text = Model.PageText;
+        // A new highlighter each time, because the text block draws ranges when a highlighter is
+        // added, and the brushes then follow a change of theme.
+        Page.TextHighlighters.Clear();
+        if (Model.Highlights.Count > 0)
+        {
+            var highlighter = new TextHighlighter
+            {
+                Background = (Brush)Application.Current.Resources["TextControlSelectionHighlightColor"],
+                Foreground = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"],
+            };
+            foreach (var span in Model.Highlights)
+                highlighter.Ranges.Add(new TextRange { StartIndex = span.Start, Length = span.Length });
+            Page.TextHighlighters.Add(highlighter);
+        }
+
+        var viewport = Math.Clamp(Model.ScrollViewport, 0, 1) * ScrollRange;
+        Scroller.Minimum = 0;
+        Scroller.Maximum = Math.Max(0, ScrollRange - viewport);
+        Scroller.ViewportSize = viewport;
+        Scroller.LargeChange = viewport;
+        Scroller.Value = Math.Min(Model.ScrollValue * ScrollRange, Scroller.Maximum);
+    }
+
+    // Long lines scroll sideways while wrapping is off; a hex row is wider than a narrow window.
+    private void UpdateScrolling()
+    {
+        var sideways = !Model.Wrap || Model.IsHex;
+        Document.HorizontalScrollMode = sideways ? ScrollMode.Enabled : ScrollMode.Disabled;
+        Document.HorizontalScrollBarVisibility = sideways ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        if (!sideways)
+            Document.ChangeView(0, null, null, disableAnimation: true);
+    }
+
+    private void BuildEncodingMenu()
+    {
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Ansi, "ANSI", "A");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Oem, "OEM", "S");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf8, "UTF-8", "7");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16LittleEndian, "UTF-16 LE", "6");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16BigEndian, "UTF-16 BE", string.Empty);
+        EncodingMenu.Items.Add(new MenuFlyoutSeparator());
+        var other = new MenuFlyoutSubItem { Text = "Other code pages" };
+        foreach (var page in ViewerEncodings.OtherCodePages)
+            AddEncoding(other.Items, page.Encoding, $"{ScriptOf(page.Encoding)} ({page.Name})", string.Empty);
+        EncodingMenu.Items.Add(other);
+    }
+
+    private void AddEncoding(IList<MenuFlyoutItemBase> items, ViewerEncoding encoding, string text, string key)
+    {
+        var item = new RadioMenuFlyoutItem
+        {
+            Text = text,
+            GroupName = "Encoding",
+            Command = Model.ChooseEncoding(encoding),
+            KeyboardAcceleratorTextOverride = key,
+        };
+        items.Add(item);
+        _encodingItems.Add((item, encoding));
+    }
+
+    private static string ScriptOf(ViewerEncoding encoding) => encoding switch
+    {
+        ViewerEncoding.Windows1250 => "Central European",
+        ViewerEncoding.Windows1251 or ViewerEncoding.Koi8R or ViewerEncoding.Koi8U => "Cyrillic",
+        ViewerEncoding.Windows1252 => "Western European",
+        ViewerEncoding.Windows1253 => "Greek",
+        ViewerEncoding.Windows1254 => "Turkish",
+        ViewerEncoding.Windows1255 => "Hebrew",
+        ViewerEncoding.Windows1256 => "Arabic",
+        ViewerEncoding.Windows1257 => "Baltic",
+        ViewerEncoding.Windows1258 => "Vietnamese",
+        ViewerEncoding.Windows874 => "Thai",
+        ViewerEncoding.ShiftJis => "Japanese",
+        ViewerEncoding.Gbk => "Simplified Chinese",
+        ViewerEncoding.Big5 => "Traditional Chinese",
+        ViewerEncoding.EucKr => "Korean",
+        _ => throw new ArgumentOutOfRangeException(nameof(encoding))
+    };
+
+    private void ShowFind()
+    {
+        FindBar.Visibility = Visibility.Visible;
+        FindBox.Focus(FocusState.Programmatic);
+        FindBox.SelectAll();
+    }
+
+    private void HideFind()
+    {
+        // Focus moves first, because Windows drops the focus of a control that hides.
+        Document.Focus(FocusState.Programmatic);
+        FindBar.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Finds the next or previous match; with nothing to look for yet, opens Find.</summary>
+    private void Find(bool forward)
+    {
+        if (!Model.HasFindQuery)
+        {
+            ShowFind();
+            return;
+        }
+        (forward ? Model.FindNext : Model.FindPrevious).Execute(null);
+    }
+
+    // The window's keys, as in Total Commander's Lister. Letter and digit keys act only while the
+    // page has the focus, so they type in the Find box; Alt leaves the menus' access keys alone.
+    private void OnKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (_isClosed || IsDown(VirtualKey.Menu))
+            return;
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
+        var inFind = ReferenceEquals(focused, FindBox);
+        var onPage = ReferenceEquals(focused, Document);
+        var control = IsDown(VirtualKey.Control);
+        var shift = IsDown(VirtualKey.Shift);
+        var repeat = args.KeyStatus.WasKeyDown;
+
+        args.Handled = true;
+        switch (args.Key)
+        {
+            // A held Esc closes one Viewer, not the ones behind it.
+            case VirtualKey.Escape when !repeat:
+                if (Model.CancelWork())
+                    return;
+                if (inFind)
+                    HideFind();
+                else
+                    Close();
+                return;
+            case VirtualKey.Escape:
+                return;
+            case VirtualKey.F10 when !control && !shift:
+                Close();
+                return;
+            case VirtualKey.F2 when !control && !shift:
+                Model.Reload.Execute(null);
+                return;
+            // The repeats of the F3 that opened this Viewer are ignored until the key is released.
+            case VirtualKey.F3 when !control:
+                if (!repeat || _sawF3Released)
+                    Find(forward: !shift);
+                return;
+            case VirtualKey.F7 when !control && !shift:
+            case VirtualKey.F when control && !shift:
+                ShowFind();
+                return;
+            case VirtualKey.Enter when inFind:
+                Find(forward: !shift);
+                return;
+            case VirtualKey.C when control && !shift && !inFind:
+                Model.Copy.Execute(null);
+                return;
+            case VirtualKey.A when control && !shift && !inFind:
+                Model.SelectAll.Execute(null);
+                return;
+            case VirtualKey.Home when control && !shift && onPage:
+                Model.GoToStart();
+                return;
+            case VirtualKey.End when control && !shift && onPage:
+                Model.GoToEnd();
+                return;
+        }
+        args.Handled = onPage && !control && !shift && PageKey(args.Key);
+    }
+
+    private bool PageKey(VirtualKey key)
+    {
+        switch (key)
+        {
+            case VirtualKey.Up:
+                Model.ScrollRows(-1);
+                return true;
+            case VirtualKey.Down:
+                Model.ScrollRows(1);
+                return true;
+            case VirtualKey.PageUp:
+                Model.ScrollPages(-1);
+                return true;
+            case VirtualKey.PageDown:
+                Model.ScrollPages(1);
+                return true;
+            case VirtualKey.Home:
+                Model.GoToStart();
+                return true;
+            case VirtualKey.End:
+                Model.GoToEnd();
+                return true;
+            case VirtualKey.Left when Document.HorizontalScrollMode == ScrollMode.Enabled:
+            case VirtualKey.Right when Document.HorizontalScrollMode == ScrollMode.Enabled:
+                var step = (key == VirtualKey.Left ? -4 : 4) * _cellWidth;
+                Document.ChangeView(Math.Max(0, Document.HorizontalOffset + step), null, null);
+                return true;
+            case VirtualKey.Q:
+                Close();
+                return true;
+            case VirtualKey.W:
+                Model.ToggleWrap.Execute(null);
+                return true;
+            case VirtualKey.Number1:
+            case VirtualKey.NumberPad1:
+                Model.ShowText.Execute(null);
+                return true;
+            case VirtualKey.Number3:
+            case VirtualKey.NumberPad3:
+                Model.ShowHex.Execute(null);
+                return true;
+            case VirtualKey.A:
+                Model.ChooseEncoding(ViewerEncoding.Ansi).Execute(null);
+                return true;
+            case VirtualKey.S:
+                Model.ChooseEncoding(ViewerEncoding.Oem).Execute(null);
+                return true;
+            case VirtualKey.Number7:
+                Model.ChooseEncoding(ViewerEncoding.Utf8).Execute(null);
+                return true;
+            case VirtualKey.Number6:
+                Model.ChooseEncoding(ViewerEncoding.Utf16LittleEndian).Execute(null);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void OnScroll(object sender, ScrollEventArgs args)
+    {
+        switch (args.ScrollEventType)
+        {
+            case ScrollEventType.SmallDecrement:
+                Model.ScrollRows(-1);
+                break;
+            case ScrollEventType.SmallIncrement:
+                Model.ScrollRows(1);
+                break;
+            case ScrollEventType.LargeDecrement:
+                Model.ScrollPages(-1);
+                break;
+            case ScrollEventType.LargeIncrement:
+                Model.ScrollPages(1);
+                break;
+            case ScrollEventType.First:
+                Model.GoToStart();
+                break;
+            case ScrollEventType.Last:
+                Model.GoToEnd();
+                break;
+            case ScrollEventType.ThumbTrack:
+            case ScrollEventType.ThumbPosition:
+                Model.ScrollTo(args.NewValue / ScrollRange);
+                break;
+        }
+    }
+
+    private void OnWheel(object sender, PointerRoutedEventArgs args)
+    {
+        var properties = args.GetCurrentPoint(Document).Properties;
+        if (properties.IsHorizontalMouseWheel || IsDown(VirtualKey.Control))
+            return;
+        args.Handled = true;
+        // A precision touchpad sends small steps, so they add up to whole rows.
+        _wheel += properties.MouseWheelDelta;
+        var rows = _wheel / WheelPerRow;
+        _wheel -= rows * WheelPerRow;
+        Model.ScrollRows(-rows);
+    }
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        var point = args.GetCurrentPoint(Page);
+        if (!point.Properties.IsLeftButtonPressed || !Model.IsPageShown)
+            return;
+        Document.Focus(FocusState.Pointer);
+        var cell = CellAt(point.Position);
+        Model.PressAt(cell.Row, cell.Column, extend: IsDown(VirtualKey.Shift));
+        _dragCell = Document.CapturePointer(args.Pointer) ? ((int)cell.Row, (int)cell.Column) : null;
+    }
+
+    private void OnPointerMoved(object sender, PointerRoutedEventArgs args)
+    {
+        if (_dragCell is not { } last)
+            return;
+        var cell = CellAt(args.GetCurrentPoint(Page).Position);
+        // The model renders the page for each new selection, so a move within one cell does nothing.
+        if (last == ((int)cell.Row, (int)cell.Column))
+            return;
+        _dragCell = ((int)cell.Row, (int)cell.Column);
+        Model.DragTo(cell.Row, cell.Column);
+    }
+
+    private void OnPointerReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (_dragCell is null)
+            return;
+        _dragCell = null;
+        Document.ReleasePointerCapture(args.Pointer);
+    }
+
+    private (int Row, double Column) CellAt(Point point) =>
+        ((int)Math.Floor(point.Y / _lineHeight), point.X / _cellWidth);
+
+    /// <summary>Puts text on the clipboard. Another program can hold the clipboard open for a moment, so
+    /// it tries again a few times without making the window wait.</summary>
+    /// <returns>False when the clipboard stayed busy.</returns>
+    private async Task<bool> PutOnClipboardAsync(string text)
+    {
+        var package = new DataPackage();
+        package.SetText(text);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (_isClosed)
+                return true;
+            try
+            {
+                Clipboard.SetContent(package);
+                return true;
+            }
+            catch (COMException)
+            {
+                await Task.Delay(50);
+            }
+        }
+        return false;
+    }
+
+    private void OnClosed(object sender, WindowEventArgs args)
+    {
+        _isClosed = true;
+        s_open.Remove(this);
+        Model.PropertyChanged -= OnModelChanged;
+        _ = Work.ObserveAsync(Model.CloseAsync());
+        // Windows would otherwise activate whichever window was behind the Viewer. A main window
+        // that the person minimized or hid stays so.
+        var main = _main.AppWindow;
+        if (_activatesMain && main.IsVisible &&
+            main.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+            _main.Activate();
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+}

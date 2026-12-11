@@ -109,6 +109,10 @@ public sealed partial class MainWindow
         _commander.CancelFolderReads();
         if (_searchModel is { } search)
             _ = Work.ObserveAsync(search.CloseAsync());
+        if (_renamePage is { } rename)
+            _ = Work.ObserveAsync(rename.Model.CloseAsync());
+        _synchronize?.Close();
+        ViewerWindow.CloseAll();
         _dialogs.Close();
 #if DEBUG
         _dispatcherWatch.Cancel();
