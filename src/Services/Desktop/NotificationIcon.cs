@@ -22,6 +22,10 @@ internal sealed class NotificationIcon
     private const uint NifIcon = 0x2;
     private const uint NifTip = 0x4;
     private const uint NifShowTip = 0x80;
+    private const uint NifInfo = 0x10;
+    private const uint NiifNoSound = 0x10;
+    private const int InfoCapacity = 256;
+    private const int InfoTitleCapacity = 64;
     private const uint NotifyIconVersion4 = 4;
     private const uint NinSelect = 0x400;
     private const uint NinKeySelect = 0x401;
@@ -98,6 +102,35 @@ internal sealed class NotificationIcon
         }
         if (_isWanted && Interlocked.Exchange(ref _isTipQueued, 1) == 0)
             Queue(ModifyTip);
+    }
+
+    /// <summary>
+    /// Shows a Windows notification from the icon, without a sound. Windows 10 and 11 show it as a notification of
+    /// pSyCo, and keep it in the notification centre. Windows shows at most 63 characters of the title and 255 of the text.
+    /// </summary>
+    /// <returns>Whether Explorer took the notification; false while the icon is not in the notification area.</returns>
+    internal Task<bool> ShowNoticeAsync(string title, string text)
+    {
+        var shown = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Queue(() =>
+        {
+            var isShown = false;
+            try
+            {
+                if (!_isAdded)
+                    return;
+                var data = Data(NifInfo);
+                data.szInfoTitle = title.Length < InfoTitleCapacity ? title : title[..(InfoTitleCapacity - 1)];
+                data.szInfo = text.Length < InfoCapacity ? text : text[..(InfoCapacity - 1)];
+                data.dwInfoFlags = NiifNoSound;
+                isShown = Shell_NotifyIconW(NimModify, ref data);
+            }
+            finally
+            {
+                shown.TrySetResult(isShown);
+            }
+        });
+        return shown.Task;
     }
 
     /// <summary>Stops taking the icon's messages and removes the icon. Call it once, before the window is destroyed.</summary>
@@ -230,10 +263,10 @@ internal sealed class NotificationIcon
         public string szTip;
         public uint dwState;
         public uint dwStateMask;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = InfoCapacity)]
         public string szInfo;
         public uint uVersion;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = InfoTitleCapacity)]
         public string szInfoTitle;
         public uint dwInfoFlags;
         public Guid guidItem;

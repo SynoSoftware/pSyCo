@@ -108,9 +108,13 @@ public enum CommandId
     ReopenClosedTab,
     TabList,
     FolderTree,
+    SeparateTree,
+    TreeInPanel,
     OpenAsArchive,
     FindDuplicates,
-    SelectDuplicates
+    SelectDuplicates,
+    CheckForUpdates,
+    Inspector
 }
 
 /// <summary>The window's colours. The names are the values in the settings file.</summary>
@@ -199,6 +203,14 @@ internal enum FolderMenu
     Drives,
     History,
     Favorites
+}
+
+/// <summary>What shows in place of the panel of the side that is not active.</summary>
+internal enum PanelCover
+{
+    None,
+    QuickView,
+    FolderTree
 }
 
 /// <summary>What the File operations page shows for one operation: its turn while it runs, its outcome once it ends.</summary>
@@ -379,4 +391,34 @@ internal enum GlobalShortcutState
     InUse,
     /// <summary>Windows refused the key for another reason.</summary>
     Refused
+}
+
+/// <summary>How the lists' Size columns show a size. The names are the values in the settings file.</summary>
+public enum SizeFormat
+{
+    /// <summary>The exact count, as Total Commander shows it.</summary>
+    Bytes,
+    /// <summary>Whole KB, rounded up, as File Explorer shows them.</summary>
+    Kilobytes,
+    /// <summary>MB with two decimals, rounded up, so a file that is not empty never shows 0.00 MB.</summary>
+    Megabytes
+}
+
+/// <summary>How the lists' date columns show a date. The names are the values in the settings file.</summary>
+public enum DateFormat
+{
+    /// <summary>Windows' short date and short time.</summary>
+    ShortDateTime,
+    /// <summary>Windows' short date.</summary>
+    ShortDate,
+    /// <summary>2026-12-11 17:44, the same in every region.</summary>
+    Iso
+}
+
+/// <summary>What decides an entry's icon. Windows gives one icon per folder, per file without an extension and per extension.</summary>
+public enum FileKind
+{
+    Folder,
+    NoExtension,
+    ByExtension
 }

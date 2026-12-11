@@ -3,6 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Kit.Controls"
+    xmlns:desktop="using:Syno.SyCo.Services.Desktop"
     xmlns:icons="using:Syno"
     xmlns:models="using:Syno.SyCo.Models"
     xmlns:table="using:Syno.TableView">
@@ -50,7 +51,17 @@
                     <table:Column Id="Name" DisplayName="Name" Width="180" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
-                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                <!-- The icon's box keeps its 16 px while the icon is read; hidden, it takes no space. -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Image Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center"
+                                           desktop:FileIcons.FileType="{x:Bind FileType}"
+                                           AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                </Grid>
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -86,7 +97,7 @@
                     <table:Column Id="Modified" DisplayName="Date modified" Width="128" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
-                                <TextBlock Text="{x:Bind ModifiedText}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>

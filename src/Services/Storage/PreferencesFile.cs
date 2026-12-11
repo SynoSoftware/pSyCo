@@ -144,6 +144,34 @@ internal sealed class PreferencesFile
                 case "showSearchShortcut":
                     preferences = preferences with { ShowSearchShortcut = ReadGlobalShortcut(value) };
                     break;
+                case "sizeFormat":
+                    preferences = preferences with { SizeFormat = ReadEnum(value, preferences.SizeFormat) };
+                    break;
+                case "dateFormat":
+                    preferences = preferences with { DateFormat = ReadEnum(value, preferences.DateFormat) };
+                    break;
+                case "showKeyBar" when value is JsonValue shown && shown.TryGetValue(out bool showKeyBar):
+                    preferences = preferences with { ShowKeyBar = showKeyBar };
+                    break;
+                case "showKeyBar":
+                    break;
+                case "showIcons" when value is JsonValue iconsShown && iconsShown.TryGetValue(out bool showIcons):
+                    preferences = preferences with { ShowIcons = showIcons };
+                    break;
+                case "showIcons":
+                    break;
+                case "checkForUpdates" when value is JsonValue flag && flag.TryGetValue(out bool checkForUpdates):
+                    preferences = preferences with { CheckForUpdates = checkForUpdates };
+                    break;
+                case "lastUpdateCheck" when ReadText(value) is { } text && DateTimeOffset.TryParseExact(text, "O",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var checkedAt):
+                    preferences = preferences with { LastUpdateCheck = checkedAt };
+                    break;
+                case "hasShownRunningNotice" when value is JsonValue flag && flag.TryGetValue(out bool hasShownNotice):
+                    preferences = preferences with { HasShownRunningNotice = hasShownNotice };
+                    break;
+                case "checkForUpdates" or "lastUpdateCheck" or "hasShownRunningNotice":
+                    break;
                 case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
                     or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
@@ -259,6 +287,14 @@ internal sealed class PreferencesFile
                 writer.WriteString("showCommanderShortcut", FormatShortcut(commanderKey));
             if (preferences.ShowSearchShortcut is { } searchKey)
                 writer.WriteString("showSearchShortcut", FormatShortcut(searchKey));
+            writer.WriteString("sizeFormat", preferences.SizeFormat.ToString());
+            writer.WriteString("dateFormat", preferences.DateFormat.ToString());
+            writer.WriteBoolean("showKeyBar", preferences.ShowKeyBar);
+            writer.WriteBoolean("showIcons", preferences.ShowIcons);
+            writer.WriteBoolean("checkForUpdates", preferences.CheckForUpdates);
+            if (preferences.LastUpdateCheck is { } checkedAt)
+                writer.WriteString("lastUpdateCheck", checkedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+            writer.WriteBoolean("hasShownRunningNotice", preferences.HasShownRunningNotice);
             WriteMembers(writer, _unknown);
             writer.WriteEndObject();
         }

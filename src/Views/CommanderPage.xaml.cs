@@ -22,12 +22,14 @@ public sealed partial class CommanderPage : UserControl
     private readonly Dictionary<Tab, FolderPanel> _panels = [];
     private readonly Inspector _inspector = new();
     private readonly QuickViewPane _quickView;
+    private readonly SeparateTree _separateTree;
+    private readonly FolderTreeView _treeView;
     private bool _isShowingTabs;
     private double _splitter;
     private double _dragStart;
     private bool _isComposing;
 
-    internal CommanderPage(Commander commander, CommandLine commandLine, double splitter)
+    internal CommanderPage(Commander commander, CommandLine commandLine, double splitter, Syno.Files.Folders folders)
     {
         InitializeComponent();
         _commander = commander;
@@ -35,8 +37,15 @@ public sealed partial class CommanderPage : UserControl
         _quickView = new QuickViewPane(_inspector) { Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(_quickView, "Quick View");
         Grid.SetRowSpan(_quickView, 2);
-        _quickView.PreviewKeyDown += OnQuickViewKey;
+        _quickView.PreviewKeyDown += OnCoverKey;
         PanelsGrid.Children.Add(_quickView);
+        _separateTree = new SeparateTree(folders, () => commander.ShowHiddenFiles);
+        _treeView = new FolderTreeView(_separateTree);
+        AutomationProperties.SetName(_treeView, "Folder tree");
+        _treeView.PreviewKeyDown += OnCoverKey;
+        // Enter shows the folder in the active panel at once and gives the panel the keyboard.
+        _treeView.Chosen += _ => FocusActivePanel();
+        TreePane.Child = _treeView;
         foreach (var side in Sides)
         {
             foreach (var tab in commander.Tabs(side).All)
@@ -46,9 +55,9 @@ public sealed partial class CommanderPage : UserControl
         _commander.TabsChanged += (_, _) => ShowTabs();
         _commander.PropertyChanged += (_, args) =>
         {
-            // Quick View covers the side that is not active, so a switch of sides moves it.
-            if (args.PropertyName == nameof(Commander.IsQuickViewOpen) ||
-                args.PropertyName == nameof(Commander.ActiveSide) && _commander.IsQuickViewOpen)
+            // A cover replaces the side that is not active, so a switch of sides moves it.
+            if (args.PropertyName == nameof(Commander.Cover) ||
+                args.PropertyName == nameof(Commander.ActiveSide) && _commander.Cover != PanelCover.None)
                 ShowTabs();
             else if (args.PropertyName == nameof(Commander.ActiveSide))
                 ShowActive();
@@ -131,14 +140,17 @@ public sealed partial class CommanderPage : UserControl
 
     /// <summary>
     /// Shows the tab each side shows, with its strip when the side has more than one tab, and hides the other tabs'
-    /// panels. Quick View takes the place of the covered side's panel and strip, and follows the active panel while
-    /// the page shows. A panel that held the keyboard focus hands it to the active panel before it hides.
+    /// panels. Quick View or the folder tree takes the place of the covered side's panel and strip, and follows the
+    /// active panel while the page shows. A panel that held the keyboard focus hands it to the active panel before it
+    /// hides, and so does the panel that is no longer active.
     /// </summary>
     private void ShowTabs()
     {
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         var losesFocus = false;
-        var covered = _commander.QuickViewSide;
+        var coveredHeldFocus = false;
+        var cover = _commander.Cover;
+        var covered = _commander.CoveredSide;
         foreach (var side in Sides)
         {
             var tabs = _commander.Tabs(side);
@@ -149,7 +161,10 @@ public sealed partial class CommanderPage : UserControl
             Grid.SetRow(panel, hasStrip ? 1 : 0);
             Grid.SetRowSpan(panel, hasStrip ? 1 : 2);
             panel.SetSide(side);
-            losesFocus |= isCovered && Holds(panel);
+            // Ctrl+F8 switches sides without the keyboard, so the keyboard can be in the panel that is no longer active.
+            var holdsFocus = side != _commander.ActiveSide && Holds(panel);
+            coveredHeldFocus |= isCovered && holdsFocus;
+            losesFocus |= holdsFocus;
             panel.Visibility = isCovered ? Visibility.Collapsed : Visibility.Visible;
             panel.SetShown(_commander.IsShown && !isCovered);
             var strip = StripAt(side);
@@ -157,16 +172,20 @@ public sealed partial class CommanderPage : UserControl
             ShowStrip(strip, tabs, hasStrip);
         }
 
-        losesFocus |= covered is null && Holds(_quickView);
-        if (covered is { } quickViewSide)
-            Grid.SetColumn(_quickView, quickViewSide == Side.Left ? 0 : 2);
-        _quickView.Visibility = covered is null ? Visibility.Collapsed : Visibility.Visible;
-        _inspector.Follow(_commander.IsShown && covered is not null ? _commander.ActiveTab : null);
+        losesFocus |= cover != PanelCover.QuickView && Holds(_quickView) || cover != PanelCover.FolderTree && Holds(TreePane);
+        ShowCover(_quickView, PanelCover.QuickView);
+        ShowCover(TreePane, PanelCover.FolderTree);
+        var followed = _commander.IsShown ? _commander.ActiveTab : null;
+        _inspector.Follow(cover == PanelCover.QuickView ? followed : null);
+        _separateTree.Follow(cover == PanelCover.FolderTree ? followed : null);
 
         var hidden = _panels.Where(pair => !ReferenceEquals(pair.Key, _commander.Tabs(_commander.SideOf(pair.Key)).Active))
             .ToArray();
         losesFocus |= hidden.Any(pair => Holds(pair.Value));
-        if (losesFocus)
+        // The panel that had the keyboard became the tree, as Total Commander's Ctrl+F8 does, so the keyboard stays there.
+        if (coveredHeldFocus && cover == PanelCover.FolderTree)
+            FocusTree();
+        else if (losesFocus)
             FocusShownPanel();
         foreach (var (tab, panel) in hidden)
         {
@@ -181,6 +200,26 @@ public sealed partial class CommanderPage : UserControl
         ShowActive();
 
         bool Holds(UIElement area) => focused is not null && IsWithin(focused, area);
+
+        void ShowCover(FrameworkElement pane, PanelCover kind)
+        {
+            if (cover == kind && covered is { } side)
+                Grid.SetColumn(pane, side == Side.Left ? 0 : 2);
+            pane.Visibility = cover == kind ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>Puts the keyboard in the folder tree, after its next layout when it has just shown.</summary>
+    private void FocusTree()
+    {
+        if (!_treeView.FocusTree())
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_commander.Cover == PanelCover.FolderTree)
+                    _treeView.FocusTree();
+            });
+        }
     }
 
     /// <summary>A panel shown for the first time takes the focus once it is loaded.</summary>
@@ -414,23 +453,27 @@ public sealed partial class CommanderPage : UserControl
             return;
 
         var other = _commander.SideOf(panel.Tab) == Side.Left ? Side.Right : Side.Left;
-        if (other == _commander.QuickViewSide)
+        if (other == _commander.CoveredSide)
         {
-            // As in Total Commander, Tab moves into Quick View, where the keys scroll the page; the active panel stays.
-            _quickView.FocusContent();
+            // As in Total Commander, Tab moves into Quick View, where the keys scroll the page, or into the tree; the
+            // active panel stays.
+            if (_commander.Cover == PanelCover.QuickView)
+                _quickView.FocusContent();
+            else
+                FocusTree();
             args.Handled = true;
             return;
         }
         args.Handled = PanelAt(other).FocusListing();
     }
 
-    /// <summary>Tab returns to the active panel; Esc closes Quick View there.</summary>
-    private void OnQuickViewKey(object sender, KeyRoutedEventArgs args)
+    /// <summary>In Quick View or the tree, Tab returns to the active panel; Esc closes the cover and the panel returns.</summary>
+    private void OnCoverKey(object sender, KeyRoutedEventArgs args)
     {
         if (HasModifiers() || args.Key is not (VirtualKey.Tab or VirtualKey.Escape))
             return;
         if (args.Key == VirtualKey.Escape)
-            _commander.CloseQuickView();
+            _commander.CloseCover();
         args.Handled = true;
         FocusActivePanel();
     }

@@ -47,18 +47,21 @@ public sealed class ResultRow : INotifyPropertyChanged
     public string SizeText => Entry switch
     {
         null or { IsGone: true } => string.Empty,
-        { Bytes: ulong bytes } => bytes.ToString("N0"),
+        { Bytes: ulong bytes } => ListFormats.Size(bytes),
         { IsDirectory: true } => "Folder",
         _ => string.Empty
     };
 
     public string ModifiedText => Entry is { IsGone: false, Modified: { } modified }
-        ? modified.ToLocalTime().ToString("g") : string.Empty;
+        ? ListFormats.Date(modified) : string.Empty;
 
     public string CreatedText => Entry is { IsGone: false, Details.Created: { } created }
-        ? created.ToLocalTime().ToString("g") : string.Empty;
+        ? ListFormats.Date(created) : string.Empty;
 
     public string Extension => Entry is { IsDirectory: false, Path: { } path } ? Path.GetExtension(path).TrimStart('.') : string.Empty;
+
+    /// <summary>Read by the Name cell when it shows the row; null, with no icon, until the entry is read and when it is gone.</summary>
+    public FileType? FileType => Entry is { IsGone: false, Path: { } path } ? FileType.Of(NameOf(path), Entry.IsDirectory) : null;
 
     /// <summary>The attribute letters in es's order, as gozler prints them.</summary>
     public string AttributesText => Entry is { IsGone: false, Attributes: { } attributes }
@@ -89,6 +92,9 @@ public sealed class ResultRow : INotifyPropertyChanged
     }
 
     internal void PublishTaken() => PropertyChanged?.Invoke(this, TakenChanged);
+
+    /// <summary>Tells the row's cells that <see cref="ListFormats"/> changed.</summary>
+    internal void PublishFormats() => PropertyChanged?.Invoke(this, Filled);
 }
 
 /// <summary>

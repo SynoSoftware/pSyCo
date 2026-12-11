@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Kit.Controls;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Syno.Index;
@@ -29,18 +30,41 @@ public sealed partial class SearchPage : UserControl
         ("Text, one path per line", ".txt", SearchExportFormat.Txt)
     ];
 
+    // The table's 32 px header and five of its 32 px rows, with its border and the 8 px gap above it: the least the
+    // results keep while the inspector shows.
+    private const double ResultsMinHeight = 32 + 5 * 32 + 2 + 8;
+    // The heading, three facts and the status line, so a pane the person makes small still says what it shows.
+    private const double InspectorMinHeight = 160;
+
     private readonly nint _window;
+    private readonly MainViewModel _shell;
+    private readonly Inspector _inspector = new(offersPanelCommands: false);
+    private readonly QuickViewPane _inspectorPane;
     private readonly ColumnFacts[] _columns;
     private readonly MenuFlyout _rowMenu = new();
     private long _shownList;
     private bool _isPicking;
+    private bool _isShown;
 
+    /// <param name="shell">The window's model, which holds whether the inspector shows and its height.</param>
     /// <param name="window">The window that owns the Save dialog.</param>
-    internal SearchPage(Search model, nint window)
+    internal SearchPage(Search model, MainViewModel shell, nint window)
     {
         Model = model;
+        _shell = shell;
         _window = window;
         InitializeComponent();
+        _inspectorPane = new QuickViewPane(_inspector, "Inspector", "Ctrl+Q shows or hides the inspector; Esc returns to the results");
+        AutomationProperties.SetName(_inspectorPane, "Inspector");
+        _inspectorPane.PreviewKeyDown += OnInspectorKey;
+        InspectorHost.Children.Add(_inspectorPane);
+        shell.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.SearchInspector))
+                ShowInspector();
+        };
+        ResultsArea.SizeChanged += (_, _) => ShowInspector();
+        InspectorSplit.ValueChanged += (_, height) => shell.SetSearchInspectorHeight(height);
         _columns =
         [
             new(NameColumn, SearchSortKey.Name, SearchFields.None, null),
@@ -167,6 +191,38 @@ public sealed partial class SearchPage : UserControl
             _rowMenu.Hide();
         Model.SetShown(shown);
         IndexRepair.SetShown(shown);
+        _isShown = shown;
+        ShowInspector();
+    }
+
+    /// <summary>
+    /// Shows the inspector at the height the person chose, or lower where the window leaves less room, so the results
+    /// keep five rows. The inspector follows the results only while the page and the pane show. A pane that hides
+    /// with the keyboard in it hands the keyboard to the results.
+    /// </summary>
+    private void ShowInspector()
+    {
+        var layout = _shell.SearchInspector;
+        var losesFocus = !layout.IsOpen && XamlRoot is { } root && FocusManager.GetFocusedElement(root) is DependencyObject focused &&
+            (IsInside(focused, InspectorHost) || IsInside(focused, InspectorSplit));
+        InspectorSplit.Visibility = InspectorHost.Visibility = layout.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        var room = Math.Max(0, ResultsArea.ActualHeight - ResultsMinHeight - InspectorSplit.Height);
+        InspectorSplit.SetBounds(Math.Min(InspectorMinHeight, room), room, layout.Height);
+        InspectorRow.Height = new GridLength(layout.IsOpen ? InspectorSplit.Value : 0);
+        _inspector.Follow(layout.IsOpen && _isShown ? Model : null);
+        if (losesFocus)
+            FocusResults();
+    }
+
+    private bool FocusResults() => Results.FocusRows(FocusState.Keyboard) || Results.Focus(FocusState.Keyboard);
+
+    /// <summary>Tab and Esc in the inspector return to the results, as Tab in Quick View returns to the active panel.</summary>
+    private void OnInspectorKey(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Tab or VirtualKey.Escape) ||
+            IsDown(VirtualKey.Shift) || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu))
+            return;
+        args.Handled = FocusResults();
     }
 
     /// <summary>Shows why the index service can't search, and its fix, when a search fails.</summary>
@@ -467,6 +523,10 @@ public sealed partial class SearchPage : UserControl
                 break;
             case VirtualKey.Escape:
                 args.Handled = Query.Focus(FocusState.Keyboard);
+                break;
+            // The results keep the keyboard while the person moves through them; Tab reaches the inspector.
+            case VirtualKey.Tab when !control && !shift && !alt && _shell.SearchInspector.IsOpen:
+                args.Handled = _inspectorPane.FocusContent();
                 break;
         }
     }

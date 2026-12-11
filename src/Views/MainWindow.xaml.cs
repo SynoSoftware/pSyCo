@@ -81,6 +81,7 @@ public sealed partial class MainWindow : Window
                 Listing = new PanelListing(commander, ShowNoticeAsync, PickListingFileAsync),
                 ShowSearchSyntax = _dialogs.ShowSearchSyntaxAsync,
                 ShowAbout = _dialogs.ShowAboutAsync,
+                CheckForUpdates = CheckForUpdatesAsync,
                 ChangeAttributes = tab => _operations.ChangeAttributesAsync(tab, _dialogs.EditAttributesAsync),
                 CreateChecksums = tab => _operations.CreateChecksumsAsync(tab, _dialogs.EditChecksumsAsync),
                 VerifyChecksums = tab => _operations.VerifyChecksumsAsync(tab, (activity, files) =>
@@ -106,8 +107,8 @@ public sealed partial class MainWindow : Window
                 ShowFolderTree = ShowFolderTreeAsync,
                 FindDuplicates = tab => _operations.FindDuplicatesAsync(tab, _dialogs.EditDuplicateSearchAsync),
                 RequestDuplicateKeep = _dialogs.EditDuplicateKeepAsync,
-            });
-        _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
+            }, state.SearchInspector);
+        _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter, new Folders(index));
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
         _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
@@ -148,6 +149,7 @@ public sealed partial class MainWindow : Window
     {
         Root.Loaded -= OnLoaded;
         Root.XamlRoot.Changed += OnRootChanged;
+        FileIcons.Follow(Root.XamlRoot);
         UpdateCaption();
         _ = Work.ObserveAsync(ToolWindow.SetIconAsync(this));
         _commander.FocusActivePanel();
@@ -156,6 +158,7 @@ public sealed partial class MainWindow : Window
 #endif
         _ = Work.ObserveAsync(_commander.LoadFoldersAsync());
         _ = Work.ObserveAsync(_operations.RestoreAsync());
+        _ = Work.ObserveAsync(CheckForUpdatesAfterStartAsync());
     }
 
     private Task ShowNoticeAsync(string message)
@@ -244,6 +247,7 @@ public sealed partial class MainWindow : Window
                     _commanderKeys[Array.IndexOf(KeyBarOrder, command.Id)].Command = command;
                     break;
                 case CommandId.SearchSyntax:
+                case CommandId.CheckForUpdates:
                 case CommandId.About:
                     HelpMenu.Items.Add(MenuItem(command));
                     break;
@@ -323,6 +327,9 @@ public sealed partial class MainWindow : Window
                 case CommandId.FindDuplicates:
                 case CommandId.BranchView:
                 case CommandId.QuickView:
+                case CommandId.SeparateTree:
+                case CommandId.TreeInPanel:
+                case CommandId.Inspector:
                 case CommandId.ShowOnlyMarked:
                 case CommandId.HideEqualEntries:
                 case CommandId.ShowAllEntries:
@@ -343,6 +350,7 @@ public sealed partial class MainWindow : Window
                     break;
                 case CommandId.ToggleHiddenFiles:
                     ViewMenu.Items.Add(HiddenFilesItem(command));
+                    ViewMenu.Items.Add(KeyBarItem());
                     break;
                 default:
                     GoMenu.Items.Add(MenuItem(command));
@@ -543,7 +551,7 @@ public sealed partial class MainWindow : Window
         if (page == PageId.Search && _search is null)
         {
             _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations);
-            PageHost.Children.Add(_search = new SearchPage(_searchModel, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
+            PageHost.Children.Add(_search = new SearchPage(_searchModel, _model, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
             _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)
@@ -554,6 +562,7 @@ public sealed partial class MainWindow : Window
         GoMenu.Visibility = onCommander;
         foreach (var key in _commanderKeys)
             key.Visibility = onCommander;
+        ApplyKeyBar();
         BackButton.Visibility = Shown(page != PageId.Commander);
         SetPageKey(page == PageId.Commander ? CommandId.ShowSearch : CommandId.Back);
         if (_search is not null)
@@ -673,6 +682,7 @@ public sealed partial class MainWindow : Window
         CommandId.SaveListing => "Save listing",
         CommandId.SearchSyntax => "Search syntax",
         CommandId.About => "About pSyCo",
+        CommandId.CheckForUpdates => "Check for updates",
         CommandId.NewFile => "New file",
         CommandId.ChangeAttributes => "Attributes",
         CommandId.Pack => "Pack",
@@ -690,6 +700,9 @@ public sealed partial class MainWindow : Window
         CommandId.SelectDuplicates => "Select duplicates",
         CommandId.BranchView => "Branch view",
         CommandId.QuickView => "Quick View",
+        CommandId.SeparateTree => "Folder tree in other panel",
+        CommandId.TreeInPanel => "Folder tree in this panel",
+        CommandId.Inspector => "Inspector",
         CommandId.ShowOnlyMarked => "Show only selected",
         CommandId.HideEqualEntries => "Hide equal entries",
         CommandId.ShowAllEntries => "Show all entries",

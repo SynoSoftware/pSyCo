@@ -60,6 +60,9 @@
                 <controls:ActionButton Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}" Text="Undo"
                                        Command="{x:Bind Model.Undo, Mode=OneTime}"
                                        ToolTipService.ToolTip="Undo the last change (Ctrl+Z)" />
+                <controls:ActionButton Glyph="{x:Bind local:CommandIcons.Redo, Mode=OneTime}" Text="Redo"
+                                       Command="{x:Bind Model.Redo, Mode=OneTime}"
+                                       ToolTipService.ToolTip="Redo the last undone change (Ctrl+Y)" />
                 <controls:ActionButton Glyph="{x:Bind icons:Segoe.Save, Mode=OneTime}" Text="Save"
                                        IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}"
                                        ToolTipService.ToolTip="Save the changed files">

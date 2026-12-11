@@ -4,11 +4,11 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Syno.SyCo.Views"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
-    <Grid RowSpacing="12" Width="460">
+    <Grid x:Name="Body" RowSpacing="12" Width="460">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="360" />
+            <RowDefinition x:Name="TreeRow" Height="360" />
         </Grid.RowDefinitions>
         <TextBox x:Name="Filter" Header="Filter" PlaceholderText="Part of a folder name" AccessKey="F"
                  IsSpellCheckEnabled="False" AutomationProperties.AutomationId="FolderTreeFilter" />

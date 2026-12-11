@@ -1,8 +1,11 @@
+using System.Text.Json.Nodes;
 using Syno.Files;
 using Syno.SyCo;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
+using Windows.System;
 
 /// <summary>The inspector behind Quick View, on real temporary files: a hidden pane reads nothing, a newer cursor
 /// position drops the older read, and a file that cannot be read still shows its facts and the reason.</summary>
@@ -73,9 +76,9 @@ static class InspectorChecks
             commander.SetShown(true);
             Check(active.IsActive && !covered.IsActive, "The panel Quick View covers became active again when the page showed.");
             commander.SwapPanels();
-            Check(active.IsActive && !covered.IsActive && commander.QuickViewSide != commander.ActiveSide,
+            Check(active.IsActive && !covered.IsActive && commander.CoveredSide != commander.ActiveSide,
                 "Swap panels left Quick View over the active panel.");
-            commander.CloseQuickView();
+            commander.CloseCover();
             Check(active.IsActive && covered.IsActive, "Closing Quick View did not make the covered panel active again.");
         }
         finally
@@ -83,6 +86,49 @@ static class InspectorChecks
             inspector.Follow(null);
             commander.Close();
             root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>The Search inspector's command and its saved state: Ctrl+Q shows it on Search only, and its visibility
+    /// and height survive a save and a load, while an earlier file loads it hidden at its default height.</summary>
+    internal static async Task CheckSavedPaneAsync()
+    {
+        var directory = Directory.CreateTempSubdirectory("pSyCo-InspectorPane-");
+        try
+        {
+            var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+            var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
+            var toggle = window.Commands.All.Single(command => command.Id == CommandId.Inspector);
+            Check(window.SearchInspector == InspectorLayout.Default && !toggle.CanExecute(null),
+                "The Search inspector started open, or its command ran on the Commander page.");
+            window.Show(PageId.Search);
+            window.Commands.Resolve(new(VirtualKey.Q, VirtualKeyModifiers.Control), editingText: true)?.Execute(null);
+            window.SetSearchInspectorHeight(312);
+            Check(window.SearchInspector == new InspectorLayout(true, 312),
+                "Ctrl+Q on Search did not show the inspector, or the height the person chose was not kept.");
+
+            var file = new ViewStateFile(directory.FullName);
+            await file.SaveAsync(new ViewState { SearchInspector = window.SearchInspector });
+            var restored = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null),
+                searchInspector: (await file.LoadAsync()).State.SearchInspector);
+            Check(restored.SearchInspector == new InspectorLayout(true, 312),
+                "The inspector's visibility or height did not survive a save and a load.");
+
+            var path = Path.Join(directory.FullName, "view-state.json");
+            var json = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
+            json.Remove("searchInspector");
+            await File.WriteAllTextAsync(path, json.ToJsonString());
+            Check((await file.LoadAsync()) is { Error: null, State.SearchInspector: var earlier } && earlier == InspectorLayout.Default,
+                "A view-state file saved before the inspector pane did not load it hidden at its default height.");
+
+            json["searchInspector"] = new JsonObject { ["open"] = true, ["height"] = "tall" };
+            await File.WriteAllTextAsync(path, json.ToJsonString());
+            Check((await file.LoadAsync()).State.SearchInspector == new InspectorLayout(true, InspectorLayout.DefaultHeight),
+                "An unreadable inspector height discarded the saved visibility.");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

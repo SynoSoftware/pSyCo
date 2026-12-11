@@ -313,15 +313,18 @@ public class EntryRow : INotifyPropertyChanged
         showHiddenFiles || (entry.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0;
     public string Name => Entry.Name;
     public string Extension => Entry.IsDirectory ? string.Empty : Path.GetExtension(Name).TrimStart('.');
+
+    /// <summary>Read by the Name cell when it shows the row, so a listing computes no type for rows off screen.</summary>
+    public FileType FileType => FileType.Of(Name, Entry.IsDirectory);
     public ulong? Size => Entry.Size is long bytes ? (ulong)bytes : Totals?.Bytes;
     public DateTimeOffset? Modified => Entry.Modified;
-    public string SizeText => Entry.Size is long bytes ? bytes.ToString("N0") : Totals switch
+    public string SizeText => Entry.Size is long bytes ? ListFormats.Size((ulong)bytes) : Totals switch
     {
-        { Bytes: ulong size, Source: FolderSizeSource.PartialDisk } => $"≥{size:N0}",
-        { Bytes: ulong size } => size.ToString("N0"),
+        { Bytes: ulong size, Source: FolderSizeSource.PartialDisk } => $"≥{ListFormats.Size(size)}",
+        { Bytes: ulong size } => ListFormats.Size(size),
         _ => Entry.IsDirectory ? "Folder" : string.Empty
     };
-    public string ModifiedText => Modified?.ToLocalTime().ToString("g") ?? string.Empty;
+    public string ModifiedText => Modified is { } modified ? ListFormats.Date(modified) : string.Empty;
     public string AttributesText => AttributeLetters.Of(Entry.Attributes);
 
     /// <summary>The folder below the searched folder that holds a search result; empty for a folder's own entry.</summary>
@@ -334,6 +337,9 @@ public class EntryRow : INotifyPropertyChanged
     public override string ToString() => Name;
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>Tells the row's cells that <see cref="ListFormats"/> changed; an empty name updates every cell.</summary>
+    internal void PublishFormats() => PropertyChanged?.Invoke(this, new(string.Empty));
 
     internal bool ApplySize(FolderTotals totals)
     {

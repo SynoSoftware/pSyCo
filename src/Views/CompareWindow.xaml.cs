@@ -403,6 +403,9 @@ public sealed partial class CompareWindow : Window
             case VirtualKey.Z when control && !shift && !inEditor && !inFind:
                 Model.UndoChange();
                 return;
+            case VirtualKey.Y when control && !shift && !inEditor && !inFind:
+                Model.Redo.Execute(null);
+                return;
         }
         args.Handled = side is { } current && !control && !shift && SideKey(args.Key, current);
     }
@@ -558,7 +561,8 @@ public sealed partial class CompareWindow : Window
         if (picked is null || _isClosed)
             return false;
         await Model.HasUnsavedChangesAsync();
-        var target = new ComparisonSaveTarget.NewFile(picked.Path);
+        // The picker already asked whether to replace a file that has the chosen name.
+        var target = new ComparisonSaveTarget.NewFile(picked.Path) { ReplacesExisting = true };
         return await ResolveAsync(await Model.SaveAsync(side == CompareSide.Left ? target : null,
             side == CompareSide.Right ? target : null));
     }

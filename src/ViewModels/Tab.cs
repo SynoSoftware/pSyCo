@@ -9,7 +9,8 @@ namespace Syno.SyCo.ViewModels;
 
 internal sealed record EntryNamePrompt(EntryNameAction Action, string Parent, FolderEntry? Source);
 
-public sealed class Tab(Engine engine, string path, ImmutableArray<string> recent, Func<bool> showHiddenFiles) : INotifyPropertyChanged
+public sealed class Tab(Engine engine, string path, ImmutableArray<string> recent, Func<bool> showHiddenFiles)
+    : INotifyPropertyChanged, IInspectorSource
 {
     private static readonly TimeSpan ChangeDelay = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
@@ -77,6 +78,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>The marked rows as the listing last published them.</summary>
     internal IReadOnlyList<object> Marks => _marks;
     internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
+    EntryRow? IInspectorSource.Current => Current;
+    IReadOnlyList<object> IInspectorSource.Marks => Marks;
+    bool IInspectorSource.IsInArchive => Archive is not null;
+    string IInspectorSource.DescribeMarks(IReadOnlyList<object> marks) => PanelSummary.Describe(PanelSummary.Tally.Of(marks), default);
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
 

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Syno.Files;
 using Syno.SyCo;
@@ -27,6 +28,8 @@ static class PreferencesChecks
             await CheckShortcutRestartAsync(root.CreateSubdirectory("restart").FullName);
             await CheckShortcutFilterAsync(root.CreateSubdirectory("filter").FullName);
             CheckConflict();
+            await CheckListSettingsAsync(root.CreateSubdirectory("list").FullName);
+            CheckListFormats();
         }
         finally
         {
@@ -181,6 +184,59 @@ static class PreferencesChecks
         Check(commands.Assign(CommandTable.Remove(none, folderBack, altLeft), folderBack, altLeft, replace: false)
             is ShortcutEdit.Accepted { Changes.IsEmpty: true },
             "Folder back could not take back the key it shares with Back by default.");
+    }
+
+    /// <summary>
+    /// The list formats and the key bar: an earlier file gets their defaults, a value this version cannot read keeps
+    /// the default of its own setting only, and a change survives a restart.
+    /// </summary>
+    private static async Task CheckListSettingsAsync(string folder)
+    {
+        var path = Path.Join(folder, "settings.json");
+        var defaults = new Preferences();
+        await File.WriteAllTextAsync(path, """{ "theme": "Dark" }""");
+        var earlier = (await PreferencesFile.OpenAsync(folder)).Current;
+        Check(earlier.SizeFormat == SizeFormat.Bytes && earlier.DateFormat == DateFormat.ShortDateTime && earlier.ShowKeyBar,
+            "A settings file from an earlier version did not get the default list formats and key bar.");
+
+        await File.WriteAllTextAsync(path, """
+            { "theme": "Dark", "sizeFormat": "Gigabytes", "dateFormat": "Iso", "showKeyBar": "no" }
+            """);
+        var file = await PreferencesFile.OpenAsync(folder);
+        Check(file.LoadError is null && file.Current.Theme == Theme.Dark && file.Current.DateFormat == DateFormat.Iso &&
+            file.Current.SizeFormat == defaults.SizeFormat && file.Current.ShowKeyBar == defaults.ShowKeyBar,
+            "A list format or key bar value this version cannot read did not fall back alone.");
+
+        // A value that was not read must not also be kept as an unknown member: the file would name it twice and
+        // fail to load.
+        await file.UpdateAsync(current => current with { SizeFormat = SizeFormat.Megabytes, ShowKeyBar = false });
+        var restarted = await PreferencesFile.OpenAsync(folder);
+        Check(restarted.LoadError is null && restarted.Current is
+            {
+                Theme: Theme.Dark, SizeFormat: SizeFormat.Megabytes, DateFormat: DateFormat.Iso, ShowKeyBar: false
+            },
+            "A list format or the key bar setting did not survive a restart.");
+    }
+
+    /// <summary>Each choice gives the text the lists show, in the region's number and date format, except ISO.</summary>
+    private static void CheckListFormats()
+    {
+        var german = CultureInfo.GetCultureInfo("de-DE");
+        Check(ListFormats.Size(1_234_567, SizeFormat.Bytes, german) == "1.234.567" &&
+            ListFormats.Size(1_234_567, SizeFormat.Kilobytes, german) == "1.206 KB" &&
+            ListFormats.Size(1, SizeFormat.Kilobytes, german) == "1 KB" &&
+            ListFormats.Size(0, SizeFormat.Kilobytes, german) == "0 KB" &&
+            ListFormats.Size(1_234_567, SizeFormat.Megabytes, german) == "1,18 MB" &&
+            ListFormats.Size(1, SizeFormat.Megabytes, german) == "0,01 MB" &&
+            ListFormats.Size(1 << 20, SizeFormat.Megabytes, german) == "1,00 MB" &&
+            ListFormats.Size(ulong.MaxValue, SizeFormat.Megabytes, german) == "17.592.186.044.416,00 MB",
+            "A size format gave the wrong text, rounded down, or overflowed.");
+
+        var time = new DateTime(2026, 12, 11, 17, 44, 30);
+        Check(ListFormats.Date(time, DateFormat.ShortDateTime, german) == "11.12.2026 17:44" &&
+            ListFormats.Date(time, DateFormat.ShortDate, german) == "11.12.2026" &&
+            ListFormats.Date(time, DateFormat.Iso, german) == "2026-12-11 17:44",
+            "A date format gave the wrong text.");
     }
 
     private static MainViewModel Window() => new(() => { },

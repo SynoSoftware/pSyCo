@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Syno.Files;
 using Syno.SyCo.Commands;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
@@ -12,8 +13,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     internal MainViewModel(Action exit, Commander commander, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete = null,
         Func<Tab, FileOperationKind, Task>? requestTransfer = null, Action<Side>? editPath = null,
-        CommandActions? actions = null)
+        CommandActions? actions = null, InspectorLayout? searchInspector = null)
     {
+        SearchInspector = searchInspector ?? InspectorLayout.Default;
         Commander = commander;
         CommandLine = new(commander, CommandPrompt.LaunchAsync);
         Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer, editPath, actions);
@@ -25,7 +27,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
     internal CommandLine CommandLine { get; }
     public CommandTable Commands { get; }
 
+    /// <summary>The inspector pane below the Search results. Its height is the one the person chose; the page shows
+    /// less where the window leaves less room.</summary>
+    internal InspectorLayout SearchInspector { get; private set; }
+
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void ToggleSearchInspector() =>
+        SetSearchInspector(SearchInspector with { IsOpen = !SearchInspector.IsOpen });
+
+    internal void SetSearchInspectorHeight(double height)
+    {
+        if (double.IsFinite(height) && height > 0)
+            SetSearchInspector(SearchInspector with { Height = Math.Min(height, InspectorLayout.MaxHeight) });
+    }
+
+    private void SetSearchInspector(InspectorLayout layout)
+    {
+        if (layout == SearchInspector)
+            return;
+        SearchInspector = layout;
+        PropertyChanged?.Invoke(this, new(nameof(SearchInspector)));
+    }
 
     internal void Show(PageId page)
     {

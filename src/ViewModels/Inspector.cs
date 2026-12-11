@@ -30,12 +30,34 @@ internal abstract record InspectorPreview
 }
 
 /// <summary>
+/// A list the inspector can follow: a panel's tab, or the Search results, whose rows lie in many folders. The list
+/// raises <see cref="INotifyPropertyChanged.PropertyChanged"/> with the name of <see cref="Current"/> or
+/// <see cref="Marks"/> when the entry under the cursor or the marks change.
+/// </summary>
+internal interface IInspectorSource : INotifyPropertyChanged
+{
+    /// <summary>The entry under the cursor, with its own folder; null when there is none.</summary>
+    EntryRow? Current { get; }
+
+    /// <summary>The marked entries. A new list means new marks or new facts about them.</summary>
+    IReadOnlyList<object> Marks { get; }
+
+    /// <summary>The entries lie inside an archive, so the inspector reads none of their files.</summary>
+    bool IsInArchive { get; }
+
+    /// <summary>The totals of <paramref name="marks"/> as the list's own status line counts them. Runs off the window's thread.</summary>
+    string DescribeMarks(IReadOnlyList<object> marks);
+}
+
+/// <summary>
 /// The inspector: the facts and a preview of the entry under the cursor of the list it follows, or the totals of its
 /// marks. It is a consumer under the rules of publication and activity: it follows a list only while its pane shows,
 /// and when it follows a list again it reads that list's current state. A cursor that moves cancels the read of
 /// the entry it left, and a read starts only when the cursor has rested, so holding a key reads nothing per row.
 /// </summary>
-internal sealed class Inspector : INotifyPropertyChanged
+/// <param name="offersPanelCommands">The host page offers the panel's F3 View and Calculate folder sizes, so the
+/// inspector may name them.</param>
+internal sealed class Inspector(bool offersPanelCommands = true) : INotifyPropertyChanged
 {
     // The panel's own rest before a folder change is read: Tab.ChangeDelay.
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(150);
@@ -44,7 +66,7 @@ internal sealed class Inspector : INotifyPropertyChanged
     // The plan's PDF preview renders through Windows.Data.Pdf, whose use from a desktop app is not yet confirmed, so
     // Quick View shows a PDF's facts and its default app until a build confirms the call.
     private static readonly InspectorPreview.Message PdfNotShown = new(
-        "Quick View doesn’t show PDF pages yet: pSyCo hasn’t confirmed that Windows can render them for it. Open shows the file in its app.",
+        "The preview doesn’t show PDF pages yet: pSyCo hasn’t confirmed that Windows can render them for it. Open shows the file in its app.",
         CanOpen: true);
 
     // The formats whose Windows codec is a Microsoft Store extension, and its name there.
@@ -60,7 +82,7 @@ internal sealed class Inspector : INotifyPropertyChanged
         ".webp", ".heic", ".heif", ".avif",
     };
 
-    private Tab? _source;
+    private IInspectorSource? _source;
     private Subject? _subject;
     private EntryRow? _observedRow;
     private ReadCancellation? _read;
@@ -89,7 +111,7 @@ internal sealed class Inspector : INotifyPropertyChanged
     /// Follows the cursor and marks of <paramref name="source"/>; null while the pane does not show, which cancels the
     /// read once and leaves the inspector idle.
     /// </summary>
-    internal void Follow(Tab? source)
+    internal void Follow(IInspectorSource? source)
     {
         if (ReferenceEquals(source, _source))
             return;
@@ -128,7 +150,7 @@ internal sealed class Inspector : INotifyPropertyChanged
 
     private void OnSourceChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(Tab.Current) or nameof(Tab.Marks))
+        if (args.PropertyName is nameof(IInspectorSource.Current) or nameof(IInspectorSource.Marks))
             Inspect();
     }
 
@@ -160,15 +182,15 @@ internal sealed class Inspector : INotifyPropertyChanged
             _ = Work.ObserveAsync(ReadAsync(subject));
     }
 
-    private static Subject SubjectOf(Tab source)
+    private static Subject SubjectOf(IInspectorSource source)
     {
         // A count of the list, not of its rows, so a cursor move costs no pass over the marks.
         if (source.Marks.Count > 1)
-            return new Subject.Marked(source.Marks);
-        return source.Current is { } row ? new Subject.Entry(row, source.Archive is not null) : new Subject.Nothing();
+            return new Subject.Marked(source.Marks, source);
+        return source.Current is { } row ? new Subject.Entry(row, source.IsInArchive) : new Subject.Nothing();
     }
 
-    private static InspectorPreview? PreviewWithoutRead(Subject subject) => subject switch
+    private InspectorPreview? PreviewWithoutRead(Subject subject) => subject switch
     {
         Subject.Nothing => new InspectorPreview.Message("No file or folder is under the cursor.", CanOpen: false),
         Subject.Entry { Row.Entry.IsDirectory: true } entry => FolderPreview(entry.Row),
@@ -186,7 +208,7 @@ internal sealed class Inspector : INotifyPropertyChanged
         try
         {
             await Task.Delay(SettleDelay, request.Token);
-            var result = await Task.Run(() => ReadCoreAsync(subject, request.Token), request.Token);
+            var result = await Task.Run(() => ReadCoreAsync(subject, offersPanelCommands, request.Token), request.Token);
             if (_read != request)
                 return;
             if (result.Created is { } created && _created != created)
@@ -209,11 +231,10 @@ internal sealed class Inspector : INotifyPropertyChanged
 
     /// <summary>Runs off the window's thread. A null preview keeps the one that shows, which needed no read.</summary>
     private static async Task<(InspectorPreview? Preview, DateTimeOffset? Created)> ReadCoreAsync(Subject subject,
-        CancellationToken token)
+        bool offersPanelCommands, CancellationToken token)
     {
         if (subject is Subject.Marked marked)
-            return (new InspectorPreview.Message(PanelSummary.Describe(PanelSummary.Tally.Of(marked.Marks), default), CanOpen: false),
-                null);
+            return (new InspectorPreview.Message(marked.Source.DescribeMarks(marked.Marks), CanOpen: false), null);
         if (subject is not Subject.Entry entry)
             return (null, null);
 
@@ -228,7 +249,7 @@ internal sealed class Inspector : INotifyPropertyChanged
                 return (new InspectorPreview.Picture(entry.Path), created);
             if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
                 return (PdfNotShown, created);
-            return (await ReadPageAsync(entry.Path, token), created);
+            return (await ReadPageAsync(entry.Path, offersPanelCommands, token), created);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -245,11 +266,12 @@ internal sealed class Inspector : INotifyPropertyChanged
     }
 
     /// <summary>The first page as the Viewer shows it: text in the encoding the Viewer detects, or hex.</summary>
-    private static async Task<InspectorPreview> ReadPageAsync(string path, CancellationToken token)
+    private static async Task<InspectorPreview> ReadPageAsync(string path, bool offersView, CancellationToken token)
     {
         var file = await ViewerFile.OpenAsync(path, token);
         await using (file)
         {
+            var viewHint = offersView ? " · F3 views the whole file" : string.Empty;
             if (file.Length == 0)
                 return new InspectorPreview.Message("The file is empty.", CanOpen: false);
             if (file.Format.Mode == ViewerMode.Hex)
@@ -258,7 +280,7 @@ internal sealed class Inspector : INotifyPropertyChanged
                 var shown = rows.Sum(row => (long)row.ByteCount);
                 return new InspectorPreview.Page(string.Join('\n', rows.Select(row => row.Text)), shown >= file.Length
                     ? $"Hex · {file.Length:N0} bytes"
-                    : $"Hex · first {shown:N0} of {file.Length:N0} bytes · F3 views the whole file");
+                    : $"Hex · first {shown:N0} of {file.Length:N0} bytes{viewHint}");
             }
 
             var encoding = file.Format.Encoding;
@@ -267,15 +289,17 @@ internal sealed class Inspector : INotifyPropertyChanged
             var reachesEnd = lines.Count == 0 || lines[^1].End >= file.Length;
             return new InspectorPreview.Page(string.Join('\n', lines.Select(line => line.Text)), reachesEnd
                 ? $"{name} text · {lines.Count:N0} lines"
-                : $"{name} text · first {lines.Count:N0} lines · F3 views the whole file");
+                : $"{name} text · first {lines.Count:N0} lines{viewHint}");
         }
     }
 
     /// <summary>The size as the panel knows it now, from the index or a measurement; the pane never walks the folder.</summary>
-    private static InspectorPreview.Message FolderPreview(EntryRow row)
+    private InspectorPreview.Message FolderPreview(EntryRow row)
     {
         if (row.Totals is not { Bytes: not null } totals)
-            return new("The folder's size is not measured yet. Calculate folder sizes measures it.", CanOpen: false);
+            return new(offersPanelCommands
+                ? "The folder's size is not measured yet. Calculate folder sizes measures it."
+                : "The index gives no size for this folder.", CanOpen: false);
         return new(ContentsOf(totals) is { } contents ? $"{SizeOf(totals)}, in {contents}." : $"{SizeOf(totals)}.", CanOpen: false);
     }
 
@@ -382,7 +406,7 @@ internal sealed class Inspector : INotifyPropertyChanged
             internal string Path => System.IO.Path.Join(Row.Folder, Row.Name);
         }
 
-        internal sealed record Marked(IReadOnlyList<object> Marks) : Subject;
+        internal sealed record Marked(IReadOnlyList<object> Marks, IInspectorSource Source) : Subject;
 
         internal sealed record Nothing : Subject;
     }

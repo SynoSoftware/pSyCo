@@ -98,6 +98,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
         CopyToLeft = new(() => _ = Work.ObserveAsync(MergeAsync(CompareSide.Right)), () => CanMergeTo(CompareSide.Left));
         CopyToRight = new(() => _ = Work.ObserveAsync(MergeAsync(CompareSide.Left)), () => CanMergeTo(CompareSide.Right));
         Undo = new(() => _ = Work.ObserveAsync(UndoAsync()), () => CanUndo);
+        Redo = new(() => _ = Work.ObserveAsync(RedoAsync()), () => CanRedo);
         Swap = new(SwapSides, () => CanChangeComparison);
         FindNext = new(() => _ = Work.ObserveAsync(FindAsync(backward: false)), () => IsShown && _findText.Length > 0);
         FindPrevious = new(() => _ = Work.ObserveAsync(FindAsync(backward: true)), () => IsShown && _findText.Length > 0);
@@ -228,6 +229,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
     public bool CanSaveRight => IsShown && IsRightChanged && !IsSaving;
 
     public bool CanUndo => IsShown && !IsSaving && Text?.CanUndo == true;
+
+    public bool CanRedo => IsShown && !IsSaving && Text?.CanRedo == true;
 
     /// <summary>Some side of a text comparison takes typing.</summary>
     public bool CanEdit => IsShown && Text is { } text &&
@@ -392,6 +395,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
     public OperationCommand CopyToRight { get; }
 
     public OperationCommand Undo { get; }
+
+    public OperationCommand Redo { get; }
 
     public OperationCommand Swap { get; }
 
@@ -814,6 +819,22 @@ public sealed class CompareDocument : INotifyPropertyChanged
         }
     }
 
+    private async Task RedoAsync()
+    {
+        if (!CanRedo)
+            return;
+        var session = Session;
+        try
+        {
+            await session.RedoAsync();
+            if (_session == session)
+                SetNotice("Redid the last undone change", ViewerNoticeKind.None);
+        }
+        catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
     private async Task FindAsync(bool backward)
     {
         if (!IsShown || _findText.Length == 0)
@@ -1083,7 +1104,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                  {
                      nameof(LeftPath), nameof(RightPath), nameof(Title), nameof(IsLeftChanged), nameof(IsRightChanged),
                      nameof(HasChanges), nameof(IsSaving), nameof(CanSave), nameof(CanSaveLeft), nameof(CanSaveRight),
-                     nameof(CanUndo), nameof(CanChangeComparison), nameof(CanUseTextOptions), nameof(CanChooseHex),
+                     nameof(CanUndo), nameof(CanRedo), nameof(CanChangeComparison), nameof(CanUseTextOptions), nameof(CanChooseHex),
                      nameof(CanChooseEncoding), nameof(Summary),
                  })
             Raise(name);
@@ -1125,7 +1146,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                      nameof(IsShown), nameof(EmptyTitle), nameof(EmptyDetail), nameof(CanRetry), nameof(Summary),
                      nameof(Notice), nameof(Page), nameof(LeftPath), nameof(RightPath), nameof(Title),
                      nameof(IsLeftChanged), nameof(IsRightChanged), nameof(HasChanges), nameof(IsSaving), nameof(CanSave),
-                     nameof(CanSaveLeft), nameof(CanSaveRight), nameof(CanUndo), nameof(CanEdit), nameof(IsEditing),
+                     nameof(CanSaveLeft), nameof(CanSaveRight), nameof(CanUndo), nameof(CanRedo), nameof(CanEdit), nameof(IsEditing),
                      nameof(CanChangeComparison), nameof(CanUseTextOptions), nameof(IsHex), nameof(CanChooseHex),
                      nameof(CompareAsHex), nameof(CanChooseEncoding), nameof(LeftEncoding), nameof(RightEncoding),
                      nameof(CaretPageRow),
@@ -1136,7 +1157,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     private void RefreshCommands()
     {
-        foreach (var command in new[] { Next, Previous, Retry, CopyToLeft, CopyToRight, Undo, Swap, FindNext, FindPrevious })
+        foreach (var command in new[] { Next, Previous, Retry, CopyToLeft, CopyToRight, Undo, Redo, Swap, FindNext, FindPrevious })
             command.Refresh();
         foreach (var command in _encodingCommands.Values)
             command.Refresh();

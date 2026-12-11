@@ -57,6 +57,16 @@ internal sealed class SettingsCatalog
             static (current, count) => current with { DeletesPerDevice = count }, PerDevice);
         var keepRunning = Bind("keepRunning", static current => current.KeepRunning,
             static (current, keep) => current with { KeepRunning = keep });
+        var checkForUpdates = Bind("checkForUpdates", static current => current.CheckForUpdates,
+            static (current, check) => current with { CheckForUpdates = check });
+        var sizeFormat = Bind("sizeFormat", static current => current.SizeFormat,
+            static (current, format) => current with { SizeFormat = format });
+        var dateFormat = Bind("dateFormat", static current => current.DateFormat,
+            static (current, format) => current with { DateFormat = format });
+        KeyBar = Bind("showKeyBar", static current => current.ShowKeyBar,
+            static (current, shown) => current with { ShowKeyBar = shown });
+        var showIcons = Bind("showIcons", static current => current.ShowIcons,
+            static (current, shown) => current with { ShowIcons = shown });
         // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
         var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync) { Disabled = () => signIn.ReadError };
 
@@ -75,6 +85,25 @@ internal sealed class SettingsCatalog
             [
                 new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, "Theme",
                     [new("Windows default", SyCo.Theme.System), new("Light", SyCo.Theme.Light), new("Dark", SyCo.Theme.Dark)])),
+                new Group("general.formats", "Formats",
+                [
+                    new Choice<SizeFormat>(sizeFormat, "Size column",
+                        [new("Bytes", SizeFormat.Bytes), new("KB", SizeFormat.Kilobytes), new("MB", SizeFormat.Megabytes)]),
+                    new Choice<DateFormat>(dateFormat, "Date columns",
+                    [
+                        new("Windows short date and time", DateFormat.ShortDateTime),
+                        new("Windows short date", DateFormat.ShortDate),
+                        new("ISO (2026-12-11 17:44)", DateFormat.Iso),
+                    ]),
+                ]),
+                new Card("general.keyBar", Segoe.PanelBottom, new Toggle(KeyBar, "Function key bar")
+                {
+                    Description = "When it is hidden, the function keys still work.",
+                }),
+                new Card("general.showIcons", Segoe.FileImage, new Toggle(showIcons, "File icons")
+                {
+                    Description = "The panels and Search show each entry's icon before its name.",
+                }),
                 new Group("general.startAndClose", "Starting and closing",
                 [
                     new Toggle(keepRunning, "Keep running in the notification area")
@@ -87,6 +116,10 @@ internal sealed class SettingsCatalog
                     },
                 ]),
                 new Workflow("general.globalShortcuts", "Shortcuts from any program", Segoe.KeyRound, GlobalShortcutsTask),
+                new Card("general.checkForUpdates", Segoe.Download, new Toggle(checkForUpdates, "Check for updates automatically")
+                {
+                    Description = "Once a day, at start, pSyCo asks GitHub for a newer release and shows one in the status bar.",
+                }),
             ]),
             new Category("contextMenu", "Context menu", Segoe.AppWindow, "ms-appx:///Assets/Settings/appearance.png", [],
             [
@@ -129,6 +162,9 @@ internal sealed class SettingsCatalog
 
     /// <summary>The theme, which the title bar's theme button also changes.</summary>
     internal Value<Theme> Theme { get; }
+
+    /// <summary>Whether the Commander page shows the key bar, which the View menu also changes.</summary>
+    internal Value<bool> KeyBar { get; }
 
     internal Catalog Catalog { get; }
     internal IReadOnlyDictionary<string, Func<FrameworkElement>> Tasks { get; }

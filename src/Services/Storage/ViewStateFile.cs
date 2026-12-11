@@ -64,7 +64,8 @@ public sealed class ViewStateFile(string directory)
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
                 Splitter = splitter.ValueKind == JsonValueKind.Number &&
-                    splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5
+                    splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5,
+                SearchInspector = ReadInspector(Read(root, "searchInspector"))
             });
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -102,6 +103,17 @@ public sealed class ViewStateFile(string directory)
             Height = height,
             Maximized = Read(value, "maximized").ValueKind == JsonValueKind.True
         };
+    }
+
+    /// <summary>A missing pane reads as hidden, and an unreadable height as the default one, so the open state still loads.</summary>
+    private static InspectorLayout ReadInspector(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return InspectorLayout.Default;
+        var height = Read(value, "height");
+        return new InspectorLayout(Read(value, "open").ValueKind == JsonValueKind.True,
+            height.ValueKind == JsonValueKind.Number && height.TryGetDouble(out var pixels) &&
+            pixels is > 0 and <= InspectorLayout.MaxHeight ? pixels : InspectorLayout.DefaultHeight);
     }
 
     /// <summary>A missing or unknown sort reads as the listing's own order, so the panel still opens.</summary>
@@ -264,6 +276,10 @@ public sealed class ViewStateFile(string directory)
         writer.WriteBoolean("rightTabLocked", state.RightTabLocked);
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
+        writer.WriteStartObject("searchInspector");
+        writer.WriteBoolean("open", state.SearchInspector.IsOpen);
+        writer.WriteNumber("height", state.SearchInspector.Height);
+        writer.WriteEndObject();
         WritePlacement(writer, "placement", state.Placement);
         WritePlacement(writer, "viewerPlacement", state.ViewerPlacement);
         writer.WriteEndObject();

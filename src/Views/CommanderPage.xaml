@@ -23,6 +23,10 @@
             <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed" AutomationProperties.Name="Right folder tabs"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
                      CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
+            <Border x:Name="TreePane" Grid.RowSpan="2" Visibility="Collapsed" Padding="4" BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}" />
             <Thumb x:Name="Divider" Grid.Column="1" Grid.RowSpan="2" IsTabStop="True"
                    AutomationProperties.Name="Resize folder panels">
                 <Thumb.Template>

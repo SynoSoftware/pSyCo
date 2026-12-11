@@ -81,6 +81,14 @@ internal static class ShellOpen
         UseShellExecute = true,
     }));
 
+    /// <summary>Opens a web page in the person's default browser, off the UI thread.</summary>
+    /// <returns>0 when the shell accepted the page; otherwise the Windows error.</returns>
+    internal static Task<int> OpenPageAsync(Uri page) => Task.Run(() => Start(new ProcessStartInfo
+    {
+        FileName = page.AbsoluteUri,
+        UseShellExecute = true,
+    }));
+
     /// <returns>What to tell the person about a result of this class; null when there is nothing to say.</returns>
     internal static string? Describe(int error, string name) => error switch
     {

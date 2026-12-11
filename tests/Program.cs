@@ -93,7 +93,7 @@ await Task.Factory.StartNew(PathBarChecks.CheckAsync, CancellationToken.None,
 Console.WriteLine("PASS: path bar segments of a drive, a share, a long path and an archive, the folder each opens, and a segment's subfolders.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
+Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh, selection totals and the inspector below the results.");
 await Task.Factory.StartNew(SynchronizeChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Synchronize folders compares, filters, drops late replies, stops and starts Sync or Mirror.");
@@ -103,6 +103,11 @@ Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and 
 await Task.Factory.StartNew(InspectorChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Quick View reads nothing while hidden, drops the read of an entry the cursor left, and explains an unreadable file.");
+await InspectorChecks.CheckSavedPaneAsync();
+Console.WriteLine("PASS: the Search inspector shows by Ctrl+Q on Search only, keeps its visibility and height across a save, and loads hidden from an earlier file.");
+await Task.Factory.StartNew(SeparateTreeChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: one cover at a time, the covered panel stays inactive, the tree follows the active panel, and closing it ends its reads.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");
@@ -115,6 +120,9 @@ Console.WriteLine("PASS: Compare window opens on the first difference, moves wit
 await Task.Factory.StartNew(CheckRenameCaptureAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Multi-Rename captures marked rows and known names without waiting for operations startup.");
+await Task.Factory.StartNew(MultiRenameChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Multi-Rename's Edit names count, a loaded names file, a moved row's counter, Next step with Undo, and a removed history text.");
 await Task.Factory.StartNew(CheckNewFolderAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: New folder command, captured parent, and reveal after refresh.");
@@ -144,12 +152,16 @@ StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
 await PresenceChecks.CheckAsync();
 Console.WriteLine("PASS: notification tooltip, keys for shortcuts from any program, the sign-in entry, and keep-running across a restart.");
+await UpdateCheckChecks.CheckAsync();
+Console.WriteLine("PASS: update check offers only a newer release on pSyCo's page, compares versions by number, and names each failure.");
 FileDropChecks.Check();
 Console.WriteLine("PASS: drop effect by volume and keys, own-folder and into-itself refusals, and items without paths.");
 ChecksumResultsChecks.Check();
 Console.WriteLine("PASS: Verify checksums lists each outcome as it arrives, filters problems and keeps partial results.");
 DuplicateSelectionChecks.Check();
 Console.WriteLine("PASS: Select duplicates keeps the newest or the copies in a folder and never marks a whole group.");
+FileIconChecks.Check();
+Console.WriteLine("PASS: one icon per extension in any case, own icons for folders and files without one, one per display scale, and a bounded cache.");
 await IndexHealthChecks.CheckAsync();
 Console.WriteLine("PASS: each index service state shows its words and its fix, a fix runs only on a click, and a partial drive list names the drives it lacks.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,

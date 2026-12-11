@@ -1,4 +1,3 @@
-using System.Reflection;
 using Kit.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -6,6 +5,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Syno.Files;
 using Syno.Index;
+using Syno.SyCo.Models;
 
 namespace Syno.SyCo.Views;
 
@@ -69,12 +69,21 @@ internal sealed partial class Dialogs
     /// <summary>Names pSyCo and the versions of its parts, so a report of a problem can name the build.</summary>
     internal async Task ShowAboutAsync()
     {
+        var repository = new HyperlinkButton
+        {
+            Content = "github.com/SynoSoftware/pSyCo",
+            NavigateUri = new Uri("https://github.com/SynoSoftware/pSyCo"),
+            Padding = new Thickness(0),
+        };
+        ToolTipService.SetToolTip(repository, "Open pSyCo’s source and releases in the browser");
         var dialog = InformationDialog("About pSyCo", Segoe.Info, Lines(
             Sentence("A two-panel file manager for Windows."),
-            Fact($"pSyCo {VersionOf(typeof(Dialogs).Assembly)}"),
-            Fact($"File engine (Syno.Files) {VersionOf(typeof(FileSearch).Assembly)}"),
-            Fact($"Index client (Syno.Index) {VersionOf(typeof(IndexClient).Assembly)}"),
-            Fact($".NET {Environment.Version}")));
+            Fact($"pSyCo {ReleaseVersion.RunningText}"),
+            Fact($"File engine (Syno.Files) {ReleaseVersion.TextOf(typeof(FileSearch).Assembly)}"),
+            Fact($"Index client (Syno.Index) {ReleaseVersion.TextOf(typeof(IndexClient).Assembly)}"),
+            Fact($".NET {Environment.Version}"),
+            Fact("MIT License. Copyright © 2026 Synapse N.V."),
+            repository));
         AutomationProperties.SetAutomationId(dialog, "AboutDialog");
         await ShowAsync(dialog);
     }
@@ -102,13 +111,5 @@ internal sealed partial class Dialogs
         entry.Children.Add(usage);
         entry.Children.Add(text);
         return entry;
-    }
-
-    private static string VersionOf(Assembly assembly)
-    {
-        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetName().Version?.ToString() ?? "version unknown";
-        // The build adds the source commit after a plus sign; seven of its characters name it.
-        return version.Split('+') is [var number, { Length: > 7 } commit] ? $"{number} ({commit[..7]})" : version;
     }
 }

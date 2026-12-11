@@ -82,6 +82,8 @@ internal sealed class CompareSession : IAsyncDisposable
 
     internal Task UndoAsync() => ChangeAsync((revision, token) => revision.UndoAsync(token));
 
+    internal Task RedoAsync() => ChangeAsync((revision, token) => revision.RedoAsync(token));
+
     internal async Task<ComparisonTextMatch?> FindAsync(TextComparison displayed, TextFindQuery query,
         ComparisonCaret caret, ViewerFindDirection direction)
     {

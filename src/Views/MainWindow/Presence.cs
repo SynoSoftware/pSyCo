@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Syno.SyCo.Commands;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.ViewModels;
 
@@ -14,6 +15,7 @@ public sealed partial class MainWindow
 {
     private readonly NotificationIcon _notificationIcon;
     private readonly GlobalShortcuts _globalShortcuts;
+    private bool _isShowingRunningNotice;
 
     private void ObservePresence()
     {
@@ -105,10 +107,35 @@ public sealed partial class MainWindow
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         args.Cancel = true;
-        if (_preferences.Current.KeepRunning)
-            AppWindow.Hide();
-        else
+        if (!_preferences.Current.KeepRunning)
+        {
             RequestExit();
+            return;
+        }
+        AppWindow.Hide();
+        if (!_preferences.Current.HasShownRunningNotice && !_isShowingRunningNotice)
+            _ = Work.ObserveAsync(ShowRunningNoticeAsync());
+    }
+
+    /// <summary>
+    /// The first time Close hides the window, a Windows notification says that pSyCo still runs and how to end it.
+    /// It shows once per installation: the settings file remembers it once Explorer took it.
+    /// </summary>
+    private async Task ShowRunningNoticeAsync()
+    {
+        _isShowingRunningNotice = true;
+        try
+        {
+            if (!await _notificationIcon.ShowNoticeAsync("pSyCo is still running",
+                    "Operations go on. To exit, right-click the pSyCo icon in the notification area and choose Exit.") ||
+                _isClosing)
+                return;
+            await _preferences.UpdateAsync(current => current with { HasShownRunningNotice = true });
+        }
+        finally
+        {
+            _isShowingRunningNotice = false;
+        }
     }
 
     /// <summary>Releases the shortcuts and removes the icon; Exit waits for the removal, so no icon outlives the process.</summary>

@@ -11,6 +11,7 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
         <Grid x:Name="Summary" ColumnSpacing="8" Visibility="Collapsed">
             <Grid.ColumnDefinitions>
@@ -37,5 +38,9 @@
                                Glyph="{x:Bind icons:Segoe.ListChecks, Mode=OneTime}"
                                ToolTipService.ToolTip="Open File operations"
                                AutomationProperties.AutomationId="ShowOperations" />
+        <!-- A newer release that the automatic check found: quiet, at the bar's right end, never a dialog. -->
+        <controls:ActionButton x:Name="Update" Grid.Column="3" Text="Update" Visibility="Collapsed"
+                               Glyph="{x:Bind icons:Segoe.Download, Mode=OneTime}"
+                               AutomationProperties.AutomationId="UpdateAvailable" />
     </Grid>
 </UserControl>

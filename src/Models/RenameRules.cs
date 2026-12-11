@@ -64,6 +64,15 @@ internal sealed record RenameRules
         Replacements = Remember(Replacements, fields.Replacement),
     };
 
+    /// <summary>Takes one text out of one box's history, as Shift+Delete in its open list does.</summary>
+    internal RenameRules Forget(RenameField box, string text) => box switch
+    {
+        RenameField.Name => this with { NameMasks = NameMasks.Remove(text, StringComparer.Ordinal) },
+        RenameField.Extension => this with { ExtensionMasks = ExtensionMasks.Remove(text, StringComparer.Ordinal) },
+        RenameField.Search => this with { Searches = Searches.Remove(text, StringComparer.Ordinal) },
+        _ => this with { Replacements = Replacements.Remove(text, StringComparer.Ordinal) },
+    };
+
     internal bool HoldsSameHistories(RenameRules other) =>
         NameMasks.SequenceEqual(other.NameMasks) && ExtensionMasks.SequenceEqual(other.ExtensionMasks) &&
         Searches.SequenceEqual(other.Searches) && Replacements.SequenceEqual(other.Replacements);

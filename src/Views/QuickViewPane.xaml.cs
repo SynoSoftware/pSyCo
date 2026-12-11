@@ -20,12 +20,18 @@ public sealed partial class QuickViewPane : UserControl
     private const int FallbackDecodeWidth = 1024;
     // The picture's margin, on both sides.
     private const int PictureMargin = 24;
+    // The facts' width when they stand beside the preview, as wide as a path of about 50 characters.
+    private const double SideDetailsWidth = 360;
     private readonly Inspector _inspector;
+    private bool _isWide;
 
-    internal QuickViewPane(Inspector inspector)
+    /// <param name="caption">The pane's name in its heading, with <paramref name="keys"/> as its tooltip.</param>
+    internal QuickViewPane(Inspector inspector, string caption = "Quick View", string keys = "Ctrl+Q or Esc closes Quick View")
     {
         _inspector = inspector;
         InitializeComponent();
+        Caption.Text = caption;
+        ToolTipService.SetToolTip(Caption, keys);
         inspector.PropertyChanged += OnInspectorChanged;
         OpenButton.Click += (_, _) => _ = Work.ObserveAsync(inspector.OpenAsync());
         Heading.Text = inspector.Title;
@@ -106,6 +112,20 @@ public sealed partial class QuickViewPane : UserControl
         }
         if (ReferenceEquals(_inspector.Preview, picture))
             Picture.Source = bitmap;
+    }
+
+    /// <summary>In a pane much wider than tall, as below the Search results, the facts stand beside the preview.</summary>
+    private void OnBodySize(object sender, SizeChangedEventArgs args)
+    {
+        var wide = args.NewSize.Width > 2 * args.NewSize.Height && args.NewSize.Width > 2 * SideDetailsWidth;
+        if (wide == _isWide)
+            return;
+        _isWide = wide;
+        Grid.SetRow(DetailsScroller, wide ? 0 : 1);
+        Grid.SetRowSpan(DetailsScroller, wide ? 2 : 1);
+        Grid.SetColumn(DetailsScroller, wide ? 1 : 0);
+        DetailsScroller.Width = wide ? SideDetailsWidth : double.NaN;
+        DetailsScroller.BorderThickness = wide ? new Thickness(1, 0, 0, 0) : new Thickness(0, 1, 0, 0);
     }
 
     private static Visibility Shows(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;

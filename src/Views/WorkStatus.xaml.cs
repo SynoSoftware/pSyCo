@@ -51,6 +51,15 @@ public sealed partial class WorkStatus : UserControl
         Show();
     }
 
+    /// <summary>Shows that a newer release exists. The command is Check for updates, whose dialog offers its page.</summary>
+    internal void ShowUpdate(string version, ICommand checkForUpdates)
+    {
+        Update.Command = checkForUpdates;
+        ToolTipService.SetToolTip(Update, $"pSyCo {version} is available. Check for updates opens its page.");
+        AutomationProperties.SetHelpText(Update, $"pSyCo {version} is available");
+        Update.Visibility = Visibility.Visible;
+    }
+
     private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs change)
     {
         foreach (OperationActivity added in change.NewItems ?? Array.Empty<OperationActivity>())

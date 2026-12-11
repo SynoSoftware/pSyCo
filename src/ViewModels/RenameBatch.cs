@@ -12,6 +12,9 @@ internal readonly record struct RenameSort(RenameSortKey Key, bool Descending);
 
 internal readonly record struct RenameView(string NewName, RenameItemState State, string StateText);
 
+/// <summary>New names as one text, one per line, for the entries of the list in the order it had when the text was made.</summary>
+internal sealed record RenameNames(ImmutableArray<RenameItem> Items, string Text);
+
 /// <summary>The new names shown for one list of entries, in the list's order: what Rename submits.</summary>
 internal sealed class RenamePlan
 {
@@ -52,18 +55,53 @@ internal sealed class RenamePlan
     }
 
     /// <summary>
-    /// Joins the engine's preview with the names the person typed. A typed name passes the checks of a
-    /// typed name; one that another entry takes is numbered by the engine at Rename, which the row says.
+    /// The rows the rule reads: each entry as it is on disk, or, for an entry that earlier steps named, that name in
+    /// the folder it names. The lookup leaves out the names on disk of those entries, because Rename moves them away.
     /// </summary>
-    internal static RenamePlan Build(ImmutableArray<RenameItem> items, ImmutableArray<RenameName> names,
+    internal static (ImmutableArray<RenameRow> Rows, RenameNameLookup Known) Sources(ImmutableArray<RenameItem> items,
+        ImmutableDictionary<RenameItem, string> steps, RenameNameLookup known)
+    {
+        if (steps.IsEmpty)
+            return (ImmutableArray.CreateRange(items, static item => item.Row), known);
+        var rows = ImmutableArray.CreateBuilder<RenameRow>(items.Length);
+        var moved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            if (!steps.TryGetValue(item, out var step))
+            {
+                rows.Add(item.Row);
+                continue;
+            }
+            moved.Add(Path.Join(item.Row.Parent, item.OldName));
+            var separator = step.LastIndexOf('\\');
+            var entry = item.Row.Entry with { Name = step[(separator + 1)..] };
+            rows.Add(separator < 0 ? item.Row with { Entry = entry }
+                : item.Row with { Parent = Path.GetFullPath(Path.Join(item.Row.Parent, step[..separator])), Entry = entry });
+        }
+        return (rows.MoveToImmutable(), (directory, name) => !moved.Contains(Path.Join(directory, name)) && known(directory, name));
+    }
+
+    /// <summary>
+    /// Joins the engine's preview with the earlier steps and the names the person typed. A typed name passes the
+    /// checks of a typed name; one that another entry takes is numbered by the engine at Rename, which the row says.
+    /// </summary>
+    internal static RenamePlan Build(ImmutableArray<RenameItem> items, ImmutableArray<RenameRow> sources,
+        ImmutableArray<RenameName> names, ImmutableDictionary<RenameItem, string> steps,
         ImmutableDictionary<RenameItem, string> edits, RenameNameLookup known, CancellationToken token)
     {
         var finals = names.ToBuilder();
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var vacated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<int, RenameNameError>? kept = null;
         for (var index = 0; index < items.Length; index++)
         {
             var item = items[index];
+            if (steps.TryGetValue(item, out var step))
+            {
+                if (finals[index] is RenameName.Invalid { Error: var error })
+                    (kept ??= [])[index] = error;
+                finals[index] = Compose(item, sources[index].Parent, step, finals[index]);
+            }
             if (edits.TryGetValue(item, out var typed))
                 finals[index] = RenameBatch.ReadEdit(typed) is { } relative
                     ? relative == item.OldName ? new RenameName.Unchanged() : (RenameName)new RenameName.Changed(relative)
@@ -90,6 +128,11 @@ internal sealed class RenamePlan
                     : new(relative, RenameItemState.Changed, "Typed"));
                 continue;
             }
+            if (kept is not null && kept.TryGetValue(index, out var error) && name is RenameName.Changed { RelativePath: var earlier })
+            {
+                views.Add(new(earlier, RenameItemState.Changed, $"Keeps the name of the step before. {Describe(error)}"));
+                continue;
+            }
             views.Add(name switch
             {
                 RenameName.Changed changed => new(changed.RelativePath, RenameItemState.Changed, string.Empty),
@@ -101,6 +144,24 @@ internal sealed class RenamePlan
         }
         return new(items, finals.ToImmutable(), views.MoveToImmutable());
     }
+
+    /// <summary>
+    /// The rule's name for an entry that earlier steps named, as a path below the entry's folder on disk. A row the
+    /// rule keeps, or cannot name, keeps the name of the step before.
+    /// </summary>
+    private static RenameName Compose(RenameItem item, string sourceParent, string step, RenameName name) => name switch
+    {
+        RenameName.Changed changed => Named(item, Below(item, sourceParent, changed.RelativePath)),
+        RenameName.Numbered numbered => Named(item, Below(item, sourceParent, numbered.RelativePath)) is RenameName.Changed { RelativePath: var path }
+            ? new RenameName.Numbered(path, Below(item, sourceParent, numbered.RequestedPath)) : new RenameName.Unchanged(),
+        _ => Named(item, step),
+    };
+
+    private static RenameName Named(RenameItem item, string relative) =>
+        relative == item.OldName ? new RenameName.Unchanged() : new RenameName.Changed(relative);
+
+    private static string Below(RenameItem item, string sourceParent, string relative) => sourceParent == item.Row.Parent
+        ? relative : Path.GetRelativePath(item.Row.Parent, Path.GetFullPath(Path.Join(sourceParent, relative)));
 
     private static string? TargetOf(RenameName name) => name switch
     {
@@ -134,6 +195,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private static readonly TimeSpan BusyDelay = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan SlowDelay = TimeSpan.FromSeconds(3);
     private const int MaxPathLength = 32_767;
+    private const long MaxNamesFileBytes = 16 * 1024 * 1024;
 
     private readonly Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> _rename;
     private readonly Func<RenameReport, string, Task<RenameReport?>> _undo;
@@ -148,6 +210,10 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private RenameFields _fields = RenameFields.Default;
     private ImmutableArray<RenameItem> _items = [];
     private ImmutableDictionary<RenameItem, string> _edits = ImmutableDictionary<RenameItem, string>.Empty;
+    // The name each entry has after the earlier steps, as a path below its folder; an entry the steps left keeps its name.
+    private ImmutableDictionary<RenameItem, string> _steps = ImmutableDictionary<RenameItem, string>.Empty;
+    private int _step = 1;
+    private string _scope = string.Empty;
     private RenameNameLookup _known = static (_, _) => false;
     private RenameSort? _sort;
     private DateTimeOffset _opened = DateTimeOffset.Now;
@@ -186,8 +252,10 @@ public sealed class RenameBatch : INotifyPropertyChanged
         _ = Work.ObserveAsync(_rulesRead);
         Rename = new(() => _ = Work.ObserveAsync(RenameAsync()),
             () => !_busy && _ruleError is null && _plan.Changed != 0);
+        NextStep = new(() => _ = Work.ObserveAsync(NextStepAsync()),
+            () => !_busy && _ruleError is null && _plan.Changed != 0);
         Undo = new(() => _ = Work.ObserveAsync(UndoAsync()), () => !_busy && _lastBatch is not null);
-        Reset = new(ResetFields, () => !_busy && (_fields != RenameFields.Default || !_edits.IsEmpty));
+        Reset = new(ResetFields, () => !_busy && (_fields != RenameFields.Default || !_edits.IsEmpty || !_steps.IsEmpty));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -196,6 +264,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
     internal event Action<IReadOnlyList<RenameItem>>? Releasing;
 
     public OperationCommand Rename { get; }
+
+    /// <summary>Makes the new names shown the names the next rule reads, and sets the rules to their defaults. Nothing on disk changes.</summary>
+    public OperationCommand NextStep { get; }
     public OperationCommand Undo { get; }
     public OperationCommand Reset { get; }
 
@@ -318,7 +389,10 @@ public sealed class RenameBatch : INotifyPropertyChanged
     }
 
     public string Status => _busyText ?? (_updating ? "Updating names…" : _ruleError ?? _message ??
-        (_items.IsEmpty || _shownVersion == 0 ? string.Empty : _plan.Summary));
+        (_items.IsEmpty || _shownVersion == 0 ? string.Empty : _step > 1 ? $"Step {_step}. {_plan.Summary}" : _plan.Summary));
+
+    /// <summary>What the list holds, such as "12 entries from D:\Photos" or "40 entries from 3 folders".</summary>
+    public string Scope => _scope;
 
     public bool IsStatusError => _busyText is null && !_updating && _ruleError is not null;
 
@@ -341,11 +415,14 @@ public sealed class RenameBatch : INotifyPropertyChanged
         _items = items.MoveToImmutable();
         _known = draft.Known;
         _edits = ImmutableDictionary<RenameItem, string>.Empty;
+        _steps = ImmutableDictionary<RenameItem, string>.Empty;
+        _step = 1;
         _sort = null;
         _opened = DateTimeOffset.Now;
         _variables = ReadVariables();
         _plan = RenamePlan.Empty;
         ListVersion++;
+        ShowScope();
         Raise(nameof(Rows));
         Refresh();
     }
@@ -374,9 +451,162 @@ public sealed class RenameBatch : INotifyPropertyChanged
         Releasing?.Invoke(removed);
         _items = _items.RemoveAll(gone.Contains);
         _edits = _edits.RemoveRange(removed);
+        _steps = _steps.RemoveRange(removed);
         SetAllRenamed(false);
+        ShowScope();
         Raise(nameof(Rows));
         Refresh();
+    }
+
+    internal bool CanMove(RenameItem item, int offset)
+    {
+        var from = _items.IndexOf(item);
+        return !_running && from >= 0 && from + offset >= 0 && from + offset < _items.Length;
+    }
+
+    /// <summary>
+    /// Moves one entry up or down the list, which changes the counter's order. The list keeps this order until a column
+    /// sorts it.
+    /// </summary>
+    internal void Move(RenameItem item, int offset)
+    {
+        if (!CanMove(item, offset))
+            return;
+        var from = _items.IndexOf(item);
+        var items = _items.ToBuilder();
+        (items[from], items[from + offset]) = (items[from + offset], items[from]);
+        _items = items.ToImmutable();
+        _sort = null;
+        Raise(nameof(Rows));
+        Refresh();
+    }
+
+    /// <summary>Gives every entry, in the list's order, the name on its line, as names the person typed.</summary>
+    /// <returns>False when nothing was given: the count of names differs from the count of entries, which the status line says, or the list changed.</returns>
+    internal async Task<bool> SetNamesAsync(RenameNames names, string text)
+    {
+        var count = CountNames(text);
+        if (DescribeNameCount(count, names.Items.Length) is { } problem)
+        {
+            _message = problem;
+            RaiseStatus();
+            return false;
+        }
+        var edits = await Task.Run(() =>
+        {
+            var lines = SplitNames(text, count);
+            var typed = ImmutableDictionary.CreateBuilder<RenameItem, string>();
+            for (var index = 0; index < lines.Length; index++)
+                typed[names.Items[index]] = lines[index];
+            return typed.ToImmutable();
+        });
+        if (_closed || _running || names.Items != _items)
+        {
+            _message = "The list changed, so the names were not used. Open Edit names again.";
+            RaiseStatus();
+            return false;
+        }
+        _edits = edits;
+        Refresh();
+        return true;
+    }
+
+    /// <summary>The new names shown, one per line in the list's order, once they belong to the rules shown.</summary>
+    /// <returns>Null while a batch runs or when the list is empty.</returns>
+    internal async Task<RenameNames?> ReadNamesAsync()
+    {
+        if (_running || _closed || _items.IsEmpty || !await WaitForNamesAsync())
+            return null;
+        var plan = _plan;
+        var text = await Task.Run(() => string.Join("\r\n", plan.Views.Select(static view => view.NewName)));
+        return plan.Items == _items ? new RenameNames(plan.Items, text) : null;
+    }
+
+    /// <summary>Reads a text file of names, as the Viewer decodes text. A file that can't be read gives null, and the status line says why.</summary>
+    internal async Task<RenameNames?> ReadNamesFileAsync(string path)
+    {
+        var items = _items;
+        string? problem;
+        try
+        {
+            await using var file = await ViewerFile.OpenAsync(path);
+            problem = file.Length > MaxNamesFileBytes ? "it is larger than 16 MB"
+                : file.Format.Mode == ViewerMode.Hex ? "it isn't a text file"
+                : null;
+            if (problem is null)
+            {
+                switch (await file.ReadCopyAsync(ViewerMode.Text))
+                {
+                    case ViewerCopy.Ready { Text: var text }:
+                        return new RenameNames(items, text);
+                    case ViewerCopy.TooLarge:
+                        problem = "it is larger than 16 MB";
+                        break;
+                    default:
+                        problem = "it changed while it was read";
+                        break;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            problem = error.Message.TrimEnd('.');
+        }
+        if (!_closed)
+        {
+            _message = $"Couldn't read {Path.GetFileName(path)}: {problem}.";
+            RaiseStatus();
+        }
+        return null;
+    }
+
+    /// <summary>The count of names in the text: one per line, without the empty lines at its end.</summary>
+    internal static int CountNames(string text)
+    {
+        var end = text.Length;
+        while (end > 0 && text[end - 1] is '\r' or '\n')
+            end--;
+        if (end == 0)
+            return 0;
+        var lines = text.AsSpan(0, end);
+        var count = 1;
+        for (var at = lines.IndexOfAny('\r', '\n'); at >= 0; at = lines.IndexOfAny('\r', '\n'))
+        {
+            count++;
+            var next = lines[at] == '\r' && at + 1 < lines.Length && lines[at + 1] == '\n' ? at + 2 : at + 1;
+            lines = lines[next..];
+        }
+        return count;
+    }
+
+    /// <returns>What keeps the names from being used, such as "12 names for 14 entries.", or null when the counts agree.</returns>
+    internal static string? DescribeNameCount(int names, int entries) => names == entries ? null :
+        $"{names:N0} {(names == 1 ? "name" : "names")} for {entries:N0} {(entries == 1 ? "entry" : "entries")}. Write one name on each line.";
+
+    private static string[] SplitNames(string text, int count)
+    {
+        var lines = new string[count];
+        var rest = text.AsSpan();
+        for (var index = 0; index < count; index++)
+        {
+            var at = rest.IndexOfAny('\r', '\n');
+            lines[index] = (at < 0 ? rest : rest[..at]).ToString();
+            rest = at < 0 ? ReadOnlySpan<char>.Empty
+                : rest[(rest[at] == '\r' && at + 1 < rest.Length && rest[at + 1] == '\n' ? at + 2 : at + 1)..];
+        }
+        return lines;
+    }
+
+    /// <summary>Takes one text out of one box's history and keeps the file.</summary>
+    internal async Task ForgetAsync(RenameField box, string text)
+    {
+        await _rulesRead;
+        var forgotten = _rules.Forget(box, text);
+        if (_closed || forgotten.HoldsSameHistories(_rules))
+            return;
+        _rules = forgotten;
+        RaiseHistories();
+        await StoreRulesAsync();
     }
 
     /// <summary>Gives one entry the name the person typed, or returns it to the rule's name for null.</summary>
@@ -428,6 +658,8 @@ public sealed class RenameBatch : INotifyPropertyChanged
         if (_running)
             return;
         _edits = ImmutableDictionary<RenameItem, string>.Empty;
+        _steps = ImmutableDictionary<RenameItem, string>.Empty;
+        _step = 1;
         SetChosenSaved(null);
         SetFields(RenameFields.Default);
     }
@@ -578,6 +810,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         var fields = _fields;
         var items = _items;
         var edits = _edits;
+        var steps = _steps;
         var known = _known;
         try
         {
@@ -601,9 +834,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 Clipboard = clipboard,
                 Variables = _variables,
             };
-            var rows = ImmutableArray.CreateRange(items, static item => item.Row);
-            var names = await rule.PreviewAsync(rows, context, known, token);
-            var plan = await Task.Run(() => RenamePlan.Build(items, names, edits, known, token), token);
+            var (sources, lookup) = await Task.Run(() => RenamePlan.Sources(items, steps, known), token);
+            var names = await rule.PreviewAsync(sources, context, lookup, token);
+            var plan = await Task.Run(() => RenamePlan.Build(items, sources, names, steps, edits, lookup, token), token);
             if (version != _version)
                 return false;
             Show(plan, version);
@@ -654,19 +887,53 @@ public sealed class RenameBatch : INotifyPropertyChanged
         RaiseStatus();
     }
 
-    private async Task RenameAsync()
+    /// <summary>Enter can arrive before the names of the last keystroke; a command that acts on the names waits for them.</summary>
+    /// <returns>False when the names cannot be shown, or a batch started or the page closed meanwhile.</returns>
+    private async Task<bool> WaitForNamesAsync()
     {
-        if (_running || _closed)
-            return;
-        // Enter can arrive before the names of the last keystroke; Rename then waits for them.
         while (_shownVersion != _version)
         {
             var pending = _pending;
             if (!await pending && ReferenceEquals(pending, _pending))
-                return;
+                return false;
             if (_running || _closed)
-                return;
+                return false;
         }
+        return true;
+    }
+
+    private async Task NextStepAsync()
+    {
+        if (_running || _closed || !await WaitForNamesAsync() || _ruleError is not null || _plan.Changed == 0)
+            return;
+        var plan = _plan;
+        var steps = _steps.ToBuilder();
+        for (var index = 0; index < plan.Items.Length; index++)
+        {
+            switch (plan.Names[index])
+            {
+                case RenameName.Changed { RelativePath: var path }:
+                    steps[plan.Items[index]] = path;
+                    break;
+                case RenameName.Numbered { RelativePath: var path }:
+                    steps[plan.Items[index]] = path;
+                    break;
+                case RenameName.Unchanged:
+                    steps.Remove(plan.Items[index]);
+                    break;
+            }
+        }
+        _steps = steps.ToImmutable();
+        _step++;
+        _edits = ImmutableDictionary<RenameItem, string>.Empty;
+        SetChosenSaved(null);
+        SetFields(RenameFields.Default);
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_running || _closed || !await WaitForNamesAsync())
+            return;
         if (_ruleError is not null || _plan.Changed == 0)
             return;
 
@@ -736,7 +1003,11 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 Releasing?.Invoke(gone);
             _items = items.ToImmutable();
             _edits = _edits.RemoveRange(gone);
+            // Rename ends the steps. A row that failed keeps the whole name it was given, so Rename tries it again.
+            _steps = ImmutableDictionary<RenameItem, string>.Empty;
+            _step = 1;
             SetAllRenamed(_items.IsEmpty);
+            ShowScope();
             _version++;
             Show(new RenamePlan(_items, names.ToImmutable(), views.ToImmutable()), _version);
             Raise(nameof(Rows));
@@ -882,9 +1153,27 @@ public sealed class RenameBatch : INotifyPropertyChanged
         Raise(nameof(EmptyDetail));
     }
 
+    private void ShowScope()
+    {
+        var scope = string.Empty;
+        if (!_items.IsEmpty)
+        {
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in _items)
+                folders.Add(item.Row.Parent);
+            var entries = _items.Length == 1 ? "1 entry" : $"{_items.Length:N0} entries";
+            scope = folders.Count == 1 ? $"{entries} from {_items[0].Row.Parent}" : $"{entries} from {folders.Count:N0} folders";
+        }
+        if (scope == _scope)
+            return;
+        _scope = scope;
+        Raise(nameof(Scope));
+    }
+
     private void RefreshCommands()
     {
         Rename.Refresh();
+        NextStep.Refresh();
         Undo.Refresh();
         Reset.Refresh();
     }

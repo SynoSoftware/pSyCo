@@ -36,6 +36,30 @@ public sealed record Preferences
 
     /// <summary>The key that shows Search from any program; null for none.</summary>
     public Shortcut? ShowSearchShortcut { get; init; }
+
+    public SizeFormat SizeFormat { get; init; } = SizeFormat.Bytes;
+    public DateFormat DateFormat { get; init; } = DateFormat.ShortDateTime;
+
+    /// <summary>The Commander page shows the function key bar; hidden, its keys still work.</summary>
+    public bool ShowKeyBar { get; init; } = true;
+
+    /// <summary>The Name column of the panels and of Search shows each entry's file icon before its name.</summary>
+    public bool ShowIcons { get; init; } = true;
+
+    /// <summary>
+    /// pSyCo asks GitHub for a newer release at most once a day after it starts. Off by default, because a file
+    /// manager that contacts a server unasked surprises the person.
+    /// </summary>
+    public bool CheckForUpdates { get; init; }
+
+    // The two facts below are not settings the page shows. They live in this file because it saves each change at
+    // once; the view state is saved only at Exit, and a session that ends without Exit would lose them.
+
+    /// <summary>When the last automatic check for updates ended; null before the first.</summary>
+    public DateTimeOffset? LastUpdateCheck { get; init; }
+
+    /// <summary>The "still running" notice showed when the window first hid to the notification area.</summary>
+    public bool HasShownRunningNotice { get; init; }
 }
 
 /// <summary>

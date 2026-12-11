@@ -22,20 +22,24 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="Heading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            controls:Trimming.ShowsToolTip="True" />
-                <TextBlock Grid.Column="1" Text="Quick View" VerticalAlignment="Center"
-                           Style="{StaticResource SecondaryTextStyle}"
-                           ToolTipService.ToolTip="Ctrl+Q or Esc closes Quick View" />
+                <TextBlock x:Name="Caption" Grid.Column="1" VerticalAlignment="Center"
+                           Style="{StaticResource SecondaryTextStyle}" />
             </Grid>
         </Border>
         <Border Grid.Row="1" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <Grid>
+            <!-- The facts stand below the preview, or beside it in a pane much wider than tall. -->
+            <Grid x:Name="Body" SizeChanged="OnBodySize">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <Grid x:Name="Stage">
                     <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
                                   HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
@@ -54,23 +58,26 @@
                                                ToolTipService.ToolTip="Open in the app that opens this kind of file" />
                     </StackPanel>
                 </Grid>
-                <ItemsControl x:Name="Details" Grid.Row="1" Padding="10,8" IsTabStop="False"
-                              BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                              AutomationProperties.Name="Details">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="viewmodels:InspectorFact">
-                            <Grid ColumnSpacing="12" Padding="0,2">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="80" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="{x:Bind Label}" Style="{StaticResource SecondaryTextStyle}" />
-                                <TextBlock Grid.Column="1" Text="{x:Bind Value}" TextWrapping="Wrap"
-                                           IsTextSelectionEnabled="True" AutomationProperties.Name="{x:Bind Label}" />
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <ScrollViewer x:Name="DetailsScroller" Grid.Row="1" IsTabStop="False"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
+                    <ItemsControl x:Name="Details" Padding="10,8" IsTabStop="False"
+                                  AutomationProperties.Name="Details">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="viewmodels:InspectorFact">
+                                <Grid ColumnSpacing="12" Padding="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="80" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind Label}" Style="{StaticResource SecondaryTextStyle}" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Value}" TextWrapping="Wrap"
+                                               IsTextSelectionEnabled="True" AutomationProperties.Name="{x:Bind Label}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
             </Grid>
         </Border>
         <TextBlock x:Name="Status" Grid.Row="2" MinHeight="20" Style="{StaticResource SecondaryTextStyle}"

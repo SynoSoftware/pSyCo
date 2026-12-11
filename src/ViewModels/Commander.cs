@@ -56,13 +56,14 @@ public sealed class Commander : INotifyPropertyChanged
     internal bool IsShown { get; private set; } = true;
 
     /// <summary>
-    /// Whether Quick View replaces the panel of the side that is not active, as Total Commander's Ctrl+Q does. The
-    /// covered side follows the active side, so Swap or a switch of sides never covers the active panel.
+    /// What replaces the panel of the side that is not active: Quick View, as Total Commander's Ctrl+Q, the folder tree,
+    /// as its Ctrl+Shift+F8, or nothing. The covered side follows the active side, so Swap or a switch of sides never
+    /// covers the active panel.
     /// </summary>
-    internal bool IsQuickViewOpen { get; private set; }
+    internal PanelCover Cover { get; private set; }
 
-    /// <summary>The side whose panel Quick View replaces; null while Quick View is closed.</summary>
-    internal Side? QuickViewSide => IsQuickViewOpen ? Opposite(ActiveSide) : null;
+    /// <summary>The side whose panel <see cref="Cover"/> replaces; null while nothing covers a side.</summary>
+    internal Side? CoveredSide => Cover == PanelCover.None ? null : Opposite(ActiveSide);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -118,29 +119,46 @@ public sealed class Commander : INotifyPropertyChanged
         ApplyActivity();
     }
 
-    internal void ToggleQuickView() => SetQuickView(!IsQuickViewOpen);
+    internal void ToggleQuickView() => SetCover(ActiveSide, Cover == PanelCover.QuickView ? PanelCover.None : PanelCover.QuickView);
 
-    internal void CloseQuickView() => SetQuickView(false);
+    internal void ToggleSeparateTree() =>
+        SetCover(ActiveSide, Cover == PanelCover.FolderTree ? PanelCover.None : PanelCover.FolderTree);
 
-    private void SetQuickView(bool open)
+    /// <summary>
+    /// Total Commander's Ctrl+F8: the active panel's place shows the folder tree, which leads the other panel, now
+    /// active. The command again shows the panel there and makes it active again.
+    /// </summary>
+    internal void ToggleTreeInPanel() =>
+        SetCover(Opposite(ActiveSide), Cover == PanelCover.FolderTree ? PanelCover.None : PanelCover.FolderTree);
+
+    internal void CloseCover() => SetCover(ActiveSide, PanelCover.None);
+
+    /// <summary>Changes the active side and the cover in one step, so no panel is active or covered in between.</summary>
+    private void SetCover(Side active, PanelCover cover)
     {
-        if (IsQuickViewOpen == open)
+        var sideChanged = ActiveSide != active;
+        var coverChanged = Cover != cover;
+        if (!sideChanged && !coverChanged)
             return;
-        IsQuickViewOpen = open;
-        if (open)
+        ActiveSide = active;
+        Cover = cover;
+        if (coverChanged && cover != PanelCover.None)
             CancelComparison();
         ApplyActivity();
-        PropertyChanged?.Invoke(this, new(nameof(IsQuickViewOpen)));
+        if (coverChanged)
+            PropertyChanged?.Invoke(this, new(nameof(Cover)));
+        if (sideChanged)
+            PropertyChanged?.Invoke(this, new(nameof(ActiveSide)));
     }
 
     /// <summary>
-    /// The one rule for the shown tabs: a tab is active while the page shows and Quick View does not cover its side.
+    /// The one rule for the shown tabs: a tab is active while the page shows and no cover replaces its side.
     /// A tab that a side does not show is made inactive where it stops showing.
     /// </summary>
     private void ApplyActivity()
     {
-        Left.SetActive(IsShown && QuickViewSide != Side.Left);
-        Right.SetActive(IsShown && QuickViewSide != Side.Right);
+        Left.SetActive(IsShown && CoveredSide != Side.Left);
+        Right.SetActive(IsShown && CoveredSide != Side.Right);
     }
 
     private static Side Opposite(Side side) => side == Side.Left ? Side.Right : Side.Left;
@@ -366,9 +384,9 @@ public sealed class Commander : INotifyPropertyChanged
     /// </summary>
     internal Task ShowInPanelAsync(Side side)
     {
-        // The person asks to see a folder in the panel Quick View covers, so the panel returns.
-        if (side == QuickViewSide)
-            CloseQuickView();
+        // The person asks to see a folder in the covered panel, so the panel returns.
+        if (side == CoveredSide)
+            CloseCover();
         var source = ActiveTab;
         var target = Tab(side);
         if (!source.HasFolder)

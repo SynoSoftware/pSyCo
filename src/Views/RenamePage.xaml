@@ -22,6 +22,8 @@
                     <StackPanel Spacing="12">
                         <TextBlock Text="Multi-Rename" Style="{StaticResource SurfaceTitleTextStyle}"
                                    AutomationProperties.HeadingLevel="Level1" />
+                        <TextBlock Text="{x:Bind Model.Scope, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                                   controls:Trimming.ShowsToolTip="True" />
                         <ComboBox x:Name="SavedBox" Header="Saved renames" AccessKey="V" HorizontalAlignment="Stretch"
                                   ToolTipService.ToolTip="Fill the rules from a saved rename (F2 or Alt+V)" />
                         <controls:ButtonRow>
@@ -32,7 +34,7 @@
                                                    ToolTipService.ToolTip="Delete the saved rename chosen in Saved renames" />
                             <controls:ActionButton Text="Reset" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
                                                    Command="{x:Bind Model.Reset, Mode=OneTime}"
-                                                   ToolTipService.ToolTip="Set every rule to its default and drop the names typed in the list" />
+                                                   ToolTipService.ToolTip="Set every rule to its default, and drop the names typed in the list and the earlier steps" />
                         </controls:ButtonRow>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
@@ -251,6 +253,11 @@
                                controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
                 </Grid>
                 <controls:ButtonRow Grid.Column="1">
+                    <controls:ActionButton Text="Next step" Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}" AccessKey="N"
+                                           Command="{x:Bind Model.NextStep, Mode=OneTime}"
+                                           ToolTipService.ToolTip="Make these new names the names the next rule reads, and set the rules to their defaults. Nothing is renamed until Rename (F5)" />
+                    <controls:ActionButton x:Name="NamesButton" Text="Names" Glyph="{x:Bind icons:Segoe.FileText, Mode=OneTime}"
+                                           ToolTipService.ToolTip="Type the new names, or load them from a text file (F10)" />
                     <controls:ActionButton Text="Undo" Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}" AccessKey="U"
                                            Command="{x:Bind Model.Undo, Mode=OneTime}"
                                            ToolTipService.ToolTip="Give the entries of the last Multi-Rename their old names (Alt+U)" />

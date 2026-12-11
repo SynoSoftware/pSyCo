@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Syno.Files;
+using Syno.SyCo.Models;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -24,8 +25,8 @@ public sealed class RenameItem : INotifyPropertyChanged
 
     public string OldName => Row.Entry.Name;
     public string Extension => Row.Entry.IsDirectory ? string.Empty : Path.GetExtension(OldName).TrimStart('.');
-    public string SizeText => Row.Entry.Size is long bytes ? bytes.ToString("N0") : Row.Entry.IsDirectory ? "Folder" : string.Empty;
-    public string ModifiedText => Row.Entry.Modified?.ToLocalTime().ToString("g") ?? string.Empty;
+    public string SizeText => Row.Entry.Size is long bytes ? ListFormats.Size((ulong)bytes) : Row.Entry.IsDirectory ? "Folder" : string.Empty;
+    public string ModifiedText => Row.Entry.Modified is { } modified ? ListFormats.Date(modified) : string.Empty;
     public string Location => Row.Parent;
 
     /// <summary>The name the entry has after Rename: the new name, or its old name when it keeps it.</summary>

@@ -10,6 +10,7 @@ internal static class CommandIcons
     internal const string NewFolder = "";
     internal const string Stop = "";
     internal const string Sync = "";
+    internal const string Redo = "";
 
     internal static string For(CommandId id) => id switch
     {

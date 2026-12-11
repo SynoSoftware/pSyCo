@@ -59,6 +59,35 @@ public sealed class FolderNode : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(Reason)));
         PropertyChanged?.Invoke(this, new(nameof(HasUnreadChildren)));
     }
+
+    /// <summary>Adds a subfolder at its place in name order, the order of the read.</summary>
+    internal FolderNode Add(string name)
+    {
+        var child = new FolderNode(System.IO.Path.Join(Path, name), name);
+        var index = 0;
+        while (index < Children.Count && StringComparer.OrdinalIgnoreCase.Compare(Children[index].Name, name) < 0)
+            index++;
+        Children.Insert(index, child);
+        return child;
+    }
+
+    /// <summary>
+    /// Makes the subfolders read before match <paramref name="names"/>, which the caller already holds, such as the
+    /// listing of a panel that shows this folder. A folder whose subfolders were not read yet reads them when it opens.
+    /// </summary>
+    internal void Update(IEnumerable<string> names)
+    {
+        if (HasUnreadChildren)
+            return;
+        var added = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        for (var index = Children.Count - 1; index >= 0; index--)
+        {
+            if (!added.Remove(Children[index].Name))
+                Children.RemoveAt(index);
+        }
+        foreach (var name in added)
+            Add(name);
+    }
 }
 
 /// <summary>
@@ -114,12 +143,14 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     }
 
     /// <summary>
-    /// Shows the root and opens the folders on the way to <paramref name="folder"/>.
+    /// Shows the root and opens the folders on the way to <paramref name="folder"/>. A folder on the way that the read
+    /// leaves out, such as a hidden one, is added, because the panel shows it.
     /// </summary>
-    /// <returns>The node of the folder, or of the deepest folder on the way that the tree lists.</returns>
+    /// <returns>The node of the folder; the node reached so far once the tree is closed.</returns>
     internal async Task<FolderNode> ExpandToAsync(string folder)
     {
-        Shown.Add(Root);
+        if (Shown.Count == 0)
+            Shown.Add(Root);
         var node = Root;
         var below = System.IO.Path.GetRelativePath(root, folder);
         string[] names = below == "." ? [] : below.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
@@ -129,10 +160,8 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
             if (_stop.IsCancellationRequested)
                 return node;
             node.IsExpanded = true;
-            if (node.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
-                is not { } next)
-                return node;
-            node = next;
+            node = node.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
+                ?? node.Add(name);
         }
         return node;
     }

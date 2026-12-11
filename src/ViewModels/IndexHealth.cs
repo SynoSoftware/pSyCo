@@ -381,7 +381,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
     {
         var text = new StringBuilder();
         text.AppendLine($"pSyCo index report, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-        text.AppendLine($"pSyCo {typeof(IndexHealth).Assembly.GetName().Version}, index protocol {IndexClient.ProtocolVersion}");
+        text.AppendLine($"pSyCo {Syno.SyCo.Models.ReleaseVersion.RunningText}, index protocol {IndexClient.ProtocolVersion}");
         text.AppendLine($"Service: {Headline}");
         if (Detail.Length > 0)
             text.AppendLine($"         {Detail}");

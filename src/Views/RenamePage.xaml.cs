@@ -2,10 +2,13 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using Kit.Controls;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.Windows.Storage.Pickers;
+using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
@@ -13,6 +16,7 @@ using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 using Syno.TableView;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace Syno.SyCo.Views;
 
@@ -57,6 +61,8 @@ public sealed partial class RenamePage : UserControl
     private readonly Dialogs _dialogs;
     private readonly MenuFlyout _rowMenu = new();
     private readonly MenuFlyoutItem _useRule;
+    private readonly MenuFlyoutItem _moveUp;
+    private readonly MenuFlyoutItem _moveDown;
     private readonly HistoryBox[] _historyBoxes;
     private long _shownList;
     private bool _listingSaved;
@@ -70,13 +76,17 @@ public sealed partial class RenamePage : UserControl
         _historyBoxes =
         [
             new(NameBox, nameof(RenameBatch.NameMask), nameof(RenameBatch.NameHistory),
-                () => Model.NameMask, text => Model.NameMask = text, () => Model.NameHistory, RenameFromBox),
+                () => Model.NameMask, text => Model.NameMask = text, () => Model.NameHistory, RenameFromBox,
+                text => Forget(RenameField.Name, text)),
             new(ExtensionBox, nameof(RenameBatch.ExtensionMask), nameof(RenameBatch.ExtensionHistory),
-                () => Model.ExtensionMask, text => Model.ExtensionMask = text, () => Model.ExtensionHistory, RenameFromBox),
+                () => Model.ExtensionMask, text => Model.ExtensionMask = text, () => Model.ExtensionHistory, RenameFromBox,
+                text => Forget(RenameField.Extension, text)),
             new(SearchBox, nameof(RenameBatch.SearchFor), nameof(RenameBatch.SearchHistory),
-                () => Model.SearchFor, text => Model.SearchFor = text, () => Model.SearchHistory, RenameFromBox),
+                () => Model.SearchFor, text => Model.SearchFor = text, () => Model.SearchHistory, RenameFromBox,
+                text => Forget(RenameField.Search, text)),
             new(ReplaceBox, nameof(RenameBatch.ReplaceWith), nameof(RenameBatch.ReplaceHistory),
-                () => Model.ReplaceWith, text => Model.ReplaceWith = text, () => Model.ReplaceHistory, RenameFromBox),
+                () => Model.ReplaceWith, text => Model.ReplaceWith = text, () => Model.ReplaceHistory, RenameFromBox,
+                text => Forget(RenameField.Replacement, text)),
         ];
         ListSaved();
         SavedBox.SelectionChanged += (_, _) => ApplySaved();
@@ -100,7 +110,10 @@ public sealed partial class RenamePage : UserControl
         Entries.PreviewKeyDown += OnEntriesKeyDown;
         Entries.ItemContextRequested += (_, request) =>
         {
-            _useRule.IsEnabled = Entries.Selection.Current is RenameItem current && Model.IsEdited(current);
+            var current = Entries.Selection.Current as RenameItem;
+            _useRule.IsEnabled = current is not null && Model.IsEdited(current);
+            _moveUp.IsEnabled = current is not null && Model.CanMove(current, -1);
+            _moveDown.IsEnabled = current is not null && Model.CanMove(current, 1);
             if (request.Position is { } point)
                 _rowMenu.ShowAt(request.Target, point);
             else
@@ -117,7 +130,15 @@ public sealed partial class RenamePage : UserControl
                 Model.SetEdit(current, null);
         });
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
+        _moveUp = AddMenuItem("Move up", Segoe.ArrowUp, "Alt+Up", () => MoveCurrent(-1));
+        _moveDown = AddMenuItem("Move down", Segoe.ArrowDown, "Alt+Down", () => MoveCurrent(1));
+        _rowMenu.Items.Add(new MenuFlyoutSeparator());
         AddMenuItem("Remove from list", Segoe.ListX, "Delete", RemoveSelected);
+
+        var names = new MenuFlyout();
+        names.Items.Add(NamesItem("Edit names…", Segoe.Pencil, () => EditNamesAsync(Model.ReadNamesAsync())));
+        names.Items.Add(NamesItem("Load names from file…", Segoe.FolderOpen, LoadNamesAsync));
+        NamesButton.Flyout = names;
     }
 
     internal RenameBatch Model { get; }
@@ -134,6 +155,7 @@ public sealed partial class RenamePage : UserControl
         _rowMenu.Hide();
         NameInsert.Flyout?.Hide();
         ExtensionInsert.Flyout?.Hide();
+        NamesButton.Flyout?.Hide();
         SavedBox.IsDropDownOpen = false;
         foreach (var box in _historyBoxes)
             box.Box.IsDropDownOpen = false;
@@ -194,8 +216,15 @@ public sealed partial class RenamePage : UserControl
 
     private void OnEntriesKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (RunStepKey(args))
+            return;
         switch (args.Key)
         {
+            // The table ignores Alt, so the page gives Alt+Up and Alt+Down their meaning, as in the operations list.
+            case VirtualKey.Up or VirtualKey.Down when IsDown(VirtualKey.Menu):
+                args.Handled = true;
+                MoveCurrent(args.Key == VirtualKey.Up ? -1 : 1);
+                break;
             // The table takes Enter as open; on this page Enter renames, as from the rules.
             case VirtualKey.Enter:
                 args.Handled = true;
@@ -216,6 +245,8 @@ public sealed partial class RenamePage : UserControl
     // the rules, as in Total Commander's tool; in the list F2 types a new name, as in a panel.
     private void OnRulesKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (RunStepKey(args))
+            return;
         switch (args.Key)
         {
             case VirtualKey.Enter:
@@ -230,7 +261,100 @@ public sealed partial class RenamePage : UserControl
         }
     }
 
+    /// <summary>F5 is Next step and F10 opens the names menu from the rules and the list, as in Total Commander's tool.</summary>
+    private bool RunStepKey(KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.F5 or VirtualKey.F10) ||
+            IsDown(VirtualKey.Shift) || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu))
+            return false;
+        args.Handled = true;
+        if (args.Key == VirtualKey.F5)
+            Model.NextStep.Execute(null);
+        else
+            NamesButton.Flyout?.ShowAt(NamesButton);
+        return true;
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
     private void RenameFromBox() => Model.Rename.Execute(null);
+
+    /// <summary>Moves the current row, keeps it current and leaves any column sort, because the order is now the person's.</summary>
+    private void MoveCurrent(int offset)
+    {
+        if (Entries.Selection.Current is not RenameItem current || !Model.CanMove(current, offset))
+            return;
+        Model.Move(current, offset);
+        if (Entries.Sort is not null)
+            Entries.Sort = null;
+        Entries.Selection = new Selection([current], current);
+        Entries.ScrollIntoView(current);
+        Entries.FocusRows(FocusState.Keyboard);
+    }
+
+    private void Forget(RenameField box, string text) => _ = Work.ObserveAsync(Model.ForgetAsync(box, text));
+
+    private MenuFlyoutItem NamesItem(string text, string glyph, Func<Task> act)
+    {
+        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        item.Click += (_, _) => _ = Work.ObserveAsync(act());
+        return item;
+    }
+
+    private async Task LoadNamesAsync()
+    {
+        if (_dialogs.IsOpen || XamlRoot?.ContentIslandEnvironment is not { } environment)
+            return;
+        var picker = new FileOpenPicker(environment.AppWindowId);
+        picker.FileTypeFilter.Add(".txt");
+        picker.FileTypeFilter.Add("*");
+        if ((await picker.PickSingleFileAsync())?.Path is { } path)
+            await EditNamesAsync(Model.ReadNamesFileAsync(path));
+    }
+
+    /// <summary>
+    /// Shows the new names as one text, one per line, for the person to change, and gives each entry the name on its
+    /// line. OK waits until there is one name for each entry.
+    /// </summary>
+    private async Task EditNamesAsync(Task<RenameNames?> reading)
+    {
+        if (_dialogs.IsOpen || await reading is not { } names || _dialogs.IsOpen)
+            return;
+        var box = new TextBox
+        {
+            Header = "New names, one per line", Text = names.Text, AccessKey = "N", AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap, IsSpellCheckEnabled = false, Height = 360,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(box, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
+        var dialog = new Dialog
+        {
+            Title = "Edit names",
+            Glyph = Segoe.Pencil,
+            Content = box,
+            PrimaryButtonText = "OK",
+            PrimaryGlyph = Segoe.Check,
+            PrimaryToolTip = "Give each entry the name on its line. Rename gives the entries these names (Ctrl+Enter)",
+        };
+        // The dialog opens on its first one-line box; this dialog is for typing, so the names box takes the focus.
+        dialog.Opened += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            box.Select(0, 0);
+        };
+        box.TextChanged += (_, _) => Check();
+        Check();
+        if (await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary)
+            await Model.SetNamesAsync(names, box.Text);
+
+        void Check()
+        {
+            var problem = RenameBatch.DescribeNameCount(RenameBatch.CountNames(box.Text), names.Items.Length);
+            dialog.IsPrimaryButtonEnabled = problem is null;
+            dialog.Footer = problem is null ? null : new DialogFooter.Detail(problem);
+        }
+    }
 
     private void RemoveSelected()
     {
@@ -447,7 +571,7 @@ public sealed partial class RenamePage : UserControl
         private readonly Func<ImmutableArray<string>> _history;
 
         internal HistoryBox(ComboBox box, string property, string historyProperty, Func<string> read,
-            Action<string> write, Func<ImmutableArray<string>> history, Action submit)
+            Action<string> write, Func<ImmutableArray<string>> history, Action submit, Action<string> forget)
         {
             Box = box;
             _property = property;
@@ -460,6 +584,14 @@ public sealed partial class RenamePage : UserControl
             box.SelectionChanged += (_, _) => TakeChosen();
             box.PreviewKeyDown += (_, args) =>
             {
+                if (args.Key == VirtualKey.Delete && box.IsDropDownOpen && IsDown(VirtualKey.Shift))
+                {
+                    if (Highlighted() is not { } text)
+                        return;
+                    args.Handled = true;
+                    forget(text);
+                    return;
+                }
                 if (args.Key != VirtualKey.Enter || box.IsDropDownOpen)
                     return;
                 args.Handled = true;
@@ -491,6 +623,15 @@ public sealed partial class RenamePage : UserControl
         }
 
         private void ListHistory() => Box.ItemsSource = _history().ToArray();
+
+        // The arrow keys in the open list write the entry into the box (TakeChosen), so the box's text is the
+        // highlighted entry unless the focus is on an item of the list.
+        private string? Highlighted()
+        {
+            if (FocusManager.GetFocusedElement(Box.XamlRoot) is ComboBoxItem item && Box.ItemFromContainer(item) is string chosen)
+                return chosen;
+            return Editor?.Text is { } typed && _history().Contains(typed) ? typed : null;
+        }
 
         // The chosen text becomes the box's text, and the list forgets the choice, so the same text can be
         // chosen again after an edit.

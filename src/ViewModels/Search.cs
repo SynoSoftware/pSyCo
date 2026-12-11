@@ -27,7 +27,7 @@ internal interface IResultSource
 /// entries. A reply that no longer belongs to the latest request, or that arrives while the page
 /// is hidden, is dropped.
 /// </summary>
-public sealed partial class Search : INotifyPropertyChanged
+public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
 {
     // gozler-ui's delay: a search starts 150 ms after the last keystroke, and "Searching…" shows
     // only for a search that has not answered in 300 ms, so a fast answer changes the page once.
@@ -244,8 +244,8 @@ public sealed partial class Search : INotifyPropertyChanged
     /// <summary>The facts the shown columns need. A fact the read rows lack is read again for them.</summary>
     internal Task SetFieldsAsync(SearchFields fields)
     {
-        // The selection's total reads the sizes whatever columns show.
-        fields |= SearchFields.Size;
+        // The selection's total and the inspector read the sizes, dates and attributes whatever columns show.
+        fields |= SearchFields.Basic;
         if (_isClosed || fields == _fields)
             return Task.CompletedTask;
         var added = fields & ~_fields;
@@ -733,7 +733,9 @@ public sealed partial class Search : INotifyPropertyChanged
 
     private void PublishSelection()
     {
+        var previous = _selection;
         _selection = SelectionFacts.Measure(Targets);
+        PublishMarks(previous);
         Raise(nameof(SelectionSummary));
         Raise(nameof(CanAct));
         Raise(nameof(CanOpenLocation));

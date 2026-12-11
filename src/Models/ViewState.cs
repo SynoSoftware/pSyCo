@@ -47,6 +47,17 @@ public sealed record ViewState
     public ImmutableArray<string> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     public double Splitter { get; init; } = 0.5;
+
+    /// <summary>The inspector pane below the Search results; a file saved before the pane existed has it hidden.</summary>
+    public InspectorLayout SearchInspector { get; init; } = InspectorLayout.Default;
+}
+
+/// <summary>Whether an inspector pane shows, and the height the person gave it, in effective pixels.</summary>
+public sealed record InspectorLayout(bool IsOpen, double Height)
+{
+    internal const double DefaultHeight = 240;
+    internal const double MaxHeight = 4096;
+    internal static readonly InspectorLayout Default = new(false, DefaultHeight);
 }
 
 /// <summary>

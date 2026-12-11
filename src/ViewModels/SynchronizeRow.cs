@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Syno.Files;
+using Syno.SyCo.Models;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -85,11 +86,11 @@ public sealed class SynchronizeRow : INotifyPropertyChanged
     private string SizeText(TreeSide? side) => side switch
     {
         null => string.Empty,
-        { Size: { } bytes } => bytes.ToString("N0"),
+        { Size: { } bytes } => ListFormats.Size(bytes),
         _ when Entry.IsFolder => "Folder",
         _ => string.Empty
     };
 
     private static string ModifiedText(TreeSide? side) =>
-        side?.Modified is { } modified ? modified.ToLocalTime().ToString("g") : string.Empty;
+        side?.Modified is { } modified ? ListFormats.Date(modified) : string.Empty;
 }

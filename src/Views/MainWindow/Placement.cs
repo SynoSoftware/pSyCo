@@ -163,7 +163,8 @@ public sealed partial class MainWindow
             RightTabLocked = commander.Right.IsLocked,
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
-            Splitter = _commander.Splitter
+            Splitter = _commander.Splitter,
+            SearchInspector = _model.SearchInspector
         };
         AppWindow.Hide();
         _ = FinishExitAsync(state);

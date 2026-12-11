@@ -15,11 +15,7 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
-        <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
+        <Grid ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -59,7 +55,7 @@
             </controls:ButtonRow>
         </Grid>
         <!-- The filters as the search text that says the same, so a filter is never set out of sight. -->
-        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" ColumnSpacing="8" Visibility="{x:Bind Model.HasFilters, Mode=OneWay}">
+        <Grid Grid.Row="1" Margin="0,8,0,0" ColumnSpacing="8" Visibility="{x:Bind Model.HasFilters, Mode=OneWay}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -73,8 +69,19 @@
             <controls:ActionButton x:Name="ClearFiltersButton" Grid.Column="2" Glyph="{x:Bind icons:Segoe.Eraser, Mode=OneTime}"
                                    Text="Clear" ToolTipService.ToolTip="Clear filters" />
         </Grid>
+        <!-- The inspector's row has a set height, so a preview that loads never moves the results. -->
+        <Grid x:Name="ResultsArea" Grid.Row="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition x:Name="InspectorRow" Height="0" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
         <!-- A margin again, so the results reach the edge while the pane is hidden. -->
-        <ScrollViewer x:Name="FilterPane" Grid.Row="2" Width="228" Margin="0,8,8,0" Visibility="Collapsed"
+        <ScrollViewer x:Name="FilterPane" Width="228" Margin="0,8,8,0" Visibility="Collapsed"
                       VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Filters">
             <StackPanel Spacing="12" Padding="0,0,12,0">
                 <TextBlock Text="Filters" Style="{StaticResource GroupTitleTextStyle}" />
@@ -156,7 +163,7 @@
                 </ComboBox>
             </StackPanel>
         </ScrollViewer>
-        <Border Grid.Row="2" Grid.Column="1" Margin="0,8,0,0" BorderThickness="1"
+        <Border Grid.Column="1" Margin="0,8,0,0" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
@@ -165,12 +172,24 @@
                 <table:Table.Columns>
                     <table:Column x:Name="NameColumn" Id="name" DisplayName="Name" Width="220" CanHide="False">
                         <table:Column.CellTemplate>
-                            <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind Name, Mode=OneWay}"
-                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                            <DataTemplate x:DataType="viewmodels:ResultRow"
+                                          xmlns:desktop="using:Syno.SyCo.Services.Desktop">
+                                <!-- The icon's box keeps its 16 px while the icon is read; hidden, it takes no space. -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Image Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center"
+                                           desktop:FileIcons.FileType="{x:Bind FileType, Mode=OneWay}"
                                            Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
-                                           Style="{StaticResource IdentityTextStyle}"
-                                           controls:Trimming.ShowsToolTip="True" />
+                                           AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}"
+                                               TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                               Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                               Style="{StaticResource IdentityTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </Grid>
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -303,8 +322,12 @@
                 </table:Table.EmptyContent>
             </table:Table>
         </Border>
+            <controls:Splitter x:Name="InspectorSplit" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                               AutomationProperties.Name="Resize inspector" />
+            <Grid x:Name="InspectorHost" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed" />
+        </Grid>
         <!-- As tall as the export's Cancel, so the line does not move when an export starts. -->
-        <Grid Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0" MinHeight="32" ColumnSpacing="12">
+        <Grid Grid.Row="3" Margin="0,8,0,0" MinHeight="32" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />

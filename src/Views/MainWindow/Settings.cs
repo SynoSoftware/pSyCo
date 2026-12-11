@@ -1,8 +1,10 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 using SettingsView = Syno.Settings.View;
@@ -30,6 +32,61 @@ public sealed partial class MainWindow
             _model.Commands.SetShortcuts(preferences.Shortcuts);
         _ = Work.ObserveAsync(ApplyLimitsAsync(preferences));
         ApplyPresence(preferences);
+        ApplyListFormats(preferences);
+        ApplyKeyBar();
+        FileIcons.SetShown(preferences.ShowIcons);
+    }
+
+    /// <summary>
+    /// The panels and Search show a changed format at once. Synchronize folders and Multi-Rename show it in their
+    /// next list.
+    /// </summary>
+    private void ApplyListFormats(Preferences preferences)
+    {
+        if (ListFormats.Sizes == preferences.SizeFormat && ListFormats.Dates == preferences.DateFormat)
+            return;
+        ListFormats.Sizes = preferences.SizeFormat;
+        ListFormats.Dates = preferences.DateFormat;
+        foreach (var side in new[] { Side.Left, Side.Right })
+        {
+            foreach (var tab in _model.Commander.Tabs(side).All)
+            {
+                foreach (var row in tab.Rows)
+                    row.PublishFormats();
+            }
+        }
+        if (_searchModel is { } search)
+        {
+            foreach (var row in search.Rows)
+                row.PublishFormats();
+        }
+    }
+
+    /// <summary>The View menu's key bar item, which changes the setting, as the theme button does.</summary>
+    private ToggleMenuFlyoutItem? _keyBarItem;
+
+    private ToggleMenuFlyoutItem KeyBarItem()
+    {
+        var item = new ToggleMenuFlyoutItem { Text = "Function key bar", IsChecked = _preferences.Current.ShowKeyBar };
+        item.Click += (sender, args) => _ = Work.ObserveAsync(ShowKeyBarAsync(item.IsChecked));
+        _keyBarItem = item;
+        return item;
+    }
+
+    private async Task ShowKeyBarAsync(bool shown)
+    {
+        await _settings.KeyBar.Submit(shown);
+        // A save that failed keeps the setting, so the menu item shows it again.
+        ApplyKeyBar();
+    }
+
+    /// <summary>The setting hides the key bar on the Commander page only; the other pages keep their page key in it.</summary>
+    private void ApplyKeyBar()
+    {
+        var shown = _preferences.Current.ShowKeyBar;
+        KeyBar.Visibility = shown || _model.Page != PageId.Commander ? Visibility.Visible : Visibility.Collapsed;
+        if (_keyBarItem is { } item)
+            item.IsChecked = shown;
     }
 
     private async Task ApplyLimitsAsync(Preferences preferences)

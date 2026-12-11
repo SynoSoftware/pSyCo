@@ -81,6 +81,9 @@ internal sealed record CommandActions
     internal Func<Task>? ShowSearchSyntax { get; init; }
     internal Func<Task>? ShowAbout { get; init; }
 
+    /// <summary>Asks GitHub for a newer release of pSyCo and shows what it found.</summary>
+    internal Func<Task>? CheckForUpdates { get; init; }
+
     /// <summary>Asks how the marked entries' attributes and date change, then starts the change.</summary>
     internal Func<Tab, Task>? ChangeAttributes { get; init; }
 
@@ -294,6 +297,20 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.Q, VirtualKeyModifiers.Control)],
             },
+            // Total Commander's keys. Both show the folder tree in place of the panel that is not active.
+            new(CommandId.SeparateTree, commander.ToggleSeparateTree, IsCommander)
+            {
+                DefaultShortcuts = [new(VirtualKey.F8, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
+            },
+            new(CommandId.TreeInPanel, commander.ToggleTreeInPanel, IsCommander)
+            {
+                DefaultShortcuts = [new(VirtualKey.F8, VirtualKeyModifiers.Control)],
+            },
+            // Quick View's key on the Search page, where the same pane shows below the results; gozler-ui gives it none.
+            new(CommandId.Inspector, window.ToggleSearchInspector, () => window.Page == PageId.Search)
+            {
+                DefaultShortcuts = [new(VirtualKey.Q, VirtualKeyModifiers.Control)], RunsInEditor = true,
+            },
             showOnlyMarked,
             hideEqual,
             showAll,
@@ -310,7 +327,7 @@ public sealed class CommandTable
             {
                 var source = commander.ActiveTab;
                 var other = ReferenceEquals(source, commander.Left) ? commander.Right : commander.Left;
-                commander.CloseQuickView();
+                commander.CloseCover();
                 _ = Work.ObserveAsync(other.NavigateAsync(source.Path));
             }, HasFolder),
         ];
@@ -482,6 +499,8 @@ public sealed class CommandTable
         [
             .. (actions.ShowSearchSyntax is not { } showSyntax ? Array.Empty<Command>() :
                 [new(CommandId.SearchSyntax, () => _ = Work.ObserveAsync(showSyntax()))]),
+            .. (actions.CheckForUpdates is not { } checkForUpdates ? Array.Empty<Command>() :
+                [new(CommandId.CheckForUpdates, () => _ = Work.ObserveAsync(checkForUpdates()))]),
             .. (actions.ShowAbout is not { } showAbout ? Array.Empty<Command>() :
                 [new(CommandId.About, () => _ = Work.ObserveAsync(showAbout()))]),
         ];

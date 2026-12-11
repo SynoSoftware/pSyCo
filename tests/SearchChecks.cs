@@ -89,6 +89,67 @@ static class SearchChecks
         await CheckFiltersAsync(token);
         await CheckRefreshAsync(token);
         await CheckDeleteAsync(token);
+        await CheckInspectorAsync(token);
+    }
+
+    /// <summary>The inspector below the results, on real temporary files: it reads nothing while its pane is hidden,
+    /// drops the read of a result the selection left, shows each result at its own path, and totals several.</summary>
+    private static async Task CheckInspectorAsync(CancellationToken token)
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-SearchInspector-");
+        // The fake index answers the first window from "open1" and later windows from "read".
+        var first = Directory.CreateDirectory(Path.Join(root.FullName, "open1")).FullName;
+        var later = Directory.CreateDirectory(Path.Join(root.FullName, "read")).FullName;
+        File.WriteAllText(Path.Join(first, "0.txt"), "zero");
+        File.WriteAllText(Path.Join(first, "1.txt"), "one");
+        File.WriteAllText(Path.Join(first, "2.txt"), "two");
+        File.WriteAllText(Path.Join(later, "300.txt"), "three hundred");
+        var search = new Search(new FakeIndex(total: 1_000) { Root = root.FullName }, _ => Task.CompletedTask);
+        var inspector = new Inspector(offersPanelCommands: false);
+        List<string> pages = [];
+        inspector.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(Inspector.Preview) && inspector.Preview is InspectorPreview.Page page)
+                pages.Add(page.Text);
+        };
+        try
+        {
+            await search.FindAsync("report").WaitAsync(token);
+            var rows = search.Rows;
+            await search.ReadVisibleAsync([rows[300]]).WaitAsync(token);
+
+            await search.SelectAsync([rows[0]], rows[0]).WaitAsync(token);
+            Check(inspector.Preview is null && inspector.Facts.IsEmpty, "The inspector took a selection on Search while its pane was hidden.");
+            // The pane shows and hides again before the selection settles: the read of 0.txt must end there.
+            inspector.Follow(search);
+            inspector.Follow(null);
+            await search.SelectAsync([rows[1]], rows[1]).WaitAsync(token);
+            Check(inspector.Title == "0.txt", "A hidden inspector followed the selection on Search.");
+
+            inspector.Follow(search);
+            await WaitUntilAsync(() => inspector.Preview is InspectorPreview.Page, token);
+            Check(pages is ["one"] && inspector.Title == "1.txt" && inspector.Facts.Contains(new("Path", Path.Join(first, "1.txt"))),
+                "A hidden pane's read showed, or the pane did not read the selected result when it showed again.");
+
+            await search.SelectAsync([rows[2]], rows[2]).WaitAsync(token);
+            await search.SelectAsync([rows[300]], rows[300]).WaitAsync(token);
+            await WaitUntilAsync(() => inspector.Title == "300.txt" && inspector.Preview is InspectorPreview.Page, token);
+            Check(pages is ["one", "three hundred"], "The read of a result the selection left showed.");
+            Check(inspector.Facts.Contains(new("Path", Path.Join(later, "300.txt"))),
+                "A result in another folder did not show its own path.");
+
+            await search.SelectAsync([rows[0], rows[1], rows[99]], rows[0]).WaitAsync(token);
+            await WaitUntilAsync(() => inspector.Preview is InspectorPreview.Message, token);
+            Check(inspector.Title == "3 selected" &&
+                  inspector.Preview is InspectorPreview.Message { Text: "3 files, 1 B, 1 size unknown" },
+                "Several selected results did not show their count, their known size and the sizes the index lacks.");
+        }
+        finally
+        {
+            inspector.Follow(null);
+            await search.CloseAsync();
+            root.Delete(recursive: true);
+        }
     }
 
     /// <summary>Delete from the results acts only on the files the person selected, takes each file
