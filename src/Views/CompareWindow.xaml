@@ -23,86 +23,95 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <controls:ButtonRow HorizontalAlignment="Left">
-                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'previous'), Mode=OneWay}"
                                        Command="{x:Bind Model.Previous, Mode=OneTime}"
-                                       AutomationProperties.Name="Previous difference"
-                                       ToolTipService.ToolTip="Previous difference (Alt+Up)" />
-                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'previous_difference'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'next'), Mode=OneWay}"
                                        Command="{x:Bind Model.Next, Mode=OneTime}"
-                                       AutomationProperties.Name="Next difference"
-                                       ToolTipService.ToolTip="Next difference (Alt+Down)" />
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'next_difference'), Mode=OneWay}" />
             </controls:ButtonRow>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <CheckBox Content="Only differences" AccessKey="O" VerticalAlignment="Center"
+                <CheckBox VerticalAlignment="Center"
+                          Content="{x:Bind Catalogue.Text.Get('compare', 'only_differences'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('compare', 'only_differences_key'), Mode=OneWay}"
                           IsChecked="{x:Bind Model.OnlyDifferences, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Show only the rows that differ and the context rows around them" />
-                <TextBlock Text="Context" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
-                           IsHitTestVisible="False" />
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'only_differences_tip'), Mode=OneWay}" />
+                <TextBlock Text="{x:Bind Catalogue.Text.Get('compare', 'context'), Mode=OneWay}"
+                           Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" IsHitTestVisible="False" />
                 <NumberBox Width="72" Minimum="0" Maximum="999" SmallChange="1" SpinButtonPlacementMode="Hidden"
                            Value="{x:Bind Model.Context, Mode=TwoWay}"
                            IsEnabled="{x:Bind Model.OnlyDifferences, Mode=OneWay}"
-                           AutomationProperties.Name="Context rows"
-                           ToolTipService.ToolTip="The rows that show above and below each difference" />
+                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'context_rows'), Mode=OneWay}"
+                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'context_tip'), Mode=OneWay}" />
             </StackPanel>
-            <CheckBox x:Name="EditBox" Grid.Column="2" Content="Edit" AccessKey="E" VerticalAlignment="Center"
+            <CheckBox x:Name="EditBox" Grid.Column="2" VerticalAlignment="Center"
+                      Content="{x:Bind Catalogue.Text.Get('compare', 'edit'), Mode=OneWay}"
+                      AccessKey="{x:Bind Catalogue.Text.Get('compare', 'edit_key'), Mode=OneWay}"
                       IsChecked="{x:Bind Model.IsEditing, Mode=TwoWay}"
-                      IsEnabled="{x:Bind Model.CanEdit, Mode=OneWay}"
-                      ToolTipService.ToolTip="Type in either file and copy differences between them (F6)" />
+                      IsEnabled="{x:Bind Model.CanEdit, Mode=OneWay}" />
             <controls:ButtonRow Grid.Column="3" HorizontalAlignment="Left">
-                <controls:ActionButton Glyph="{x:Bind icons:Segoe.ArrowLeft, Mode=OneTime}" Text="Copy left"
+                <controls:ActionButton x:Name="CopyLeftButton" Glyph="{x:Bind icons:Segoe.ArrowLeft, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('compare', 'copy_left'), Mode=OneWay}"
                                        Command="{x:Bind Model.CopyToLeft, Mode=OneTime}"
-                                       AutomationProperties.Name="Copy difference to left"
-                                       ToolTipService.ToolTip="Copy difference to left (Alt+Left)" />
-                <controls:ActionButton Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}" Text="Copy right"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'copy_to_left'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="CopyRightButton" Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('compare', 'copy_right'), Mode=OneWay}"
                                        Command="{x:Bind Model.CopyToRight, Mode=OneTime}"
-                                       AutomationProperties.Name="Copy difference to right"
-                                       ToolTipService.ToolTip="Copy difference to right (Alt+Right)" />
-                <controls:ActionButton Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}" Text="Undo"
-                                       Command="{x:Bind Model.Undo, Mode=OneTime}"
-                                       ToolTipService.ToolTip="Undo the last change (Ctrl+Z)" />
-                <controls:ActionButton Glyph="{x:Bind local:CommandIcons.Redo, Mode=OneTime}" Text="Redo"
-                                       Command="{x:Bind Model.Redo, Mode=OneTime}"
-                                       ToolTipService.ToolTip="Redo the last undone change (Ctrl+Y)" />
-                <controls:ActionButton Glyph="{x:Bind icons:Segoe.Save, Mode=OneTime}" Text="Save"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'copy_to_right'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="UndoButton" Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'undo'), Mode=OneWay}"
+                                       Command="{x:Bind Model.Undo, Mode=OneTime}" />
+                <controls:ActionButton x:Name="RedoButton" Glyph="{x:Bind local:CommandIcons.Redo, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'redo'), Mode=OneWay}"
+                                       Command="{x:Bind Model.Redo, Mode=OneTime}" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.Save, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'save'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}"
-                                       ToolTipService.ToolTip="Save the changed files">
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'save_tip'), Mode=OneWay}">
                     <controls:ActionButton.Flyout>
                         <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                            <MenuFlyoutItem x:Name="SaveChangesItem" Text="Save changes" KeyboardAcceleratorTextOverride="Ctrl+S"
+                            <MenuFlyoutItem x:Name="SaveChangesItem" KeyboardAcceleratorTextOverride="Ctrl+S"
+                                            Text="{x:Bind Catalogue.Text.Get('compare', 'save_changes'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem x:Name="SaveLeftItem" Text="Save left"
+                            <MenuFlyoutItem x:Name="SaveLeftItem" Text="{x:Bind Catalogue.Text.Get('compare', 'save_left'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSaveLeft, Mode=OneWay}" />
-                            <MenuFlyoutItem x:Name="SaveLeftAsItem" Text="Save left as…"
+                            <MenuFlyoutItem x:Name="SaveLeftAsItem" Text="{x:Bind Catalogue.Text.Get('compare', 'save_left_as'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSaveLeft, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem x:Name="SaveRightItem" Text="Save right"
+                            <MenuFlyoutItem x:Name="SaveRightItem" Text="{x:Bind Catalogue.Text.Get('compare', 'save_right'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSaveRight, Mode=OneWay}" />
-                            <MenuFlyoutItem x:Name="SaveRightAsItem" Text="Save right as…"
+                            <MenuFlyoutItem x:Name="SaveRightAsItem" Text="{x:Bind Catalogue.Text.Get('compare', 'save_right_as'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSaveRight, Mode=OneWay}" />
                         </MenuFlyout>
                     </controls:ActionButton.Flyout>
                 </controls:ActionButton>
-                <controls:ActionButton x:Name="FindButton" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}" Text="Find"
-                                       ToolTipService.ToolTip="Find text in either file (Ctrl+F)" />
-                <controls:ActionButton Glyph="{x:Bind icons:Segoe.SlidersHorizontal, Mode=OneTime}" Text="Options"
-                                       ToolTipService.ToolTip="How the files compare, their encodings, and Swap sides">
+                <controls:ActionButton x:Name="FindButton" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.SlidersHorizontal, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'options'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'options_tip'), Mode=OneWay}">
                     <controls:ActionButton.Flyout>
                         <MenuFlyout x:Name="OptionsMenu" Placement="BottomEdgeAlignedRight">
-                            <ToggleMenuFlyoutItem Text="Case sensitive" IsChecked="{x:Bind Model.CaseSensitive, Mode=TwoWay}"
+                            <ToggleMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('compare', 'case_sensitive'), Mode=OneWay}"
+                                                  IsChecked="{x:Bind Model.CaseSensitive, Mode=TwoWay}"
                                                   IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
-                            <ToggleMenuFlyoutItem Text="Ignore repeated spaces"
+                            <ToggleMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('compare', 'ignore_repeated_spaces'), Mode=OneWay}"
                                                   IsChecked="{x:Bind Model.IgnoreRepeatedSpaces, Mode=TwoWay}"
                                                   IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
-                            <ToggleMenuFlyoutItem Text="Compare as Hex" IsChecked="{x:Bind Model.CompareAsHex, Mode=TwoWay}"
+                            <ToggleMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('compare', 'compare_as_hex'), Mode=OneWay}"
+                                                  IsChecked="{x:Bind Model.CompareAsHex, Mode=TwoWay}"
                                                   IsEnabled="{x:Bind Model.CanChooseHex, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutSubItem x:Name="LeftEncodingMenu" Text="Left encoding"
+                            <MenuFlyoutSubItem x:Name="LeftEncodingMenu"
                                                IsEnabled="{x:Bind Model.CanChooseEncoding, Mode=OneWay}" />
-                            <MenuFlyoutSubItem x:Name="RightEncodingMenu" Text="Right encoding"
+                            <MenuFlyoutSubItem x:Name="RightEncodingMenu"
                                                IsEnabled="{x:Bind Model.CanChooseEncoding, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="Swap sides" Command="{x:Bind Model.Swap, Mode=OneTime}"
+                            <MenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('compare', 'swap'), Mode=OneWay}"
+                                            Command="{x:Bind Model.Swap, Mode=OneTime}"
                                             KeyboardAcceleratorTextOverride="Ctrl+U" />
                         </MenuFlyout>
                     </controls:ActionButton.Flyout>
@@ -118,25 +127,30 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="FindBox" PlaceholderText="Find" IsSpellCheckEnabled="False"
+            <TextBox x:Name="FindBox" IsSpellCheckEnabled="False"
+                     PlaceholderText="{x:Bind Catalogue.Text.Get('viewer', 'find'), Mode=OneWay}"
                      Text="{x:Bind Model.FindText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     AutomationProperties.Name="Find" />
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'find'), Mode=OneWay}" />
             <controls:ActionButton x:Name="FindPreviousButton" Grid.Column="1" IconOnly="True"
-                                   Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
-                                   AutomationProperties.Name="Find previous"
-                                   ToolTipService.ToolTip="Find previous (Shift+F3)" />
+                                   Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'previous'), Mode=OneWay}"
+                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'find_previous'), Mode=OneWay}" />
             <controls:ActionButton x:Name="FindNextButton" Grid.Column="2" IconOnly="True"
-                                   Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
-                                   AutomationProperties.Name="Find next"
-                                   ToolTipService.ToolTip="Find next (F3 or Enter)" />
-            <CheckBox Grid.Column="3" Content="Match case" AccessKey="C" VerticalAlignment="Center"
+                                   Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'next'), Mode=OneWay}"
+                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'find_next'), Mode=OneWay}" />
+            <CheckBox Grid.Column="3" VerticalAlignment="Center"
+                      Content="{x:Bind Catalogue.Text.Get('viewer', 'match_case'), Mode=OneWay}"
+                      AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'match_case_key'), Mode=OneWay}"
                       IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}" />
-            <CheckBox Grid.Column="4" Content="Whole words" AccessKey="W" VerticalAlignment="Center"
+            <CheckBox Grid.Column="4" VerticalAlignment="Center"
+                      Content="{x:Bind Catalogue.Text.Get('viewer', 'whole_words'), Mode=OneWay}"
+                      AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'whole_words_key'), Mode=OneWay}"
                       IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}" />
             <controls:ActionButton x:Name="CloseFindButton" Grid.Column="5" IconOnly="True"
-                                   Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
-                                   AutomationProperties.Name="Close Find"
-                                   ToolTipService.ToolTip="Close Find (Esc)" />
+                                   Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
+                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'close_find'), Mode=OneWay}" />
         </Grid>
         <Grid Grid.Row="2" ColumnSpacing="8" RowSpacing="4">
             <Grid.RowDefinitions>
@@ -154,11 +168,14 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{x:Bind Model.LeftPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                           controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Left file" />
+                           controls:Trimming.ShowsToolTip="True"
+                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'left_file'), Mode=OneWay}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             Visibility="{x:Bind Model.IsLeftChanged, Mode=OneWay}">
-                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution" Text="Unsaved" />
-                    <TextBlock Text="Unsaved" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
+                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution"
+                                         Text="{x:Bind Catalogue.Text.Get('compare', 'unsaved'), Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind Catalogue.Text.Get('compare', 'unsaved'), Mode=OneWay}"
+                               Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
             <Grid Grid.Column="1" ColumnSpacing="8">
@@ -167,11 +184,14 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{x:Bind Model.RightPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                           controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Right file" />
+                           controls:Trimming.ShowsToolTip="True"
+                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'right_file'), Mode=OneWay}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             Visibility="{x:Bind Model.IsRightChanged, Mode=OneWay}">
-                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution" Text="Unsaved" />
-                    <TextBlock Text="Unsaved" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
+                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution"
+                                         Text="{x:Bind Catalogue.Text.Get('compare', 'unsaved'), Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind Catalogue.Text.Get('compare', 'unsaved'), Mode=OneWay}"
+                               Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>
             <Border Grid.Row="1" BorderThickness="1"
@@ -211,14 +231,16 @@
                 </Grid>
             </Border>
             <ScrollBar x:Name="Scroller" Grid.Row="1" Grid.Column="2" Orientation="Vertical" IndicatorMode="MouseIndicator"
-                       IsEnabled="False" AutomationProperties.Name="Position in the comparison" />
+                       IsEnabled="False"
+                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'position'), Mode=OneWay}" />
             <controls:EmptyState Grid.Row="1" Grid.ColumnSpan="3" Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
                                  Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}"
                                  Background="{ThemeResource LayerFillColorDefaultBrush}"
                                  Visibility="{x:Bind local:ViewerWindow.VisibleUnless(Model.IsShown), Mode=OneWay}">
-                <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
+                <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
                                        Command="{x:Bind Model.Retry, Mode=OneTime}"
-                                       ToolTipService.ToolTip="Compare the files again"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'retry_tip'), Mode=OneWay}"
                                        Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
             </controls:EmptyState>
         </Grid>

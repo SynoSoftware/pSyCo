@@ -15,8 +15,47 @@ internal abstract record UpdateOutcome
     /// <summary>The running version is the latest release, or newer than it.</summary>
     internal sealed record Current(ReleaseVersion Latest) : UpdateOutcome;
 
-    /// <summary>The check found no answer. <see cref="Reason"/> says why, in words for the person.</summary>
-    internal sealed record Failed(string Reason) : UpdateOutcome;
+    /// <summary>The check found no answer, for <see cref="Reason"/>.</summary>
+    internal sealed record Failed(UpdateFailure Reason) : UpdateOutcome;
+}
+
+/// <summary>Why a check for updates found no answer. The view words it.</summary>
+internal abstract record UpdateFailure
+{
+    private UpdateFailure() { }
+
+    /// <summary>GitHub did not answer within the check's time limit of <see cref="Seconds"/>.</summary>
+    internal sealed record TimedOut(int Seconds) : UpdateFailure;
+
+    /// <summary>github.com could not be reached. <see cref="Detail"/> is Windows' message.</summary>
+    internal sealed record Unreachable(string Detail) : UpdateFailure;
+
+    /// <summary>The connection broke while the reply was read. <see cref="Detail"/> is Windows' message.</summary>
+    internal sealed record ConnectionBroke(string Detail) : UpdateFailure;
+
+    /// <summary>pSyCo has no published release on GitHub.</summary>
+    internal sealed record NoRelease : UpdateFailure;
+
+    /// <summary>GitHub refused, because this network asked too often.</summary>
+    internal sealed record RateLimited : UpdateFailure;
+
+    /// <summary>GitHub answered with another error <see cref="Status"/>.</summary>
+    internal sealed record ErrorStatus(int Status) : UpdateFailure;
+
+    /// <summary>The reply was larger than a release's description can be.</summary>
+    internal sealed record TooLarge : UpdateFailure;
+
+    /// <summary>The reply could not be read as a release.</summary>
+    internal sealed record Unreadable : UpdateFailure;
+
+    /// <summary>The latest release, shown as <see cref="Tag"/>, is a pre-release or a draft.</summary>
+    internal sealed record PreRelease(string Tag) : UpdateFailure;
+
+    /// <summary>The latest release's tag, shown as <see cref="Tag"/>, names no version.</summary>
+    internal sealed record NoVersion(string Tag) : UpdateFailure;
+
+    /// <summary>The reply named a page outside pSyCo's releases, which is never opened.</summary>
+    internal sealed record ForeignPage : UpdateFailure;
 }
 
 /// <summary>
@@ -49,20 +88,19 @@ internal sealed class UpdateCheck(Func<CancellationToken, Task<byte[]>> readLate
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            return new UpdateOutcome.Failed(
-                $"github.com didn’t answer within {Math.Max(1, Math.Ceiling(timeout.TotalSeconds)):N0} seconds. Try again later.");
+            return new UpdateOutcome.Failed(new UpdateFailure.TimedOut((int)Math.Max(1, Math.Ceiling(timeout.TotalSeconds))));
         }
         catch (HttpRequestException error)
         {
-            return new UpdateOutcome.Failed(Describe(error));
+            return new UpdateOutcome.Failed(Classify(error));
         }
         catch (InvalidDataException)
         {
-            return new UpdateOutcome.Failed("GitHub’s answer was too large to describe a release.");
+            return new UpdateOutcome.Failed(new UpdateFailure.TooLarge());
         }
         catch (IOException error)
         {
-            return new UpdateOutcome.Failed($"The connection to github.com broke: {Sentence(error.Message)} Try again.");
+            return new UpdateOutcome.Failed(new UpdateFailure.ConnectionBroke(error.Message));
         }
         return Read(reply, running);
     }
@@ -102,11 +140,11 @@ internal sealed class UpdateCheck(Func<CancellationToken, Task<byte[]>> readLate
             return Unreadable;
         var shownTag = tag.Length <= ShownTagLimit ? tag : string.Concat(tag.AsSpan(0, ShownTagLimit - 1), "…");
         if (isPrerelease)
-            return new UpdateOutcome.Failed($"The latest release on GitHub, “{shownTag}”, is a pre-release, which pSyCo doesn’t offer.");
+            return new UpdateOutcome.Failed(new UpdateFailure.PreRelease(shownTag));
         if (ReleaseVersion.TryParse(tag) is not { } latest)
-            return new UpdateOutcome.Failed($"The latest release on GitHub, “{shownTag}”, doesn’t name a version.");
+            return new UpdateOutcome.Failed(new UpdateFailure.NoVersion(shownTag));
         if (ReleasePage(page) is not { } releasePage)
-            return new UpdateOutcome.Failed("GitHub’s answer named a page outside pSyCo’s releases, so pSyCo won’t open it.");
+            return new UpdateOutcome.Failed(new UpdateFailure.ForeignPage());
         return latest.IsNewerThan(running) ? new UpdateOutcome.Available(latest, releasePage) : new UpdateOutcome.Current(latest);
     }
 
@@ -117,26 +155,17 @@ internal sealed class UpdateCheck(Func<CancellationToken, Task<byte[]>> readLate
         page.AbsolutePath.StartsWith(ReleasesPath, StringComparison.OrdinalIgnoreCase)
             ? page : null;
 
-    private static readonly UpdateOutcome.Failed Unreadable = new("GitHub’s answer couldn’t be read. Try again later.");
+    private static readonly UpdateOutcome.Failed Unreadable = new(new UpdateFailure.Unreadable());
 
     private static bool IsTrue(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
-    private static string Describe(HttpRequestException error) => error.StatusCode switch
+    private static UpdateFailure Classify(HttpRequestException error) => error.StatusCode switch
     {
-        HttpStatusCode.NotFound => "pSyCo has no published release on GitHub yet.",
+        HttpStatusCode.NotFound => new UpdateFailure.NoRelease(),
         // GitHub answers 403 or 429 when one network asked more than 60 times in an hour without signing in.
-        HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests =>
-            "GitHub refused to answer, because this network asked too often. Try again in an hour.",
-        { } status => $"GitHub answered with error {(int)status}. Try again later.",
-        null => $"Couldn’t reach github.com: {Sentence((error.InnerException ?? error).Message)} " +
-            "Check your internet connection and try again."
+        HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests => new UpdateFailure.RateLimited(),
+        { } status => new UpdateFailure.ErrorStatus((int)status),
+        null => new UpdateFailure.Unreachable((error.InnerException ?? error).Message)
     };
-
-    // Windows' own words, as one sentence that ends with a full stop.
-    private static string Sentence(string message)
-    {
-        var text = message.Trim();
-        return text.EndsWith('.') ? text : text + ".";
-    }
 }

@@ -35,13 +35,11 @@ public sealed partial class CommanderPage : UserControl
         _commander = commander;
         _commandLine = commandLine;
         _quickView = new QuickViewPane(_inspector) { Visibility = Visibility.Collapsed };
-        AutomationProperties.SetName(_quickView, "Quick View");
         Grid.SetRowSpan(_quickView, 2);
         _quickView.PreviewKeyDown += OnCoverKey;
         PanelsGrid.Children.Add(_quickView);
         _separateTree = new SeparateTree(folders, () => commander.ShowHiddenFiles);
         _treeView = new FolderTreeView(_separateTree);
-        AutomationProperties.SetName(_treeView, "Folder tree");
         _treeView.PreviewKeyDown += OnCoverKey;
         // Enter shows the folder in the active panel at once and gives the panel the keyboard.
         _treeView.Chosen += _ => FocusActivePanel();
@@ -81,6 +79,30 @@ public sealed partial class CommanderPage : UserControl
                 SetSplitter(_dragStart);
         };
         Divider.KeyDown += OnDividerKey;
+
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        ApplyText();
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>Sets the text that code builds in the current language; no folder is read and the focus stays.</summary>
+    private void ApplyText()
+    {
+        AutomationProperties.SetName(_quickView, Strings.Caption(CommandId.QuickView));
+        AutomationProperties.SetName(_treeView, Strings.Caption(CommandId.FolderTree));
+        foreach (var item in LeftTabs.TabItems.Concat(RightTabs.TabItems).OfType<TabViewItem>())
+        {
+            if (item.Tag is Tab tab)
+                ShowItem(item, tab);
+        }
+        ShowCommandLineMessage();
     }
 
     /// <summary>A row of either panel asks for its menu. The window owns the commands, so it builds the menu.</summary>
@@ -280,7 +302,7 @@ public sealed partial class CommanderPage : UserControl
         item.Header = Title(tab);
         item.IsClosable = !tab.IsLocked;
         item.IconSource = tab.IsLocked ? new FontIconSource { Glyph = Segoe.Lock } : null;
-        ToolTipService.SetToolTip(item, tab.IsLocked ? $"{tab.Path} (locked)" : tab.Path);
+        ToolTipService.SetToolTip(item, tab.IsLocked ? Strings.Format("tabs", "locked_tip", tab.Path) : tab.Path);
     }
 
     /// <summary>The name a tab shows: the one the person gave it, or its folder's name.</summary>
@@ -386,10 +408,14 @@ public sealed partial class CommanderPage : UserControl
             CommandLine.Select(CommandLine.Text.Length, 0);
         }
         else if (args.PropertyName == nameof(_commandLine.Message))
-        {
-            CommandLineMessage.Text = _commandLine.Message ?? string.Empty;
-            CommandLineMessage.Visibility = _commandLine.Message is null ? Visibility.Collapsed : Visibility.Visible;
-        }
+            ShowCommandLineMessage();
+    }
+
+    private void ShowCommandLineMessage()
+    {
+        var message = _commandLine.Message;
+        CommandLineMessage.Text = message ?? string.Empty;
+        CommandLineMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OnCommandLineKey(object sender, KeyRoutedEventArgs args)

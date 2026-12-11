@@ -58,7 +58,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     private QueryOptions? _settledOptions;
     private SearchFields _fields = SearchFields.Basic;
     private QuerySyntaxException? _queryError;
-    private string? _actionError;
+    private ActionFailure? _actionError;
     private SearchSort _order;
     private ResultRow? _current;
     private ResultRow[] _selected = [];
@@ -78,6 +78,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         _source = source;
         _showInCommander = showInCommander;
         _operations = operations;
+        Strings.Changed += ApplyText;
         if (operations is null)
             return;
         operations.EntriesTaken += OnEntriesTaken;
@@ -115,10 +116,10 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         _ => SearchState.NoMatches
     };
 
-    public string Summary => _isSearching ? "Searching…" : _answer is { Slots.Length: > 0 } answer
+    public string Summary => _isSearching ? Strings.Get("search", "searching") : _answer is { Slots.Length: > 0 } answer
         ? (ulong)answer.Slots.Length < answer.Total
-            ? $"First {answer.Slots.Length:N0} of {answer.Total:N0} results"
-            : answer.Total == 1 ? "1 result" : $"{answer.Total:N0} results"
+            ? Strings.Format("search", "results_first", answer.Slots.Length, answer.Total)
+            : Strings.FormatCount("search", "results", (long)answer.Total)
         : string.Empty;
 
     /// <summary>How many rows are selected and, once every selected row is read, the files' total
@@ -129,9 +130,9 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         {
             if (_selected.Length == 0)
                 return string.Empty;
-            var text = $"{_selected.Length:N0} selected";
             return _selection.Unread == 0 && SizeOf(_selection.Files, _selection.UnknownSizes, _selection.Bytes) is { } size
-                ? $"{text}, {size}" : text;
+                ? Strings.FormatCount("search", "selected_size", _selected.Length, size)
+                : Strings.FormatCount("search", "selected", _selected.Length);
         }
     }
 
@@ -141,20 +142,19 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     {
         if (files == 0)
             return null;
-        List<string> parts = [];
-        if (files > unknownSizes)
-            parts.Add(ByteSize.Format(bytes));
-        if (unknownSizes > 0)
-            parts.Add(unknownSizes == 1 ? "1 size unknown" : $"{unknownSizes:N0} sizes unknown");
-        return string.Join(", ", parts);
+        if (unknownSizes == 0)
+            return ByteSize.Format(bytes);
+        return files > unknownSizes
+            ? Strings.FormatCount("search", "size_and_unknown", unknownSizes, ByteSize.Format(bytes))
+            : Strings.FormatCount("search", "size_unknown", unknownSizes);
     }
 
     /// <summary>The one line about the shown answer: a failed action, a query that does not
     /// parse while older results stay listed, or what the answer is missing.</summary>
-    public string Notice => _actionError ?? State switch
+    public string Notice => _actionError?.Text ?? State switch
     {
         SearchState.Found when _queryError is { } error => Describe(error),
-        SearchState.Found or SearchState.NoMatches => _answer!.Coverage,
+        SearchState.Found or SearchState.NoMatches => _answer!.Gaps,
         _ => string.Empty
     };
 
@@ -162,10 +162,10 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
 
     public string EmptyTitle => State switch
     {
-        SearchState.Waiting => "Type to search",
-        SearchState.NoMatches => "No matches",
-        SearchState.InvalidQuery => "Check the search",
-        SearchState.Unavailable => "Can't search",
+        SearchState.Waiting => Strings.Get("search", "empty_waiting"),
+        SearchState.NoMatches => Strings.Get("search", "empty_no_matches"),
+        SearchState.InvalidQuery => Strings.Get("search", "empty_invalid"),
+        SearchState.Unavailable => Strings.Get("search", "empty_unavailable"),
         _ => string.Empty
     };
 
@@ -294,7 +294,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         var error = await ShellOpen.OpenAsync(path, Path.GetDirectoryName(path) ?? path);
         if (_isClosed)
             return;
-        SetActionError(ShellOpen.Describe(error, row.Name));
+        SetActionError(new ActionFailure(error, row.Name));
     }
 
     internal Task ShowInCommanderAsync(ResultRow row) =>
@@ -309,7 +309,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         var failure = await ShellItem.ShowInExplorerAsync(TargetPaths(Targets));
         if (_isClosed)
             return;
-        SetActionError(failure is { } failed ? ShellOpen.Describe(failed.Error, ResultRow.NameOf(failed.Path)) : null);
+        SetActionError(failure is { } failed ? new ActionFailure(failed.Error, ResultRow.NameOf(failed.Path)) : null);
     }
 
     /// <summary>Shows the shell's Properties dialog of the selected entry.</summary>
@@ -321,7 +321,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         var failure = await ShellItem.ShowPropertiesAsync([path]);
         if (_isClosed)
             return;
-        SetActionError(failure is { } failed ? ShellOpen.Describe(failed.Error, ResultRow.NameOf(failed.Path)) : null);
+        SetActionError(failure is { } failed ? new ActionFailure(failed.Error, ResultRow.NameOf(failed.Path)) : null);
     }
 
     /// <summary>Puts each selected entry's full path, in double quotes, on its own line of the
@@ -341,7 +341,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         var error = await ShellItem.CopyTextAsync(text);
         if (_isClosed)
             return;
-        SetActionError(ShellItem.DescribeClipboard(error));
+        SetActionError(new ActionFailure(error, Name: null));
     }
 
     private static string[] TargetPaths(ResultRow[] rows) => [.. rows.Select(row => row.Entry?.Path).OfType<string>()];
@@ -369,10 +369,26 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     internal Task CloseAsync()
     {
         _isClosed = true;
+        Strings.Changed -= ApplyText;
         Stop();
         CancelExport();
         StopObservingOperations();
         return Task.CompletedTask;
+    }
+
+    private static readonly string[] Worded =
+    [
+        nameof(Summary), nameof(SelectionSummary), nameof(Notice), nameof(EmptyTitle), nameof(EmptyDetail), nameof(ExportStatus)
+    ];
+
+    /// <summary>Words the page's text again in the new language: the model's own lines and the rows on screen. A row
+    /// off screen words its text when a cell shows it.</summary>
+    private void ApplyText()
+    {
+        foreach (var name in Worded)
+            Raise(name);
+        foreach (var item in _realized)
+            (item as ResultRow)?.RefreshText();
     }
 
     private bool IsSettled => _settledText == _text && _settledOptions == _options && _settledFilters == _filters;
@@ -686,7 +702,6 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             if (opening is SearchOpening.Unavailable failed)
             {
                 answer.ReadFailure = failed.Index;
-                answer.Coverage = Describe(answer.Current!.Page, failed.Index);
                 Present();
             }
             return false;
@@ -703,7 +718,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         if (answer.Resize(page.Total))
             Raise(nameof(Rows));
         answer.Fill(page);
-        answer.Coverage = Describe(page, null);
+        answer.Coverage = CoverageOf(page);
         Present();
         if (moved && replacesSelection && (_selected.Length > 0 || _current is not null))
             ReplaceSelection(null);
@@ -750,11 +765,14 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             await disk.Search.DisposeAsync();
     }
 
-    private void SetActionError(string? message)
+    /// <param name="failure">An act's result; one with nothing to tell, as a success or a cancelled prompt, clears the line.</param>
+    private void SetActionError(ActionFailure? failure)
     {
-        if (_actionError == message)
+        if (failure?.Text is null)
+            failure = null;
+        if (_actionError == failure)
             return;
-        _actionError = message;
+        _actionError = failure;
         Raise(nameof(Notice));
         Raise(nameof(IsNoticeError));
     }
@@ -773,42 +791,50 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
 
-    // A filter's error has no column, because the person did not type its text.
+    // A filter's error has no column, because the person did not type its text. The parser's message stays English.
     private static string Describe(QuerySyntaxException error) =>
-        error.Column > 0 ? $"Column {error.Column}: {error.Message}" : error.Message;
+        error.Column > 0 ? Strings.Format("search", "query_error", error.Column, error.Message) : error.Message;
 
     private static string Describe(IndexFailure failure) => failure.Kind switch
     {
-        IndexFailureKind.Unavailable => "The index service isn't answering.",
-        IndexFailureKind.TimedOut => "The index service didn't answer in time.",
-        IndexFailureKind.Untrusted => "The index service failed its owner check. Restart Windows so it starts first.",
-        IndexFailureKind.Incompatible => "The index service is a version pSyCo can't use.",
-        IndexFailureKind.Refused => $"The index service refused this search: {failure.Message}",
-        IndexFailureKind.UnknownRequest => $"This search needs a newer index service: {failure.Message}",
-        _ => $"The index service failed: {failure.Message}"
+        IndexFailureKind.Unavailable => Strings.Get("search", "index_unavailable"),
+        IndexFailureKind.TimedOut => Strings.Get("search", "index_timed_out"),
+        IndexFailureKind.Untrusted => Strings.Get("search", "index_untrusted"),
+        IndexFailureKind.Incompatible => Strings.Get("search", "index_incompatible"),
+        IndexFailureKind.Refused => Strings.Format("search", "index_refused", failure.Message),
+        IndexFailureKind.UnknownRequest => Strings.Format("search", "index_unknown_request", failure.Message),
+        _ => Strings.Format("search", "index_failed", failure.Message)
     };
 
-    private static string Describe(SearchPage page, IndexFailure? readFailure) =>
-        Describe(new SearchCoverage(page.IndexReady, page.HasIncompleteCoverage, page.HasPendingMetadata, page.HasPartialWrites,
-            page.SkippedParts, page.ExcludedScopes, page.MissingScopes), readFailure is not null);
+    private static SearchCoverage CoverageOf(SearchPage page) =>
+        new(page.IndexReady, page.HasIncompleteCoverage, page.HasPendingMetadata, page.HasPartialWrites,
+            page.SkippedParts, page.ExcludedScopes, page.MissingScopes);
 
     /// <summary>What an answer or an export is missing, so a partial answer says so.</summary>
     private static string Describe(SearchCoverage coverage, bool readFailed = false)
     {
         List<string> gaps = [];
         if (readFailed)
-            gaps.Add("The index stopped answering, so some rows aren't read");
+            gaps.Add(Strings.Get("search", "gap_read_failed"));
         if (!coverage.IndexReady)
-            gaps.Add("The index is still being built");
+            gaps.Add(Strings.Get("search", "gap_building"));
         else if (coverage.HasIncompleteCoverage)
-            gaps.Add("Some drives aren't fully indexed");
+            gaps.Add(Strings.Get("search", "gap_incomplete"));
         if (coverage.MissingScopes.Count > 0)
-            gaps.Add($"Not indexed: {string.Join(", ", coverage.MissingScopes)}");
+            gaps.Add(Strings.Format("search", "gap_not_indexed", string.Join(", ", coverage.MissingScopes)));
         if (coverage.SkippedParts.Count > 0)
-            gaps.Add($"Ignored by the index: {string.Join(", ", coverage.SkippedParts)}");
+            gaps.Add(Strings.Format("search", "gap_ignored", string.Join(", ", coverage.SkippedParts)));
         if (coverage.HasPendingMetadata)
-            gaps.Add("Some sizes and dates aren't read yet");
+            gaps.Add(Strings.Get("search", "gap_pending"));
         return string.Join(" · ", gaps);
+    }
+
+    /// <summary>A shell act or a clipboard copy that failed, worded when the notice line reads it.</summary>
+    /// <param name="Name">The entry the act named; null for the clipboard.</param>
+    private readonly record struct ActionFailure(int Error, string? Name)
+    {
+        /// <summary>What to tell the person; null when there is nothing to say, as for a success.</summary>
+        internal string? Text => Name is null ? ShellItem.DescribeClipboard(Error) : ShellOpen.Describe(Error, Name);
     }
 
     /// <summary>What the selected rows, or the current row, hold: how many, how many are not read
@@ -873,7 +899,16 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
 
         internal IndexFailure? Failure { get; private init; }
         internal IndexFailure? ReadFailure { get; set; }
-        internal string Coverage { get; set; } = string.Empty;
+
+        /// <summary>What the index's latest window says it lacks; null for a disk walk or a failure.</summary>
+        internal SearchCoverage? Coverage { get; set; }
+
+        /// <summary>The rows a disk walk listed before it stopped; null when it listed every entry.</summary>
+        internal int? WalkStoppedAt { get; private init; }
+
+        /// <summary>What the answer is missing, in the current language.</summary>
+        internal string Gaps => Coverage is { } coverage ? Describe(coverage, ReadFailure is not null)
+            : WalkStoppedAt is { } shown ? Strings.Format("search", "walk_first", shown) : string.Empty;
         internal HashSet<int> Loaded { get; } = [];
         internal ReadCancellation? Reads { get; set; }
         internal Task Reading { get; set; } = Task.CompletedTask;
@@ -891,7 +926,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
                         taken)
                     {
                         Current = indexed,
-                        Coverage = Describe(indexed.Page, null)
+                        Coverage = CoverageOf(indexed.Page)
                     };
                     answer.Fill(indexed.Page);
                     return answer;
@@ -903,7 +938,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
                     var rows = disk.Page.Rows;
                     var answer = new Answer(Positions((ulong)rows.Count, taken), (ulong)rows.Count, query, taken)
                     {
-                        Coverage = disk.Page.HasMore ? $"Showing the first {rows.Count:N0} found in the folder" : string.Empty
+                        WalkStoppedAt = disk.Page.HasMore ? rows.Count : null
                     };
                     for (var index = 0; index < rows.Count; index++)
                         answer.Slots[index].Fill(rows[index]);

@@ -11,6 +11,9 @@ namespace Syno.SyCo.ViewModels;
 public sealed class SynchronizeRow : INotifyPropertyChanged
 {
     private static readonly PropertyChangedEventArgs ActionChanged = new(nameof(Action));
+    private static readonly PropertyChangedEventArgs ActionDetailChanged = new(nameof(ActionDetail));
+    private static readonly PropertyChangedEventArgs SourceSizeChanged = new(nameof(SourceSize));
+    private static readonly PropertyChangedEventArgs DestinationSizeChanged = new(nameof(DestinationSize));
     private bool _mirror;
 
     internal SynchronizeRow(TreeEntry entry, bool mirror)
@@ -23,34 +26,35 @@ public sealed class SynchronizeRow : INotifyPropertyChanged
 
     public string Action => Entry.Difference switch
     {
-        TreeDifference.SourceOnly => "Copy",
-        TreeDifference.Changed => "Replace",
-        TreeDifference.Same => "Same",
-        TreeDifference.DestinationOnly => _mirror ? "Delete" : "Keep",
-        TreeDifference.KindConflict => "Conflict",
-        _ => Entry.Failure is EntryEditOutcome.UnsupportedEntry ? "Skip" : "Can't read"
+        TreeDifference.SourceOnly => Strings.Get("synchronize", "action_copy"),
+        TreeDifference.Changed => Strings.Get("synchronize", "action_replace"),
+        TreeDifference.Same => Strings.Get("synchronize", "action_same"),
+        TreeDifference.DestinationOnly => _mirror ? Strings.Get("synchronize", "action_delete") : Strings.Get("synchronize", "action_keep"),
+        TreeDifference.KindConflict => Strings.Get("synchronize", "action_conflict"),
+        _ => Entry.Failure is EntryEditOutcome.UnsupportedEntry
+            ? Strings.Get("synchronize", "action_skip") : Strings.Get("synchronize", "action_unreadable")
     };
 
     /// <summary>Why the row is a conflict or was not compared; null for the other rows.</summary>
+    /// <remarks>The reason Windows gives is its own text, which follows the translated sentence.</remarks>
     public string? ActionDetail => Entry.Difference switch
     {
         TreeDifference.Changed => Entry.Failure switch
         {
             null => null,
             EntryEditOutcome.Refused { WindowsError: var error } =>
-                $"Couldn't compare the contents, so it counts as different: {new Win32Exception(error).Message}",
-            _ => "Couldn't compare the contents, so it counts as different: a read failed."
+                Strings.Format("synchronize", "detail_content_refused", new Win32Exception(error).Message),
+            _ => Strings.Get("synchronize", "detail_content_failed")
         },
-        TreeDifference.KindConflict =>
-            "A file on one side has the name of a folder on the other. Rename or remove one of them, then compare again.",
+        TreeDifference.KindConflict => Strings.Get("synchronize", "detail_kind_conflict"),
         TreeDifference.NotCompared => Entry.Failure switch
         {
-            EntryEditOutcome.UnsupportedEntry => "Synchronize doesn't copy links and other special items.",
-            EntryEditOutcome.Refused { WindowsError: 5 } => "Windows refused access, so its contents weren't compared.",
+            EntryEditOutcome.UnsupportedEntry => Strings.Get("synchronize", "detail_unsupported"),
+            EntryEditOutcome.Refused { WindowsError: 5 } => Strings.Get("synchronize", "detail_access_denied"),
             EntryEditOutcome.Refused { WindowsError: var error } =>
-                $"Windows couldn't read it: {new Win32Exception(error).Message}",
-            EntryEditOutcome.NameInUse => "Another item in this folder has the same name in a different case.",
-            _ => "It changed while it was compared. Compare again."
+                Strings.Format("synchronize", "detail_unreadable", new Win32Exception(error).Message),
+            EntryEditOutcome.NameInUse => Strings.Get("synchronize", "detail_name_in_use"),
+            _ => Strings.Get("synchronize", "detail_changed")
         },
         _ => null
     };
@@ -71,7 +75,9 @@ public sealed class SynchronizeRow : INotifyPropertyChanged
 
     // A list row's accessible name is its item's text, so a screen reader reads the action, the path
     // and the reason that the Action cell's tooltip shows.
-    public override string ToString() => ActionDetail is { } detail ? $"{Action} {Path}. {detail}" : $"{Action} {Path}";
+    public override string ToString() => ActionDetail is { } detail
+        ? Strings.Format("synchronize", "row_name_detail", Action, Path, detail)
+        : Strings.Format("synchronize", "row_name", Action, Path);
 
     internal void SetMirror(bool mirror)
     {
@@ -82,12 +88,24 @@ public sealed class SynchronizeRow : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, ActionChanged);
     }
 
+    /// <summary>Announces the row's words again after a change of language.</summary>
+    internal void RefreshText()
+    {
+        PropertyChanged?.Invoke(this, ActionChanged);
+        PropertyChanged?.Invoke(this, ActionDetailChanged);
+        if (Entry.IsFolder)
+        {
+            PropertyChanged?.Invoke(this, SourceSizeChanged);
+            PropertyChanged?.Invoke(this, DestinationSizeChanged);
+        }
+    }
+
     // A folder that one side alone has shows the bytes of its files.
     private string SizeText(TreeSide? side) => side switch
     {
         null => string.Empty,
         { Size: { } bytes } => ListFormats.Size(bytes),
-        _ when Entry.IsFolder => "Folder",
+        _ when Entry.IsFolder => Strings.Get("synchronize", "folder"),
         _ => string.Empty
     };
 

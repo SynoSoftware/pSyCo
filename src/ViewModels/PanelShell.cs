@@ -65,7 +65,7 @@ internal sealed class PanelShell(Commander commander, Func<string, Task> showNot
             return;
         if (viewer() is not { Length: > 0 } program)
         {
-            await showNotice("No external viewer is set. Choose one in Settings, under Context menu.");
+            await showNotice(Strings.Get("panel", "no_viewer"));
             return;
         }
         if (ShellOpen.DescribeProgram(await ShellOpen.StartAsync(program, Path.Join(row.Folder, row.Name), row.Folder), program)

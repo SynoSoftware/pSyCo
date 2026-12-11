@@ -17,10 +17,12 @@
                 <ColumnDefinition Width="10" />
                 <ColumnDefinition x:Name="RightWidth" Width="*" />
             </Grid.ColumnDefinitions>
-            <TabView x:Name="LeftTabs" Visibility="Collapsed" AutomationProperties.Name="Left folder tabs"
+            <TabView x:Name="LeftTabs" Visibility="Collapsed"
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('tabs', 'left_strip'), Mode=OneWay}"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
                      CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
-            <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed" AutomationProperties.Name="Right folder tabs"
+            <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed"
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('tabs', 'right_strip'), Mode=OneWay}"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
                      CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
             <Border x:Name="TreePane" Grid.RowSpan="2" Visibility="Collapsed" Padding="4" BorderThickness="1"
@@ -28,7 +30,7 @@
                     Background="{ThemeResource LayerFillColorDefaultBrush}"
                     CornerRadius="{ThemeResource ControlCornerRadius}" />
             <Thumb x:Name="Divider" Grid.Column="1" Grid.RowSpan="2" IsTabStop="True"
-                   AutomationProperties.Name="Resize folder panels">
+                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('panel', 'resize'), Mode=OneWay}">
                 <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">
                         <Grid Background="Transparent">
@@ -46,7 +48,9 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="WorkingFolder" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <StackPanel Grid.Column="1" Spacing="4">
-                <TextBox x:Name="CommandLine" AutomationProperties.Name="Command line" AccessKey="C" />
+                <TextBox x:Name="CommandLine"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('command_line', 'name'), Mode=OneWay}"
+                         AccessKey="{x:Bind Catalogue.Text.Get('command_line', 'name_key'), Mode=OneWay}" />
                 <TextBlock x:Name="CommandLineMessage" Visibility="Collapsed" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" />
             </StackPanel>

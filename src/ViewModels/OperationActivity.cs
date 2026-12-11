@@ -15,6 +15,8 @@ internal readonly record struct OperationAmount(ProgressUnit Unit, UInt128 Done,
 internal abstract class OperationActivity(FileOperationKind kind, OperationId id, Func<Task> stop) : INotifyPropertyChanged
 {
     private const int ProgressIntervalMilliseconds = 100;
+    private string _message = string.Empty;
+    private string? _messageLanguage;
 
     internal FileOperationKind Kind { get; } = kind;
     internal OperationId Id { get; } = id;
@@ -27,8 +29,14 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool IsRunning => Turn is { Mode: TurnMode.Running, IsPaused: false };
     internal OperationAmount? Overall => HasEnded ? null : Amount;
     internal double? OverallFraction => Overall?.Fraction;
-    public string Message { get; private set; } = $"Preparing {OperationText.Name(kind)}…";
-    public string Action => HasEnded ? HasDetails ? "Details" : "Dismiss" : "Stop";
+    /// <summary>
+    /// The status line, worded from the turn, the progress and the report. It is worded once when they change, for
+    /// every reader, and again on the first read after the language changed, so no reader depends on the order in
+    /// which the views hear of the change.
+    /// </summary>
+    public string Message => _messageLanguage == Strings.Language ? _message : WordMessage();
+    public string Action => HasEnded ? HasDetails ? Strings.Get("operations", "details") : Strings.Get("operations", "dismiss")
+        : Strings.Get("operations", "stop");
     public bool CanAct { get; private set; } = true;
 
     /// <summary>Files of the same name that wait for the person: Skip, Keep both or Replace. Copy and Unpack ask them.</summary>
@@ -40,8 +48,15 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     protected abstract string Running { get; }
     protected abstract string? ProgressText { get; }
+    /// <summary>The ended operation's result, from its report; an operation without a report could not finish.</summary>
+    protected abstract string Outcome { get; }
     protected abstract bool HasDetails { get; }
     protected abstract OperationAmount? Amount { get; }
+
+    protected string CouldNotFinishText => Strings.Format("operations", "could_not_finish", OperationText.Name(Kind));
+    protected string StoppedText => Strings.Format("operations", "stopped", OperationText.Name(Kind));
+
+    protected static string NeedAttentionText(long count) => Strings.Format("operations", "need_attention", count);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -99,7 +114,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         catch
         {
             if (!token.IsCancellationRequested)
-                End($"{OperationText.Name(Kind)} could not finish");
+                End();
             throw;
         }
     }
@@ -108,13 +123,13 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     protected virtual void OnEnded() { }
 
-    protected void End(string message)
+    protected void End()
     {
         var amount = Overall;
         HasEnded = true;
         var wasQueued = Turn is not null;
         Turn = null;
-        SetMessage(message);
+        PublishMessage();
         SetCanAct(true);
         if (wasQueued)
             Notify(nameof(Turn));
@@ -123,23 +138,38 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         OnEnded();
     }
 
+    /// <summary>Words the status line again after its facts changed, and announces it when its text changed.</summary>
     protected void PublishMessage()
+    {
+        var previous = _message;
+        if (WordMessage() != previous)
+            Notify(nameof(Message));
+    }
+
+    private string WordMessage()
+    {
+        _message = HasEnded ? Outcome : State();
+        _messageLanguage = Strings.Language;
+        return _message;
+    }
+
+    private string State()
     {
         var progress = ProgressText;
         var name = OperationText.Name(Kind);
         var state = Turn switch
         {
-            { Mode: TurnMode.WaitingForTransfer } => "Waiting for transfer",
-            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => $"Stopping {name}",
-            { IsPaused: true } => $"{name} paused",
-            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => $"{name} queued",
-            { Mode: TurnMode.SetAside, StalledTransfer: not null } => "Waiting for folder access",
-            { Mode: TurnMode.SetAside } => "Waiting for your answer",
+            { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
+            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => Strings.Format("operations", "stopping", name),
+            { IsPaused: true } => Strings.Format("operations", "paused", name),
+            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => Strings.Format("operations", "queued", name),
+            { Mode: TurnMode.SetAside, StalledTransfer: not null } => Strings.Get("operations", "waiting_for_folder_access"),
+            { Mode: TurnMode.SetAside } => Strings.Get("operations", "waiting_for_answer"),
             { Mode: TurnMode.Running } => Running,
             _ when progress is not null => Running,
-            _ => $"Preparing {name}…"
+            _ => Strings.Format("operations", "preparing", name)
         };
-        SetMessage(progress is null ? state : $"{state} · {progress}");
+        return progress is null ? state : OperationText.Join(state, progress);
     }
 
     protected void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
@@ -152,15 +182,6 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         Notify(nameof(Overall));
         if (previous?.Fraction != current?.Fraction)
             Notify(nameof(OverallFraction));
-    }
-
-    private void SetMessage(string value)
-    {
-        if (Message != value)
-        {
-            Message = value;
-            Notify(nameof(Message));
-        }
     }
 
     private void SetCanAct(bool value)
@@ -182,15 +203,28 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
     internal DeleteReport? Report { get; private set; }
     protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
         ? OperationAmount.Read(ProgressUnit.Items, Progress.Items, total) : null;
-    protected override string Running => "Deleting";
+    protected override string Running => Strings.Get("operations", "deleting");
     protected override string? ProgressText
     {
         get
         {
             if (Progress.Items == 0)
                 return null;
-            var count = $"{Progress.Items:N0} removed";
-            return _rate.PerSecond is { } rate ? $"{count} · {rate:N0} items/s" : count;
+            var count = Strings.Format("operations", "removed", Progress.Items);
+            return _rate.PerSecond is { } rate
+                ? OperationText.Join(count, Strings.Format("operations", "items_per_second", rate)) : count;
+        }
+    }
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var message = report.Failure is not null ? CouldNotFinishText
+                : report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "removed", report.Items))
+                : Strings.FormatCount("operations", "deleted", (long)report.Items);
+            return report.Issues.Count == 0 ? message : OperationText.Join(message, NeedAttentionText(report.Issues.Count));
         }
     }
     protected override bool HasDetails => Report is { } report && (report.Failure is not null || report.Issues.Count != 0);
@@ -226,12 +260,7 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
     private void Complete(DeleteReport report)
     {
         Report = report;
-        var message = report.Failure is not null ? "Delete could not finish"
-            : report.Stopped ? $"Delete stopped · {report.Items:N0} removed"
-            : $"Deleted {report.Items:N0} {(report.Items == 1 ? "item" : "items")}";
-        if (report.Issues.Count != 0)
-            message += $" · {report.Issues.Count:N0} need attention";
-        End(message);
+        End();
     }
 }
 
@@ -242,8 +271,21 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
     internal RenameReport? Report { get; private set; }
     protected override OperationAmount? Amount =>
         OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Done, (UInt128)Progress.Total);
-    protected override string Running => "Renaming";
-    protected override string? ProgressText => Progress.Total == 0 ? null : $"{Progress.Done:N0} of {Progress.Total:N0}";
+    protected override string Running => Strings.Get("operations", "renaming");
+    protected override string? ProgressText =>
+        Progress.Total == 0 ? null : Strings.Format("operations", "done_of_total", Progress.Done, Progress.Total);
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var renamed = report.Outcomes.Count(static result => result is RenameOutcome.Renamed);
+            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "renamed", renamed))
+                : Strings.FormatCount("operations", "renamed_items", renamed);
+            return NeedAttention(report) is var failed and not 0 ? OperationText.Join(message, NeedAttentionText(failed)) : message;
+        }
+    }
     protected override bool HasDetails => Report is { } report && (report.RecoveryFailure is not null || NeedAttention(report) != 0);
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
@@ -266,12 +308,7 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
     private void Complete(RenameReport report)
     {
         Report = report;
-        var renamed = report.Outcomes.Count(static result => result is RenameOutcome.Renamed);
-        var message = report.Stopped ? $"Rename stopped · {renamed:N0} renamed"
-            : $"Renamed {renamed:N0} {(renamed == 1 ? "item" : "items")}";
-        if (NeedAttention(report) is var failed and not 0)
-            message += $" · {failed:N0} need attention";
-        End(message);
+        End();
     }
 }
 
@@ -282,8 +319,19 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
     internal AttributeReport? Report { get; private set; }
     protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
         ? OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Items, (UInt128)total) : null;
-    protected override string Running => "Changing attributes";
-    protected override string? ProgressText => Progress.Items == 0 ? null : $"{Progress.Items:N0} changed";
+    protected override string Running => Strings.Get("operations", "changing_attributes");
+    protected override string? ProgressText => Progress.Items == 0 ? null : Strings.Format("operations", "changed", Progress.Items);
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "changed", report.Items))
+                : Strings.FormatCount("operations", "changed_attributes", report.Items);
+            return report.Issues.IsEmpty ? message : OperationText.Join(message, NeedAttentionText(report.Issues.Length));
+        }
+    }
     protected override bool HasDetails => Report is { Issues.IsEmpty: false };
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
@@ -303,11 +351,7 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
     private void Complete(AttributeReport report)
     {
         Report = report;
-        var message = report.Stopped ? $"Attributes stopped · {report.Items:N0} changed"
-            : $"Changed attributes of {report.Items:N0} {(report.Items == 1 ? "item" : "items")}";
-        if (!report.Issues.IsEmpty)
-            message += $" · {report.Issues.Length:N0} need attention";
-        End(message);
+        End();
     }
 }
 
@@ -318,9 +362,22 @@ internal sealed class ChecksumCreateActivity(Operation<ChecksumProgress, Checksu
     internal ChecksumProgress Progress { get; private set; }
     internal ChecksumCreateReport? Report { get; private set; }
     protected override OperationAmount? Amount => null;
-    protected override string Running => "Creating checksums";
-    protected override string? ProgressText =>
-        Progress.Files == 0 ? null : $"{Progress.Files:N0} files read · {ByteSize.Format(Progress.Bytes)}";
+    protected override string Running => Strings.Get("operations", "creating_checksums");
+    protected override string? ProgressText => Progress.Files == 0 ? null
+        : OperationText.Join(Strings.Format("operations", "files_read", Progress.Files), ByteSize.Format(Progress.Bytes));
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var written = report.Outputs.Count(static output => output.Write is ChecksumWrite.Written);
+            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "files_read", report.Files))
+                : written == 0 ? Strings.Get("operations", "no_checksum_file_written")
+                : Strings.FormatCount("operations", "created_checksums", written, Strings.FormatCount("operations", "files", report.Files));
+            return NeedAttention(report) is var attention and not 0 ? OperationText.Join(message, NeedAttentionText(attention)) : message;
+        }
+    }
     protected override bool HasDetails => Report is { } report && NeedAttention(report) != 0;
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
@@ -341,13 +398,7 @@ internal sealed class ChecksumCreateActivity(Operation<ChecksumProgress, Checksu
     private void Complete(ChecksumCreateReport report)
     {
         Report = report;
-        var written = report.Outputs.Count(static output => output.Write is ChecksumWrite.Written);
-        var message = report.Stopped ? $"Checksums stopped · {report.Files:N0} files read"
-            : written == 0 ? "No checksum file was written"
-            : $"Created {(written == 1 ? "1 checksum file" : $"{written:N0} checksum files")} for {report.Files:N0} {(report.Files == 1 ? "file" : "files")}";
-        if (NeedAttention(report) is var attention and not 0)
-            message += $" · {attention:N0} need attention";
-        End(message);
+        End();
     }
 }
 
@@ -360,8 +411,22 @@ internal sealed class ChecksumVerifyActivity(Operation<ChecksumProgress, Checksu
     internal ChecksumProgress Progress { get; private set; }
     internal ChecksumVerifyReport? Report { get; private set; }
     protected override OperationAmount? Amount => null;
-    protected override string Running => "Verifying checksums";
+    protected override string Running => Strings.Get("operations", "verifying_checksums");
     protected override string? ProgressText => _tally.Count == 0 ? null : _tally.ToString();
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var totals = _tally.ToString();
+            return report.Stopped ? totals.Length == 0 ? Strings.Get("operations", "verify_stopped")
+                    : OperationText.Join(Strings.Get("operations", "verify_stopped"), totals)
+                : _tally.Count == 0 ? Strings.Get("operations", "no_files_listed")
+                : _tally.Problems == 0 ? Strings.Format("operations", "all_match", _tally.Count)
+                : OperationText.Join(Strings.Format("operations", "verified", _tally.Count), totals);
+        }
+    }
     protected override bool HasDetails => Report is { } report && report.Matched != report.Checks.Length;
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
@@ -387,12 +452,7 @@ internal sealed class ChecksumVerifyActivity(Operation<ChecksumProgress, Checksu
     {
         Count(report.Checks);
         Report = report;
-        var totals = _tally.ToString();
-        var message = report.Stopped ? (totals.Length == 0 ? "Verify stopped" : $"Verify stopped · {totals}")
-            : _tally.Count == 0 ? "The checksum file lists no files"
-            : _tally.Problems == 0 ? $"All {_tally.Count:N0} files match"
-            : $"Verified {_tally.Count:N0} files · {totals}";
-        End(message);
+        End();
     }
 }
 
@@ -412,31 +472,64 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
 
     protected override string Running => Kind switch
     {
-        FileOperationKind.Copy => "Copying",
-        FileOperationKind.Move => "Moving",
-        FileOperationKind.Mirror when Progress.MirrorCleanup is not null => "Cleaning up",
-        _ => "Synchronizing"
+        FileOperationKind.Copy => Strings.Get("operations", "copying"),
+        FileOperationKind.Move => Strings.Get("operations", "moving"),
+        FileOperationKind.Mirror when Progress.MirrorCleanup is not null => Strings.Get("operations", "cleaning_up"),
+        _ => Strings.Get("operations", "synchronizing")
     };
     protected override string? ProgressText
     {
         get
         {
             if (Progress.MirrorCleanup is { } cleanup)
-                return $"{cleanup.Processed:N0} of {cleanup.Planned:N0} checked · {cleanup.Removed:N0} removed";
+            {
+                return OperationText.Join(Strings.Format("operations", "checked", cleanup.Processed, cleanup.Planned),
+                    Strings.Format("operations", "removed", cleanup.Removed));
+            }
 
-            var count = Progress.Counts.Completed == 0 ? null : $"{Progress.Counts.Completed:N0} completed";
-            var file = CurrentFile is { BytesVerified: not null } verifying ? $"Verifying {verifying.Name}" : CurrentFile?.Name;
+            var count = Progress.Counts.Completed == 0 ? null : Strings.Format("operations", "completed", Progress.Counts.Completed);
+            var file = CurrentFile is { BytesVerified: not null } verifying
+                ? Strings.Format("operations", "verifying_file", verifying.Name) : CurrentFile?.Name;
             var work = (file, count) switch
             {
-                ({ } name, { } completed) => $"{name} · {completed}",
+                ({ } name, { } completed) => OperationText.Join(name, completed),
                 ({ } name, null) => name,
                 _ => count
             };
             if (_rate.PerSecond is not { } rate)
                 return work;
 
-            var speed = $"{ByteSize.Format(rate)}/s";
-            return work is null ? speed : $"{work} · {speed}";
+            var speed = Strings.Format("operations", "per_second", ByteSize.Format(rate));
+            return work is null ? speed : OperationText.Join(work, speed);
+        }
+    }
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var message = report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror?.Failure is not null
+                ? CouldNotFinishText
+                : report.Stopped ? StoppedText : Strings.Format("operations", "finished", OperationText.Name(Kind));
+            message = OperationText.Join(message, Strings.Format("operations", "completed", report.Counts.Completed));
+            if (report.Counts.Skipped != 0)
+                message = OperationText.Join(message, Strings.Format("operations", "skipped", report.Counts.Skipped));
+            if (report.Counts.LeftOut != 0)
+                message = OperationText.Join(message, Strings.Format("operations", "left_out_by_filter", report.Counts.LeftOut));
+            if (report.ChangedAfterComparison != 0)
+            {
+                message = OperationText.Join(message,
+                    Strings.FormatCount("operations", "changed_after_comparison", report.ChangedAfterComparison));
+            }
+            if (report.Mirror is { } mirror)
+            {
+                if (mirror.Removed != 0)
+                    message = OperationText.Join(message, Strings.Format("operations", "removed", mirror.Removed));
+                if (!mirror.Refusals.IsEmpty)
+                    message = OperationText.Join(message, NeedAttentionText(mirror.Refusals.Length));
+            }
+            return message;
         }
     }
     protected override bool HasDetails => Report is { } report &&
@@ -533,25 +626,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     private void Complete(TransferReport report)
     {
         Report = report;
-        var message = report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror?.Failure is not null
-            ? $"{Kind} could not finish"
-            : report.Stopped ? $"{Kind} stopped" : $"{Kind} finished";
-        message += $" · {report.Counts.Completed:N0} completed";
-        if (report.Counts.Skipped != 0)
-            message += $" · {report.Counts.Skipped:N0} skipped";
-        if (report.Counts.LeftOut != 0)
-            message += $" · {report.Counts.LeftOut:N0} left out by the filter";
-        if (report.ChangedAfterComparison != 0)
-            message += report.ChangedAfterComparison == 1 ? " · 1 item changed after the comparison and was compared again"
-                : $" · {report.ChangedAfterComparison:N0} items changed after the comparison and were compared again";
-        if (report.Mirror is { } mirror)
-        {
-            if (mirror.Removed != 0)
-                message += $" · {mirror.Removed:N0} removed";
-            if (!mirror.Refusals.IsEmpty)
-                message += $" · {mirror.Refusals.Length:N0} need attention";
-        }
-        End(message);
+        End();
     }
 }
 
@@ -560,10 +635,10 @@ internal static class ByteSize
     /// <summary>Formats a byte count in binary units, such as "3.2 GiB" or "512 B".</summary>
     internal static string Format(double bytes) => bytes switch
     {
-        >= 1 << 30 => $"{bytes / (1 << 30):N1} GiB",
-        >= 1 << 20 => $"{bytes / (1 << 20):N1} MiB",
-        >= 1 << 10 => $"{bytes / (1 << 10):N1} KiB",
-        _ => $"{bytes:N0} B"
+        >= 1 << 30 => Strings.Format("operations", "size_gib", bytes / (1 << 30)),
+        >= 1 << 20 => Strings.Format("operations", "size_mib", bytes / (1 << 20)),
+        >= 1 << 10 => Strings.Format("operations", "size_kib", bytes / (1 << 10)),
+        _ => Strings.Format("operations", "size_bytes", bytes)
     };
 }
 

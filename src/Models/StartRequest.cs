@@ -17,11 +17,46 @@ internal abstract record StartAction
     internal sealed record Compare(string Left, string Right) : StartAction;
 }
 
+/// <summary>Why a start of pSyCo did not use an argument, or part of what it asked.</summary>
+internal abstract record StartProblem
+{
+    private StartProblem() { }
+
+    /// <summary>A second --data-dir, whose folder was not used.</summary>
+    internal sealed record DataFolderTwice(string Folder) : StartProblem;
+
+    /// <summary>An argument that starts with a dash and is no option of pSyCo.</summary>
+    internal sealed record UnknownOption(string Option) : StartProblem;
+
+    /// <summary>--location beside an action that is not --search; the action is named by its option.</summary>
+    internal sealed record LocationUnused(string? Action) : StartProblem;
+
+    /// <summary>A match or sort option without --search.</summary>
+    internal sealed record NeedsSearch(string Option) : StartProblem;
+
+    /// <summary>A value that is not one of the option's choices.</summary>
+    internal sealed record UnknownChoice(string Option, string Value, ImmutableArray<string> Choices) : StartProblem;
+
+    /// <summary>An option that the command line ends before all of its values.</summary>
+    internal sealed record MissingValues(string Option, int Count) : StartProblem;
+
+    /// <summary>A second action, which was not used because the action of an earlier option came first.</summary>
+    internal sealed record SecondAction(string Option, string? Action) : StartProblem;
+
+    /// <summary>A path that holds a quote, as cmd leaves one after a last backslash.</summary>
+    internal sealed record QuotedPath(string Value) : StartProblem;
+
+    internal sealed record NotAPath(string Value) : StartProblem;
+
+    /// <summary>The data folder could not be locked; the detail is Windows' message.</summary>
+    internal sealed record DataFolderUnlocked(string Folder, string Detail) : StartProblem;
+}
+
 /// <summary>
-/// A command line of pSyCo. Each argument it cannot use becomes a sentence in
-/// <see cref="Problems"/>, and the arguments it can use still apply.
+/// A command line of pSyCo. Each argument it cannot use becomes one of <see cref="Problems"/>, and the arguments it
+/// can use still apply.
 /// </summary>
-internal sealed record StartRequest(string? DataFolder, StartAction? Action, ImmutableArray<string> Problems)
+internal sealed record StartRequest(string? DataFolder, StartAction? Action, ImmutableArray<StartProblem> Problems)
 {
     /// <summary>
     /// The request asked for a new window. pSyCo has one main window per data folder, so the folder or entry it
@@ -64,7 +99,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
         string? location = null;
         var searchOptions = new StartAction.Search(null);
         HashSet<string> searchOptionNames = [];
-        var problems = ImmutableArray.CreateBuilder<string>();
+        var problems = ImmutableArray.CreateBuilder<StartProblem>();
         var at = 0;
         while (at < arguments.Count)
         {
@@ -83,7 +118,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                         if (dataFolder is null)
                             dataFolder = fullFolder;
                         else
-                            problems.Add($"“--data-dir {folder}” was not used, because the command line names a data folder twice.");
+                            problems.Add(new StartProblem.DataFolderTwice(folder));
                     }
                     break;
                 case "--search":
@@ -127,7 +162,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                         Take(option, new StartAction.Compare(leftPath, rightPath));
                     break;
                 case ['-', _, ..]:
-                    problems.Add($"“{option}” is not a pSyCo option.");
+                    problems.Add(new StartProblem.UnknownOption(option));
                     break;
                 default:
                     if (FullPath(option) is { } path)
@@ -143,9 +178,9 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
             if (location is not null && action is null)
                 action = new StartAction.Search(null, location);
             else if (location is not null)
-                problems.Add($"“--location” was not used, because the command line asks for “{actionOption}”.");
+                problems.Add(new StartProblem.LocationUnused(actionOption));
             foreach (var searchOption in searchOptionNames)
-                problems.Add($"“{searchOption}” was not used, because it needs --search.");
+                problems.Add(new StartProblem.NeedsSearch(searchOption));
         }
         return new(dataFolder, action, problems.ToImmutable()) { InNewTab = inNewTab, IsSignIn = isSignIn };
 
@@ -162,7 +197,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                     return chosen;
                 }
             }
-            problems.Add($"“{option} {value}” was not used. Use one of: {string.Join(", ", choices.Select(choice => choice.Name))}.");
+            problems.Add(new StartProblem.UnknownChoice(option, value, [.. choices.Select(choice => choice.Name)]));
             return null;
         }
 
@@ -173,7 +208,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
             at += values.Length;
             if (values.Length == count)
                 return values;
-            problems.Add(count == 1 ? $"“{option}” needs a value after it." : $"“{option}” needs {count} values after it.");
+            problems.Add(new StartProblem.MissingValues(option, count));
             return null;
         }
 
@@ -185,8 +220,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                 actionOption = option;
                 return;
             }
-            problems.Add($"“{option}” was not used, because the command line already asks for “{actionOption}”. " +
-                "pSyCo does one of --search, --reveal, --open and --compare at a time.");
+            problems.Add(new StartProblem.SecondAction(option, actionOption));
         }
 
         string? FullPath(string value)
@@ -194,7 +228,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
             // In cmd, a quoted path that ends in a backslash reaches pSyCo with a quote at its end.
             if (value.Contains('"'))
             {
-                problems.Add($"“{value}” holds a quote, so it was not used. Type a folder without its last backslash, as \"C:\\my folder\".");
+                problems.Add(new StartProblem.QuotedPath(value));
                 return null;
             }
             if (value.Length > 0)
@@ -207,7 +241,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                 {
                 }
             }
-            problems.Add($"“{value}” is not a path, so it was not used.");
+            problems.Add(new StartProblem.NotAPath(value));
             return null;
         }
     }

@@ -23,21 +23,52 @@ public sealed partial class QuickViewPane : UserControl
     // The facts' width when they stand beside the preview, as wide as a path of about 50 characters.
     private const double SideDetailsWidth = 360;
     private readonly Inspector _inspector;
+    // The host names the pane in its heading; false while the pane is Quick View, which names itself.
+    private readonly bool _hostNamed;
     private bool _isWide;
 
-    /// <param name="caption">The pane's name in its heading, with <paramref name="keys"/> as its tooltip.</param>
-    internal QuickViewPane(Inspector inspector, string caption = "Quick View", string keys = "Ctrl+Q or Esc closes Quick View")
+    /// <param name="caption">The pane's name in its heading, with <paramref name="keys"/> as its tooltip; null for Quick
+    /// View's own. A host that names the pane names it again through <see cref="ShowCaption"/> when the language changes.</param>
+    internal QuickViewPane(Inspector inspector, string? caption = null, string? keys = null)
     {
         _inspector = inspector;
         InitializeComponent();
-        Caption.Text = caption;
-        ToolTipService.SetToolTip(Caption, keys);
+        _hostNamed = caption is not null;
+        if (caption is not null)
+            ShowCaption(caption, keys ?? string.Empty);
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
         inspector.PropertyChanged += OnInspectorChanged;
         OpenButton.Click += (_, _) => _ = Work.ObserveAsync(inspector.OpenAsync());
         Heading.Text = inspector.Title;
         Details.ItemsSource = inspector.Facts.ToArray();
         Status.Text = inspector.Status;
         ShowPreview();
+        ApplyText();
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>The pane's name in its heading, with the keys that close it as its tooltip.</summary>
+    internal void ShowCaption(string caption, string keys)
+    {
+        Caption.Text = caption;
+        ToolTipService.SetToolTip(Caption, keys);
+    }
+
+    /// <summary>Sets the text that code builds in the current language. The preview stays; nothing is read again.</summary>
+    private void ApplyText()
+    {
+        if (!_hostNamed)
+            ShowCaption(Strings.Caption(CommandId.QuickView), Strings.Get("quick_view", "keys"));
+        _inspector.RefreshText();
+        if (_inspector.Preview is InspectorPreview.Message message)
+            MessageText.Text = message.Text;
     }
 
     /// <summary>Puts the keyboard on the pane's first control, so the page scrolls by keys; false when it has none.</summary>

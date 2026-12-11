@@ -6,8 +6,7 @@
     xmlns:icons="using:Syno"
     xmlns:local="using:Syno.SyCo.Views"
     xmlns:table="using:Syno.TableView"
-    xmlns:viewmodels="using:Syno.SyCo.ViewModels"
-    Title="Verify checksums">
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
@@ -29,23 +28,30 @@
                        VerticalAlignment="Center" controls:Trimming.ShowsToolTip="True"
                        AutomationProperties.LiveSetting="Polite" />
             <controls:ButtonRow Grid.Column="2">
-                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('checksum_results', 'previous'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
-                                       AutomationProperties.Name="Previous problem"
-                                       ToolTipService.ToolTip="Previous problem (Alt+Up)" />
-                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('checksum_results', 'previous_name'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'previous_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('checksum_results', 'next'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
-                                       AutomationProperties.Name="Next problem"
-                                       ToolTipService.ToolTip="Next problem (Alt+Down)" />
-                <controls:ActionButton x:Name="SelectButton" Glyph="{x:Bind icons:Segoe.SquareCheck, Mode=OneTime}" Text="Select"
-                                       AccessKey="S" IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
-                                       AutomationProperties.Name="Select the files with problems in the panel"
-                                       ToolTipService.ToolTip="Select the files with problems in the panel that shows their folder" />
-                <controls:ActionButton x:Name="StopButton" Text="Stop" AccessKey="P"
-                                       ToolTipService.ToolTip="Stop after the file that is being read. The results so far stay (Esc)"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('checksum_results', 'next_name'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'next_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="SelectButton" Glyph="{x:Bind icons:Segoe.SquareCheck, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('checksum_results', 'select'), Mode=OneWay}"
+                                       AccessKey="{x:Bind Catalogue.Text.Get('checksum_results', 'select_key'), Mode=OneWay}"
+                                       IsEnabled="{x:Bind Model.HasProblems, Mode=OneWay}"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('checksum_results', 'select_name'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'select_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="StopButton"
+                                       Text="{x:Bind Catalogue.Text.Get('checksum_results', 'stop'), Mode=OneWay}"
+                                       AccessKey="{x:Bind Catalogue.Text.Get('checksum_results', 'stop_key'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'stop_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.IsRunning, Mode=OneWay}" />
-                <controls:ActionButton x:Name="CloseButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
-                                       ToolTipService.ToolTip="Close the list. A Verify that runs goes on in File operations" />
+                <controls:ActionButton x:Name="CloseButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'close_tip'), Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
         <ProgressBar Grid.Row="1" IsIndeterminate="True" Visibility="{x:Bind Model.IsRunning, Mode=OneWay}" />
@@ -53,10 +59,12 @@
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <table:Table x:Name="Results" IsTabStop="True" AutomationProperties.Name="Checksums">
+            <table:Table x:Name="Results" IsTabStop="True"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('checksum_results', 'list_name'), Mode=OneWay}">
                 <table:Table.Columns>
-                    <table:Column x:Name="StateColumn" DisplayName="Checksum" Width="132" CanHide="False"
-                                  CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="StateColumn"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('checksum_results', 'column_checksum'), Mode=OneWay}"
+                                  Width="132" CanHide="False" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ChecksumRow">
                                 <Grid ColumnSpacing="8">
@@ -66,13 +74,15 @@
                                     </Grid.ColumnDefinitions>
                                     <controls:StatusIcon Glyph="{x:Bind local:ChecksumWindow.StateGlyph(State), Mode=OneTime}"
                                                          Tone="{x:Bind local:ChecksumWindow.StateTone(State), Mode=OneTime}" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneTime}"
+                                    <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneWay}"
                                                Style="{StaticResource BodyTextStyle}" />
                                 </Grid>
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="NameColumn" DisplayName="File" Width="360" CanHide="False">
+                    <table:Column x:Name="NameColumn"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('checksum_results', 'column_file'), Mode=OneWay}"
+                                  Width="360" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ChecksumRow">
                                 <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
@@ -80,16 +90,19 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="DetailColumn" DisplayName="Detail" Width="300">
+                    <table:Column x:Name="DetailColumn"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('checksum_results', 'column_detail'), Mode=OneWay}"
+                                  Width="300">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ChecksumRow">
-                                <TextBlock Text="{x:Bind Detail, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                            controls:Trimming.ShowsToolTip="True" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="LineColumn" DisplayName="Line" Width="72" CellAlignment="Right"
-                                  CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="LineColumn"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('checksum_results', 'column_line'), Mode=OneWay}"
+                                  Width="72" CellAlignment="Right" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ChecksumRow">
                                 <TextBlock Text="{x:Bind LineText, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
@@ -110,8 +123,10 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <CheckBox Content="Problems only" AccessKey="O" IsChecked="{x:Bind Model.ProblemsOnly, Mode=TwoWay}"
-                      ToolTipService.ToolTip="Show only the files that are different, missing, unreadable or not checked" />
+            <CheckBox Content="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only'), Mode=OneWay}"
+                      AccessKey="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_key'), Mode=OneWay}"
+                      IsChecked="{x:Bind Model.ProblemsOnly, Mode=TwoWay}"
+                      ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_tip'), Mode=OneWay}" />
             <TextBlock x:Name="SelectNotice" Grid.Column="1" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
                        controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="SourceText" Grid.Column="2" MaxWidth="400" Style="{StaticResource SecondaryTextStyle}"

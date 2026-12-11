@@ -18,12 +18,12 @@ internal sealed partial class Dialogs
         var view = new FolderTreeView(tree);
         var dialog = new Dialog
         {
-            Title = "Folder tree",
+            Title = Strings.Caption(CommandId.FolderTree),
             Glyph = Segoe.FolderOpen,
             Content = view,
-            PrimaryButtonText = "Open",
+            PrimaryButtonText = Strings.Get("buttons", "open"),
             PrimaryGlyph = Segoe.FolderOpen,
-            PrimaryToolTip = "Show the selected folder in the panel",
+            PrimaryToolTip = Strings.Get("folder_tree", "open_tip"),
             IsPrimaryButtonEnabled = false,
         };
         AutomationProperties.SetAutomationId(dialog, "FolderTreeDialog");

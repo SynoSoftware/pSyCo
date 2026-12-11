@@ -25,7 +25,8 @@ internal abstract record InstanceClaim
     internal sealed record Unanswered(bool Connected) : InstanceClaim;
 
     /// <summary>The data folder could not be locked, so this process opens its window without a claim.</summary>
-    internal sealed record Unlocked(string Problem) : InstanceClaim;
+    /// <param name="Detail">Windows' message about the lock.</param>
+    internal sealed record Unlocked(string Detail) : InstanceClaim;
 }
 
 /// <summary>
@@ -84,8 +85,7 @@ internal sealed class RunningInstance
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
-                    return new InstanceClaim.Unlocked($"pSyCo could not lock its data folder “{dataFolder}” ({error.Message}). " +
-                        "Another start can open a second pSyCo on it.");
+                    return new InstanceClaim.Unlocked(error.Message);
                 }
 
                 var remaining = HandoffBound - waited.Elapsed;
@@ -112,13 +112,10 @@ internal sealed class RunningInstance
 
     internal void StopListening() => _ = _stop.CancelAsync();
 
-    /// <summary>Tells the person that a start could not hand over its request, off the window's thread.</summary>
-    internal static Task ShowUnansweredAsync(InstanceClaim.Unanswered unanswered, string dataFolder) => Task.Run(() =>
+    /// <summary>Tells the person, in a Windows message box titled pSyCo, why a start ends without a window, off the window's thread.</summary>
+    internal static Task ShowWarningAsync(string text) => Task.Run(() =>
     {
-        var text = unanswered.Connected
-            ? "pSyCo is running but does not answer, so it could not take this request."
-            : "pSyCo is still starting or ending, so it could not take this request. Try again in a moment.";
-        _ = MessageBoxW(0, $"{text}\n\nData folder: {dataFolder}", "pSyCo", MessageBoxIconWarning);
+        _ = MessageBoxW(0, text, "pSyCo", MessageBoxIconWarning);
     });
 
     /// <summary>The request pipe's name: one per user and per data folder, whatever the folder's case or last separator.</summary>

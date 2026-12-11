@@ -43,7 +43,7 @@
                 <Grid x:Name="Stage">
                     <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
                                   HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
-                                  AutomationProperties.Name="First page of the file">
+                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('quick_view', 'page'), Mode=OneWay}">
                         <TextBlock x:Name="PageText" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                    TextWrapping="NoWrap" TextTrimming="None" VerticalAlignment="Top" />
@@ -54,15 +54,16 @@
                         <TextBlock x:Name="MessageText" TextWrapping="Wrap" TextAlignment="Center"
                                    IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
                         <controls:ActionButton x:Name="OpenButton" HorizontalAlignment="Center"
-                                               Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
-                                               ToolTipService.ToolTip="Open in the app that opens this kind of file" />
+                                               Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
+                                               Text="{x:Bind Catalogue.Text.Get('buttons', 'open'), Mode=OneWay}"
+                                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('quick_view', 'open_tip'), Mode=OneWay}" />
                     </StackPanel>
                 </Grid>
                 <ScrollViewer x:Name="DetailsScroller" Grid.Row="1" IsTabStop="False"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
                     <ItemsControl x:Name="Details" Padding="10,8" IsTabStop="False"
-                                  AutomationProperties.Name="Details">
+                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('quick_view', 'details'), Mode=OneWay}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="viewmodels:InspectorFact">
                                 <Grid ColumnSpacing="12" Padding="0,2">

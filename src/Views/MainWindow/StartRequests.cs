@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.UI.Xaml;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
@@ -58,8 +59,29 @@ public sealed partial class MainWindow
                 break;
         }
         if (!problems.IsEmpty)
-            _status.ShowNotice("pSyCo could not use part of its command line. " + string.Join(" ", problems));
+            _status.ShowNotice(ProblemNotice(problems));
     }
+
+    /// <summary>What the person reads about the parts of a command line that pSyCo could not use. The option names stay as typed.</summary>
+    internal static string ProblemNotice(ImmutableArray<StartProblem> problems) =>
+        Strings.Format("start", "notice", string.Join(" ", problems.Select(DescribeStartProblem)));
+
+    private static string DescribeStartProblem(StartProblem problem) => problem switch
+    {
+        StartProblem.DataFolderTwice twice => Strings.Format("start", "data_folder_twice", twice.Folder),
+        StartProblem.UnknownOption unknown => Strings.Format("start", "unknown_option", unknown.Option),
+        StartProblem.LocationUnused location => Strings.Format("start", "location_unused", location.Action),
+        StartProblem.NeedsSearch needs => Strings.Format("start", "needs_search", needs.Option),
+        StartProblem.UnknownChoice choice =>
+            Strings.Format("start", "unknown_choice", choice.Option, choice.Value, string.Join(", ", choice.Choices)),
+        StartProblem.MissingValues { Count: 1 } missing => Strings.Format("start", "needs_value", missing.Option),
+        StartProblem.MissingValues missing => Strings.Format("start", "needs_values", missing.Option, missing.Count),
+        StartProblem.SecondAction second => Strings.Format("start", "second_action", second.Option, second.Action),
+        StartProblem.QuotedPath quoted => Strings.Format("start", "quoted_path", quoted.Value),
+        StartProblem.NotAPath notPath => Strings.Format("start", "not_a_path", notPath.Value),
+        StartProblem.DataFolderUnlocked unlocked => Strings.Format("start", "data_folder_unlocked", unlocked.Folder, unlocked.Detail),
+        _ => throw new ArgumentOutOfRangeException(nameof(problem))
+    };
 
     /// <summary>Opens a folder in the active panel or a new tab of its side, or a file's folder with the cursor on the file.</summary>
     private async Task OpenPathAsync(string path, int generation, bool inNewTab)

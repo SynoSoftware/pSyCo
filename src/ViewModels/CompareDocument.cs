@@ -44,8 +44,6 @@ public sealed class CompareDocument : INotifyPropertyChanged
     // Rows above a difference that Next and Previous show, so the difference shows where it starts.
     private const int ContextRows = 3;
     private const int MaxContext = 999;
-    private const string HexReadOnly = "Hex comparisons are read-only.";
-    private const string RowsChanged = "The rows changed meanwhile, so nothing was changed. Try again.";
 
     // The choices that the next Compare window of this process starts with, as the person last set them.
     private static bool s_caseSensitive;
@@ -60,10 +58,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
     private ContentComparison? _shownResult;
     private ReadCancellation? _open;
     private ReadCancellation? _read;
-    private string _failureTitle = string.Empty;
+    // The file that could not be read, or null when the comparison failed; the detail is the engine's or Windows' words.
+    private string? _failedPath;
     private string _failureDetail = string.Empty;
+    // Why the rows did not change, in the engine's or Windows' words.
     private string? _readFailure;
-    private string? _notice;
+    private Note? _notice;
     private ViewerNoticeKind _noticeKind;
     private ShownRows? _shown;
     private long[] _pageRows = [];
@@ -111,8 +111,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
     public string RightPath => _pair.Right;
 
     /// <summary>The files' names, each with <c>*</c> before it while it has unsaved changes, as Notepad shows it.</summary>
-    public string Title =>
-        $"{(IsLeftChanged ? "*" : "")}{NameOf(LeftPath)} – {(IsRightChanged ? "*" : "")}{NameOf(RightPath)} – Compare";
+    public string Title => Strings.Format("compare", "title",
+        (IsLeftChanged ? "*" : "") + NameOf(LeftPath), (IsRightChanged ? "*" : "") + NameOf(RightPath));
 
     internal CompareState State { get; private set; }
 
@@ -120,8 +120,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public string EmptyTitle => State switch
     {
-        CompareState.Comparing => "Comparing…",
-        CompareState.Failed => _failureTitle,
+        CompareState.Comparing => Strings.Get("compare", "comparing"),
+        CompareState.Failed when _failedPath is { } path => Strings.Format("compare", "read_failed", NameOf(path)),
+        CompareState.Failed => Strings.Get("compare", "compare_failed"),
         _ => string.Empty
     };
 
@@ -140,10 +141,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
             var count = DifferenceCount;
             if (count == 0)
                 // Text compares lines with the rules below, so equal text is not proof of equal bytes.
-                return Session.Result is ContentComparison.Binary ? "The files are identical" : "No differences found";
+                return Session.Result is ContentComparison.Binary
+                    ? Strings.Get("compare", "identical")
+                    : Strings.Get("compare", "no_differences");
             var at = DifferenceContaining(_caret);
-            return at >= 0 ? $"Difference {at + 1:N0} of {count:N0}"
-                : count == 1 ? "1 difference" : $"{count:N0} differences";
+            return at >= 0 ? Strings.Format("compare", "difference_of", at + 1, count)
+                : Strings.FormatCount("compare", "differences", count);
         }
     }
 
@@ -153,12 +156,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
         get
         {
             List<string> parts = [];
-            if (_notice is not null)
-                parts.Add(_notice);
+            if (_notice is not null && Words(_notice) is { Length: > 0 } words)
+                parts.Add(words);
             if (_startNotice is not null)
                 parts.Add(_startNotice);
             if (_readFailure is not null)
-                parts.Add(_readFailure);
+                parts.Add(Strings.Format("compare", "read_again_failed", _readFailure));
             if (IsShown)
             {
                 switch (Session.Result)
@@ -166,18 +169,18 @@ public sealed class CompareDocument : INotifyPropertyChanged
                     case ContentComparison.Binary binary:
                         parts.Add(binary.Reason switch
                         {
-                            BinaryComparisonReason.Requested => "Compared as Hex.",
+                            BinaryComparisonReason.Requested => Strings.Get("compare", "hex_requested"),
                             BinaryComparisonReason.TextSizeLimit =>
-                                $"Compared as Hex, because a file is larger than {TextComparison.MaxTextBytes / (1024 * 1024)} MB.",
+                                Strings.Format("compare", "hex_size_limit", TextComparison.MaxTextBytes / (1024 * 1024)),
                             BinaryComparisonReason.TextLineLimit =>
-                                $"Compared as Hex, because a file has more than {TextComparison.MaxTextLines:N0} lines.",
-                            _ => "Compared as Hex, because a file holds binary data."
+                                Strings.Format("compare", "hex_line_limit", TextComparison.MaxTextLines),
+                            _ => Strings.Get("compare", "hex_binary")
                         });
                         if (binary.Result.Differences.Length < binary.Result.DifferenceCount)
-                            parts.Add($"Next and Previous reach the first {binary.Result.Differences.Length:N0} differences.");
+                            parts.Add(Strings.Format("compare", "hex_reach", binary.Result.Differences.Length));
                         break;
                     case ContentComparison.Text { Result.AlignmentLimited: true }:
-                        parts.Add("The files differ in many places, so some rows may pair lines that do not match.");
+                        parts.Add(Strings.Get("compare", "alignment_limited"));
                         break;
                 }
                 // The rules decide which lines differ, so the person reads them beside the result.
@@ -185,9 +188,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
                 {
                     var rule = (_caseSensitive, _ignoreRepeatedSpaces) switch
                     {
-                        (false, true) => "Case and repeated spaces are ignored.",
-                        (false, false) => "Case is ignored.",
-                        (true, true) => "Repeated spaces are ignored.",
+                        (false, true) => Strings.Get("compare", "ignores_case_and_spaces"),
+                        (false, false) => Strings.Get("compare", "ignores_case"),
+                        (true, true) => Strings.Get("compare", "ignores_spaces"),
                         _ => null
                     };
                     if (rule is not null)
@@ -576,9 +579,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
         if (!IsShown)
             return;
         if (Text is not { } text)
-            SetNotice(HexReadOnly, ViewerNoticeKind.Warning);
+            SetNotice(new Note.HexReadOnly(), ViewerNoticeKind.Warning);
         else if (!CanEdit)
-            SetNotice(ReadOnlyText(CompareSide.Left, text.Left.ReadOnlyReason!.Value), ViewerNoticeKind.Warning);
+            SetNotice(new Note.ReadOnly(CompareSide.Left, text.Left.ReadOnlyReason!.Value), ViewerNoticeKind.Warning);
         else
             IsEditing = !_isEditing;
     }
@@ -590,13 +593,13 @@ public sealed class CompareDocument : INotifyPropertyChanged
         if (!IsShown)
             return;
         if (Text is not { } text)
-            SetNotice(HexReadOnly, ViewerNoticeKind.Warning);
+            SetNotice(new Note.HexReadOnly(), ViewerNoticeKind.Warning);
         else if (!_isEditing)
-            SetNotice("Press F6 to edit, then copy the difference.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.EditToCopy(), ViewerNoticeKind.Warning);
         else if (Document(text, target).ReadOnlyReason is { } reason)
-            SetNotice(ReadOnlyText(target, reason), ViewerNoticeKind.Warning);
+            SetNotice(new Note.ReadOnly(target, reason), ViewerNoticeKind.Warning);
         else if (DifferenceContaining(_caret) < 0)
-            SetNotice("Put the caret in a difference to copy it.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.CaretOutsideDifference(), ViewerNoticeKind.Warning);
         else
             (source == CompareSide.Left ? CopyToRight : CopyToLeft).Execute(null);
     }
@@ -605,7 +608,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
     internal void UndoChange()
     {
         if (IsShown && Text is null)
-            SetNotice(HexReadOnly, ViewerNoticeKind.Warning);
+            SetNotice(new Note.HexReadOnly(), ViewerNoticeKind.Warning);
         else
             Undo.Execute(null);
     }
@@ -617,17 +620,17 @@ public sealed class CompareDocument : INotifyPropertyChanged
             return null;
         if (Text is not { } text)
         {
-            SetNotice(HexReadOnly, ViewerNoticeKind.Warning);
+            SetNotice(new Note.HexReadOnly(), ViewerNoticeKind.Warning);
             return null;
         }
         if (!_isEditing)
         {
-            SetNotice("Press F6 to edit the files.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.EditToType(), ViewerNoticeKind.Warning);
             return null;
         }
         if (Document(text, _caretSide).ReadOnlyReason is { } reason)
         {
-            SetNotice(ReadOnlyText(_caretSide, reason), ViewerNoticeKind.Warning);
+            SetNotice(new Note.ReadOnly(_caretSide, reason), ViewerNoticeKind.Warning);
             return null;
         }
         var pageRow = CaretPageRow;
@@ -648,12 +651,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
             if (await session.EditRowAsync(edit.Revision, edit.Side, edit.Row, text))
                 SetNotice(null, ViewerNoticeKind.None);
             else if (_session == session)
-                SetNotice(RowsChanged, ViewerNoticeKind.Warning);
+                SetNotice(new Note.RowsChanged(), ViewerNoticeKind.Warning);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {
             if (_session == session)
-                SetNotice($"Couldn’t change {SideName(edit.Side)}. {error.Message}", ViewerNoticeKind.Error);
+                SetNotice(new Note.ChangeFailed(edit.Side, error.Message), ViewerNoticeKind.Error);
         }
         catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
         {
@@ -667,7 +670,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
             return new(true, []);
         if (!IsShown || _session is not { Result: ContentComparison.Text, IsSaving: false } session)
             return new(false, []);
-        SetNotice("Saving…", ViewerNoticeKind.Progress);
+        SetNotice(new Note.Saving(), ViewerNoticeKind.Progress);
         ComparisonSaveReport report;
         try
         {
@@ -678,55 +681,24 @@ public sealed class CompareDocument : INotifyPropertyChanged
                                           or OperationCanceledException)
         {
             if (_session == session)
-                SetNotice($"Couldn’t save. {error.Message}", ViewerNoticeKind.Error);
+                SetNotice(new Note.SaveFailed(error.Message), ViewerNoticeKind.Error);
             return new(false, []);
         }
         if (_session != session)
             return new(false, []);
 
-        List<string> parts = [];
         List<CompareSide> changedOnDisk = [];
-        var saved = Describe(CompareSide.Left, report.Left) & Describe(CompareSide.Right, report.Right);
-        SetNotice(string.Join(" ", parts), !saved ? ViewerNoticeKind.Error
+        var saved = true;
+        foreach (var (side, outcome) in new[] { (CompareSide.Left, report.Left), (CompareSide.Right, report.Right) })
+        {
+            if (outcome is ComparisonSave.SourceChanged)
+                changedOnDisk.Add(side);
+            else if (outcome is not (null or ComparisonSave.Saved))
+                saved = false;
+        }
+        SetNotice(new Note.Saved(report, session.LeftEncoding, session.RightEncoding), !saved ? ViewerNoticeKind.Error
             : changedOnDisk.Count > 0 ? ViewerNoticeKind.Warning : ViewerNoticeKind.None);
         return new(saved, changedOnDisk);
-
-        bool Describe(CompareSide side, ComparisonSave? outcome)
-        {
-            if (outcome is null)
-                return true;
-            var name = SideName(side);
-            var other = SideName(Other(side));
-            parts.Add(outcome switch
-            {
-                ComparisonSave.Saved { BackupCleanupPath: { } backup } =>
-                    $"{Capital(name)} saved. Windows couldn’t delete the old copy at {backup}.",
-                ComparisonSave.Saved => $"{Capital(name)} saved.",
-                ComparisonSave.SourceChanged => $"{Capital(name)} changed on disk; edits kept.",
-                ComparisonSave.SourceUnverifiable =>
-                    $"Couldn’t check whether {name} changed on disk, so it wasn’t saved; edits kept.",
-                ComparisonSave.DestinationExists exists =>
-                    $"{NameOf(exists.Path)} already exists, so {name} wasn’t saved there. Choose another name.",
-                ComparisonSave.Failed failed => $"Couldn’t save {name}. {failed.Error.Message} Edits kept.",
-                ComparisonSave.InvalidText { Reason: ComparisonEncoding.Unencodable } =>
-                    $"{Capital(name)} has characters that {ViewerDocument.NameOf(side == CompareSide.Left ? session.LeftEncoding : session.RightEncoding)} can’t hold, so it wasn’t saved.",
-                ComparisonSave.InvalidText { Reason: ComparisonEncoding.SizeLimit } =>
-                    $"{Capital(name)} is larger than {ComparisonText.MaxEditableBytes / (1024 * 1024)} MB, so it wasn’t saved.",
-                ComparisonSave.InvalidText { Reason: ComparisonEncoding.ReadOnly readOnly } => ReadOnlyText(side, readOnly.Reason),
-                ComparisonSave.Withheld => $"{Capital(name)} wasn’t saved, because {other} couldn’t be.",
-                ComparisonSave.RecoveryRequired recovery =>
-                    $"Couldn’t finish saving {name}. The original is at {recovery.BackupPath}" +
-                    (recovery.StagingPath is { } staged ? $" and the new text at {staged}." : "."),
-                ComparisonSave.Cancelled => $"Saving {name} was cancelled.",
-                _ => $"{Capital(name)} wasn’t saved."
-            });
-            if (outcome.StagingCleanupPath is { } staging)
-                parts.Add($"Windows couldn’t delete the temporary file {staging}.");
-            if (outcome is not ComparisonSave.SourceChanged)
-                return outcome is ComparisonSave.Saved;
-            changedOnDisk.Add(side);
-            return true;
-        }
     }
 
     /// <summary>Ctrl+S: saves each side with unsaved changes to its own file.</summary>
@@ -743,7 +715,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
     /// <summary>The names of the files with unsaved changes, for the question that asks to save them.</summary>
     internal string ChangedNames => (IsLeftChanged, IsRightChanged) switch
     {
-        (true, true) => $"{NameOf(LeftPath)} and {NameOf(RightPath)}",
+        (true, true) => Strings.Format("compare", "names_and", NameOf(LeftPath), NameOf(RightPath)),
         (true, false) => NameOf(LeftPath),
         _ => NameOf(RightPath)
     };
@@ -789,14 +761,14 @@ public sealed class CompareDocument : INotifyPropertyChanged
         try
         {
             if (await session.MergeAsync(text, source, text.Differences[DifferenceContaining(_caret)]))
-                SetNotice(source == CompareSide.Left ? "Copied to right" : "Copied to left", ViewerNoticeKind.None);
+                SetNotice(new Note.CopiedTo(Other(source)), ViewerNoticeKind.None);
             else if (_session == session)
-                SetNotice(RowsChanged, ViewerNoticeKind.Warning);
+                SetNotice(new Note.RowsChanged(), ViewerNoticeKind.Warning);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {
             if (_session == session)
-                SetNotice($"Couldn’t copy to {SideName(Other(source))}. {error.Message}", ViewerNoticeKind.Error);
+                SetNotice(new Note.CopyFailed(Other(source), error.Message), ViewerNoticeKind.Error);
         }
         catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
         {
@@ -812,7 +784,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
         {
             await session.UndoAsync();
             if (_session == session)
-                SetNotice("Undid the last change", ViewerNoticeKind.None);
+                SetNotice(new Note.Undid(), ViewerNoticeKind.None);
         }
         catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
         {
@@ -828,7 +800,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
         {
             await session.RedoAsync();
             if (_session == session)
-                SetNotice("Redid the last undone change", ViewerNoticeKind.None);
+                SetNotice(new Note.Redid(), ViewerNoticeKind.None);
         }
         catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
         {
@@ -841,12 +813,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
             return;
         if (Text is not { } text)
         {
-            SetNotice("Find works on text. These files compare as Hex.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.FindNeedsText(), ViewerNoticeKind.Warning);
             return;
         }
         if (_findText.Length > ViewerFile.MaxFindTextLength)
         {
-            SetNotice($"Find takes up to {ViewerFile.MaxFindTextLength:N0} characters.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.FindLimit(), ViewerNoticeKind.Warning);
             return;
         }
         var session = Session;
@@ -866,7 +838,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                     return;
                 if (match is not { } found || (!IsRowShown(found.Row) && !seen.Add(found)))
                 {
-                    SetNotice($"Couldn’t find “{_findText}”.", ViewerNoticeKind.Warning);
+                    SetNotice(new Note.NotFound(_findText), ViewerNoticeKind.Warning);
                     return;
                 }
                 if (!IsRowShown(found.Row))
@@ -1007,7 +979,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
             // The rows that show stay, as gozler-ui keeps them, and the status line says why they did not change.
             if (_read != request)
                 return;
-            _readFailure = $"Couldn't read the files again. {error.Message}";
+            _readFailure = error.Message;
             Raise(nameof(Notice));
         }
         finally
@@ -1130,8 +1102,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     private void Fail(Exception error)
     {
-        var path = error is ComparisonReadException read ? read.Path : null;
-        _failureTitle = path is null ? "Couldn't compare the files" : $"Couldn't read {NameOf(path)}";
+        _failedPath = error is ComparisonReadException read ? read.Path : null;
         _failureDetail = error.Message;
         SetState(CompareState.Failed);
     }
@@ -1163,12 +1134,23 @@ public sealed class CompareDocument : INotifyPropertyChanged
             command.Refresh();
     }
 
-    private void SetNotice(string? notice, ViewerNoticeKind kind)
+    private void SetNotice(Note? notice, ViewerNoticeKind kind)
     {
-        _notice = string.IsNullOrEmpty(notice) ? null : notice;
+        _notice = notice;
         _noticeKind = kind;
         Raise(nameof(Notice));
         Raise(nameof(NoticeKind));
+    }
+
+    /// <summary>Raises the text properties again after a change of language. <see cref="NoticeKind"/> is raised too,
+    /// because the window words it with a function that runs again only when it changes.</summary>
+    internal void RefreshText()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(Title), nameof(EmptyTitle), nameof(Summary), nameof(Notice), nameof(NoticeKind),
+                 })
+            Raise(name);
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
@@ -1177,20 +1159,108 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     private static CompareSide Other(CompareSide side) => side == CompareSide.Left ? CompareSide.Right : CompareSide.Left;
 
-    private static string SideName(CompareSide side) => side == CompareSide.Left ? "left" : "right";
+    /// <summary>The side as a sentence names it after its start, "left" in English.</summary>
+    private static string SideName(CompareSide side) =>
+        side == CompareSide.Left ? Strings.Get("compare", "left") : Strings.Get("compare", "right");
 
-    private static string Capital(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+    /// <summary>The side as a sentence starts with it, "Left" in English.</summary>
+    private static string SideStart(CompareSide side) =>
+        side == CompareSide.Left ? Strings.Get("compare", "left_start") : Strings.Get("compare", "right_start");
+
+    private static string Words(Note note) => note switch
+    {
+        Note.HexReadOnly => Strings.Get("compare", "hex_read_only"),
+        Note.RowsChanged => Strings.Get("compare", "rows_changed"),
+        Note.EditToCopy => Strings.Get("compare", "edit_to_copy"),
+        Note.CaretOutsideDifference => Strings.Get("compare", "caret_outside_difference"),
+        Note.EditToType => Strings.Get("compare", "edit_to_type"),
+        Note.ReadOnly readOnly => ReadOnlyText(readOnly.Side, readOnly.Reason),
+        Note.ChangeFailed failed => Strings.Format("compare", "change_failed", SideName(failed.Side), failed.Detail),
+        Note.Saving => Strings.Get("compare", "saving"),
+        Note.SaveFailed failed => Strings.Format("compare", "save_failed", failed.Detail),
+        Note.Saved saved => string.Join(" ",
+            SaveWords(CompareSide.Left, saved.Report.Left, saved.LeftEncoding)
+                .Concat(SaveWords(CompareSide.Right, saved.Report.Right, saved.RightEncoding))),
+        Note.CopiedTo { Target: CompareSide.Left } => Strings.Get("compare", "copied_to_left"),
+        Note.CopiedTo => Strings.Get("compare", "copied_to_right"),
+        Note.CopyFailed failed => Strings.Format("compare", "copy_failed", SideName(failed.Target), failed.Detail),
+        Note.Undid => Strings.Get("compare", "undid"),
+        Note.Redid => Strings.Get("compare", "redid"),
+        Note.FindNeedsText => Strings.Get("compare", "find_needs_text"),
+        Note.FindLimit => Strings.Format("viewer", "find_limit", ViewerFile.MaxFindTextLength),
+        Note.NotFound missing => Strings.Format("viewer", "not_found", missing.Text),
+        _ => string.Empty
+    };
+
+    /// <summary>What a save did to one side, and a temporary file it left behind.</summary>
+    private static IEnumerable<string> SaveWords(CompareSide side, ComparisonSave? outcome, ViewerEncoding encoding)
+    {
+        if (outcome is null)
+            yield break;
+        yield return outcome switch
+        {
+            ComparisonSave.Saved { BackupCleanupPath: { } backup } =>
+                Strings.Format("compare", "saved_backup", SideStart(side), backup),
+            ComparisonSave.Saved => Strings.Format("compare", "saved", SideStart(side)),
+            ComparisonSave.SourceChanged => Strings.Format("compare", "changed_on_disk", SideStart(side)),
+            ComparisonSave.SourceUnverifiable => Strings.Format("compare", "unverifiable", SideName(side)),
+            ComparisonSave.DestinationExists exists =>
+                Strings.Format("compare", "destination_exists", NameOf(exists.Path), SideName(side)),
+            ComparisonSave.Failed failed => Strings.Format("compare", "side_save_failed", SideName(side), failed.Error.Message),
+            ComparisonSave.InvalidText { Reason: ComparisonEncoding.Unencodable } =>
+                Strings.Format("compare", "unencodable", SideStart(side), ViewerDocument.NameOf(encoding)),
+            ComparisonSave.InvalidText { Reason: ComparisonEncoding.SizeLimit } =>
+                Strings.Format("compare", "too_large_to_save", SideStart(side), ComparisonText.MaxEditableBytes / (1024 * 1024)),
+            ComparisonSave.InvalidText { Reason: ComparisonEncoding.ReadOnly readOnly } => ReadOnlyText(side, readOnly.Reason),
+            ComparisonSave.Withheld => Strings.Format("compare", "withheld", SideStart(side), SideName(Other(side))),
+            ComparisonSave.RecoveryRequired { StagingPath: { } staged } recovery =>
+                Strings.Format("compare", "recovery_staged", SideName(side), recovery.BackupPath, staged),
+            ComparisonSave.RecoveryRequired recovery => Strings.Format("compare", "recovery", SideName(side), recovery.BackupPath),
+            ComparisonSave.Cancelled => Strings.Format("compare", "save_cancelled", SideName(side)),
+            _ => Strings.Format("compare", "not_saved", SideStart(side))
+        };
+        if (outcome.StagingCleanupPath is { } staging)
+            yield return Strings.Format("compare", "temporary_not_deleted", staging);
+    }
 
     private static string ReadOnlyText(CompareSide side, TextReadOnlyReason reason) => reason switch
     {
         TextReadOnlyReason.SizeLimit =>
-            $"{Capital(SideName(side))} is larger than {ComparisonText.MaxEditableBytes / (1024 * 1024)} MB, so it is read-only.",
-        TextReadOnlyReason.IncompatibleEncoding =>
-            $"{Capital(SideName(side))} would not save back to the same bytes in its encoding, so it is read-only.",
-        _ => $"{Capital(SideName(side))} holds a character that breaks a line, such as a form feed, so it is read-only."
+            Strings.Format("compare", "read_only_size", SideStart(side), ComparisonText.MaxEditableBytes / (1024 * 1024)),
+        TextReadOnlyReason.IncompatibleEncoding => Strings.Format("compare", "read_only_encoding", SideStart(side)),
+        _ => Strings.Format("compare", "read_only_line_break", SideStart(side))
     };
 
     private static string NameOf(string path) => Path.GetFileName(path) is { Length: > 0 } name ? name : path;
+
+    /// <summary>What the status line says, kept as facts; <see cref="Words"/> words it when it is read.</summary>
+    private abstract record Note
+    {
+        private Note() { }
+
+        internal sealed record HexReadOnly : Note;
+        /// <summary>The rows changed after the person aimed an edit or a copy at them, so nothing changed.</summary>
+        internal sealed record RowsChanged : Note;
+        internal sealed record EditToCopy : Note;
+        internal sealed record CaretOutsideDifference : Note;
+        internal sealed record EditToType : Note;
+        internal sealed record ReadOnly(CompareSide Side, TextReadOnlyReason Reason) : Note;
+        /// <param name="Detail">The engine's own words.</param>
+        internal sealed record ChangeFailed(CompareSide Side, string Detail) : Note;
+        internal sealed record Saving : Note;
+        /// <param name="Detail">The engine's or Windows' own words.</param>
+        internal sealed record SaveFailed(string Detail) : Note;
+        /// <param name="LeftEncoding">The encoding the left side saves in; a side it cannot hold is not saved.</param>
+        internal sealed record Saved(ComparisonSaveReport Report, ViewerEncoding LeftEncoding, ViewerEncoding RightEncoding) : Note;
+        internal sealed record CopiedTo(CompareSide Target) : Note;
+        /// <param name="Detail">The engine's own words.</param>
+        internal sealed record CopyFailed(CompareSide Target, string Detail) : Note;
+        internal sealed record Undid : Note;
+        internal sealed record Redid : Note;
+        internal sealed record FindNeedsText : Note;
+        internal sealed record FindLimit : Note;
+        internal sealed record NotFound(string Text) : Note;
+    }
 
     private enum Reveal
     {

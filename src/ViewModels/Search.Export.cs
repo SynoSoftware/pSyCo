@@ -8,13 +8,19 @@ namespace Syno.SyCo.ViewModels;
 public sealed partial class Search
 {
     private ReadCancellation? _export;
-    private string _exportStatus = string.Empty;
-    private bool _isExportError;
+    private ExportReport? _exportReport;
 
     /// <summary>The running export's progress, or the last export's result.</summary>
-    public string ExportStatus => _exportStatus;
+    public string ExportStatus => _exportReport switch
+    {
+        null => string.Empty,
+        { Outcome: { } outcome, Name: var name } => Describe(outcome, name),
+        { Rows: { } rows, Name: var name } => Strings.Format("export", "exporting_rows", name, rows),
+        { Name: var name } => Strings.Format("export", "exporting", name)
+    };
 
-    public bool IsExportError => _isExportError;
+    public bool IsExportError => _exportReport?.Outcome is SearchExportOutcome.SearchFailed or SearchExportOutcome.WriteFailed
+        or { CleanupFailure: not null };
 
     public bool IsExporting => _export is not null;
 
@@ -30,12 +36,12 @@ public sealed partial class Search
         var name = Path.GetFileName(destination);
         await using var export = new ReadCancellation();
         _export = export;
-        SetExportStatus(string.Empty, isError: false);
+        SetExportReport(null);
         RaiseExporting();
         var progress = new Progress<ulong>(rows =>
         {
             if (_export == export)
-                SetExportStatus($"Exporting to {name}… {rows:N0} rows", isError: false);
+                SetExportReport(new ExportReport(name, rows, null));
         });
         _ = Work.ObserveAsync(ShowExportingAsync(export, name));
 
@@ -52,8 +58,7 @@ public sealed partial class Search
             RaiseExporting();
         }
         if (!_isClosed)
-            SetExportStatus(Describe(outcome, name), outcome is SearchExportOutcome.SearchFailed or SearchExportOutcome.WriteFailed
-                || outcome.CleanupFailure is not null);
+            SetExportReport(new ExportReport(name, null, outcome));
     }
 
     /// <summary>Stops the running export; the engine deletes its partial file.</summary>
@@ -70,16 +75,15 @@ public sealed partial class Search
         {
             return;
         }
-        if (_export == export && _exportStatus.Length == 0)
-            SetExportStatus($"Exporting to {name}…", isError: false);
+        if (_export == export && _exportReport is null)
+            SetExportReport(new ExportReport(name, null, null));
     }
 
-    private void SetExportStatus(string status, bool isError)
+    private void SetExportReport(ExportReport? report)
     {
-        if (_exportStatus == status && _isExportError == isError)
+        if (_exportReport == report)
             return;
-        _exportStatus = status;
-        _isExportError = isError;
+        _exportReport = report;
         Raise(nameof(ExportStatus));
         Raise(nameof(IsExportError));
     }
@@ -96,19 +100,21 @@ public sealed partial class Search
         {
             SearchExportOutcome.Indexed done => Joined(Exported(done.Rows, name), Describe(done.Coverage)),
             SearchExportOutcome.Filesystem done => Joined(Exported(done.Rows, name),
-                done.FirstFailure is { } failure ? $"Couldn't read {failure.Folder}" : string.Empty,
-                done.IndexOnlyColumns != SearchFields.None ? "Some columns are empty outside the index" : string.Empty),
-            SearchExportOutcome.SearchFailed failed => $"Couldn't export: {Describe(failed.Index)}",
-            SearchExportOutcome.WriteFailed failed => $"Couldn't write {name}: {failed.Error.Message}",
-            _ => "Export cancelled"
+                done.FirstFailure is { } failure ? Strings.Format("export", "read_failed", failure.Folder) : string.Empty,
+                done.IndexOnlyColumns != SearchFields.None ? Strings.Get("export", "index_only_columns") : string.Empty),
+            SearchExportOutcome.SearchFailed failed => Strings.Format("export", "search_failed", Describe(failed.Index)),
+            SearchExportOutcome.WriteFailed failed => Strings.Format("export", "write_failed", name, failed.Error.Message),
+            _ => Strings.Get("export", "cancelled")
         };
         return outcome.CleanupFailure is { } cleanup
-            ? $"{result} · The partial file {Path.GetFileName(cleanup.Folder)} couldn't be deleted"
+            ? Joined(result, Strings.Format("export", "cleanup_failed", Path.GetFileName(cleanup.Folder)))
             : result;
     }
 
-    private static string Exported(ulong rows, string name) =>
-        rows == 1 ? $"Exported 1 row to {name}" : $"Exported {rows:N0} rows to {name}";
+    private static string Exported(ulong rows, string name) => Strings.FormatCount("export", "exported", (long)rows, name);
 
     private static string Joined(params string[] parts) => string.Join(" · ", parts.Where(part => part.Length > 0));
+
+    /// <summary>The export the status line tells of: its file's name, then the rows written so far, or how it ended.</summary>
+    private sealed record ExportReport(string Name, ulong? Rows, SearchExportOutcome? Outcome);
 }

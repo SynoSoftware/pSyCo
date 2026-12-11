@@ -42,7 +42,7 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
         var destination = tab.Path;
         if (await FileClipboard.ReadAsync() is not { } files)
         {
-            await showNotice("The clipboard holds no files.");
+            await showNotice(Strings.Get("panel", "clipboard_empty"));
             return;
         }
 
@@ -52,8 +52,7 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
         if (files.IsMove && transfers.Started > 0)
             await FileClipboard.ClearAsync(files);
         if (transfers.Skipped > 0)
-            await showNotice(transfers.Skipped == 1 ? "1 item on the clipboard was not found."
-                : $"{transfers.Skipped:N0} items on the clipboard were not found.");
+            await showNotice(Strings.FormatCount("panel", "clipboard_missing", transfers.Skipped));
     }
 
     /// <summary>Copies or moves files dropped on a panel into <paramref name="destination"/>, as a paste
@@ -63,12 +62,11 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
         if (commander.Left.Archive is { } left && Models.FolderRows.InnerPath(left.Path, destination) is not null ||
             commander.Right.Archive is { } right && Models.FolderRows.InnerPath(right.Path, destination) is not null)
         {
-            await showNotice("Archives open read only, so nothing can be dropped into one.");
+            await showNotice(Strings.Get("panel", "drop_into_archive"));
             return;
         }
         if (await operations.TransferPathsAsync(kind, paths, destination) is { Skipped: > 0 } transfers)
-            await showNotice(transfers.Skipped == 1 ? "1 dropped item was not found."
-                : $"{transfers.Skipped:N0} dropped items were not found.");
+            await showNotice(Strings.FormatCount("panel", "drop_missing", transfers.Skipped));
     }
 
     private Task<ImmutableArray<string>> CapturePathsAsync() => commander.ActiveTab.CaptureSelection() is { } snapshot

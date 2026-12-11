@@ -22,6 +22,7 @@ public sealed partial class FolderTreeView : UserControl
     {
         InitializeComponent();
         AttachTree();
+        SubscribeText();
         Show(tree);
         Tree.AddHandler(CharacterReceivedEvent,
             new Windows.Foundation.TypedEventHandler<UIElement, CharacterReceivedRoutedEventArgs>(OnTreeCharacter), true);
@@ -38,6 +39,7 @@ public sealed partial class FolderTreeView : UserControl
     {
         InitializeComponent();
         AttachTree();
+        SubscribeText();
         Filter.Visibility = Visibility.Collapsed;
         Body.Width = double.NaN;
         Body.RowSpacing = 0;
@@ -60,6 +62,30 @@ public sealed partial class FolderTreeView : UserControl
             if (SelectedNode is { } node)
                 separate.Choose(node, rest: false);
         };
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    // The language the tree's text is in, so loading again rewords it only after a change of language.
+    private string _language = Strings.Language;
+
+    private void SubscribeText()
+    {
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            if (_language != Strings.Language)
+                ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+    }
+
+    /// <summary>The folders' tooltips and the filter's status line follow the language; no folder is read again.</summary>
+    private void ApplyText()
+    {
+        _language = Strings.Language;
+        _tree?.RefreshText();
     }
 
     /// <summary>The folder the person chose with Enter or a double click.</summary>

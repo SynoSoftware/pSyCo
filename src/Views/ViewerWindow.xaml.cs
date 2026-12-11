@@ -45,6 +45,7 @@ public sealed partial class ViewerWindow : Window
 
     private readonly Window _main;
     private readonly List<(RadioMenuFlyoutItem Item, ViewerEncoding Encoding)> _encodingItems = [];
+    private readonly MenuFlyoutSubItem _otherCodePages = new();
     private double _cellWidth;
     private double _lineHeight;
     private double _defaultFontSize;
@@ -64,6 +65,8 @@ public sealed partial class ViewerWindow : Window
         InitializeComponent();
         Title = Model.Title;
         BuildEncodingMenu();
+        ApplyText();
+        Strings.Changed += ApplyText;
 
         Model.PropertyChanged += OnModelChanged;
         Root.Loaded += OnLoaded;
@@ -94,6 +97,31 @@ public sealed partial class ViewerWindow : Window
     }
 
     internal ViewerDocument Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the captions that code builds: the tooltips with a key, the encoding menu's code pages, Go to's hint and
+    /// the document's text. The XAML's fixed captions follow the language through their bindings.
+    /// </summary>
+    private void ApplyText()
+    {
+        ToolTipService.SetToolTip(FindPreviousButton, WithKey(Strings.Get("viewer", "find_previous"), "Shift+F3"));
+        ToolTipService.SetToolTip(FindNextButton,
+            WithKey(Strings.Get("viewer", "find_next"), Strings.Format("keys", "or", "F3", "Enter")));
+        ToolTipService.SetToolTip(CloseFindButton, WithKey(Strings.Get("viewer", "close_find"), "Esc"));
+        ToolTipService.SetToolTip(CloseGoToButton, WithKey(Strings.Get("viewer", "close_go_to"), "Esc"));
+        ToolTipService.SetToolTip(RetryButton, WithKey(Strings.Get("viewer", "retry_tip"), "F2"));
+        _otherCodePages.Text = Strings.Get("viewer", "other_code_pages");
+        foreach (var (item, encoding) in _encodingItems)
+            item.Text = EncodingText(encoding);
+        ShowGoToHint();
+        Model.RefreshText();
+    }
+
+    /// <summary>A caption with its key, such as "Close Find (Esc)".</summary>
+    internal static string WithKey(string caption, string key) => Strings.Format("keys", "tip", caption, key);
 
     /// <summary>Opens a new Viewer of a file, below and to the right of the last one, so the two never
     /// cover each other exactly.</summary>
@@ -193,8 +221,8 @@ public sealed partial class ViewerWindow : Window
 
     public static string NoticeName(ViewerNoticeKind kind) => kind switch
     {
-        ViewerNoticeKind.Warning => "Warning",
-        ViewerNoticeKind.Error => "Error",
+        ViewerNoticeKind.Warning => Strings.Get("viewer", "warning"),
+        ViewerNoticeKind.Error => Strings.Get("viewer", "error"),
         _ => string.Empty
     };
 
@@ -311,25 +339,24 @@ public sealed partial class ViewerWindow : Window
             Document.ChangeView(0, null, null, disableAnimation: true);
     }
 
+    // ApplyText names the items.
     private void BuildEncodingMenu()
     {
-        AddEncoding(EncodingMenu.Items, ViewerEncoding.Ansi, "ANSI", "A");
-        AddEncoding(EncodingMenu.Items, ViewerEncoding.Oem, "OEM", "S");
-        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf8, "UTF-8", "7");
-        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16LittleEndian, "UTF-16 LE", "6");
-        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16BigEndian, "UTF-16 BE", string.Empty);
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Ansi, "A");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Oem, "S");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf8, "7");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16LittleEndian, "6");
+        AddEncoding(EncodingMenu.Items, ViewerEncoding.Utf16BigEndian, string.Empty);
         EncodingMenu.Items.Add(new MenuFlyoutSeparator());
-        var other = new MenuFlyoutSubItem { Text = "Other code pages" };
         foreach (var page in ViewerEncodings.OtherCodePages)
-            AddEncoding(other.Items, page.Encoding, $"{ScriptOf(page.Encoding)} ({page.Name})", string.Empty);
-        EncodingMenu.Items.Add(other);
+            AddEncoding(_otherCodePages.Items, page.Encoding, string.Empty);
+        EncodingMenu.Items.Add(_otherCodePages);
     }
 
-    private void AddEncoding(IList<MenuFlyoutItemBase> items, ViewerEncoding encoding, string text, string key)
+    private void AddEncoding(IList<MenuFlyoutItemBase> items, ViewerEncoding encoding, string key)
     {
         var item = new RadioMenuFlyoutItem
         {
-            Text = text,
             GroupName = "Encoding",
             Command = Model.ChooseEncoding(encoding),
             KeyboardAcceleratorTextOverride = key,
@@ -338,23 +365,29 @@ public sealed partial class ViewerWindow : Window
         _encodingItems.Add((item, encoding));
     }
 
-    internal static string ScriptOf(ViewerEncoding encoding) => encoding switch
+    /// <summary>An encoding as the encoding menus name it; a code page with its script, such as "Greek (Windows-1253)".</summary>
+    internal static string EncodingText(ViewerEncoding encoding) => ScriptOf(encoding) is { } script
+        ? Strings.Format("viewer", "code_page", script, ViewerDocument.NameOf(encoding))
+        : ViewerDocument.NameOf(encoding);
+
+    // Null for the Unicode encodings and the system's ANSI and OEM code pages.
+    private static string? ScriptOf(ViewerEncoding encoding) => encoding switch
     {
-        ViewerEncoding.Windows1250 => "Central European",
-        ViewerEncoding.Windows1251 or ViewerEncoding.Koi8R or ViewerEncoding.Koi8U => "Cyrillic",
-        ViewerEncoding.Windows1252 => "Western European",
-        ViewerEncoding.Windows1253 => "Greek",
-        ViewerEncoding.Windows1254 => "Turkish",
-        ViewerEncoding.Windows1255 => "Hebrew",
-        ViewerEncoding.Windows1256 => "Arabic",
-        ViewerEncoding.Windows1257 => "Baltic",
-        ViewerEncoding.Windows1258 => "Vietnamese",
-        ViewerEncoding.Windows874 => "Thai",
-        ViewerEncoding.ShiftJis => "Japanese",
-        ViewerEncoding.Gbk => "Simplified Chinese",
-        ViewerEncoding.Big5 => "Traditional Chinese",
-        ViewerEncoding.EucKr => "Korean",
-        _ => throw new ArgumentOutOfRangeException(nameof(encoding))
+        ViewerEncoding.Windows1250 => Strings.Get("viewer", "central_european"),
+        ViewerEncoding.Windows1251 or ViewerEncoding.Koi8R or ViewerEncoding.Koi8U => Strings.Get("viewer", "cyrillic"),
+        ViewerEncoding.Windows1252 => Strings.Get("viewer", "western_european"),
+        ViewerEncoding.Windows1253 => Strings.Get("viewer", "greek"),
+        ViewerEncoding.Windows1254 => Strings.Get("viewer", "turkish"),
+        ViewerEncoding.Windows1255 => Strings.Get("viewer", "hebrew"),
+        ViewerEncoding.Windows1256 => Strings.Get("viewer", "arabic"),
+        ViewerEncoding.Windows1257 => Strings.Get("viewer", "baltic"),
+        ViewerEncoding.Windows1258 => Strings.Get("viewer", "vietnamese"),
+        ViewerEncoding.Windows874 => Strings.Get("viewer", "thai"),
+        ViewerEncoding.ShiftJis => Strings.Get("viewer", "japanese"),
+        ViewerEncoding.Gbk => Strings.Get("viewer", "simplified_chinese"),
+        ViewerEncoding.Big5 => Strings.Get("viewer", "traditional_chinese"),
+        ViewerEncoding.EucKr => Strings.Get("viewer", "korean"),
+        _ => null
     };
 
     // Find and Go to share the bar above the page, so one of them shows at a time.
@@ -371,11 +404,15 @@ public sealed partial class ViewerWindow : Window
         if (!Model.IsPageShown)
             return;
         FindBar.Visibility = Visibility.Collapsed;
-        GoToBox.PlaceholderText = Model.IsHex ? "Offset or percent, such as 0x1000 or 50%" : "Line, 0x offset or percent, such as 50%";
+        ShowGoToHint();
         GoToBar.Visibility = Visibility.Visible;
         GoToBox.Focus(FocusState.Programmatic);
         GoToBox.SelectAll();
     }
+
+    private void ShowGoToHint() => GoToBox.PlaceholderText = Model.IsHex
+        ? Strings.Get("viewer", "go_to_hex_placeholder")
+        : Strings.Get("viewer", "go_to_text_placeholder");
 
     private void HideGoTo()
     {
@@ -675,6 +712,7 @@ public sealed partial class ViewerWindow : Window
         s_open.Remove(this);
         if (_restoredPlacement is { } placement)
             Placement = placement with { Maximized = _maximized };
+        Strings.Changed -= ApplyText;
         Model.PropertyChanged -= OnModelChanged;
         _ = Work.ObserveAsync(Model.CloseAsync());
         // Windows would otherwise activate whichever window was behind the Viewer. A main window

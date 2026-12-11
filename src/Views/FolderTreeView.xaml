@@ -10,12 +10,14 @@
             <RowDefinition Height="Auto" />
             <RowDefinition x:Name="TreeRow" Height="360" />
         </Grid.RowDefinitions>
-        <TextBox x:Name="Filter" Header="Filter" PlaceholderText="Part of a folder name" AccessKey="F"
-                 IsSpellCheckEnabled="False" AutomationProperties.AutomationId="FolderTreeFilter" />
+        <TextBox x:Name="Filter" IsSpellCheckEnabled="False" AutomationProperties.AutomationId="FolderTreeFilter"
+                 Header="{x:Bind Catalogue.Text.Get('folder_tree', 'filter'), Mode=OneWay}"
+                 PlaceholderText="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_placeholder'), Mode=OneWay}"
+                 AccessKey="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_key'), Mode=OneWay}" />
         <TextBlock x:Name="Status" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap"
                    Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
         <TreeView x:Name="Tree" Grid.Row="2" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
-                  AllowDrop="False" AutomationProperties.Name="Folders">
+                  AllowDrop="False" AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
             <TreeView.ItemTemplate>
                 <DataTemplate x:DataType="viewmodels:FolderNode">
                     <TreeViewItem ItemsSource="{x:Bind Children}"
@@ -29,7 +31,7 @@
                             <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" />
                             <ProgressRing Width="16" Height="16" MinWidth="16" MinHeight="16" VerticalAlignment="Center"
                                           IsActive="{x:Bind IsLoading, Mode=OneWay}"
-                                          AutomationProperties.Name="Reading folders" />
+                                          AutomationProperties.Name="{x:Bind LoadingName, Mode=OneWay}" />
                         </StackPanel>
                     </TreeViewItem>
                 </DataTemplate>

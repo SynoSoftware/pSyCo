@@ -393,6 +393,22 @@ internal enum GlobalShortcutState
     Refused
 }
 
+/// <summary>Why no command can have a key: Windows, a panel, a text box or the menus own it.</summary>
+internal enum ShortcutRefusal
+{
+    WindowsKey,
+    Escape,
+    PanelKey,
+    AltLetter
+}
+
+/// <summary>Why the clipboard's text gives Verify from clipboard no checksum.</summary>
+internal enum PastedChecksumProblem
+{
+    NoText,
+    NoChecksum
+}
+
 /// <summary>How the lists' Size columns show a size. The names are the values in the settings file.</summary>
 public enum SizeFormat
 {

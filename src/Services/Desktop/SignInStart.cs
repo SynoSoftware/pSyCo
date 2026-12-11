@@ -27,7 +27,7 @@ internal sealed class SignInStart
     /// <summary>Whether pSyCo starts at sign-in, as read at start.</summary>
     internal bool IsOn { get; }
 
-    /// <summary>Why the entry could not be read; <see cref="IsOn"/> is then false.</summary>
+    /// <summary>Windows' message about why the entry could not be read; <see cref="IsOn"/> is then false.</summary>
     internal string? ReadError { get; }
 
     /// <param name="dataFolder">The data folder that this start named on its command line; null for the default one.</param>
@@ -43,7 +43,7 @@ internal sealed class SignInStart
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
         {
-            return new SignInStart(command, false, $"pSyCo could not read its sign-in entry. {error.Message}");
+            return new SignInStart(command, false, error.Message);
         }
     });
 

@@ -30,9 +30,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private PanelSearch? _search;
     private SavedMarks? _restorable;
     private QuickSearch? _quickSearch;
-    private string? _listingMessage;
-    private string? _editMessage;
-    private string? _sizeMessage;
+    private PanelStatus? _listingMessage;
+    private PanelStatus? _editMessage;
+    private PanelStatus? _sizeMessage;
     private bool _isClosed;
     private int _freeSpaceRead;
     // The visit whose folder watch stopped when the tab became inactive; its rows show until a new read is accepted.
@@ -59,7 +59,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// </summary>
     internal PanelSearch? Search => _search;
     internal QuickSearch QuickSearch => _quickSearch ??= new(this);
-    public string? Message => _editMessage ?? _sizeMessage ?? _listingMessage;
+    /// <summary>The status line's text in the current language; null when it has nothing to say.</summary>
+    public string? Message => Status?.Text;
+    private PanelStatus? Status => _editMessage ?? _sizeMessage ?? _listingMessage;
     internal ImmutableArray<string> Recent { get; private set; } = recent;
     internal ImmutableArray<string> History { get; private set; } = [];
     internal int HistoryIndex { get; private set; } = -1;
@@ -201,7 +203,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var error = await ShellOpen.OpenAsync(System.IO.Path.Combine(Path, row.Name), Path);
         if (_visit != visit)
             return;
-        SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
+        SetStatus(ref _editMessage, PanelStatus.FromShell(error, row.Name));
     }
 
     /// <summary>Opens a file of the folder as an archive by its content, whatever its extension, as Ctrl+PgDn does in Total
@@ -233,8 +235,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         if (engine.ViewFolder is not { } viewFolder)
             return;
-        SetStatus(ref _editMessage, $"Unpacking “{row.Name}”…");
-        string? message;
+        SetStatus(ref _editMessage, new PanelStatus.Unpacking(row.Name));
+        PanelStatus? message;
         try
         {
             var copy = await archive.ExtractForViewAsync(System.IO.Path.Join(visit.Folder.ArchiveFolder, row.Name), viewFolder,
@@ -242,10 +244,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             if (_visit != visit)
                 return;
             if (copy.File is { } file)
-                message = ShellOpen.Describe(await ShellOpen.OpenAsync(file, System.IO.Path.GetDirectoryName(file)!), row.Name);
+                message = PanelStatus.FromShell(await ShellOpen.OpenAsync(file, System.IO.Path.GetDirectoryName(file)!), row.Name);
             else
                 message = copy.Report.Items is [{ Outcome: ExtractOutcome.Damaged }]
-                    ? $"“{row.Name}” is damaged in the archive." : $"Couldn’t unpack “{row.Name}”.";
+                    ? new PanelStatus.DamagedInArchive(row.Name) : new PanelStatus.NotUnpacked(row.Name, Detail: null);
         }
         catch (OperationCanceledException) when (visit.Stop.Token.IsCancellationRequested)
         {
@@ -253,7 +255,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            message = $"Couldn’t unpack “{row.Name}”: {error.Message}";
+            message = new PanelStatus.NotUnpacked(row.Name, error.Message);
         }
         if (_visit == visit)
             SetStatus(ref _editMessage, message);
@@ -274,7 +276,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var error = await ShellOpen.OpenAsync(path, row.Folder);
         if (_search != search)
             return;
-        SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
+        SetStatus(ref _editMessage, PanelStatus.FromShell(error, row.Name));
     }
 
     /// <summary>
@@ -529,9 +531,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         if (hidden > 0)
         {
             _restorable = new(Path, _marks.OfType<EntryRow>().Select(static row => row.Name).ToArray());
-            SetStatus(ref _editMessage, hidden == 1
-                ? "A marked entry is hidden, so it is no longer marked. Num / marks it again."
-                : $"{hidden:N0} marked entries are hidden, so they are no longer marked. Num / marks them again.");
+            SetStatus(ref _editMessage, new PanelStatus.MarksHidden(hidden));
         }
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
     }
@@ -608,7 +608,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             return;
         var selection = DuplicateSelection.Choose(Rows, keep);
         RequestMarks(selection.Marks);
-        SetStatus(ref _editMessage, selection.Describe());
+        SetStatus(ref _editMessage, new PanelStatus.Duplicates(selection));
     }
 
     /// <summary>
@@ -658,7 +658,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             return;
         if (_restorable is not { } saved || !StringComparer.OrdinalIgnoreCase.Equals(saved.Folder, Path))
         {
-            SetStatus(ref _editMessage, "No earlier selection in this folder.");
+            SetStatus(ref _editMessage, new PanelStatus.NoEarlierSelection());
             return;
         }
 
@@ -671,9 +671,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 marks.Add(row);
         }
         RequestMarks(marks);
-        var missing = total - marks.Count;
-        SetStatus(ref _editMessage, missing == 0 ? null
-            : $"Selected {marks.Count:N0} of {total:N0}. {missing:N0} {(missing == 1 ? "entry isn’t" : "entries aren’t")} shown in this folder.");
+        SetStatus(ref _editMessage, marks.Count == total ? null : new PanelStatus.PartlyRestored(marks.Count, total));
     }
 
     private HashSet<EntryRow> MarkedRows()
@@ -732,11 +730,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             if (IsCurrent())
                 SetStatus(ref _sizeMessage, (measured, partial, unavailable) switch
                 {
-                    (false, _, _) => "No folder sizes to calculate.",
-                    (_, true, true) => "Some folder sizes are partial or unavailable.",
-                    (_, true, _) => "Some folder sizes are partial.",
-                    (_, _, true) => "Some folder sizes couldn’t be read.",
-                    _ => null
+                    (false, _, _) => new PanelStatus.NoSizes(),
+                    (_, true, _) => new PanelStatus.SizesPartial(SomeUnavailable: unavailable),
+                    (_, _, true) => new PanelStatus.SizesUnavailable(),
+                    _ => (PanelStatus?)null
                 });
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
@@ -765,7 +762,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         request.Cancel();
         SetMeasurement(visit, null);
         if (_visit == visit && visit.Measurement is null)
-            SetStatus(ref _sizeMessage, "Folder size calculation stopped.");
+            SetStatus(ref _sizeMessage, new PanelStatus.SizesStopped());
     }
 
     private void SetMeasurement(Visit visit, ReadCancellation? request)
@@ -855,32 +852,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 if (!TryReveal(visit))
                     visit.Folder.Listing.RequestRefresh();
                 break;
-            case EntryEditOutcome.NameInUse collision:
-                SetStatus(ref _editMessage, $"“{System.IO.Path.GetFileName(collision.Path)}” already exists. Choose another name.");
-                break;
-            case EntryEditOutcome.InvalidName:
-                SetStatus(ref _editMessage, "Enter a valid name.");
-                break;
-            case EntryEditOutcome.SourceChanged changed:
-                SetStatus(ref _editMessage, $"“{System.IO.Path.GetFileName(changed.Path)}” was moved or replaced. Select it again.");
-                break;
-            case EntryEditOutcome.UnresolvedPath:
-                SetStatus(ref _editMessage, "The selected entry could not be verified. Select it again.");
-                break;
-            case EntryEditOutcome.InvalidParent or EntryEditOutcome.Refused { WindowsError: 3 }:
-                SetStatus(ref _editMessage, "The destination folder is unavailable.");
-                break;
-            case EntryEditOutcome.Refused { WindowsError: 5 }:
-                SetStatus(ref _editMessage, "Access denied.");
-                break;
-            case EntryEditOutcome.Refused failure:
-                var action = prompt.Action switch
-                {
-                    EntryNameAction.Rename => "Rename",
-                    EntryNameAction.CreateFile => "New file",
-                    _ => "New folder"
-                };
-                SetStatus(ref _editMessage, $"{action} failed (Windows error {failure.WindowsError}).");
+            case EntryEditOutcome.NameInUse or EntryEditOutcome.InvalidName or EntryEditOutcome.SourceChanged
+                or EntryEditOutcome.UnresolvedPath or EntryEditOutcome.InvalidParent or EntryEditOutcome.Refused:
+                SetStatus(ref _editMessage, new PanelStatus.EditRefused(prompt.Action, outcome));
                 break;
         }
     }
@@ -920,7 +894,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                     if (await ask(new PasswordPrompt(asked.Archive, asked.WasWrong)) is not { } password)
                     {
                         if (_request == request)
-                            SetStatus(ref _listingMessage, $"“{System.IO.Path.GetFileName(asked.Archive)}” stays closed without its password.");
+                            SetStatus(ref _listingMessage, new PanelStatus.PasswordRefused(asked.Archive));
                         return null;
                     }
                     if (_request != request)
@@ -929,19 +903,19 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                     break;
                 // A file with an archive's extension that holds something else opens with its program, as Enter does.
                 case FolderRead.NotArchive notArchive when requested.OpensArchive == ArchiveRequest.ByContent:
-                    SetStatus(ref _listingMessage, $"“{System.IO.Path.GetFileName(notArchive.File)}” isn’t an archive that pSyCo can read.");
+                    SetStatus(ref _listingMessage, new PanelStatus.NotArchive(notArchive.File));
                     return null;
                 case FolderRead.NotArchive notArchive when requested.OpensArchive == ArchiveRequest.ByExtension:
                     var folder = System.IO.Path.GetDirectoryName(notArchive.File) ?? notArchive.File;
                     var error = await ShellOpen.OpenAsync(notArchive.File, folder);
                     if (_request == request)
-                        SetStatus(ref _editMessage, ShellOpen.Describe(error, System.IO.Path.GetFileName(notArchive.File)));
+                        SetStatus(ref _editMessage, PanelStatus.FromShell(error, System.IO.Path.GetFileName(notArchive.File)));
                     return null;
-                case FolderRead.Unavailable { Reason: { } reason }:
-                    SetStatus(ref _listingMessage, reason);
+                case FolderRead.Unavailable { Problem: { } problem }:
+                    SetStatus(ref _listingMessage, new PanelStatus.ArchiveUnavailable(problem));
                     return null;
                 default:
-                    SetStatus(ref _listingMessage, $"Couldn’t open {requested.Path}");
+                    SetStatus(ref _listingMessage, new PanelStatus.NotOpened(requested.Path));
                     return null;
             }
         }
@@ -1125,13 +1099,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>What the status line says about a listing. Inside an archive it says why only View and Copy act there.</summary>
-    internal static string? ListingStatus(FolderRows folder) => folder.Archive switch
+    private static PanelStatus? ListingStatus(FolderRows folder) => folder.Archive switch
     {
-        null => folder.Listing.Completeness == ListingCompleteness.Incomplete ? "Some entries could not be read." : null,
-        { Failure: { } failure } => $"Read-only archive, damaged: it shows the entries before the damage. {failure.Message}",
-        { RenamedEntries.Count: var renamed and > 0 } =>
-            $"Read-only archive: F3 views, F5 copies out. {renamed:N0} stored {(renamed == 1 ? "name was" : "names were")} changed to be valid on Windows.",
-        _ => "Read-only archive: F3 views, F5 copies out."
+        null => folder.Listing.Completeness == ListingCompleteness.Incomplete ? new PanelStatus.Incomplete() : null,
+        { } archive => new PanelStatus.ReadOnlyArchive(archive.Failure?.Message, archive.RenamedEntries.Count),
     };
 
     private bool RecordVisit(string location, int? historyIndex)
@@ -1265,7 +1236,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                         if (wasComparable)
                             PropertyChanged?.Invoke(this, new(nameof(CanCompare)));
                         if (_visit == visit && _request is null)
-                            SetStatus(ref _listingMessage, "The folder is unavailable. Showing the last listing.");
+                            SetStatus(ref _listingMessage, new PanelStatus.FolderUnavailable());
                     }
                     await Task.Delay(RetryDelay, token);
                     continue;
@@ -1361,11 +1332,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             SizesChanged?.Invoke(this, resized);
     }
 
-    private void SetStatus(ref string? message, string? value)
+    private void SetStatus(ref PanelStatus? message, PanelStatus? value)
     {
-        var previous = Message;
+        var previous = Status;
         message = value;
-        if (previous != Message)
+        if (!Equals(previous, Status))
             PropertyChanged?.Invoke(this, new(nameof(Message)));
     }
 

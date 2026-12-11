@@ -18,7 +18,8 @@ internal static class ArchiveNames
     /// <summary>The name without its archive extension, such as "photos" for photos.tar.gz: the folder that Unpack
     /// makes for each archive, as Total Commander does.</summary>
     internal static string FolderName(string name) =>
-        ExtensionOf(name) is { } extension && name.Length > extension.Length ? name[..^extension.Length] : name + " files";
+        ExtensionOf(name) is { } extension && name.Length > extension.Length ? name[..^extension.Length]
+            : Strings.Format("panel", "unpack_folder", name);
 
     /// <summary>The archive name Pack offers for <paramref name="name"/>: a file's name without its extension, or a
     /// folder's whole name, with the format's extension.</summary>
@@ -42,7 +43,7 @@ internal static class ArchiveNames
         ArchiveFormat.Zip => "ZIP",
         ArchiveFormat.SevenZip => "7z",
         ArchiveFormat.Tar => "TAR",
-        ArchiveFormat.TarGzip => "TGZ (TAR with gzip)",
+        ArchiveFormat.TarGzip => Strings.Get("panel", "format_tar_gzip"),
         _ => "RAR"
     };
 

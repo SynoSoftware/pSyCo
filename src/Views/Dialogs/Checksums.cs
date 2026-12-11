@@ -29,36 +29,50 @@ internal sealed partial class Dialogs
         if (!kinds.Contains(_checksumKind))
             _checksumKind = ChecksumKind.Sha256;
 
-        var methods = new RadioButtons { Header = "Method", AccessKey = "M", MaxColumns = 3 };
+        var methods = new RadioButtons
+        {
+            Header = Strings.Get("checksums", "method"), AccessKey = Strings.Get("checksums", "method_key"), MaxColumns = 3,
+        };
         foreach (var kind in kinds)
             methods.Items.Add(KindName(kind));
         methods.SelectedIndex = Array.IndexOf(kinds, _checksumKind);
         AutomationProperties.SetAutomationId(methods, "ChecksumMethod");
         var layouts = new RadioButtons
         {
-            Header = "Write", AccessKey = "W",
-            Items = { "One checksum file for all files", "One checksum file for each file", "One checksum file in each folder" },
+            Header = Strings.Get("checksums", "write"), AccessKey = Strings.Get("checksums", "write_key"),
+            Items =
+            {
+                Strings.Get("checksums", "one_file"), Strings.Get("checksums", "each_file"), Strings.Get("checksums", "each_folder"),
+            },
             SelectedIndex = _checksumLayout,
         };
         AutomationProperties.SetAutomationId(layouts, "ChecksumLayout");
-        var target = new TextBox { AccessKey = "S", IsSpellCheckEnabled = false };
+        var target = new TextBox { AccessKey = Strings.Get("checksums", "target_key"), IsSpellCheckEnabled = false };
         AutomationProperties.SetAutomationId(target, "ChecksumTarget");
-        var keepExtension = new CheckBox { Content = "Keep the file's extension in the name", AccessKey = "K", IsChecked = _checksumKeepsExtension };
-        var replace = new CheckBox { Content = "Replace checksum files that exist", AccessKey = "R" };
-        ToolTipService.SetToolTip(replace, "Without it, a checksum file that exists is kept and listed in the report.");
-        var utf8 = new CheckBox { Content = "Always UTF-8", AccessKey = "U", IsChecked = _checksumAlwaysUtf8 };
-        ToolTipService.SetToolTip(utf8, "Write UTF-8 even when every name fits the Windows code page.");
-        var unix = new CheckBox { Content = "Unix format", AccessKey = "X", IsChecked = _checksumUnixFormat };
-        ToolTipService.SetToolTip(unix, "LF line ends and / in paths, as Linux tools write them.");
+        // ShowLayout gives the box its words, which name the chosen method's extension.
+        var keepExtension = new CheckBox { AccessKey = Strings.Get("checksums", "keep_extension_key"), IsChecked = _checksumKeepsExtension };
+        var replace = new CheckBox { Content = Strings.Get("checksums", "replace"), AccessKey = Strings.Get("checksums", "replace_key") };
+        ToolTipService.SetToolTip(replace, Strings.Get("checksums", "replace_tip"));
+        var utf8 = new CheckBox
+        {
+            Content = Strings.Get("checksums", "utf8"), AccessKey = Strings.Get("checksums", "utf8_key"), IsChecked = _checksumAlwaysUtf8,
+        };
+        ToolTipService.SetToolTip(utf8, Strings.Get("checksums", "utf8_tip"));
+        var unix = new CheckBox
+        {
+            Content = Strings.Get("checksums", "unix"), AccessKey = Strings.Get("checksums", "unix_key"), IsChecked = _checksumUnixFormat,
+        };
+        ToolTipService.SetToolTip(unix, Strings.Get("checksums", "unix_tip"));
 
         var lines = Lines(Fact(prompt.Folder.Path));
         if (prompt.Entries.Any(static item => item.IsDirectory))
-            lines.Children.Add(Sentence("Folders are read with all their files."));
+            lines.Children.Add(Sentence(Strings.Get("checksums", "folders_read")));
         foreach (var child in new UIElement[] { methods, layouts, target, keepExtension, replace, utf8, unix })
             lines.Children.Add(child);
         var dialog = new Dialog
         {
-            Title = prompt.Entries is [var entry] ? $"Create checksums of “{entry.Name}”" : $"Create checksums of {prompt.Entries.Length:N0} items",
+            Title = prompt.Entries is [var entry]
+                ? Strings.Format("checksums", "title_named", entry.Name) : Strings.Format("checksums", "title_many", prompt.Entries.Length),
             Glyph = Segoe.Hash,
             Content = lines,
         };
@@ -117,10 +131,10 @@ internal sealed partial class Dialogs
         void ShowLayout()
         {
             var layout = layouts.SelectedIndex;
-            target.Header = layout == OneFile ? "Checksum file" : "Folder of the checksum files";
+            target.Header = layout == OneFile ? Strings.Get("checksums", "target_file") : Strings.Get("checksums", "target_folder");
             target.Visibility = layout == EachFolder ? Visibility.Collapsed : Visibility.Visible;
             keepExtension.Visibility = layout == EachFile ? Visibility.Visible : Visibility.Collapsed;
-            keepExtension.Content = $"Keep the file's extension in the name (photo.jpg{Kind().Extension()})";
+            keepExtension.Content = Strings.Format("checksums", "keep_extension", Kind().Extension());
             replace.Visibility = layout == OneFile ? Visibility.Collapsed : Visibility.Visible;
             var text = layout == OneFile ? singleText : folderText;
             if (target.Text != text)
@@ -163,7 +177,8 @@ internal sealed partial class Dialogs
             else
                 ShowTarget(exists: false);
             if (layout != EachFolder && path is null)
-                dialog.Footer = new DialogFooter.Detail(layout == OneFile ? "Enter a valid file name." : "Enter a valid folder.");
+                dialog.Footer = new DialogFooter.Detail(layout == OneFile
+                    ? Strings.Get("checksums", "enter_file") : Strings.Get("checksums", "enter_folder"));
         }
 
         // The disk is read off the UI thread; an answer for a name the box no longer holds is dropped.
@@ -177,14 +192,12 @@ internal sealed partial class Dialogs
         void ShowTarget(bool exists)
         {
             targetExists = exists;
-            dialog.PrimaryButtonText = exists ? "Replace" : "Create";
+            dialog.PrimaryButtonText = exists ? Strings.Get("buttons", "replace") : Strings.Get("buttons", "create");
             dialog.PrimaryGlyph = exists ? Segoe.RefreshCw : Segoe.Hash;
-            dialog.PrimaryToolTip = exists
-                ? "Read the files and write a new checksum file in place of the one that exists"
-                : "Read the files and write their checksums";
+            dialog.PrimaryToolTip = exists ? Strings.Get("checksums", "replace_file_tip") : Strings.Get("checksums", "create_tip");
             dialog.Destructive = exists;
             dialog.Footer = exists
-                ? new DialogFooter.Detail($"{Path.GetFileName(Resolve(target.Text))} exists. Replace writes a new one in its place when the files are read.")
+                ? new DialogFooter.Detail(Strings.Format("checksums", "file_exists", Path.GetFileName(Resolve(target.Text))))
                 : null;
         }
     }

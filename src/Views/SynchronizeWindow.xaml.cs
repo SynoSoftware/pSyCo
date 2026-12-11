@@ -63,16 +63,30 @@ public sealed partial class SynchronizeWindow : Window
             SourceBox.Focus(FocusState.Programmatic);
             SourceBox.SelectAll();
         };
+        Strings.Changed += ApplyText;
         Closed += (_, _) =>
         {
             _isClosed = true;
+            Strings.Changed -= ApplyText;
             model.PropertyChanged -= OnModelChanged;
             model.Started -= Close;
             model.Close();
         };
+        ApplyText();
     }
 
     internal Synchronize Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>Sets the text that code builds in the current language. The comparison, the list and the boxes stay.</summary>
+    private void ApplyText()
+    {
+        Title = Strings.Caption(CommandId.SynchronizeFolders);
+        Differences.Strings = Strings.Table;
+        Model.RefreshText();
+    }
 
     private void Compare() => _ = Work.ObserveAsync(Model.CompareAsync());
 

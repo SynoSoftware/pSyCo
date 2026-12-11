@@ -19,6 +19,8 @@ public sealed partial class ShortcutEditorView : UserControl
     {
         Model = model;
         InitializeComponent();
+        // Settings creates the view each time the page shows, so the table takes the language once.
+        CommandList.Strings = Strings.Table;
         ShowRows();
         CommandList.SelectionChanged += (_, selection) =>
             Model.Select((selection.Current ?? selection.Items.FirstOrDefault()) as ShortcutRow);
@@ -56,9 +58,31 @@ public sealed partial class ShortcutEditorView : UserControl
 
     internal ShortcutEditor Model { get; }
 
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
     internal static bool HasRow(ShortcutRow? row) => row is not null;
-    internal static string AssignWord(bool taken) => taken ? "Replace" : "Assign";
+    internal static string AssignWord(bool taken) =>
+        taken ? Strings.Get("shortcuts", "replace") : Strings.Get("shortcuts", "assign");
     internal static string AssignGlyph(bool taken) => taken ? Segoe.RefreshCw : Segoe.Plus;
+
+    /// <summary>Why the key cannot go to the command, who has it, or why the last change was not saved.</summary>
+    internal static string MessageOf(ShortcutEdit? proposal, string? saveError) => saveError is { } error
+        ? Strings.Format("shortcuts", "not_saved", error)
+        : proposal switch
+        {
+            ShortcutEdit.Refused refused => refused.Reason switch
+            {
+                ShortcutRefusal.WindowsKey => Strings.Get("shortcuts", "refused_windows"),
+                ShortcutRefusal.Escape => Strings.Get("shortcuts", "refused_escape"),
+                ShortcutRefusal.PanelKey => Strings.Get("shortcuts", "refused_panel"),
+                _ => Strings.Get("shortcuts", "refused_alt_letter"),
+            },
+            ShortcutEdit.Taken taken => Strings.Format("shortcuts", "used_by", taken.Owners
+                .Select(owner => Strings.Caption(owner.Id))
+                .Aggregate((first, next) => Strings.Format("shortcuts", "and", first, next))),
+            _ => string.Empty
+        };
 
     private void OnAssign(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.AssignAsync());
     private void OnRemove(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.RemoveAsync());

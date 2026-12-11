@@ -22,7 +22,7 @@ internal sealed class ReleaseVersion : IComparable<ReleaseVersion>
     internal static ReleaseVersion Running { get; } = ReadRunning();
 
     /// <summary>The running version as About and the diagnostic report show it, such as "1.3.2 (4fe0d90)".</summary>
-    internal static string RunningText { get; } = TextOf(typeof(ReleaseVersion).Assembly);
+    internal static string RunningText => TextOf(typeof(ReleaseVersion).Assembly);
 
     /// <summary>Reads a release tag such as "v1.4.0" or "1.4.0"; null for a pre-release or a tag that is not a version.</summary>
     internal static ReleaseVersion? TryParse(string? tag)
@@ -49,7 +49,7 @@ internal sealed class ReleaseVersion : IComparable<ReleaseVersion>
     internal static string TextOf(Assembly assembly)
     {
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetName().Version?.ToString() ?? "version unknown";
+            ?? assembly.GetName().Version?.ToString() ?? Strings.Get("start", "version_unknown");
         return version.Split('+') is [var number, { Length: > 7 } commit] ? $"{number} ({commit[..7]})" : version;
     }
 

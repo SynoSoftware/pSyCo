@@ -5,8 +5,7 @@
     xmlns:controls="using:Kit.Controls"
     xmlns:icons="using:Syno"
     xmlns:table="using:Syno.TableView"
-    xmlns:viewmodels="using:Syno.SyCo.ViewModels"
-    Title="Synchronize folders">
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
@@ -24,18 +23,24 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="SourceBox" Header="Source" AccessKey="S" IsSpellCheckEnabled="False"
-                     ToolTipService.ToolTip="The folder whose files are copied. Enter compares." />
+            <TextBox x:Name="SourceBox" IsSpellCheckEnabled="False"
+                     Header="{x:Bind Catalogue.Text.Get('synchronize', 'source'), Mode=OneWay}"
+                     AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'source_key'), Mode=OneWay}"
+                     ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'source_tip'), Mode=OneWay}" />
             <controls:ActionButton x:Name="BrowseSourceButton" Grid.Column="1" IconOnly="True" VerticalAlignment="Bottom"
-                                   Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}" Text="Browse"
-                                   AutomationProperties.Name="Browse for the source folder"
-                                   ToolTipService.ToolTip="Choose the source folder" />
-            <TextBox x:Name="DestinationBox" Grid.Column="2" Header="Destination" AccessKey="D" IsSpellCheckEnabled="False"
-                     ToolTipService.ToolTip="The folder that receives the changes. Enter compares." />
+                                   Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
+                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'browse_source'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'browse_source_tip'), Mode=OneWay}" />
+            <TextBox x:Name="DestinationBox" Grid.Column="2" IsSpellCheckEnabled="False"
+                     Header="{x:Bind Catalogue.Text.Get('synchronize', 'destination'), Mode=OneWay}"
+                     AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'destination_key'), Mode=OneWay}"
+                     ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'destination_tip'), Mode=OneWay}" />
             <controls:ActionButton x:Name="BrowseDestinationButton" Grid.Column="3" IconOnly="True" VerticalAlignment="Bottom"
-                                   Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}" Text="Browse"
-                                   AutomationProperties.Name="Browse for the destination folder"
-                                   ToolTipService.ToolTip="Choose the destination folder" />
+                                   Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
+                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'browse_destination'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'browse_destination_tip'), Mode=OneWay}" />
         </Grid>
         <Grid Grid.Row="1" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
@@ -43,24 +48,36 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                <CheckBox Content="Delete extra files (Mirror)" AccessKey="M" VerticalAlignment="Center"
+                <CheckBox VerticalAlignment="Center"
                           IsChecked="{x:Bind Model.Mirror, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Synchronize then deletes what the source doesn't have. It asks first." />
-                <CheckBox Content="By content" AccessKey="B" VerticalAlignment="Center"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'mirror'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'mirror_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'mirror_tip'), Mode=OneWay}" />
+                <CheckBox VerticalAlignment="Center"
                           IsChecked="{x:Bind Model.ByContent, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Files that look the same are read and are the same only when their bytes match. Compare again after a change." />
-                <CheckBox Content="Ignore date" AccessKey="I" VerticalAlignment="Center"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'by_content'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'by_content_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'by_content_tip'), Mode=OneWay}" />
+                <CheckBox VerticalAlignment="Center"
                           IsChecked="{x:Bind Model.IgnoreDate, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Files with the same size are the same, whatever their dates. Compare again after a change." />
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'ignore_date'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'ignore_date_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'ignore_date_tip'), Mode=OneWay}" />
             </StackPanel>
             <controls:ButtonRow Grid.Column="1" HorizontalAlignment="Right">
-                <controls:ActionButton x:Name="CompareButton" Glyph="{x:Bind icons:Segoe.Scale, Mode=OneTime}" Text="Compare"
-                                       AccessKey="C" ToolTipService.ToolTip="Compare both folders and all their subfolders (F5)"
+                <controls:ActionButton x:Name="CompareButton" Glyph="{x:Bind icons:Segoe.Scale, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('synchronize', 'compare'), Mode=OneWay}"
+                                       AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'compare_key'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'compare_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanCompare, Mode=OneWay}" />
-                <controls:ActionButton x:Name="StopButton" Text="Stop"
-                                       AccessKey="P" ToolTipService.ToolTip="Stop comparing. The items found so far stay listed (Esc)"
+                <controls:ActionButton x:Name="StopButton"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'stop'), Mode=OneWay}"
+                                       AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'stop_key'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'stop_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.IsComparing, Mode=OneWay}" />
-                <controls:ActionButton x:Name="SynchronizeButton" Text="Synchronize" AccessKey="Y" Style="{StaticResource AccentButtonStyle}"
+                <controls:ActionButton x:Name="SynchronizeButton" Style="{StaticResource AccentButtonStyle}"
+                                       Text="{x:Bind Catalogue.Text.Get('synchronize', 'start'), Mode=OneWay}"
+                                       AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'start_key'), Mode=OneWay}"
                                        ToolTipService.ToolTip="{x:Bind Model.SynchronizeToolTip, Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanSynchronize, Mode=OneWay}" />
             </controls:ButtonRow>
@@ -70,18 +87,20 @@
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
             <table:Table x:Name="Differences" IsTabStop="True"
-                         AutomationProperties.Name="Differences">
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'differences'), Mode=OneWay}">
                 <table:Table.Columns>
-                    <table:Column x:Name="ActionColumn" DisplayName="Action" Width="96" CanHide="False"
-                                  CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="ActionColumn" Width="96" CanHide="False"
+                                  CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_action'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind Action, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                                           ToolTipService.ToolTip="{x:Bind ActionDetail, Mode=OneTime}" />
+                                           ToolTipService.ToolTip="{x:Bind ActionDetail, Mode=OneWay}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="PathColumn" DisplayName="Path" Width="320" CanHide="False">
+                    <table:Column x:Name="PathColumn" Width="320" CanHide="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_path'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind Path, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
@@ -89,34 +108,40 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SourceSizeColumn" DisplayName="Source size" ShortName="Size" Width="104"
-                                  CellAlignment="Right" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="SourceSizeColumn" Width="104"
+                                  CellAlignment="Right" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_size'), Mode=OneWay}"
+                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_size_short'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
-                                <TextBlock Text="{x:Bind SourceSize, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind SourceSize, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SourceModifiedColumn" DisplayName="Source modified" ShortName="Modified"
-                                  Width="140" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="SourceModifiedColumn" Width="140" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_modified'), Mode=OneWay}"
+                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_modified_short'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind SourceModified, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="DestinationSizeColumn" DisplayName="Destination size" ShortName="Size" Width="104"
-                                  CellAlignment="Right" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="DestinationSizeColumn" Width="104"
+                                  CellAlignment="Right" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_size'), Mode=OneWay}"
+                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_size_short'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
-                                <TextBlock Text="{x:Bind DestinationSize, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                <TextBlock Text="{x:Bind DestinationSize, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                            TextAlignment="Right" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="DestinationModifiedColumn" DisplayName="Destination modified" ShortName="Modified"
-                                  Width="140" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="DestinationModifiedColumn" Width="140" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_modified'), Mode=OneWay}"
+                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_modified_short'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind DestinationModified, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
@@ -127,8 +152,9 @@
                 <table:Table.EmptyContent>
                     <controls:EmptyState Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
                                          Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}">
-                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
-                                               ToolTipService.ToolTip="Compare again (F5)"
+                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                               Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'retry_tip'), Mode=OneWay}"
                                                Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
                     </controls:EmptyState>
                 </table:Table.EmptyContent>
@@ -139,15 +165,24 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="8" AutomationProperties.Name="Show">
-                <CheckBox Content="Only in source" AccessKey="O" IsChecked="{x:Bind Model.ShowSourceOnly, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Show the items Synchronize copies" />
-                <CheckBox Content="Different" AccessKey="F" IsChecked="{x:Bind Model.ShowChanged, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Show the files Synchronize replaces, and the conflicts" />
-                <CheckBox Content="Same" AccessKey="A" IsChecked="{x:Bind Model.ShowSame, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Show the files that are already the same" />
-                <CheckBox Content="Only in destination" AccessKey="N" IsChecked="{x:Bind Model.ShowDestinationOnly, Mode=TwoWay}"
-                          ToolTipService.ToolTip="Show the extra items that Synchronize keeps, or Mirror deletes" />
+            <StackPanel Orientation="Horizontal" Spacing="8"
+                        AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'show'), Mode=OneWay}">
+                <CheckBox IsChecked="{x:Bind Model.ShowSourceOnly, Mode=TwoWay}"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only_tip'), Mode=OneWay}" />
+                <CheckBox IsChecked="{x:Bind Model.ShowChanged, Mode=TwoWay}"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed_tip'), Mode=OneWay}" />
+                <CheckBox IsChecked="{x:Bind Model.ShowSame, Mode=TwoWay}"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_same'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_same_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_same_tip'), Mode=OneWay}" />
+                <CheckBox IsChecked="{x:Bind Model.ShowDestinationOnly, Mode=TwoWay}"
+                          Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only_tip'), Mode=OneWay}" />
             </StackPanel>
             <TextBlock Grid.Column="1" Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                        VerticalAlignment="Center" TextAlignment="Right" controls:Trimming.ShowsToolTip="True"

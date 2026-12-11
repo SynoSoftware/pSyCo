@@ -13,9 +13,21 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
     private long _revision;
     private long? _submitting;
     private bool _closed;
+    private Refusal? _refusal;
 
     internal string Draft { get; private set; } = string.Empty;
-    internal string? Message { get; private set; }
+
+    /// <summary>Why the last command did not run, in the current language; null when it ran.</summary>
+    internal string? Message => _refusal switch
+    {
+        null => null,
+        Refusal.NoFolder => Strings.Get("command_line", "no_folder"),
+        Refusal.Launch { Outcome: PromptLaunch.UnsupportedFolder } => Strings.Get("command_line", "unsupported_folder"),
+        Refusal.Launch { Outcome: PromptLaunch.InvalidCommand } => Strings.Get("command_line", "invalid_command"),
+        Refusal.Launch { Outcome: PromptLaunch.Failed failure } =>
+            Strings.Format("command_line", "launch_failed", failure.WindowsError),
+        _ => null
+    };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -70,7 +82,7 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
             return;
         if (!tab.HasFolder)
         {
-            SetMessage("Open a folder first.");
+            SetRefusal(new Refusal.NoFolder());
             return;
         }
 
@@ -78,7 +90,7 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
         _submitting = revision;
         try
         {
-            SetMessage(null);
+            SetRefusal(null);
             var applied = DirectoryArgument(command) is { } path
                 ? await tab.NavigateAsync(path, folder) : await LaunchAsync(new PromptRequest(folder, command), revision);
             if (_closed || !applied)
@@ -103,7 +115,7 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
 
         var folder = tab.Path;
         var revision = _revision;
-        SetMessage(null);
+        SetRefusal(null);
         await LaunchAsync(new PromptRequest(folder, null), revision);
     }
 
@@ -116,13 +128,7 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
             return true;
 
         if (!_closed && _revision == revision)
-            SetMessage(outcome switch
-            {
-                PromptLaunch.UnsupportedFolder => "Command Prompt needs a drive-letter folder.",
-                PromptLaunch.InvalidCommand => "Enter one line within Command Prompt’s length limit.",
-                PromptLaunch.Failed failure => $"Couldn’t open Command Prompt (Windows error {failure.WindowsError}).",
-                _ => throw new ArgumentOutOfRangeException(nameof(outcome))
-            });
+            SetRefusal(new Refusal.Launch(outcome));
         return false;
     }
 
@@ -153,14 +159,14 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
             _revision++;
             PropertyChanged?.Invoke(this, new(nameof(Draft)));
         }
-        SetMessage(null);
+        SetRefusal(null);
     }
 
-    private void SetMessage(string? message)
+    private void SetRefusal(Refusal? refusal)
     {
-        if (Message == message)
+        if (Equals(_refusal, refusal))
             return;
-        Message = message;
+        _refusal = refusal;
         PropertyChanged?.Invoke(this, new(nameof(Message)));
     }
 
@@ -197,4 +203,11 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
 
     private static bool IsChangeDirectory(ReadOnlySpan<char> verb) =>
         verb.Equals("cd", StringComparison.OrdinalIgnoreCase) || verb.Equals("chdir", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Why the last command did not run: no folder to run it in, or the launch's outcome.</summary>
+    private abstract record Refusal
+    {
+        internal sealed record NoFolder : Refusal;
+        internal sealed record Launch(PromptLaunch Outcome) : Refusal;
+    }
 }

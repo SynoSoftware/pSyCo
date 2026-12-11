@@ -5,28 +5,35 @@ using Syno.SyCo.Services.Storage;
 
 namespace Syno.SyCo.ViewModels;
 
-/// <summary>One command in the shortcut editor's list: its caption, its keys now and its default keys.</summary>
+/// <summary>
+/// One command in the shortcut editor's list: its caption, its keys now and its default keys. The texts are made when
+/// read, so a list shown after a change of language shows them in that language.
+/// </summary>
 public sealed class ShortcutRow : INotifyPropertyChanged
 {
-    internal ShortcutRow(Command command, string caption, string defaults)
+    private readonly Func<CommandId, string> _caption;
+    private readonly Func<IEnumerable<Shortcut>, string> _join;
+    private IReadOnlyList<Shortcut> _keys = [];
+
+    internal ShortcutRow(Command command, Func<CommandId, string> caption, Func<IEnumerable<Shortcut>, string> join)
     {
         Command = command;
-        Caption = caption;
-        Defaults = defaults;
+        _caption = caption;
+        _join = join;
     }
 
     public Command Command { get; }
-    public string Caption { get; }
-    public string Keys { get; private set; } = string.Empty;
-    public string Defaults { get; }
+    public string Caption => _caption(Command.Id);
+    public string Keys => _join(_keys);
+    public string Defaults => _join(Command.DefaultShortcuts);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void ShowKeys(string keys)
+    internal void ShowKeys(IReadOnlyList<Shortcut> keys)
     {
-        if (Keys == keys)
+        if (_keys.SequenceEqual(keys))
             return;
-        Keys = keys;
+        _keys = keys;
         PropertyChanged?.Invoke(this, new(nameof(Keys)));
     }
 }
@@ -41,7 +48,6 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     private readonly CommandTable _commands;
     private readonly PreferencesFile _preferences;
     private readonly Func<Shortcut, string> _keyText;
-    private string? _saveError;
     private bool _saving;
     private string _filter = string.Empty;
 
@@ -51,7 +57,7 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
         _commands = commands;
         _preferences = preferences;
         _keyText = keyText;
-        Rows = [.. commands.All.Select(command => new ShortcutRow(command, caption(command.Id), Join(command.DefaultShortcuts)))];
+        Rows = [.. commands.All.Select(command => new ShortcutRow(command, caption, Join))];
         Shown = Rows;
         commands.ShortcutsChanged += OnShortcutsChanged;
         OnShortcutsChanged();
@@ -98,13 +104,8 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     public bool CanReset => Selected is { } row && _commands.Changes.ContainsKey(row.Command.Id);
     public bool CanResetAll => !_commands.Changes.IsEmpty;
 
-    /// <summary>Why the key cannot go to the command, who has it, or why the last change was not saved.</summary>
-    public string Message => _saveError ?? Proposal switch
-    {
-        ShortcutEdit.Refused refused => refused.Reason,
-        ShortcutEdit.Taken taken => $"Used by {string.Join(" and ", taken.Owners.Select(owner => Rows.First(row => row.Command == owner).Caption))}.",
-        _ => string.Empty
-    };
+    /// <summary>Why the last change was not saved, as Windows gave it; null when it was saved.</summary>
+    internal string? SaveError { get; private set; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -117,14 +118,14 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
             return;
         Selected = row;
         Key = row is null ? null : _commands.PrimaryShortcut(row.Command);
-        _saveError = null;
+        SaveError = null;
         Update();
     }
 
     internal void Capture(Shortcut key)
     {
         Key = key;
-        _saveError = null;
+        SaveError = null;
         Update();
     }
 
@@ -152,11 +153,11 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
         try
         {
             await _preferences.UpdateAsync(preferences => preferences with { Shortcuts = edit(preferences.Shortcuts) });
-            _saveError = null;
+            SaveError = null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _saveError = $"Couldn’t save the shortcuts. {error.Message}";
+            SaveError = error.Message;
         }
         finally
         {
@@ -168,7 +169,7 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     private void OnShortcutsChanged()
     {
         foreach (var row in Rows)
-            row.ShowKeys(Join(_commands.ShortcutsOf(row.Command)));
+            row.ShowKeys(_commands.ShortcutsOf(row.Command));
         Update();
     }
 
@@ -180,7 +181,7 @@ internal sealed class ShortcutEditor : INotifyPropertyChanged
     }
 
     private static readonly string[] EditState = [nameof(Selected), nameof(Key), nameof(KeyText), nameof(CanAssign),
-        nameof(IsTaken), nameof(CanRemove), nameof(CanReset), nameof(CanResetAll), nameof(Message)];
+        nameof(IsTaken), nameof(CanRemove), nameof(CanReset), nameof(CanResetAll), nameof(Proposal), nameof(SaveError)];
 
     private bool Matches(ShortcutRow row, string text) =>
         row.Caption.Contains(text, StringComparison.CurrentCultureIgnoreCase) ||

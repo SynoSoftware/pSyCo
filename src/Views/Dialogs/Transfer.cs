@@ -18,13 +18,14 @@ internal sealed partial class Dialogs
     /// <summary>Reads the choice for existing files that the question first shows.</summary>
     internal Func<ExistingFiles> DefaultPolicy { get; init; } = () => new Preferences().ExistingFiles;
 
-    internal static readonly (ExistingFiles Policy, string Name, string Effect)[] Policies =
+    /// <summary>The choices for existing files, in the order the lists show them, with their words in the current language.</summary>
+    internal static (ExistingFiles Policy, string Name, string Effect)[] Policies =>
     [
-        (ExistingFiles.UpdateChanged, "Update changed files", "Replaces files that differ in size or date, also newer ones."),
-        (ExistingFiles.UpdateNewer, "Update newer files", "Replaces only files that are older."),
-        (ExistingFiles.KeepBoth, "Keep both", "Keeps both. The new file gets a number in its name."),
-        (ExistingFiles.Skip, "Skip existing files", "Keeps the files that are already there."),
-        (ExistingFiles.Ask, "Ask for each file", "Asks in File operations. Other files continue meanwhile."),
+        (ExistingFiles.UpdateChanged, Strings.Get("transfer", "update_changed"), Strings.Get("transfer", "update_changed_effect")),
+        (ExistingFiles.UpdateNewer, Strings.Get("transfer", "update_newer"), Strings.Get("transfer", "update_newer_effect")),
+        (ExistingFiles.KeepBoth, Strings.Get("transfer", "keep_both"), Strings.Get("transfer", "keep_both_effect")),
+        (ExistingFiles.Skip, Strings.Get("transfer", "skip"), Strings.Get("transfer", "skip_effect")),
+        (ExistingFiles.Ask, Strings.Get("transfer", "ask"), Strings.Get("transfer", "ask_effect")),
     ];
 
     /// <summary>
@@ -34,30 +35,31 @@ internal sealed partial class Dialogs
     internal async Task<TransferOptions?> ConfirmTransferAsync(TransferPrompt prompt)
     {
         var copying = prompt.Kind == FileOperationKind.Copy;
-        var verb = copying ? "Copy" : "Move";
+        var verb = Strings.Caption(copying ? CommandId.Copy : CommandId.Move);
         var glyph = CommandIcons.For(prompt.Kind);
         FolderEntry? single = prompt.Entries is [var only] ? only : null;
 
         var destination = new TextBox
         {
-            Header = "To",
-            AccessKey = "T",
+            Header = Strings.Get("transfer", "to"),
+            AccessKey = Strings.Get("transfer", "to_key"),
             Text = prompt.InitialDestination,
             IsSpellCheckEnabled = false,
         };
         AutomationProperties.SetAutomationId(destination, "TransferDestination");
         var issue = new FieldIssue();
-        var initialPolicy = Math.Max(Array.FindIndex(Policies, item => item.Policy == DefaultPolicy()), 0);
+        var policies = Policies;
+        var initialPolicy = Math.Max(Array.FindIndex(policies, item => item.Policy == DefaultPolicy()), 0);
         var policy = new ComboBox
         {
-            Header = "Existing files",
-            AccessKey = "E",
+            Header = Strings.Get("transfer", "existing_files"),
+            AccessKey = Strings.Get("transfer", "existing_files_key"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = Policies.Select(static item => item.Name).ToArray(),
+            ItemsSource = policies.Select(static item => item.Name).ToArray(),
             SelectedIndex = initialPolicy,
         };
         AutomationProperties.SetAutomationId(policy, "TransferPolicy");
-        var effect = Fact(Policies[initialPolicy].Effect);
+        var effect = Fact(policies[initialPolicy].Effect);
         AutomationProperties.SetLiveSetting(effect, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
         var lines = Lines(Fact(prompt.From), destination, issue.Line);
@@ -66,10 +68,10 @@ internal sealed partial class Dialogs
         {
             methods = new RadioButtons
             {
-                Header = "Method",
-                AccessKey = "H",
+                Header = Strings.Get("transfer", "method"),
+                AccessKey = Strings.Get("transfer", "method_key"),
                 MaxColumns = 3,
-                ItemsSource = new[] { "Copy", "Sync", "Mirror" },
+                ItemsSource = new[] { Strings.Caption(CommandId.Copy), Strings.Get("transfer", "sync"), Strings.Get("transfer", "mirror") },
                 SelectedIndex = 0,
             };
             AutomationProperties.SetAutomationId(methods, "TransferMethod");
@@ -82,41 +84,42 @@ internal sealed partial class Dialogs
         // because a mask applied unseen would leave files behind.
         var filter = new TextBox
         {
-            Header = "Only files of this type",
-            AccessKey = "O",
-            PlaceholderText = _transferFilter.Length == 0 ? "All files" : $"All files · Down: {_transferFilter}",
+            Header = Strings.Get("transfer", "filter"),
+            AccessKey = Strings.Get("transfer", "filter_key"),
+            PlaceholderText = _transferFilter.Length == 0
+                ? Strings.Get("transfer", "filter_placeholder") : Strings.Format("transfer", "filter_placeholder_last", _transferFilter),
             IsSpellCheckEnabled = false,
         };
-        ToolTipService.SetToolTip(filter,
-            "Separate names with a semicolon. Names after | are left out, and a name ending in \\ is a folder: *.*|*.bak;obj\\");
+        ToolTipService.SetToolTip(filter, Strings.Get("transfer", "filter_tip"));
         AutomationProperties.SetAutomationId(filter, "TransferFilter");
         lines.Children.Add(filter);
 
         // Off by default, as in Total Commander: entries from several folders otherwise land side by side.
         var keepFolders = new CheckBox
         {
-            Content = "Keep folders",
-            AccessKey = "K",
+            Content = Strings.Get("transfer", "keep_folders"),
+            AccessKey = Strings.Get("transfer", "keep_folders_key"),
             Visibility = prompt.OffersKeepFolders ? Visibility.Visible : Visibility.Collapsed,
         };
-        ToolTipService.SetToolTip(keepFolders, $"Rebuild each item’s folders below {prompt.RelativeBase} at the destination, " +
-            "instead of putting every item in one folder.");
+        ToolTipService.SetToolTip(keepFolders, Strings.Format("transfer", "keep_folders_tip", prompt.RelativeBase));
         AutomationProperties.SetAutomationId(keepFolders, "TransferKeepFolders");
         lines.Children.Add(keepFolders);
-        var verify = new CheckBox { Content = "Verify", AccessKey = "V" };
-        ToolTipService.SetToolTip(verify,
-            "Read each copy back from the disk and compare it with the source. The work takes about twice as long.");
+        var verify = new CheckBox { Content = Strings.Get("transfer", "verify"), AccessKey = Strings.Get("transfer", "verify_key") };
+        ToolTipService.SetToolTip(verify, Strings.Get("transfer", "verify_tip"));
         AutomationProperties.SetAutomationId(verify, "TransferVerify");
         lines.Children.Add(verify);
 
         var dialog = new Dialog
         {
-            Title = single is { } one ? $"{verb} “{one.Name}”" : $"{verb} {prompt.Entries.Length:N0} items",
+            Title = single is { } one
+                ? copying ? Strings.Format("transfer", "copy_named", one.Name) : Strings.Format("transfer", "move_named", one.Name)
+                : copying ? Strings.Format("transfer", "copy_many", prompt.Entries.Length)
+                : Strings.Format("transfer", "move_many", prompt.Entries.Length),
             Glyph = glyph,
             Content = lines,
             PrimaryButtonText = verb,
             PrimaryGlyph = glyph,
-            PrimaryToolTip = copying ? "Start copying" : "Start moving",
+            PrimaryToolTip = copying ? Strings.Get("transfer", "copy_tip") : Strings.Get("transfer", "move_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, copying ? "CopyDialog" : "MoveDialog");
 
@@ -154,7 +157,7 @@ internal sealed partial class Dialogs
             if (prompt.ReadDestination(destination.Text) is TransferDestination.Input.Accepted)
                 return;
             args.Cancel = true;
-            issue.Show("This path isn’t valid. A name can’t contain * ? \" < > |");
+            issue.Show(Strings.Get("dialogs", "invalid_path"));
         };
         ShowBlocker();
 
@@ -167,7 +170,7 @@ internal sealed partial class Dialogs
         {
             TransferMethod.Sync => new TransferOptions.Sync(destination.Text),
             TransferMethod.Mirror => new TransferOptions.Mirror(destination.Text),
-            _ => new TransferOptions.Items(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy)
+            _ => new TransferOptions.Items(destination.Text, policies[Math.Max(policy.SelectedIndex, 0)].Policy)
             {
                 Filter = mask,
                 KeepFolders = prompt.OffersKeepFolders && keepFolders.IsChecked == true,
@@ -190,8 +193,8 @@ internal sealed partial class Dialogs
             var empty = string.IsNullOrWhiteSpace(destination.Text);
             var invalidFilter = filter.IsEnabled && !string.IsNullOrWhiteSpace(filter.Text) && ReadFilter() is null;
             dialog.IsPrimaryButtonEnabled = !empty && !invalidFilter;
-            dialog.Footer = empty ? new DialogFooter.Detail("Enter a destination.")
-                : invalidFilter ? new DialogFooter.Detail("Enter wildcards such as *.jpg. A folder name ending in \\ goes after |.")
+            dialog.Footer = empty ? new DialogFooter.Detail(Strings.Get("transfer", "enter_destination"))
+                : invalidFilter ? new DialogFooter.Detail(Strings.Get("transfer", "enter_filter"))
                 : null;
         }
 
@@ -203,11 +206,16 @@ internal sealed partial class Dialogs
             verify.IsEnabled = method == TransferMethod.Items;
             effect.Text = method switch
             {
-                TransferMethod.Sync => "Copies new and changed files. Keeps the destination’s other files.",
-                TransferMethod.Mirror => "Copies new and changed files, then asks before it deletes the rest.",
-                _ => Policies[Math.Max(policy.SelectedIndex, 0)].Effect
+                TransferMethod.Sync => Strings.Get("transfer", "sync_effect"),
+                TransferMethod.Mirror => Strings.Get("transfer", "mirror_effect"),
+                _ => policies[Math.Max(policy.SelectedIndex, 0)].Effect
             };
-            dialog.PrimaryButtonText = method == TransferMethod.Items ? verb : method.ToString();
+            dialog.PrimaryButtonText = method switch
+            {
+                TransferMethod.Sync => Strings.Get("transfer", "sync"),
+                TransferMethod.Mirror => Strings.Get("transfer", "mirror"),
+                _ => verb
+            };
             dialog.PrimaryGlyph = method == TransferMethod.Items ? glyph : CommandIcons.Sync;
             ShowBlocker();
         }

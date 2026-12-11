@@ -26,43 +26,49 @@ namespace Syno.SyCo.Views;
 /// </summary>
 public sealed partial class RenamePage : UserControl
 {
-    private static readonly (string Token, string Text)[] NamePlaceholders =
+    // The tokens are mask syntax and stay as they are; their descriptions follow the language.
+    private static readonly (string Token, Func<string> Describe)[] NamePlaceholders =
     [
-        ("[N]", "The name without its extension"),
-        ("[N2-5]", "Characters 2 to 5 of the name"),
-        ("[A]", "The whole name, with its extension"),
-        ("[P]", "The folder that holds the entry"),
-        ("[G]", "The folder above that"),
-        ("[C]", "The counter"),
-        ("[YMD]", "The date modified, such as 20261211"),
-        ("[hms]", "The time modified, such as 091402"),
-        ("[T4][YMD]", "The date a photo or video was taken"),
-        ("[d]", "The date modified as this country writes it"),
-        ("[S]", "The size in bytes"),
-        ("[X]", "The text on the clipboard"),
-        ("[U]", "Uppercase from here on"),
-        ("[L]", "Lowercase from here on"),
-        ("[F]", "First letter of each word uppercase from here on"),
-        ("[n]", "The case of the old name from here on"),
-        ("\\", "Put the entry in a subfolder"),
+        ("[N]", static () => Strings.Get("rename", "placeholder_name")),
+        ("[N2-5]", static () => Strings.Get("rename", "placeholder_name_range")),
+        ("[A]", static () => Strings.Get("rename", "placeholder_whole_name")),
+        ("[P]", static () => Strings.Get("rename", "placeholder_folder")),
+        ("[G]", static () => Strings.Get("rename", "placeholder_parent_folder")),
+        ("[C]", static () => Strings.Get("rename", "placeholder_counter")),
+        ("[YMD]", static () => Strings.Get("rename", "placeholder_date")),
+        ("[hms]", static () => Strings.Get("rename", "placeholder_time")),
+        ("[T4][YMD]", static () => Strings.Get("rename", "placeholder_date_taken")),
+        ("[d]", static () => Strings.Get("rename", "placeholder_local_date")),
+        ("[S]", static () => Strings.Get("rename", "placeholder_size")),
+        ("[X]", static () => Strings.Get("rename", "placeholder_clipboard")),
+        ("[U]", static () => Strings.Get("rename", "placeholder_upper")),
+        ("[L]", static () => Strings.Get("rename", "placeholder_lower")),
+        ("[F]", static () => Strings.Get("rename", "placeholder_each_word")),
+        ("[n]", static () => Strings.Get("rename", "placeholder_old_case")),
+        ("\\", static () => Strings.Get("rename", "placeholder_subfolder")),
     ];
 
-    private static readonly (string Token, string Text)[] ExtensionPlaceholders =
+    private static readonly (string Token, Func<string> Describe)[] ExtensionPlaceholders =
     [
-        ("[E]", "The extension"),
-        ("[E1-3]", "Characters 1 to 3 of the extension"),
-        ("[C]", "The counter"),
-        ("[U]", "Uppercase from here on"),
-        ("[L]", "Lowercase from here on"),
+        ("[E]", static () => Strings.Get("rename", "placeholder_extension")),
+        ("[E1-3]", static () => Strings.Get("rename", "placeholder_extension_range")),
+        ("[C]", static () => Strings.Get("rename", "placeholder_counter")),
+        ("[U]", static () => Strings.Get("rename", "placeholder_upper")),
+        ("[L]", static () => Strings.Get("rename", "placeholder_lower")),
     ];
 
-    private const string DefaultSaved = "(Default)";
+    private static readonly string[] DigitCounts = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
 
     private readonly Dialogs _dialogs;
     private readonly MenuFlyout _rowMenu = new();
+    private readonly MenuFlyoutItem _typeName;
     private readonly MenuFlyoutItem _useRule;
     private readonly MenuFlyoutItem _moveUp;
     private readonly MenuFlyoutItem _moveDown;
+    private readonly MenuFlyoutItem _remove;
+    private readonly MenuFlyoutItem _editNames;
+    private readonly MenuFlyoutItem _loadNames;
+    private readonly List<(MenuFlyoutItem Item, string Token, Func<string> Describe)> _placeholderItems = [];
     private readonly HistoryBox[] _historyBoxes;
     private long _shownList;
     private bool _listingSaved;
@@ -88,7 +94,6 @@ public sealed partial class RenamePage : UserControl
                 () => Model.ReplaceWith, text => Model.ReplaceWith = text, () => Model.ReplaceHistory, RenameFromBox,
                 text => Forget(RenameField.Replacement, text)),
         ];
-        ListSaved();
         SavedBox.SelectionChanged += (_, _) => ApplySaved();
         SaveButton.Click += (_, _) => _ = Work.ObserveAsync(SaveRulesAsync());
         DeleteButton.Click += (_, _) => _ = Work.ObserveAsync(DeleteSavedAsync());
@@ -123,25 +128,67 @@ public sealed partial class RenamePage : UserControl
 
         NameInsert.Flyout = InsertMenu(_historyBoxes[0], NamePlaceholders);
         ExtensionInsert.Flyout = InsertMenu(_historyBoxes[1], ExtensionPlaceholders);
-        AddMenuItem("Type new name…", Segoe.Pencil, "F2", () => _ = Work.ObserveAsync(EditAsync(Entries.Selection.Current as RenameItem)));
-        _useRule = AddMenuItem("Use the rule's name", Segoe.RotateCcw, null, () =>
+        _typeName = AddMenuItem(Segoe.Pencil, "F2", () => _ = Work.ObserveAsync(EditAsync(Entries.Selection.Current as RenameItem)));
+        _useRule = AddMenuItem(Segoe.RotateCcw, null, () =>
         {
             if (Entries.Selection.Current is RenameItem current)
                 Model.SetEdit(current, null);
         });
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        _moveUp = AddMenuItem("Move up", Segoe.ArrowUp, "Alt+Up", () => MoveCurrent(-1));
-        _moveDown = AddMenuItem("Move down", Segoe.ArrowDown, "Alt+Down", () => MoveCurrent(1));
+        _moveUp = AddMenuItem(Segoe.ArrowUp, "Alt+Up", () => MoveCurrent(-1));
+        _moveDown = AddMenuItem(Segoe.ArrowDown, "Alt+Down", () => MoveCurrent(1));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem("Remove from list", Segoe.ListX, "Delete", RemoveSelected);
+        _remove = AddMenuItem(Segoe.ListX, "Delete", RemoveSelected);
 
         var names = new MenuFlyout();
-        names.Items.Add(NamesItem("Edit names…", Segoe.Pencil, () => EditNamesAsync(Model.ReadNamesAsync())));
-        names.Items.Add(NamesItem("Load names from file…", Segoe.FolderOpen, LoadNamesAsync));
+        names.Items.Add(_editNames = NamesItem(Segoe.Pencil, () => EditNamesAsync(Model.ReadNamesAsync())));
+        names.Items.Add(_loadNames = NamesItem(Segoe.FolderOpen, LoadNamesAsync));
         NamesButton.Flyout = names;
+
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        ApplyText();
     }
 
     internal RenameBatch Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the text that code builds in the current language: the menus, the choices of Case and Digits, (Default) in
+    /// Saved renames and the model's words. The rules, the list and the choices made stay.
+    /// </summary>
+    private void ApplyText()
+    {
+        Entries.Strings = Strings.Table;
+        foreach (var (item, token, describe) in _placeholderItems)
+            item.Text = Strings.Format("rename", "insert_item", token, describe());
+        _typeName.Text = Strings.Get("rename", "type_new_name_item");
+        _useRule.Text = Strings.Get("rename", "use_rule");
+        _moveUp.Text = Strings.Get("rename", "move_up");
+        _moveDown.Text = Strings.Get("rename", "move_down");
+        _remove.Text = Strings.Get("rename", "remove");
+        _editNames.Text = Strings.Get("rename", "edit_names_item");
+        _loadNames.Text = Strings.Get("rename", "load_names_item");
+        ShowChoices(CaseBox, [Strings.Get("rename", "case_unchanged"), Strings.Get("rename", "case_lower"),
+            Strings.Get("rename", "case_upper"), Strings.Get("rename", "case_first_letter"),
+            Strings.Get("rename", "case_each_word"), Strings.Get("rename", "case_title")], Model.CaseIndex);
+        ShowChoices(DigitsBox, [.. DigitCounts, Strings.Get("rename", "digits_auto")], Model.DigitsIndex);
+        ListSaved();
+        Model.RefreshText();
+    }
+
+    // A new list clears the box's selection, which the model ignores, so the choice is selected again.
+    private static void ShowChoices(ComboBox box, string[] choices, int selected)
+    {
+        box.ItemsSource = choices;
+        box.SelectedIndex = selected;
+    }
 
     public static string RenameGlyph => CommandIcons.Rename;
 
@@ -295,9 +342,9 @@ public sealed partial class RenamePage : UserControl
 
     private void Forget(RenameField box, string text) => _ = Work.ObserveAsync(Model.ForgetAsync(box, text));
 
-    private MenuFlyoutItem NamesItem(string text, string glyph, Func<Task> act)
+    private static MenuFlyoutItem NamesItem(string glyph, Func<Task> act)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
         item.Click += (_, _) => _ = Work.ObserveAsync(act());
         return item;
     }
@@ -323,19 +370,19 @@ public sealed partial class RenamePage : UserControl
             return;
         var box = new TextBox
         {
-            Header = "New names, one per line", Text = names.Text, AccessKey = "N", AcceptsReturn = true,
-            TextWrapping = TextWrapping.NoWrap, IsSpellCheckEnabled = false, Height = 360,
+            Header = Strings.Get("rename", "new_names"), Text = names.Text, AccessKey = Strings.Get("rename", "new_names_key"),
+            AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, IsSpellCheckEnabled = false, Height = 360,
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(box, ScrollBarVisibility.Auto);
         ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
         var dialog = new Dialog
         {
-            Title = "Edit names",
+            Title = Strings.Get("rename", "edit_names_title"),
             Glyph = Segoe.Pencil,
             Content = box,
-            PrimaryButtonText = "OK",
+            PrimaryButtonText = Strings.Get("buttons", "ok"),
             PrimaryGlyph = Segoe.Check,
-            PrimaryToolTip = "Give each entry the name on its line. Rename gives the entries these names (Ctrl+Enter)",
+            PrimaryToolTip = Strings.Get("rename", "edit_names_ok_tip"),
         };
         // The dialog opens on its first one-line box; this dialog is for typing, so the names box takes the focus.
         dialog.Opened += (_, _) =>
@@ -370,7 +417,7 @@ public sealed partial class RenamePage : UserControl
         _listingSaved = true;
         try
         {
-            string[] items = [DefaultSaved, .. Model.SavedNames];
+            string[] items = [Strings.Get("rename", "default_saved"), .. Model.SavedNames];
             if (!items.SequenceEqual(SavedBox.Items.OfType<string>()))
                 SavedBox.ItemsSource = items;
             SavedBox.SelectedIndex = Model.ChosenSaved is { } chosen ? Math.Max(0, Model.SavedNames.IndexOf(chosen) + 1) : 0;
@@ -397,17 +444,17 @@ public sealed partial class RenamePage : UserControl
             return;
         var name = new TextBox
         {
-            Header = "Name", Text = Model.ChosenSaved ?? string.Empty, AccessKey = "N", IsSpellCheckEnabled = false,
-            MaxLength = RenameRules.NameLimit,
+            Header = Strings.Get("rename", "saved_name"), Text = Model.ChosenSaved ?? string.Empty,
+            AccessKey = Strings.Get("rename", "saved_name_key"), IsSpellCheckEnabled = false, MaxLength = RenameRules.NameLimit,
         };
         var dialog = new Dialog
         {
-            Title = "Save",
+            Title = Strings.Get("buttons", "save"),
             Glyph = Segoe.Save,
-            Content = Lines(Line("Save the rules of Multi-Rename under this name.", "BodyTextStyle"), name),
-            PrimaryButtonText = "Save",
+            Content = Lines(Line(Strings.Get("rename", "save_prompt"), "BodyTextStyle"), name),
+            PrimaryButtonText = Strings.Get("buttons", "save"),
             PrimaryGlyph = Segoe.Save,
-            PrimaryToolTip = "Save the rules. Saved renames lists them",
+            PrimaryToolTip = Strings.Get("rename", "save_ok_tip"),
         };
         name.Loaded += (_, _) => name.SelectAll();
         name.TextChanged += (_, _) => Check();
@@ -415,8 +462,9 @@ public sealed partial class RenamePage : UserControl
         if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary)
             return;
         var chosen = name.Text.Trim();
-        if (Model.IsSaved(chosen) && !await ConfirmAsync("Save", Segoe.Save,
-                $"Replace the saved rename \"{chosen}\"?", "Replace", "Save these rules in its place"))
+        if (Model.IsSaved(chosen) && !await ConfirmAsync(Strings.Get("buttons", "save"), Segoe.Save,
+                Strings.Format("rename", "replace_saved_question", chosen), Strings.Get("buttons", "replace"),
+                Strings.Get("rename", "replace_saved_tip")))
             return;
         await Model.SaveRulesAsync(chosen);
 
@@ -424,7 +472,7 @@ public sealed partial class RenamePage : UserControl
         {
             var valid = name.Text.Trim().Length > 0;
             dialog.IsPrimaryButtonEnabled = valid;
-            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name.");
+            dialog.Footer = valid ? null : new DialogFooter.Detail(Strings.Get("rename", "enter_name"));
         }
     }
 
@@ -432,8 +480,9 @@ public sealed partial class RenamePage : UserControl
     {
         if (_dialogs.IsOpen || Model.ChosenSaved is not { } name)
             return;
-        if (await ConfirmAsync("Delete", Segoe.Trash2, $"Delete the saved rename \"{name}\"?", "Delete",
-                "Delete this saved rename. The rules stay as they are"))
+        if (await ConfirmAsync(Strings.Get("buttons", "delete"), Segoe.Trash2,
+                Strings.Format("rename", "delete_saved_question", name), Strings.Get("buttons", "delete"),
+                Strings.Get("rename", "delete_saved_tip")))
             await Model.DeleteSavedAsync();
     }
 
@@ -459,14 +508,15 @@ public sealed partial class RenamePage : UserControl
         return rules;
     }
 
-    private MenuFlyout InsertMenu(HistoryBox box, (string Token, string Text)[] placeholders)
+    private MenuFlyout InsertMenu(HistoryBox box, (string Token, Func<string> Describe)[] placeholders)
     {
         var menu = new MenuFlyout();
-        foreach (var (token, text) in placeholders)
+        foreach (var (token, describe) in placeholders)
         {
-            var item = new MenuFlyoutItem { Text = $"{token}  {text}" };
+            var item = new MenuFlyoutItem();
             item.Click += (_, _) => Insert(box, token);
             menu.Items.Add(item);
+            _placeholderItems.Add((item, token, describe));
         }
         return menu;
     }
@@ -482,9 +532,9 @@ public sealed partial class RenamePage : UserControl
         editor.Focus(FocusState.Programmatic);
     }
 
-    private MenuFlyoutItem AddMenuItem(string text, string glyph, string? key, Action act)
+    private MenuFlyoutItem AddMenuItem(string glyph, string? key, Action act)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
         if (key is not null)
             item.KeyboardAcceleratorTextOverride = key;
         item.Click += (_, _) => act();
@@ -498,15 +548,19 @@ public sealed partial class RenamePage : UserControl
         if (item is null || _dialogs.IsOpen)
             return;
         var original = item.NewName;
-        var name = new TextBox { Header = "New name", Text = original, AccessKey = "N", IsSpellCheckEnabled = false };
+        var name = new TextBox
+        {
+            Header = Strings.Get("rename", "new_name"), Text = original, AccessKey = Strings.Get("rename", "new_name_key"),
+            IsSpellCheckEnabled = false,
+        };
         var dialog = new Dialog
         {
-            Title = "Type new name",
+            Title = Strings.Get("rename", "type_new_name_title"),
             Glyph = Segoe.Pencil,
             Content = Lines(Line(item.OldName, "SecondaryTextStyle"), name),
-            PrimaryButtonText = "OK",
+            PrimaryButtonText = Strings.Get("buttons", "ok"),
             PrimaryGlyph = Segoe.Check,
-            PrimaryToolTip = "Use this name for the entry. Rename gives it the name",
+            PrimaryToolTip = Strings.Get("rename", "type_new_name_ok_tip"),
         };
         name.Loaded += (_, _) =>
         {
@@ -522,8 +576,8 @@ public sealed partial class RenamePage : UserControl
         {
             var valid = RenameBatch.ReadEdit(name.Text) is not null;
             dialog.IsPrimaryButtonEnabled = valid;
-            dialog.Footer = valid ? null : name.Text.Length == 0 ? new DialogFooter.Detail("Enter a name.")
-                : new DialogFooter.Detail("A name can’t contain / : * ? \" < > | or be a Windows device name.");
+            dialog.Footer = valid ? null : name.Text.Length == 0 ? new DialogFooter.Detail(Strings.Get("rename", "enter_name"))
+                : new DialogFooter.Detail(Strings.Get("rename", "invalid_name"));
         }
     }
 
@@ -531,13 +585,13 @@ public sealed partial class RenamePage : UserControl
     {
         var dialog = new Dialog
         {
-            Title = "Undo",
+            Title = Strings.Get("buttons", "undo"),
             Glyph = Segoe.Undo2,
             Content = Lines(Line(question, "BodyTextStyle"),
-                Line("Entries that changed since then keep their names.", "DescriptionTextStyle")),
-            PrimaryButtonText = "Undo",
+                Line(Strings.Get("rename", "undo_keeps_changed"), "DescriptionTextStyle")),
+            PrimaryButtonText = Strings.Get("buttons", "undo"),
             PrimaryGlyph = Segoe.Undo2,
-            PrimaryToolTip = "Give these entries their old names",
+            PrimaryToolTip = Strings.Get("rename", "undo_ok_tip"),
         };
         return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary;
     }

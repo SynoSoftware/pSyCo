@@ -48,7 +48,7 @@ internal sealed partial class Operations
             .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
             .Select(static row => Path.Join(row.Folder, row.Name))];
         if (archives.IsEmpty)
-            return showFailure("Select archives to unpack: ZIP, 7z, RAR, TAR or TGZ files.");
+            return showFailure(Strings.Get("operations", "select_archives_to_unpack"));
 
         var prompt = new UnpackPrompt(archives, [], OtherFolder(tab));
         return AskAndStartAsync(async token =>
@@ -66,7 +66,7 @@ internal sealed partial class Operations
                     var name = Path.GetFileName(path);
                     if (UnpackDestination(options.Destination, prompt.Destination, path) is not { } root)
                     {
-                        await showFailure("Enter a valid destination path.");
+                        await showFailure(Strings.Get("operations", "invalid_destination"));
                         return;
                     }
                     var opened = await OpenArchiveAsync(path, questions.RequestPassword, token);
@@ -78,7 +78,7 @@ internal sealed partial class Operations
                     var names = await ReadRootNamesAsync(archive, token);
                     if (names.IsEmpty)
                     {
-                        problems.Add($"“{name}” holds no entries.");
+                        problems.Add(Strings.Format("operations", "archive_empty", name));
                         continue;
                     }
                     var destination = options.EachIntoOwnFolder ? Path.Join(root, ArchiveNames.FolderName(name)) : root;
@@ -100,7 +100,7 @@ internal sealed partial class Operations
                 }
                 if (problems.Count != 0 && !token.IsCancellationRequested)
                     await showFailure(problems.Count == 1 ? problems[0]
-                        : $"{problems.Count:N0} of {prompt.Archives.Length:N0} archives were not unpacked. {problems[0]}");
+                        : Strings.Format("operations", "archives_not_unpacked", problems.Count, prompt.Archives.Length, problems[0]));
             };
         });
     }
@@ -115,7 +115,7 @@ internal sealed partial class Operations
             .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
             .Select(static row => Path.Join(row.Folder, row.Name))];
         if (archives.IsEmpty)
-            return showFailure("Select archives to test: ZIP, 7z, RAR, TAR or TGZ files.");
+            return showFailure(Strings.Get("operations", "select_archives_to_test"));
 
         return AskAndStartAsync(token => Task.FromResult<Func<FileOperations, Action<OperationActivity>, Task>?>(
             async (session, observe) =>
@@ -136,7 +136,7 @@ internal sealed partial class Operations
                 }
                 if (problems.Count != 0 && !token.IsCancellationRequested)
                     await showFailure(problems.Count == 1 ? problems[0]
-                        : $"{problems.Count:N0} of {archives.Length:N0} archives were not tested. {problems[0]}");
+                        : Strings.Format("operations", "archives_not_tested", problems.Count, archives.Length, problems[0]));
             }));
     }
 
@@ -159,7 +159,7 @@ internal sealed partial class Operations
                 return null;
             if (UnpackDestination(options.Destination, prompt.Destination, archive.Path) is not { } destination)
             {
-                await showFailure("Enter a valid destination path.");
+                await showFailure(Strings.Get("operations", "invalid_destination"));
                 return null;
             }
             return async (session, observe) =>
@@ -190,7 +190,8 @@ internal sealed partial class Operations
 
         var source = snapshot.Folder.Listing.Reference;
         var name = entries is [var single] ? ArchiveNames.ArchiveName(single.Name, single.IsDirectory, ArchiveFormat.Zip)
-            : ArchiveNames.ArchiveName(Path.GetFileName(source.Path) is { Length: > 0 } folderName ? folderName : "Archive",
+            : ArchiveNames.ArchiveName(Path.GetFileName(source.Path) is { Length: > 0 } folderName ? folderName
+                : Strings.Get("operations", "archive_name"),
                 isFolder: true, ArchiveFormat.Zip);
         var offered = OtherFolder(tab);
         var prompt = new PackPrompt(source.Path, entries, Path.Join(offered.Length == 0 ? source.Path : offered, name));
@@ -205,7 +206,7 @@ internal sealed partial class Operations
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
             {
-                await showFailure("Enter a valid archive path.");
+                await showFailure(Strings.Get("operations", "invalid_archive_path"));
                 return null;
             }
             var folder = Path.GetDirectoryName(target)!;
@@ -256,7 +257,7 @@ internal sealed partial class Operations
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("File operations could not open their recovery folder.");
+                await showFailure(Strings.Get("operations", "recovery_folder_failed"));
         }
         finally
         {
@@ -287,18 +288,22 @@ internal sealed partial class Operations
     }
 
     /// <returns>Null when the folder exists or was created; otherwise what to tell the person.</returns>
-    private static Task<string?> CreateFolderAsync(string folder, CancellationToken token) => Task.Run<string?>(() =>
+    private static async Task<string?> CreateFolderAsync(string folder, CancellationToken token)
     {
-        try
+        var failure = await Task.Run<Exception?>(() =>
         {
-            Directory.CreateDirectory(folder);
-            return null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return $"Couldn’t create {folder}: {error.Message}";
-        }
-    }, token);
+            try
+            {
+                Directory.CreateDirectory(folder);
+                return null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return error;
+            }
+        }, token);
+        return failure is null ? null : Strings.Format("operations", "create_folder_failed", folder, failure.Message);
+    }
 
     /// <summary>Reads the archive's catalog on a worker. It asks for the password, and again after a wrong one, until
     /// the archive opens or the person cancels; the password then stays only with the opened archive.</summary>
@@ -316,14 +321,14 @@ internal sealed partial class Operations
                 case ArchiveOpening.NeedsPassword or ArchiveOpening.WrongPassword:
                     password = await ask(new PasswordPrompt(path, result is ArchiveOpening.WrongPassword));
                     if (password is null)
-                        return new(null, null, $"“{name}” stays closed without its password.") { Cancelled = true };
+                        return new(null, null, Strings.Format("operations", "archive_needs_password", name)) { Cancelled = true };
                     break;
                 case ArchiveOpening.NotArchive:
-                    return new(null, null, $"“{name}” isn’t an archive that pSyCo can read.");
+                    return new(null, null, Strings.Format("operations", "not_an_archive", name));
                 case ArchiveOpening.Failed failed:
-                    return new(null, null, $"Couldn’t read “{name}”: {failed.Error.Message}");
+                    return new(null, null, Strings.Format("operations", "archive_read_failed", name, failed.Error.Message));
                 default:
-                    return new(null, null, $"Couldn’t read “{name}”.");
+                    return new(null, null, Strings.Format("operations", "archive_unreadable", name));
             }
         }
     }

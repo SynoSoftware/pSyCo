@@ -43,20 +43,21 @@ static class StartRequestChecks
         Check(Parse("--location", @"D:\Work").Action == new StartAction.Search(null, @"D:\Work"),
             "--location alone did not show Search in that folder.");
         var unmatched = Parse("--search", "x", "--match-mode", "fuzzy");
-        Check(unmatched.Action == new StartAction.Search("x") && unmatched.Problems is [var mode] && mode.Contains("“--match-mode fuzzy”"),
+        Check(unmatched.Action == new StartAction.Search("x") &&
+            unmatched.Problems is [StartProblem.UnknownChoice { Option: "--match-mode", Value: "fuzzy" }],
             "An unknown match mode was used, or it hid the search.");
         var alone = Parse("--sort", "size", @"E:\");
-        Check(alone.Action == new StartAction.Open(@"E:\") && alone.Problems is [var sort] && sort.Contains("“--sort”"),
+        Check(alone.Action == new StartAction.Open(@"E:\") && alone.Problems is [StartProblem.NeedsSearch { Option: "--sort" }],
             "A sort without --search was not named, or it hid the folder.");
 
         var missing = Parse("--open", @"E:\", "--search");
-        Check(missing.Action == new StartAction.Open(@"E:\") && missing.Problems is [var needs] && needs.Contains("“--search”"),
+        Check(missing.Action == new StartAction.Open(@"E:\") && missing.Problems is [StartProblem.MissingValues { Option: "--search" }],
             "An option without its value hid the usable arguments or was not named.");
         var unknown = Parse("--bogus", @"E:\");
-        Check(unknown.Action == new StartAction.Open(@"E:\") && unknown.Problems is [var bogus] && bogus.Contains("“--bogus”"),
+        Check(unknown.Action == new StartAction.Open(@"E:\") && unknown.Problems is [StartProblem.UnknownOption { Option: "--bogus" }],
             "An unknown option was not named, or it hid the usable folder.");
         var second = Parse(@"E:\", "--search", "x");
-        Check(second.Action == new StartAction.Open(@"E:\") && second.Problems is [var extra] && extra.Contains("“--search”"),
+        Check(second.Action == new StartAction.Open(@"E:\") && second.Problems is [StartProblem.SecondAction { Option: "--search" }],
             "A second action replaced the first or was not named.");
         // cmd turns "C:\my dir\" into C:\my dir" because \" escapes the quote.
         var quoted = Parse("--open", "C:\\my dir\"", "--data-dir", "D:\\state\" --search x");

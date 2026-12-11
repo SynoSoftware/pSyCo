@@ -38,13 +38,14 @@ public sealed partial class Search
             return;
         var rows = Targets;
         var unlisted = rows.Length == answer.Slots.Length && answer.Total > (ulong)answer.Slots.Length
-            ? $"Only the first {answer.Slots.Length:N0} of {answer.Total:N0} results are listed, so the others stay."
+            ? Strings.Format("search", "delete_unlisted", answer.Slots.Length, answer.Total)
             : null;
         var hasUnseen = HasUnseen(rows);
         if (await CaptureAsync(rows) is not { } targets || _isClosed)
             return;
+        var size = SizeOf(targets.Files, targets.UnknownSizes, targets.Bytes);
         var started = await operations.DeleteEntriesAsync(targets.Selection,
-            new ResultsDelete(targets.Selection.Folders.Length, targets.Size, hasUnseen, unlisted));
+            new ResultsDelete(targets.Selection.Folders.Length, size, hasUnseen, unlisted));
         if (started is not null && !_isClosed)
             Take(started.Started, targets.Paths);
     }
@@ -207,8 +208,8 @@ public sealed partial class Search
     }
 
     /// <param name="Paths">Every captured path, which a Move or Delete strikes through when it is accepted.</param>
-    /// <param name="Size">The files' known total size, as the Delete question names it.</param>
-    private sealed record ResultTargets(ResultSelection Selection, HashSet<string> Paths, string? Size)
+    /// <param name="Files">The captured files, whose known total size, <paramref name="Bytes"/>, the Delete question names.</param>
+    private sealed record ResultTargets(ResultSelection Selection, HashSet<string> Paths, int Files, int UnknownSizes, ulong Bytes)
     {
         internal static ResultTargets Capture(SearchRow?[] rows, ImmutableArray<HashSet<string>> taken)
         {
@@ -246,7 +247,7 @@ public sealed partial class Search
 
             ImmutableArray<SourceFolder> groups =
                 [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
-            return new(new ResultSelection(groups, entries.ToImmutable(), attributes), paths, SizeOf(files, unknownSizes, bytes));
+            return new(new ResultSelection(groups, entries.ToImmutable(), attributes), paths, files, unknownSizes, bytes);
         }
     }
 }

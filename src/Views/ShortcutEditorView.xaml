@@ -15,19 +15,23 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <TextBox x:Name="FilterBox" Width="280" HorizontalAlignment="Left" PlaceholderText="Filter by name or key"
+        <TextBox x:Name="FilterBox" Width="280" HorizontalAlignment="Left"
+                 PlaceholderText="{x:Bind Catalogue.Text.Get('shortcuts', 'filter_placeholder'), Mode=OneWay}"
                  IsSpellCheckEnabled="False"
                  Text="{x:Bind Model.Filter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                 AutomationProperties.Name="Filter commands" AutomationProperties.AutomationId="ShortcutFilter"
-                 ToolTipService.ToolTip="Show the commands whose name or key holds this text, such as copy or ctrl+t (Esc clears)" />
+                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('shortcuts', 'filter_name'), Mode=OneWay}"
+                 AutomationProperties.AutomationId="ShortcutFilter"
+                 ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'filter_tip'), Mode=OneWay}" />
         <Border Grid.Row="1" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
             <table:Table x:Name="CommandList" IsTabStop="True" SelectionMode="Single"
-                         AutomationProperties.Name="Shortcuts" AutomationProperties.AutomationId="ShortcutsTable">
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('shortcuts', 'list_name'), Mode=OneWay}"
+                         AutomationProperties.AutomationId="ShortcutsTable">
                 <table:Table.Columns>
-                    <table:Column DisplayName="Command" Width="280" CanHide="False">
+                    <table:Column DisplayName="{x:Bind Catalogue.Text.Get('shortcuts', 'column_command'), Mode=OneWay}"
+                                  Width="280" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ShortcutRow">
                                 <TextBlock Text="{x:Bind Caption, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
@@ -35,7 +39,8 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Keys" Width="200" CanHide="False">
+                    <table:Column DisplayName="{x:Bind Catalogue.Text.Get('shortcuts', 'column_keys'), Mode=OneWay}"
+                                  Width="200" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ShortcutRow">
                                 <TextBlock Text="{x:Bind Keys, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
@@ -43,7 +48,8 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Default" Width="200">
+                    <table:Column DisplayName="{x:Bind Catalogue.Text.Get('shortcuts', 'column_default'), Mode=OneWay}"
+                                  Width="200">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ShortcutRow">
                                 <TextBlock Text="{x:Bind Defaults, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
@@ -53,7 +59,8 @@
                     </table:Column>
                 </table:Table.Columns>
                 <table:Table.NoResultsContent>
-                    <controls:EmptyState Title="No commands match" Detail="Press Esc in the filter to see every command." />
+                    <controls:EmptyState Title="{x:Bind Catalogue.Text.Get('shortcuts', 'no_match_title'), Mode=OneWay}"
+                                         Detail="{x:Bind Catalogue.Text.Get('shortcuts', 'no_match_detail'), Mode=OneWay}" />
                 </table:Table.NoResultsContent>
             </table:Table>
         </Border>
@@ -63,33 +70,39 @@
                 <ColumnDefinition Width="200" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <views:ShortcutKeyBox x:Name="KeyBox" PlaceholderText="Press a key"
+            <views:ShortcutKeyBox x:Name="KeyBox"
+                                  PlaceholderText="{x:Bind Catalogue.Text.Get('shortcuts', 'key_placeholder'), Mode=OneWay}"
                                   Text="{x:Bind Model.KeyText, Mode=OneWay}"
                                   IsEnabled="{x:Bind views:ShortcutEditorView.HasRow(Model.Selected), Mode=OneWay}"
-                                  AutomationProperties.Name="Key" AutomationProperties.AutomationId="ShortcutKey"
-                                  ToolTipService.ToolTip="The key to give the selected command or to remove from it" />
+                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('shortcuts', 'key_name'), Mode=OneWay}"
+                                  AutomationProperties.AutomationId="ShortcutKey"
+                                  ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'key_tip'), Mode=OneWay}" />
             <controls:ButtonRow Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
                 <controls:ActionButton Text="{x:Bind views:ShortcutEditorView.AssignWord(Model.IsTaken), Mode=OneWay}"
                                        Glyph="{x:Bind views:ShortcutEditorView.AssignGlyph(Model.IsTaken), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanAssign, Mode=OneWay}" Click="OnAssign"
                                        AutomationProperties.AutomationId="ShortcutAssign"
-                                       ToolTipService.ToolTip="Give the key to the selected command. A command that has the key loses it" />
-                <controls:ActionButton Text="Remove" Glyph="{x:Bind icons:Segoe.Minus, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'assign_tip'), Mode=OneWay}" />
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('shortcuts', 'remove'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.Minus, Mode=OneTime}"
                                        IsEnabled="{x:Bind Model.CanRemove, Mode=OneWay}" Click="OnRemove"
                                        AutomationProperties.AutomationId="ShortcutRemove"
-                                       ToolTipService.ToolTip="Take the key from the selected command" />
-                <controls:ActionButton Text="Reset" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'remove_tip'), Mode=OneWay}" />
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('shortcuts', 'reset'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
                                        IsEnabled="{x:Bind Model.CanReset, Mode=OneWay}" Click="OnReset"
                                        AutomationProperties.AutomationId="ShortcutReset"
-                                       ToolTipService.ToolTip="Give the selected command its default keys again" />
-                <controls:ActionButton Text="Reset all" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'reset_tip'), Mode=OneWay}" />
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('shortcuts', 'reset_all'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
                                        IsEnabled="{x:Bind Model.CanResetAll, Mode=OneWay}" Click="OnResetAll"
                                        AutomationProperties.AutomationId="ShortcutResetAll"
-                                       ToolTipService.ToolTip="Give every command its default keys again" />
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('shortcuts', 'reset_all_tip'), Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
 
-        <TextBlock Grid.Row="3" Text="{x:Bind Model.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+        <TextBlock Grid.Row="3" Text="{x:Bind views:ShortcutEditorView.MessageOf(Model.Proposal, Model.SaveError), Mode=OneWay}"
+                   Style="{StaticResource BodyTextStyle}"
                    controls:Trimming.ShowsToolTip="True"
                    AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ShortcutMessage" />
     </Grid>

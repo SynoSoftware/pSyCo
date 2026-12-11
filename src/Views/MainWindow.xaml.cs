@@ -711,19 +711,19 @@ public sealed partial class MainWindow : Window
     private static string ShortcutText(Shortcut? shortcut) => shortcut switch
     {
         { } key => string.Concat(
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Control) ? "Ctrl+" : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? "Alt+" : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? "Shift+" : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Windows) ? "Win+" : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Control) ? Strings.Get("keys", "ctrl") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? Strings.Get("keys", "alt") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? Strings.Get("keys", "shift") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Windows) ? Strings.Get("keys", "win") : "",
             key.Key switch
             {
-                VirtualKey.Back => "Backspace",
-                VirtualKey.PageUp => "PgUp",
-                VirtualKey.PageDown => "PgDn",
-                VirtualKey.Add => "Num +",
-                VirtualKey.Subtract => "Num -",
-                VirtualKey.Multiply => "Num *",
-                VirtualKey.Divide => "Num /",
+                VirtualKey.Back => Strings.Get("keys", "backspace"),
+                VirtualKey.PageUp => Strings.Get("keys", "page_up"),
+                VirtualKey.PageDown => Strings.Get("keys", "page_down"),
+                VirtualKey.Add => Strings.Get("keys", "num_add"),
+                VirtualKey.Subtract => Strings.Get("keys", "num_subtract"),
+                VirtualKey.Multiply => Strings.Get("keys", "num_multiply"),
+                VirtualKey.Divide => Strings.Get("keys", "num_divide"),
                 CommandTable.BackslashKey => "\\",
                 // The other punctuation keys, named as on the US layout, which the shortcut editor can give a command.
                 (VirtualKey)186 => ";",

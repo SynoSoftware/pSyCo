@@ -57,8 +57,8 @@ static class UpdateCheckChecks
             "A pre-release tag was offered or reported as up to date.");
         Check(await CheckReplyAsync(Reply("v1.5.0", ReleasePage, prerelease: true)) is UpdateOutcome.Failed,
             "A release marked as a pre-release was offered or reported as up to date.");
-        Check(await CheckReplyAsync(Reply("nightly", ReleasePage)) is UpdateOutcome.Failed { Reason: var name } &&
-            name.Contains("nightly"), "A tag that is not a version was not named as the reason.");
+        Check(await CheckReplyAsync(Reply("nightly", ReleasePage)) is UpdateOutcome.Failed { Reason: UpdateFailure.NoVersion { Tag: "nightly" } },
+            "A tag that is not a version was not named as the reason.");
 
         foreach (var malformed in new[] { "", "{", "[]", "\"text\"", "{\"tag_name\": 140}", "{\"html_url\": \"" + ReleasePage + "\"}" })
             Check(await CheckReplyAsync(Encoding.UTF8.GetBytes(malformed)) is UpdateOutcome.Failed,
@@ -86,8 +86,8 @@ static class UpdateCheckChecks
             await Task.Delay(Timeout.Infinite, token);
             return [];
         }, Running, TimeSpan.FromMilliseconds(50));
-        Check(await hanging.CheckAsync(CancellationToken.None) is UpdateOutcome.Failed { Reason: var timeout } &&
-            timeout.Contains("didn’t answer"), "A check that timed out was not a failure that names the wait.");
+        Check(await hanging.CheckAsync(CancellationToken.None) is UpdateOutcome.Failed { Reason: UpdateFailure.TimedOut { Seconds: 1 } },
+            "A check that timed out was not a failure that names the wait.");
 
         using var closed = new CancellationTokenSource();
         var closing = hanging.CheckAsync(closed.Token);
@@ -103,13 +103,13 @@ static class UpdateCheckChecks
         }
         Check(canceled, "Closing the dialog did not cancel the check.");
 
-        Check(await Failing(new HttpRequestException("No such host is known.")) is UpdateOutcome.Failed { Reason: var offline } &&
-            offline.StartsWith("Couldn’t reach github.com") && offline.Contains("No such host is known."),
+        Check(await Failing(new HttpRequestException("No such host is known.")) is UpdateOutcome.Failed
+            { Reason: UpdateFailure.Unreachable { Detail: "No such host is known." } },
             "An unreachable GitHub did not state Windows' reason.");
         Check(await Failing(new HttpRequestException("Not found", null, HttpStatusCode.NotFound)) is UpdateOutcome.Failed,
             "A missing release was reported as up to date.");
         Check(await Failing(new HttpRequestException("Rate limit", null, HttpStatusCode.Forbidden)) is UpdateOutcome.Failed
-            { Reason: var limited } && limited.Contains("Try again in an hour"), "GitHub's rate limit was not named.");
+            { Reason: UpdateFailure.RateLimited }, "GitHub's rate limit was not named.");
         Check(await Failing(new InvalidDataException("too large")) is UpdateOutcome.Failed,
             "A reply over the size limit was read.");
 

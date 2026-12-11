@@ -115,7 +115,8 @@ static class PreferencesChecks
         Check(editor.Key == SearchKey && editor.CanRemove, "Choosing a command did not offer its key for Remove.");
         await editor.RemoveAsync();
         editor.Capture(NewKey);
-        Check(editor.CanAssign && !editor.IsTaken && editor.Message.Length == 0, "A free key could not be assigned.");
+        Check(editor.CanAssign && !editor.IsTaken && editor.Proposal is ShortcutEdit.Accepted && editor.SaveError is null,
+            "A free key could not be assigned.");
         await editor.AssignAsync();
         Check(first.Commands.Resolve(NewKey, editingText: false)?.Id == CommandId.ShowSearch &&
             first.Commands.Resolve(SearchKey, editingText: false) is null,

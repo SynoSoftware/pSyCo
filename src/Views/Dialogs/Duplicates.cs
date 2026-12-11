@@ -19,21 +19,34 @@ internal sealed partial class Dialogs
     /// content, or several of them, as Total Commander's Find duplicate files asks.</summary>
     internal async Task<DuplicateSearch?> EditDuplicateSearchAsync(string folder)
     {
-        var place = new TextBox { Header = "Folder", Text = folder, AccessKey = "F", IsSpellCheckEnabled = false };
+        var place = new TextBox
+        {
+            Header = Strings.Get("duplicates", "folder"), Text = folder, AccessKey = Strings.Get("duplicates", "folder_key"),
+            IsSpellCheckEnabled = false,
+        };
         AutomationProperties.SetAutomationId(place, "DuplicatesFolder");
-        var name = new CheckBox { Content = "Same name", AccessKey = "N", IsChecked = _duplicatesByName };
-        var size = new CheckBox { Content = "Same size", AccessKey = "S", IsChecked = _duplicatesBySize };
-        var content = new CheckBox { Content = "Same content", AccessKey = "C", IsChecked = _duplicatesByContent };
-        ToolTipService.SetToolTip(content,
-            "Reads the files that share a size, so the copies are certainly the same. Empty files are left out.");
+        var name = new CheckBox
+        {
+            Content = Strings.Get("duplicates", "same_name"), AccessKey = Strings.Get("duplicates", "same_name_key"), IsChecked = _duplicatesByName,
+        };
+        var size = new CheckBox
+        {
+            Content = Strings.Get("duplicates", "same_size"), AccessKey = Strings.Get("duplicates", "same_size_key"), IsChecked = _duplicatesBySize,
+        };
+        var content = new CheckBox
+        {
+            Content = Strings.Get("duplicates", "same_content"), AccessKey = Strings.Get("duplicates", "same_content_key"),
+            IsChecked = _duplicatesByContent,
+        };
+        ToolTipService.SetToolTip(content, Strings.Get("duplicates", "same_content_tip"));
         var dialog = new Dialog
         {
-            Title = "Find duplicates",
+            Title = Strings.Caption(CommandId.FindDuplicates),
             Glyph = Segoe.Files,
             Content = Lines(place, name, size, content),
-            PrimaryButtonText = "Find",
+            PrimaryButtonText = Strings.Get("buttons", "find"),
             PrimaryGlyph = Segoe.Search,
-            PrimaryToolTip = "Show the files of this folder and its subfolders that have a copy, the copies of each file together",
+            PrimaryToolTip = Strings.Get("duplicates", "find_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "FindDuplicatesDialog");
         place.Loaded += (_, _) => place.SelectAll();
@@ -69,8 +82,8 @@ internal sealed partial class Dialogs
             var valid = FullFolder(place.Text) is not null;
             var compares = name.IsChecked == true || size.IsChecked == true || content.IsChecked == true;
             dialog.IsPrimaryButtonEnabled = valid && compares;
-            dialog.Footer = !valid ? new DialogFooter.Detail("Enter a folder’s full path.")
-                : !compares ? new DialogFooter.Detail("Choose what the copies share.") : null;
+            dialog.Footer = !valid ? new DialogFooter.Detail(Strings.Get("duplicates", "enter_folder"))
+                : !compares ? new DialogFooter.Detail(Strings.Get("duplicates", "choose_shared")) : null;
         }
     }
 
@@ -81,22 +94,30 @@ internal sealed partial class Dialogs
         const int Newest = 0, Oldest = 1, FirstByPath = 2, InFolder = 3;
         var keep = new RadioButtons
         {
-            Header = "Keep", AccessKey = "K",
-            Items = { "The newest copy", "The oldest copy", "The first copy by path", "The copies in a folder" },
+            Header = Strings.Get("duplicates", "keep"), AccessKey = Strings.Get("duplicates", "keep_key"),
+            Items =
+            {
+                Strings.Get("duplicates", "keep_newest"), Strings.Get("duplicates", "keep_oldest"),
+                Strings.Get("duplicates", "keep_first_by_path"), Strings.Get("duplicates", "keep_in_folder"),
+            },
             SelectedIndex = _duplicateKeep,
         };
         AutomationProperties.SetAutomationId(keep, "DuplicateKeep");
-        var place = new TextBox { Header = "Folder", Text = folder, AccessKey = "F", IsSpellCheckEnabled = false };
-        ToolTipService.SetToolTip(place, "Copies in this folder and its subfolders stay. A group with no copy here keeps its newest.");
+        var place = new TextBox
+        {
+            Header = Strings.Get("duplicates", "folder"), Text = folder, AccessKey = Strings.Get("duplicates", "folder_key"),
+            IsSpellCheckEnabled = false,
+        };
+        ToolTipService.SetToolTip(place, Strings.Get("duplicates", "keep_folder_tip"));
         AutomationProperties.SetAutomationId(place, "DuplicateKeepFolder");
         var dialog = new Dialog
         {
-            Title = "Select duplicates",
+            Title = Strings.Caption(CommandId.SelectDuplicates),
             Glyph = Segoe.SquareCheck,
-            Content = Lines(Sentence("Marks the other copies of each group. Nothing is deleted until you press Delete."), keep, place),
-            PrimaryButtonText = "Select",
+            Content = Lines(Sentence(Strings.Get("duplicates", "select_detail")), keep, place),
+            PrimaryButtonText = Strings.Get("duplicates", "select"),
             PrimaryGlyph = Segoe.SquareCheck,
-            PrimaryToolTip = "Mark every copy but the kept ones in each group",
+            PrimaryToolTip = Strings.Get("duplicates", "select_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "SelectDuplicatesDialog");
         keep.SelectionChanged += (_, _) => Check();
@@ -120,7 +141,7 @@ internal sealed partial class Dialogs
             place.Visibility = inFolder ? Visibility.Visible : Visibility.Collapsed;
             var valid = !inFolder || FullFolder(place.Text) is not null;
             dialog.IsPrimaryButtonEnabled = keep.SelectedIndex >= 0 && valid;
-            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a folder’s full path.");
+            dialog.Footer = valid ? null : new DialogFooter.Detail(Strings.Get("duplicates", "enter_folder"));
         }
     }
 

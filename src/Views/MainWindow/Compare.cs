@@ -24,12 +24,10 @@ public sealed partial class MainWindow
                 CompareWindow.Open(pair, this);
                 break;
             case CompareTargets.First first:
-                _status.ShowNotice($"{Path.GetFileName(first.Path)} has no file of the same name in the other panel. " +
-                    "Select the second file in the other panel, or select both files in one panel.");
+                _status.ShowNotice(Strings.Format("panel", "compare_no_counterpart", Path.GetFileName(first.Path)));
                 break;
             default:
-                _status.ShowNotice("Compare by content needs two files. Select two files, or put the cursor on a file " +
-                    "that the other panel's folder also holds.");
+                _status.ShowNotice(Strings.Get("panel", "compare_needs_two"));
                 break;
         }
     }
@@ -44,7 +42,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
         {
             if (!_isClosing)
-                _status.ShowNotice($"Couldn’t start the comparison tool “{tool.Program}”. {error.Message}");
+                _status.ShowNotice(Strings.Format("panel", "compare_tool_failed", tool.Program, error.Message));
         }
     }
 }

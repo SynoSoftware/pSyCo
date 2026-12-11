@@ -171,33 +171,33 @@ public sealed class Synchronize : INotifyPropertyChanged
     {
         TreeComparisonStep.Compared compared => Describe(compared.Totals),
         // The entries listed before the failure stay, so the reason shows here as well as in the empty list.
-        TreeComparisonStep.Failed failed => $"Can't compare. {Describe(failed.Reason)}",
-        null when _stopped => $"Stopped. {Count(_items, "item")} compared",
+        TreeComparisonStep.Failed failed => Strings.Format("synchronize", "failed_summary", Describe(failed.Reason)),
+        null when _stopped => Strings.FormatCount("synchronize", "stopped_summary", _items),
         _ => string.Empty
     };
 
     public string SynchronizeToolTip => _mirror
-        ? "Copy new and changed files, then ask before deleting the destination's extra items (Ctrl+Enter)"
-        : "Copy new and changed files and keep the destination's extra items (Ctrl+Enter)";
+        ? Strings.Get("synchronize", "start_mirror_tip")
+        : Strings.Get("synchronize", "start_tip");
 
     public string EmptyTitle => State switch
     {
-        SynchronizeState.NotCompared => "Not compared",
-        SynchronizeState.Comparing => _isBusyShown ? "Comparing…" : string.Empty,
-        SynchronizeState.Failed => "Can't compare",
-        SynchronizeState.Stopped when _all.Count == 0 => "Stopped",
-        _ when _all.Count == 0 => "The folders are the same",
-        _ => "Nothing to show"
+        SynchronizeState.NotCompared => Strings.Get("synchronize", "not_compared"),
+        SynchronizeState.Comparing => _isBusyShown ? Strings.Get("synchronize", "comparing") : string.Empty,
+        SynchronizeState.Failed => Strings.Get("synchronize", "failed"),
+        SynchronizeState.Stopped when _all.Count == 0 => Strings.Get("synchronize", "stopped"),
+        _ when _all.Count == 0 => Strings.Get("synchronize", "same_folders"),
+        _ => Strings.Get("synchronize", "nothing_shown")
     };
 
     public string EmptyDetail => State switch
     {
-        SynchronizeState.NotCompared => HasRoots ? "Compare the folders to see their differences." : "Enter both folders.",
+        SynchronizeState.NotCompared => HasRoots ? Strings.Get("synchronize", "compare_detail") : Strings.Get("synchronize", "enter_folders"),
         SynchronizeState.Comparing => string.Empty,
         SynchronizeState.Failed => Describe(((TreeComparisonStep.Failed)_outcome!).Reason),
-        SynchronizeState.Stopped when _all.Count == 0 => "Compare again to see the differences.",
+        SynchronizeState.Stopped when _all.Count == 0 => Strings.Get("synchronize", "stopped_detail"),
         _ when _all.Count == 0 => string.Empty,
-        _ => "Turn on more of the filters below."
+        _ => Strings.Get("synchronize", "nothing_shown_detail")
     };
 
     public bool CanRetry => State == SynchronizeState.Failed;
@@ -427,54 +427,69 @@ public sealed class Synchronize : INotifyPropertyChanged
     private string Busy()
     {
         if (_items == 0)
-            return "Comparing…";
-        var compared = $"Comparing… {Count(_items, "item")} compared";
+            return Strings.Get("synchronize", "comparing");
+        var compared = Strings.FormatCount("synchronize", "comparing_items", _items);
         return _contentFiles == 0 ? compared
-            : $"{compared} · content of {Count(_contentFiles, "file")} ({ByteSize.Format(_contentBytes)}) read";
+            : Join(compared, Strings.FormatCount("synchronize", "content_read", _contentFiles, ByteSize.Format(_contentBytes)));
     }
 
     private string Describe(TreeTotals totals)
     {
         List<string> parts = [];
         if (totals.Conflicts > 0)
-            parts.Add($"{Count(totals.Conflicts, "conflict")} to resolve first");
-        parts.Add(totals.CopyFiles == 0 ? "Nothing to copy" : $"Copy {Count(totals.CopyFiles, "file")} ({ByteSize.Format(totals.CopyBytes)})");
+            parts.Add(Strings.FormatCount("synchronize", "conflicts", totals.Conflicts));
+        parts.Add(totals.CopyFiles == 0 ? Strings.Get("synchronize", "nothing_to_copy")
+            : Strings.FormatCount("synchronize", "copy_files", totals.CopyFiles, ByteSize.Format(totals.CopyBytes)));
         if (totals.Unreadable > 0)
-            parts.Add(totals.Unreadable == 1 ? "1 file couldn't be compared and counts as different"
-                : $"{totals.Unreadable:N0} files couldn't be compared and count as different");
+            parts.Add(Strings.FormatCount("synchronize", "unreadable", totals.Unreadable));
         var extra = totals.DestinationOnly;
-        List<string> counts = [];
-        if (extra.Files != 0)
-            counts.Add(Count(extra.Files, "file"));
-        if (extra.Folders != 0)
-            counts.Add(Count(extra.Folders, "folder"));
-        if (counts.Count == 0)
-            parts.Add(_mirror ? "Nothing to delete" : "No extra items");
+        string? counts = (extra.Files, extra.Folders) switch
+        {
+            (0, 0) => null,
+            (_, 0) => Strings.FormatCount("synchronize", "files", extra.Files),
+            (0, _) => Strings.FormatCount("synchronize", "folders", extra.Folders),
+            _ => Strings.Format("synchronize", "files_and_folders", Strings.FormatCount("synchronize", "files", extra.Files),
+                Strings.FormatCount("synchronize", "folders", extra.Folders))
+        };
+        if (counts is null)
+            parts.Add(_mirror ? Strings.Get("synchronize", "nothing_to_delete") : Strings.Get("synchronize", "no_extra_items"));
         else
         {
-            var what = $"{string.Join(" and ", counts)} ({ByteSize.Format(extra.Bytes)})";
-            parts.Add(_mirror ? $"Delete {what}" : $"Keep {what} not in the source");
+            var bytes = ByteSize.Format(extra.Bytes);
+            parts.Add(_mirror ? Strings.Format("synchronize", "delete_extra", counts, bytes)
+                : Strings.Format("synchronize", "keep_extra", counts, bytes));
         }
         // Mirror's own review refuses a destination it cannot read whole, so it would delete nothing.
         if (totals.NotCompared > 0)
-            parts.Add(_mirror ? $"{Count(totals.NotCompared, "item")} not compared, so Mirror can't run"
-                : $"{Count(totals.NotCompared, "item")} not compared");
-        return string.Join(" · ", parts);
+            parts.Add(_mirror ? Strings.FormatCount("synchronize", "not_compared_mirror", totals.NotCompared)
+                : Strings.FormatCount("synchronize", "not_compared_items", totals.NotCompared));
+        return parts.Aggregate(Join);
     }
 
-    private static string Count(long count, string noun) => count == 1 ? $"1 {noun}" : $"{count:N0} {noun}s";
+    private static string Join(string first, string second) => Strings.Format("synchronize", "parts", first, second);
 
     // The comparison checks its roots as a whole, so the reasons here are about the two folders.
     private static string Describe(EntryEditOutcome reason) => reason switch
     {
-        EntryEditOutcome.DestinationInsideSource => "One folder is inside the other. Choose two separate folders.",
-        EntryEditOutcome.UnresolvedPath { Path: var path } => $"{path} isn't available, or an item in it changed during the comparison.",
-        EntryEditOutcome.Interrupted { Path: var path } => $"{path} stopped answering.",
-        EntryEditOutcome.Refused { Path: var path, WindowsError: 2 or 3 } => $"{path} doesn't exist.",
-        EntryEditOutcome.Refused { Path: var path } => $"Windows refused access to {path}.",
-        EntryEditOutcome.InvalidParent { Parent: var path } => $"{path} isn't available.",
-        _ => "The folders can't be compared."
+        EntryEditOutcome.DestinationInsideSource => Strings.Get("synchronize", "folders_nested"),
+        EntryEditOutcome.UnresolvedPath { Path: var path } => Strings.Format("synchronize", "unresolved", path),
+        EntryEditOutcome.Interrupted { Path: var path } => Strings.Format("synchronize", "interrupted", path),
+        EntryEditOutcome.Refused { Path: var path, WindowsError: 2 or 3 } => Strings.Format("synchronize", "missing", path),
+        EntryEditOutcome.Refused { Path: var path } => Strings.Format("synchronize", "refused", path),
+        EntryEditOutcome.InvalidParent { Parent: var path } => Strings.Format("synchronize", "unavailable", path),
+        _ => Strings.Get("synchronize", "cannot_compare")
     };
+
+    /// <summary>Announces the window's words and the listed rows' words again after a change of language. Nothing is compared again.</summary>
+    internal void RefreshText()
+    {
+        Raise(nameof(Summary));
+        Raise(nameof(SynchronizeToolTip));
+        Raise(nameof(EmptyTitle));
+        Raise(nameof(EmptyDetail));
+        foreach (var row in _rows)
+            row.RefreshText();
+    }
 
     private void RaiseActivity()
     {

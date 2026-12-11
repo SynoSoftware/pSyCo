@@ -6,37 +6,77 @@ using Syno.SyCo.Services.Storage;
 
 namespace Syno.SyCo.ViewModels;
 
-/// <summary>One shortcut from any program in Settings: its saved key and why it does not work, if it does not.</summary>
+/// <summary>Why a key the person pressed for a shortcut from any program was not saved.</summary>
+internal abstract record GlobalShortcutRefusal
+{
+    private GlobalShortcutRefusal() { }
+
+    /// <summary>The key has neither the Windows key nor two of Ctrl, Alt and Shift.</summary>
+    internal sealed record NeedsModifiers(Shortcut Key) : GlobalShortcutRefusal;
+
+    /// <summary>The other shortcut from any program has the key.</summary>
+    internal sealed record HeldByOther(GlobalShortcut Other, Shortcut Key) : GlobalShortcutRefusal;
+
+    /// <summary>The settings file could not be written; the detail is Windows' message.</summary>
+    internal sealed record NotSaved(string Detail) : GlobalShortcutRefusal;
+}
+
+/// <summary>
+/// One shortcut from any program in Settings: its saved key and why it does not work, if it does not. The texts are
+/// made when read, so a page shown after a change of language shows them in that language.
+/// </summary>
 public sealed class GlobalShortcutRow : INotifyPropertyChanged
 {
-    internal GlobalShortcutRow(GlobalShortcut shortcut, string label)
+    private readonly Func<Shortcut, string> _keyText;
+    private Shortcut? _key;
+    private GlobalShortcutRefusal? _refusal;
+    private GlobalShortcutState _state;
+
+    internal GlobalShortcutRow(GlobalShortcut shortcut, Func<Shortcut, string> keyText)
     {
         Shortcut = shortcut;
-        Label = label;
+        _keyText = keyText;
     }
 
     internal GlobalShortcut Shortcut { get; }
-    public string Label { get; }
-    public string KeyText { get; private set; } = string.Empty;
-    public bool CanClear { get; private set; }
+    public string Label => LabelOf(Shortcut);
+    public string KeyText => _key is { } key ? _keyText(key) : string.Empty;
+    public bool CanClear => _key is not null;
 
     /// <summary>Why the key was not taken or does not work; empty when it works.</summary>
-    public string Message { get; private set; } = string.Empty;
+    public string Message => _refusal switch
+    {
+        GlobalShortcutRefusal.NeedsModifiers needs => Strings.Format("presence", "needs_modifiers", _keyText(needs.Key)),
+        GlobalShortcutRefusal.HeldByOther held => Strings.Format("presence", "held_by_another", LabelOf(held.Other), _keyText(held.Key)),
+        GlobalShortcutRefusal.NotSaved failed => Strings.Format("presence", "not_saved", failed.Detail),
+        _ => _state switch
+        {
+            GlobalShortcutState.InUse => Strings.Get("presence", "in_use"),
+            GlobalShortcutState.Refused => Strings.Get("presence", "refused"),
+            _ => string.Empty
+        }
+    };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void Show(string keyText, string message)
+    internal static string LabelOf(GlobalShortcut shortcut) => shortcut switch
     {
-        if (KeyText != keyText)
+        GlobalShortcut.ShowCommander => Strings.Get("presence", "show_commander"),
+        _ => Strings.Get("presence", "show_search")
+    };
+
+    internal void Show(Shortcut? key, GlobalShortcutRefusal? refusal, GlobalShortcutState state)
+    {
+        if (_key != key)
         {
-            KeyText = keyText;
-            CanClear = keyText.Length != 0;
+            _key = key;
             PropertyChanged?.Invoke(this, new(nameof(KeyText)));
             PropertyChanged?.Invoke(this, new(nameof(CanClear)));
         }
-        if (Message != message)
+        if (_refusal != refusal || _state != state)
         {
-            Message = message;
+            _refusal = refusal;
+            _state = state;
             PropertyChanged?.Invoke(this, new(nameof(Message)));
         }
     }
@@ -50,16 +90,14 @@ internal sealed class GlobalShortcutEditor
 {
     private readonly PreferencesFile _preferences;
     private readonly GlobalShortcuts _registrations;
-    private readonly Func<Shortcut, string> _keyText;
-    private readonly Dictionary<GlobalShortcut, string> _refusals = [];
+    private readonly Dictionary<GlobalShortcut, GlobalShortcutRefusal> _refusals = [];
 
     internal GlobalShortcutEditor(PreferencesFile preferences, GlobalShortcuts registrations, Func<Shortcut, string> keyText)
     {
         _preferences = preferences;
         _registrations = registrations;
-        _keyText = keyText;
-        Commander = new(GlobalShortcut.ShowCommander, "Show Commander");
-        Search = new(GlobalShortcut.ShowSearch, "Show Search");
+        Commander = new(GlobalShortcut.ShowCommander, keyText);
+        Search = new(GlobalShortcut.ShowSearch, keyText);
         registrations.Changed += Refresh;
         preferences.Changed += Refresh;
         Refresh();
@@ -71,9 +109,9 @@ internal sealed class GlobalShortcutEditor
     internal Task CaptureAsync(GlobalShortcutRow row, Shortcut key)
     {
         var other = row == Commander ? Search : Commander;
-        var refusal = !GlobalShortcuts.Accepts(key)
-            ? $"{_keyText(key)} needs the Windows key or two of Ctrl, Alt and Shift."
-            : KeyOf(_preferences.Current, other.Shortcut) == key ? $"{other.Label} has {_keyText(key)}." : null;
+        GlobalShortcutRefusal? refusal = !GlobalShortcuts.Accepts(key)
+            ? new GlobalShortcutRefusal.NeedsModifiers(key)
+            : KeyOf(_preferences.Current, other.Shortcut) == key ? new GlobalShortcutRefusal.HeldByOther(other.Shortcut, key) : null;
         if (refusal is not null)
         {
             _refusals[row.Shortcut] = refusal;
@@ -96,7 +134,7 @@ internal sealed class GlobalShortcutEditor
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _refusals[row.Shortcut] = $"Couldn’t save the shortcut. {error.Message}";
+            _refusals[row.Shortcut] = new GlobalShortcutRefusal.NotSaved(error.Message);
         }
         Refresh();
     }
@@ -105,14 +143,8 @@ internal sealed class GlobalShortcutEditor
     {
         foreach (var row in new[] { Commander, Search })
         {
-            var key = KeyOf(_preferences.Current, row.Shortcut);
-            row.Show(key is { } saved ? _keyText(saved) : string.Empty, _refusals.GetValueOrDefault(row.Shortcut)
-                ?? _registrations.StateOf(row.Shortcut) switch
-                {
-                    GlobalShortcutState.InUse => "In use by another program",
-                    GlobalShortcutState.Refused => "Windows refused this shortcut",
-                    _ => string.Empty
-                });
+            row.Show(KeyOf(_preferences.Current, row.Shortcut), _refusals.GetValueOrDefault(row.Shortcut),
+                _registrations.StateOf(row.Shortcut));
         }
     }
 

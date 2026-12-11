@@ -15,14 +15,14 @@ internal sealed partial class Dialogs
     {
         var dialog = new Dialog
         {
-            Title = $"Save changes to {names}?",
+            Title = Strings.Format("dialogs", "save_changes", names),
             Glyph = Segoe.Save,
-            PrimaryButtonText = "Save",
+            PrimaryButtonText = Strings.Get("buttons", "save"),
             PrimaryGlyph = Segoe.Save,
-            PrimaryToolTip = "Save the changes to the files, then close",
-            SecondaryButtonText = "Don’t save",
+            PrimaryToolTip = Strings.Get("dialogs", "save_changes_tip"),
+            SecondaryButtonText = Strings.Get("buttons", "dont_save"),
             SecondaryGlyph = Segoe.X,
-            SecondaryToolTip = "Close and lose the changes",
+            SecondaryToolTip = Strings.Get("dialogs", "dont_save_tip"),
             Unasked = true,
         };
         AutomationProperties.SetAutomationId(dialog, "CompareSaveDialog");
@@ -42,13 +42,12 @@ internal sealed partial class Dialogs
     {
         var dialog = new Dialog
         {
-            Title = $"{Path.GetFileName(path)} changed on disk",
+            Title = Strings.Format("dialogs", "changed_on_disk", Path.GetFileName(path)),
             Glyph = Segoe.TriangleAlert,
-            Content = Lines(Fact(path),
-                Sentence("Another program changed the file after Compare read it, so it wasn’t saved. Your changes are kept.")),
-            PrimaryButtonText = "Save as",
+            Content = Lines(Fact(path), Sentence(Strings.Get("dialogs", "changed_on_disk_detail"))),
+            PrimaryButtonText = Strings.Get("buttons", "save_as"),
             PrimaryGlyph = Segoe.Save,
-            PrimaryToolTip = "Save the changes to another file",
+            PrimaryToolTip = Strings.Get("dialogs", "save_as_tip"),
             Unasked = true,
         };
         AutomationProperties.SetAutomationId(dialog, "CompareChangedOnDiskDialog");

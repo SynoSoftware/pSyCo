@@ -61,8 +61,40 @@ public enum IndexDriveState
     LeftOut
 }
 
-/// <summary>One drive on the Drives and service page.</summary>
-public sealed record IndexDriveRow(string Name, IndexDriveState State, string StateText, string Entries);
+/// <summary>One drive on the Drives and service page, with the facts its state is worded from when a cell shows it.</summary>
+/// <param name="Count">The entries the index holds for the drive; null when the service does not say or the page shows none.</param>
+public sealed record IndexDriveRow(string Name, IndexDriveState State, ulong? Count)
+{
+    /// <summary>An indexed drive's sizes and dates are not all read yet.</summary>
+    internal bool MetadataPending { get; init; }
+
+    /// <summary>How far an indexing drive's build has come; null when the service does not say.</summary>
+    internal IndexBuild? Build { get; init; }
+
+    /// <summary>The service's own words for why the drive is not indexed.</summary>
+    internal string? Reason { get; init; }
+
+    /// <summary>A phase the service reports that pSyCo does not know, so the drive counts as not indexed.</summary>
+    internal string? UnknownPhase { get; init; }
+
+    public string StateText => State switch
+    {
+        IndexDriveState.Indexed => MetadataPending ? Strings.Get("index", "indexed_pending") : Strings.Get("index", "indexed"),
+        IndexDriveState.Indexing => Build switch
+        {
+            { IsPreparing: true } => Strings.Get("index", "indexing_preparing"),
+            { Percent: { } percent } => Strings.Format("index", "indexing_percent", Math.Min(percent, (byte)100)),
+            { } build => Strings.Format("index", "indexing_entries", build.Entries),
+            null => Strings.Get("index", "indexing")
+        },
+        IndexDriveState.NotUpdating => Strings.Get("index", "not_updating"),
+        IndexDriveState.LeftOut => Strings.Get("index", "left_out"),
+        _ when UnknownPhase is { } phase => Strings.Format("index", "unknown_phase", phase),
+        _ => Reason is { Length: > 0 } reason ? Strings.Format("index", "not_indexed_reason", reason) : Strings.Get("index", "not_indexed")
+    };
+
+    public string Entries => Count is { } count ? Strings.FormatCount("index", "entries", (long)count) : string.Empty;
+}
 
 /// <summary>
 /// The index service and its drives as a person needs them: whether the service is installed, runs and answers,
@@ -84,12 +116,22 @@ internal sealed class IndexHealth : INotifyPropertyChanged
     private CancellationTokenSource? _observing;
     private IndexStatus? _status;
     private IReadOnlyList<string> _missingDrives = [];
+    // The service's own words for its failure, or Windows' words when _isWindowsFailure; empty when neither gave any.
     private string _failure = string.Empty;
+    private bool _isWindowsFailure;
+    private FixStep _fixStep;
+    private IndexFix _fixRun;
+    private ElevatedRun? _fixFailure;
     private long _reads;
 
     internal IndexHealth(IndexClient client) : this(new ServiceSource(client)) { }
 
-    internal IndexHealth(IIndexHealthSource source) => _source = source;
+    /// <remarks>The window keeps one for its whole life, so it never stops following the language.</remarks>
+    internal IndexHealth(IIndexHealthSource source)
+    {
+        _source = source;
+        Strings.Changed += ApplyText;
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -102,29 +144,32 @@ internal sealed class IndexHealth : INotifyPropertyChanged
 
     private static string HeadlineOf(IndexServiceHealth health) => health switch
     {
-        IndexServiceHealth.Checking => "Checking the index service…",
-        IndexServiceHealth.Answering => "The index service is running.",
-        IndexServiceHealth.NotAnswering => "The index service is starting, so searches wait for it.",
-        IndexServiceHealth.Stopped => "The index service is stopped, so you can't search.",
-        IndexServiceHealth.Disabled => "The index service is turned off, so you can't search.",
-        IndexServiceHealth.NotInstalled => "The index service isn't installed, so you can't search.",
-        IndexServiceHealth.OtherVersion => "The index service is a version pSyCo can't use.",
-        IndexServiceHealth.Untrusted => "The index service failed its owner check.",
-        _ => "pSyCo can't tell what state the index service is in."
+        IndexServiceHealth.Checking => Strings.Get("index", "checking"),
+        IndexServiceHealth.Answering => Strings.Get("index", "answering"),
+        IndexServiceHealth.NotAnswering => Strings.Get("index", "not_answering"),
+        IndexServiceHealth.Stopped => Strings.Get("index", "stopped"),
+        IndexServiceHealth.Disabled => Strings.Get("index", "disabled"),
+        IndexServiceHealth.NotInstalled => Strings.Get("index", "not_installed"),
+        IndexServiceHealth.OtherVersion => Strings.Get("index", "other_version"),
+        IndexServiceHealth.Untrusted => Strings.Get("index", "untrusted"),
+        _ => Strings.Get("index", "unreadable")
     };
 
     /// <summary>What the person can do or must know about <see cref="Headline"/>; empty when nothing.</summary>
     public string Detail => Health switch
     {
         IndexServiceHealth.Answering => _status!.Server,
-        IndexServiceHealth.NotAnswering => "pSyCo checks again every 2 seconds.",
-        IndexServiceHealth.NotInstalled => "Install Gozler, which provides the index service, and start the gozler service.",
-        IndexServiceHealth.OtherVersion =>
-            $"Update Gozler to the version that serves index protocol {IndexClient.ProtocolVersion}. The service says: {_failure}",
-        IndexServiceHealth.Untrusted => "Restart Windows so the gozler service starts first.",
-        IndexServiceHealth.Unreadable => _failure,
+        IndexServiceHealth.NotAnswering => Strings.Get("index", "not_answering_detail"),
+        IndexServiceHealth.NotInstalled => Strings.Get("index", "not_installed_detail"),
+        IndexServiceHealth.OtherVersion => Strings.Format("index", "other_version_detail", IndexClient.ProtocolVersion, FailureText),
+        IndexServiceHealth.Untrusted => Strings.Get("index", "untrusted_detail"),
+        IndexServiceHealth.Unreadable => FailureText,
         _ => string.Empty
     };
+
+    /// <summary>Why the service failed: the service's words, or Windows' after pSyCo's own sentence.</summary>
+    private string FailureText => _isWindowsFailure ? Strings.Format("index", "windows_unreadable", _failure)
+        : _failure.Length == 0 && Health == IndexServiceHealth.Unreadable ? Strings.Get("index", "no_reason") : _failure;
 
     internal IndexFix Fix => Health switch
     {
@@ -135,21 +180,58 @@ internal sealed class IndexHealth : INotifyPropertyChanged
 
     public bool HasFix => Fix != IndexFix.None;
     public bool CanFix => HasFix && !IsFixing;
-    public string FixCaption => Fix == IndexFix.TurnOn ? "Turn on" : "Start";
+    public string FixCaption => Fix == IndexFix.TurnOn ? Strings.Get("index", "turn_on") : Strings.Get("index", "start");
 
-    public string FixTooltip => Fix == IndexFix.TurnOn
-        ? "Let the gozler index service start with Windows, and start it now. Windows asks for permission."
-        : "Start the gozler index service. Windows asks for permission.";
+    public string FixTooltip => Fix == IndexFix.TurnOn ? Strings.Get("index", "turn_on_tip") : Strings.Get("index", "start_tip");
 
-    public bool IsFixing { get; private set; }
+    public bool IsFixing => _fixStep is FixStep.Running or FixStep.Waiting;
 
     /// <summary>The running fix's step, or how the last fix ended; empty when there is nothing to say.</summary>
-    public string FixMessage { get; private set; } = string.Empty;
+    public string FixMessage => _fixStep switch
+    {
+        FixStep.Running => _fixRun == IndexFix.TurnOn ? Strings.Get("index", "turning_on") : Strings.Get("index", "starting"),
+        FixStep.Waiting => Strings.Get("index", "waiting"),
+        FixStep.Refused => Strings.Get("index", "refused"),
+        FixStep.Failed => _fixRun == IndexFix.TurnOn
+            ? Strings.Format("index", "turn_on_failed", ReasonOf(_fixFailure!))
+            : Strings.Format("index", "start_failed", ReasonOf(_fixFailure!)),
+        FixStep.NoResponse => Strings.Get("index", "no_response"),
+        _ => string.Empty
+    };
+
+    private static string ReasonOf(ElevatedRun failure) => failure switch
+    {
+        ElevatedRun.Failed failed => failed.Reason,
+        ElevatedRun.Ended ended => Strings.Format("index", "commands_ended", ended.Code),
+        _ => Strings.Get("index", "commands_not_started")
+    };
 
     public IReadOnlyList<IndexDriveRow> Drives { get; private set; } = [];
 
     /// <summary>What the drive list holds and what it lacks, such as "Showing 9 of 12 drives. 3 drives are not indexed yet: E:\, F:\, G:\."</summary>
-    public string DriveSummary { get; private set; } = string.Empty;
+    public string DriveSummary
+    {
+        get
+        {
+            if (_status is null)
+                return Health == IndexServiceHealth.Checking ? string.Empty : Strings.Get("index", "drives_unreadable");
+            var total = Drives.Count + _missingDrives.Count;
+            return _missingDrives.Count == 0
+                ? Strings.FormatCount("index", "drives", total)
+                : Strings.FormatCount("index", "drives_missing", _missingDrives.Count, Drives.Count, total,
+                    string.Join(", ", _missingDrives));
+        }
+    }
+
+    private static readonly string[] Worded =
+        [nameof(Headline), nameof(Detail), nameof(FixCaption), nameof(FixTooltip), nameof(FixMessage), nameof(DriveSummary)];
+
+    /// <summary>Words the state again in the new language. A drive row words its state when a cell shows it.</summary>
+    private void ApplyText()
+    {
+        foreach (var name in Worded)
+            PropertyChanged?.Invoke(this, new(name));
+    }
 
     /// <summary>A surface that shows the index state starts or stops showing it.</summary>
     internal void SetViewing(IndexViewer viewer, bool viewing)
@@ -196,6 +278,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         IndexServiceHealth health;
         IndexStatus? status = null;
         var failure = string.Empty;
+        var isWindowsFailure = false;
         IReadOnlyList<string> windowsDrives = [];
         switch (outcome)
         {
@@ -216,7 +299,11 @@ internal sealed class IndexHealth : INotifyPropertyChanged
                 if (problem.Kind is IndexFailureKind.Unavailable or IndexFailureKind.TimedOut)
                 {
                     (health, var reason) = await ReadServiceAsync(cancellationToken);
-                    failure = reason ?? failure;
+                    if (reason is not null)
+                    {
+                        failure = reason;
+                        isWindowsFailure = true;
+                    }
                 }
                 else
                 {
@@ -227,8 +314,6 @@ internal sealed class IndexHealth : INotifyPropertyChanged
                         _ => IndexServiceHealth.Unreadable
                     };
                 }
-                if (health == IndexServiceHealth.Unreadable && failure.Length == 0)
-                    failure = "The index service gave no reason.";
                 break;
             default:
                 throw new InvalidOperationException("An index outcome is either available or failed.");
@@ -237,12 +322,15 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         if (read != _reads)
             return;
 
-        if (health != IndexServiceHealth.Answering && (health != Health || failure != _failure))
-            Remember(failure.Length == 0 ? HeadlineOf(health) : $"{HeadlineOf(health)} {failure}");
+        var changed = health != IndexServiceHealth.Answering &&
+            (health != Health || failure != _failure || isWindowsFailure != _isWindowsFailure);
         var recovered = health == IndexServiceHealth.Answering && Health != IndexServiceHealth.Answering;
         Health = health;
         _status = status;
         _failure = failure;
+        _isWindowsFailure = isWindowsFailure;
+        if (changed)
+            Remember(FailureText.Length == 0 ? Headline : Strings.Format("index", "headline_reason", Headline, FailureText));
         ShowDrives(status, windowsDrives);
         PropertyChanged?.Invoke(this, new(string.Empty));
         if (recovered)
@@ -264,7 +352,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         }
         catch (Win32Exception error)
         {
-            return (IndexServiceHealth.Unreadable, $"Windows can't say what state the gozler service is in: {error.Message}");
+            return (IndexServiceHealth.Unreadable, error.Message);
         }
     }
 
@@ -274,14 +362,12 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         {
             Drives = [];
             _missingDrives = [];
-            DriveSummary = Health == IndexServiceHealth.Checking ? string.Empty
-                : "pSyCo can't read the drives while the index service doesn't answer.";
             return;
         }
 
         var rows = status.Volumes.Select(Row)
             .Concat(status.ExcludedMounts.Select(mounts =>
-                new IndexDriveRow(NameOf(mounts, "A drive"), IndexDriveState.LeftOut, "Left out by the Include settings", string.Empty)))
+                new IndexDriveRow(NameOf(mounts, Strings.Get("index", "a_drive")), IndexDriveState.LeftOut, null)))
             .OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var known = status.Volumes.SelectMany(volume => volume.Mounts).Concat(status.ExcludedMounts.SelectMany(mounts => mounts))
@@ -289,34 +375,18 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         _missingDrives = windowsDrives.Where(root => !known.Contains(root)).ToArray();
         if (!rows.SequenceEqual(Drives))
             Drives = rows;
-
-        var total = rows.Length + _missingDrives.Count;
-        DriveSummary = _missingDrives.Count == 0
-            ? total == 1 ? "1 drive." : $"{total:N0} drives."
-            : $"Showing {rows.Length:N0} of {total:N0} drives. " + (_missingDrives.Count == 1
-                ? $"1 drive is not indexed yet: {_missingDrives[0]}"
-                : $"{_missingDrives.Count:N0} drives are not indexed yet: {string.Join(", ", _missingDrives)}");
     }
 
     private static IndexDriveRow Row(IndexVolume volume)
     {
         var name = NameOf(volume.Mounts, volume.Id);
-        var entries = volume.Entries is { } count ? count == 1 ? "1 entry" : $"{count:N0} entries" : string.Empty;
         return volume.Phase switch
         {
-            "Live" or "Snapshot" => new(name, IndexDriveState.Indexed,
-                volume.MetadataPending ? "Indexed, some sizes and dates unknown" : "Indexed", entries),
-            "Bootstrapping" or "Rescanning" => new(name, IndexDriveState.Indexing, volume.Build switch
-            {
-                { IsPreparing: true } => "Indexing: preparing the index",
-                { Percent: { } percent } => $"Indexing: {Math.Min(percent, (byte)100)}%",
-                { } build => $"Indexing: {build.Entries:N0} entries read",
-                null => "Indexing"
-            }, entries),
-            "Offline" => new(name, IndexDriveState.NotUpdating, "Indexed, but changes aren't followed", entries),
-            "Failed" => new(name, IndexDriveState.NotIndexed,
-                volume.FailureReason is { Length: > 0 } reason ? $"Not indexed: {reason}" : "Not indexed", string.Empty),
-            var phase => new(name, IndexDriveState.NotIndexed, $"Not indexed: the service reports \"{phase}\"", entries)
+            "Live" or "Snapshot" => new(name, IndexDriveState.Indexed, volume.Entries) { MetadataPending = volume.MetadataPending },
+            "Bootstrapping" or "Rescanning" => new(name, IndexDriveState.Indexing, volume.Entries) { Build = volume.Build },
+            "Offline" => new(name, IndexDriveState.NotUpdating, volume.Entries),
+            "Failed" => new(name, IndexDriveState.NotIndexed, null) { Reason = volume.FailureReason },
+            var phase => new(name, IndexDriveState.NotIndexed, volume.Entries) { UnknownPhase = phase }
         };
     }
 
@@ -328,44 +398,44 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         var fix = Fix;
         if (fix == IndexFix.None || IsFixing)
             return;
-        ShowFix(true, fix == IndexFix.TurnOn ? "Turning on the service…" : "Starting the service…");
+        _fixRun = fix;
+        ShowFix(FixStep.Running);
         var run = await (fix == IndexFix.TurnOn ? _source.TurnOnServiceAsync() : _source.StartServiceAsync());
         switch (run)
         {
             case ElevatedRun.Refused:
-                ShowFix(false, "Permission wasn't granted.");
+                ShowFix(FixStep.Refused);
                 return;
-            case ElevatedRun.Failed failed:
-                var message = $"Couldn't {(fix == IndexFix.TurnOn ? "turn on" : "start")} the service. {failed.Reason}";
-                Remember(message);
-                ShowFix(false, message);
+            case not ElevatedRun.Done:
+                _fixFailure = run;
+                ShowFix(FixStep.Failed);
+                Remember(FixMessage);
                 return;
         }
 
-        ShowFix(true, "Waiting for the service to respond…");
+        ShowFix(FixStep.Waiting);
         var deadline = DateTime.UtcNow + FixWait;
         while (true)
         {
             await RefreshAsync();
             if (Health == IndexServiceHealth.Answering)
             {
-                ShowFix(false, string.Empty);
+                ShowFix(FixStep.None);
                 return;
             }
             if (DateTime.UtcNow >= deadline)
             {
-                Remember("The service didn't respond after the commands ran.");
-                ShowFix(false, "The service didn't respond after the commands ran.");
+                ShowFix(FixStep.NoResponse);
+                Remember(FixMessage);
                 return;
             }
             await Task.Delay(FixPoll);
         }
     }
 
-    private void ShowFix(bool running, string message)
+    private void ShowFix(FixStep step)
     {
-        IsFixing = running;
-        FixMessage = message;
+        _fixStep = step;
         PropertyChanged?.Invoke(this, new(string.Empty));
     }
 
@@ -439,6 +509,21 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         public Task<ElevatedRun> StartServiceAsync() => IndexServiceControl.StartAsync();
         public Task<ElevatedRun> TurnOnServiceAsync() => IndexServiceControl.TurnOnAsync();
     }
+}
+
+/// <summary>Where the window's fix of the index service stands, from the person's click to its end.</summary>
+internal enum FixStep
+{
+    None,
+    Running,
+
+    /// <summary>The commands ran; the window waits for the service to answer.</summary>
+    Waiting,
+    Refused,
+    Failed,
+
+    /// <summary>The service did not answer in time after the commands ran.</summary>
+    NoResponse
 }
 
 /// <summary>A surface that shows <see cref="IndexHealth"/>. The Drives and service task counts only while the Settings page shows.</summary>

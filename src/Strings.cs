@@ -10,7 +10,8 @@ namespace Syno.SyCo;
 /// <summary>
 /// The window's text in its language: the one source of every caption, read from the catalogues embedded from
 /// <c>Resources/&lt;tag&gt;.json</c>. A key is a group and a name, such as <c>menu.file</c>. Numbers and dates in a
-/// message follow the Windows regional format, which the language does not change. Use it on the window thread.
+/// message follow the Windows regional format, which the language does not change. Any thread may read a message: a
+/// loaded language never changes, and <see cref="Apply"/>, which runs on the window thread, replaces it whole.
 /// </summary>
 internal static partial class Strings
 {

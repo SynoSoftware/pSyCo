@@ -76,8 +76,8 @@ internal static class ShellItem
     internal static string? DescribeClipboard(int error) => error switch
     {
         0 => null,
-        ErrorClipboardBusy => "Another app is using the clipboard. Try again.",
-        _ => $"Couldn’t copy to the clipboard (Windows error {error})."
+        ErrorClipboardBusy => Strings.Get("shell", "clipboard_busy"),
+        _ => Strings.Format("shell", "clipboard_failed", error)
     };
 
     private static ShellFailure? SelectInFolder(string folder, string[] entries)

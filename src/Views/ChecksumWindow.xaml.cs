@@ -23,17 +23,20 @@ public sealed partial class ChecksumWindow : Window
     private readonly ChecksumVerifyActivity _activity;
     private readonly Tab _panel;
     private readonly Window _main;
+    private readonly string _checksumFiles;
     private long _shownList;
     private bool _activatesMain = true;
+    // What the last Select found: the files it marked, null when the panel had left the folder; null before a Select.
+    private (int? Marked, int Problems)? _selected;
 
     private ChecksumWindow(ChecksumVerifyActivity activity, string checksumFiles, Tab panel, Window main, string? expected)
     {
         _activity = activity;
         _panel = panel;
         _main = main;
+        _checksumFiles = checksumFiles;
         Model = new ChecksumResults(activity.Source ?? string.Empty, expected);
         InitializeComponent();
-        Title = $"{checksumFiles} - Verify checksums";
         SourceText.Text = activity.Source ?? string.Empty;
         StopButton.Glyph = CommandIcons.Stop;
 
@@ -50,7 +53,6 @@ public sealed partial class ChecksumWindow : Window
         Model.Show(activity.Progress.Checks);
         if (activity.HasEnded)
             Model.End(activity.Report);
-        ShowVerdict();
 
         StopButton.Click += (_, _) => Stop();
         CloseButton.Click += (_, _) => Close();
@@ -72,9 +74,24 @@ public sealed partial class ChecksumWindow : Window
         Root.KeyboardAccelerators.Add(escape);
         Root.Loaded += (_, _) => Results.Focus(FocusState.Programmatic);
         Closed += OnClosed;
+        Strings.Changed += ApplyText;
+        ApplyText();
     }
 
     internal ChecksumResults Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>Sets the text that code builds in the current language; the rows, the filter and the selection stay.</summary>
+    private void ApplyText()
+    {
+        Title = Strings.Format("checksum_results", "title", _checksumFiles);
+        Results.Strings = Strings.Table;
+        Model.RefreshText();
+        ShowVerdict();
+        ShowSelected();
+    }
 
     /// <summary>Opens the list of a Verify that File operations accepted, below and to the right of the last one.</summary>
     /// <param name="checksumFiles">The checksum file's name, or how many files the Verify reads.</param>
@@ -154,13 +171,17 @@ public sealed partial class ChecksumWindow : Window
     private void SelectProblems()
     {
         var names = Model.ProblemNames(out var problems);
-        SelectNotice.Text = _panel.MarkOnly(Model.Folder, names) switch
-        {
-            null => $"The panel no longer shows {Model.Folder}.",
-            int marked when marked == problems => $"Selected {marked:N0} files in the panel.",
-            int marked => $"Selected {marked:N0} of {problems:N0} files with problems. The others are missing, hidden or in other folders."
-        };
+        _selected = (_panel.MarkOnly(Model.Folder, names), problems);
+        ShowSelected();
     }
+
+    private void ShowSelected() => SelectNotice.Text = _selected switch
+    {
+        null => string.Empty,
+        ({ } marked, var problems) when marked == problems => Strings.Format("checksum_results", "selected_all", marked),
+        ({ } marked, var problems) => Strings.Format("checksum_results", "selected_some", marked, problems),
+        _ => Strings.Format("checksum_results", "panel_moved", Model.Folder)
+    };
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -196,6 +217,7 @@ public sealed partial class ChecksumWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         s_open.Remove(this);
+        Strings.Changed -= ApplyText;
         Model.PropertyChanged -= OnModelChanged;
         _activity.PropertyChanged -= OnActivityChanged;
         // Windows would otherwise activate whichever window was behind this one. A main window

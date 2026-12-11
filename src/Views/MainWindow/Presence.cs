@@ -46,13 +46,16 @@ public sealed partial class MainWindow
             action();
     });
 
+    // Built each time the person opens the menu, so it is in the language the window shows.
     private IReadOnlyList<NotificationMenuItem> NotificationMenu() =>
     [
-        new(MenuText("Show Commander", _preferences.Current.ShowCommanderShortcut), () => Post(() => ShowFromAnywhere(CommandId.ShowCommander))),
-        new(MenuText("Show Search", _preferences.Current.ShowSearchShortcut), () => Post(() => ShowFromAnywhere(CommandId.ShowSearch))),
-        new("File operations", () => Post(() => ShowFromAnywhere(CommandId.ShowOperations))),
+        new(MenuText(GlobalShortcutRow.LabelOf(GlobalShortcut.ShowCommander), _preferences.Current.ShowCommanderShortcut),
+            () => Post(() => ShowFromAnywhere(CommandId.ShowCommander))),
+        new(MenuText(GlobalShortcutRow.LabelOf(GlobalShortcut.ShowSearch), _preferences.Current.ShowSearchShortcut),
+            () => Post(() => ShowFromAnywhere(CommandId.ShowSearch))),
+        new(Strings.Caption(CommandId.ShowOperations), () => Post(() => ShowFromAnywhere(CommandId.ShowOperations))),
         new(null, null),
-        new("Exit", () => Post(RequestExit)),
+        new(Strings.Caption(CommandId.Exit), () => Post(RequestExit)),
     ];
 
     private static string MenuText(string caption, Shortcut? key) => key is { } shortcut ? $"{caption}\t{ShortcutText(shortcut)}" : caption;
@@ -126,8 +129,8 @@ public sealed partial class MainWindow
         _isShowingRunningNotice = true;
         try
         {
-            if (!await _notificationIcon.ShowNoticeAsync("pSyCo is still running",
-                    "Operations go on. To exit, right-click the pSyCo icon in the notification area and choose Exit.") ||
+            if (!await _notificationIcon.ShowNoticeAsync(Strings.Get("presence", "notice_title"),
+                    Strings.Get("presence", "notice_text")) ||
                 _isClosing)
                 return;
             await _preferences.UpdateAsync(current => current with { HasShownRunningNotice = true });

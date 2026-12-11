@@ -48,11 +48,10 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private bool _isScrolling;
     private bool _isClosed;
     private bool _isReading;
-    private string? _taskLabel;
-    private string? _notice;
+    private Activity? _activity;
+    private Note? _notice;
     private ViewerNoticeKind _noticeKind;
-    private string _failureTitle = string.Empty;
-    private string _failureDetail = string.Empty;
+    private Failure? _failure;
 
     // The shown page. Mode and encoding change only with the page that shows them.
     private ViewerMode _mode;
@@ -111,10 +110,13 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public string Name { get; private set; }
 
-    public string Title => _files.Length > 1 ? $"{Name} ({_fileIndex + 1} of {_files.Length}) – View" : $"{Name} – View";
+    public string Title => _files.Length > 1
+        ? Strings.Format("viewer", "title_of", Name, _fileIndex + 1, _files.Length)
+        : Strings.Format("viewer", "title", Name);
 
     /// <summary>"Text" or "Hex" while a page shows.</summary>
-    public string ModeName => !IsPageShown ? string.Empty : _mode == ViewerMode.Hex ? "Hex" : "Text";
+    public string ModeName => !IsPageShown ? string.Empty
+        : _mode == ViewerMode.Hex ? Strings.Get("viewer", "hex") : Strings.Get("viewer", "text");
 
     public ViewerState State { get; private set; }
 
@@ -122,13 +124,24 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public string EmptyTitle => State switch
     {
-        ViewerState.Opening => _unpacked is { } bytes ? $"Unpacking… {ByteSize.Format(bytes)}"
-            : _isReading ? "Reading…" : string.Empty,
-        ViewerState.Failed => _failureTitle,
+        ViewerState.Opening => _unpacked is { } bytes ? Strings.Format("viewer", "unpacking", ByteSize.Format(bytes))
+            : _isReading ? Strings.Get("viewer", "reading") : string.Empty,
+        ViewerState.Failed when _failure is { } failure => failure.Step switch
+        {
+            Step.Unpack => Strings.Format("viewer", "unpack_failed", failure.Name),
+            Step.Read => Strings.Format("viewer", "read_failed", failure.Name),
+            _ => Strings.Format("viewer", "open_failed", failure.Name)
+        },
         _ => string.Empty
     };
 
-    public string EmptyDetail => State == ViewerState.Failed ? _failureDetail : string.Empty;
+    public string EmptyDetail => State != ViewerState.Failed || _failure is not { } failure ? string.Empty
+        : failure.Reason switch
+        {
+            FailureReason.Damaged => Strings.Get("viewer", "damaged_in_archive"),
+            FailureReason.NotWritten => Strings.Get("viewer", "not_written"),
+            _ => failure.Detail
+        };
 
     public bool CanRetry => State == ViewerState.Failed;
 
@@ -144,14 +157,14 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public string EncodingName => IsText ? NameOf(_encoding) : string.Empty;
 
-    public string SizeText => _file is { } file && IsPageShown ? $"{file.Length:N0} bytes" : string.Empty;
+    public string SizeText => _file is { } file && IsPageShown ? Strings.Format("viewer", "size", file.Length) : string.Empty;
 
     /// <summary>"Top", a percentage or "End" in Text; the first row's offset in Hex.</summary>
     public string PositionText => _file is not { } file || !IsPageShown ? string.Empty
         : _mode == ViewerMode.Hex ? _top.ToString(file.Length >= 1L << 32 ? "X16" : "X8")
-        : IsAtStart ? "Top"
-        : ShowsEnd ? "End"
-        : $"{VisibleStart * 100 / Math.Max(1, file.Length)}%";
+        : IsAtStart ? Strings.Get("viewer", "top")
+        : ShowsEnd ? Strings.Get("viewer", "end")
+        : Strings.Format("viewer", "percent", VisibleStart * 100 / Math.Max(1, file.Length));
 
     /// <summary>The rows on screen, one per line of text.</summary>
     public string PageText { get; private set; } = string.Empty;
@@ -167,9 +180,16 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <summary>False while the whole file shows, as Notepad's scroll bar is.</summary>
     public bool CanScroll => IsShown() && !(IsAtStart && ShowsEnd);
 
-    public string Notice => _isReading && IsPageShown ? "Reading…" : _taskLabel ?? _notice ?? string.Empty;
+    public string Notice => _isReading && IsPageShown ? Strings.Get("viewer", "reading")
+        : _activity is { } activity ? activity switch
+        {
+            Activity.GoingToLine => Strings.Get("viewer", "going_to_line"),
+            Activity.Searching => Strings.Get("viewer", "searching"),
+            _ => Strings.Get("viewer", "copying")
+        }
+        : _notice is { } notice ? Words(notice) : string.Empty;
 
-    public ViewerNoticeKind NoticeKind => _isReading && IsPageShown || _taskLabel is not null
+    public ViewerNoticeKind NoticeKind => _isReading && IsPageShown || _activity is not null
         ? ViewerNoticeKind.Progress
         : _notice is null ? ViewerNoticeKind.None : _noticeKind;
 
@@ -237,7 +257,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     internal bool HasFindQuery => _findText.Length > 0;
 
     /// <summary>Progress shows, so Escape stops that work instead of closing the window.</summary>
-    internal bool IsBusy => _isReading && IsPageShown || _taskLabel is not null;
+    internal bool IsBusy => _isReading && IsPageShown || _activity is not null;
 
     private bool HasSelection => IsShown() && EffectiveSelection is { } selection && selection.End > selection.Start;
 
@@ -318,24 +338,26 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _pendingRows = 0;
         _ = Work.ObserveAsync(ShowReadingAsync(request));
         ViewerFile? opened = null;
-        var verb = "open";
+        var step = Step.Open;
         try
         {
             if (_archiveFile is { } packed && _copy is null)
             {
-                verb = "unpack";
+                step = Step.Unpack;
                 if (await UnpackAsync(packed, request) is not { } copy)
                     return;
                 if (copy.File is not { } copied)
                 {
                     _ = Work.ObserveAsync(Task.Run(copy.Remove));
-                    Fail(verb, new InvalidDataException(copy.Report.Items is [{ Outcome: ExtractOutcome.Damaged }]
-                        ? "The file is damaged in the archive." : copy.Report.Failure?.Message ?? "The file could not be written."));
+                    Fail(copy.Report.Items is [{ Outcome: ExtractOutcome.Damaged }]
+                        ? new Failure(step, Name, FailureReason.Damaged)
+                        : copy.Report.Failure?.Message is { } message ? new Failure(step, Name, FailureReason.Given, message)
+                        : new Failure(step, Name, FailureReason.NotWritten));
                     return;
                 }
                 _copy = copy;
                 _path = copied;
-                verb = "open";
+                step = Step.Open;
             }
             opened = await ViewerFile.OpenAsync(_path, request.Token);
             if (_read != request)
@@ -346,7 +368,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             if (old is not null)
                 _ = Work.ObserveAsync(old.DisposeAsync().AsTask());
 
-            verb = "read";
+            step = Step.Read;
             if (!hadShown)
                 (mode, encoding) = (file.Format.Mode, file.Format.Encoding);
             var page = !hadShown ? await ReadPageAsync(file, mode, encoding, new(StartOf(file, mode, encoding), 0), request.Token)
@@ -363,7 +385,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_read == request)
-                Fail(verb, error);
+                Fail(step, error);
         }
         finally
         {
@@ -443,7 +465,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         {
             case ViewerTarget.Percent { Value: > 100d }:
                 GoToEnd();
-                SetNotice("The file ends at 100%. This is its end.", ViewerNoticeKind.Warning);
+                SetNotice(new Note.PastPercent(), ViewerNoticeKind.Warning);
                 return true;
             case ViewerTarget.Percent percent:
                 SetNotice(null, ViewerNoticeKind.None);
@@ -451,8 +473,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 return true;
             case ViewerTarget.Offset { Bytes: var bytes } when bytes >= file.Length:
                 GoToEnd();
-                SetNotice($"The file has {file.Length:N0} bytes, so offset {bytes:N0} is past its end. This is its end.",
-                    ViewerNoticeKind.Warning);
+                SetNotice(new Note.PastOffset(file.Length, bytes), ViewerNoticeKind.Warning);
                 return true;
             case ViewerTarget.Offset offset:
                 SetNotice(null, ViewerNoticeKind.None);
@@ -462,9 +483,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 _ = Work.ObserveAsync(GoToLineAsync(line.Number));
                 return true;
             default:
-                SetNotice(_mode == ViewerMode.Hex
-                    ? "Type an offset, such as 4096 or 0x1000, or a percent, such as 50%."
-                    : "Type a line number, an offset such as 0x1000, or a percent, such as 50%.", ViewerNoticeKind.Warning);
+                SetNotice(new Note.GoToHelp(_mode), ViewerNoticeKind.Warning);
                 return false;
         }
     }
@@ -480,7 +499,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _task = request;
         previous?.Cancel();
         SetNotice(null, ViewerNoticeKind.None);
-        _ = Work.ObserveAsync(ShowTaskAsync(request, "Going to the line…"));
+        _ = Work.ObserveAsync(ShowTaskAsync(request, Activity.GoingToLine));
         try
         {
             var (start, lines) = await FindLineAsync(file, encoding, number, request.Token);
@@ -493,8 +512,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 return;
             }
             GoToEnd();
-            SetNotice($"The file has {lines:N0} lines, so line {number:N0} is past its end. This is its end.",
-                ViewerNoticeKind.Warning);
+            SetNotice(new Note.PastLine(lines, number), ViewerNoticeKind.Warning);
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
         {
@@ -502,14 +520,14 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_task == request)
-                SetNotice($"Windows couldn’t read {Name}: {Describe(error)}", ViewerNoticeKind.Error);
+                SetNotice(new Note.ReadFailed(Name, Describe(error)), ViewerNoticeKind.Error);
         }
         finally
         {
             if (_task == request)
             {
                 _task = null;
-                SetTaskLabel(null);
+                SetActivity(null);
             }
         }
     }
@@ -595,7 +613,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         {
             task.Cancel();
             _task = null;
-            SetTaskLabel(null);
+            SetActivity(null);
         }
         return true;
     }
@@ -628,7 +646,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             return;
         _task?.Cancel();
         _task = null;
-        SetTaskLabel(null);
+        SetActivity(null);
         SetNotice(null, ViewerNoticeKind.None);
         _fileIndex = index;
         _path = _files[index];
@@ -753,7 +771,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_read == request)
-                Fail("read", error);
+                Fail(Step.Read, error);
             return false;
         }
         finally
@@ -1134,12 +1152,12 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         ViewerHexPattern? pattern = null;
         if (_hexBytes && !ViewerHexPattern.TryParse(text, out pattern))
         {
-            SetNotice("Type pairs of hex digits, such as 4D 5A.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.HexPairs(), ViewerNoticeKind.Warning);
             return;
         }
         if (!_hexBytes && text.Length > ViewerFile.MaxFindTextLength)
         {
-            SetNotice($"Find takes up to {ViewerFile.MaxFindTextLength:N0} characters.", ViewerNoticeKind.Warning);
+            SetNotice(new Note.FindLimit(), ViewerNoticeKind.Warning);
             return;
         }
         s_lastFind = text;
@@ -1154,7 +1172,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _task = request;
         previous?.Cancel();
         SetNotice(null, ViewerNoticeKind.None);
-        _ = Work.ObserveAsync(ShowTaskAsync(request, "Searching…"));
+        _ = Work.ObserveAsync(ShowTaskAsync(request, Activity.Searching));
         try
         {
             var match = pattern is not null
@@ -1165,7 +1183,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 return;
             if (match is not { } found)
             {
-                SetNotice($"Couldn’t find “{text}”.", ViewerNoticeKind.Warning);
+                SetNotice(new Note.NotFound(text), ViewerNoticeKind.Warning);
                 return;
             }
             _anchor = found.Start;
@@ -1182,14 +1200,14 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_task == request)
-                SetNotice($"Windows couldn’t read {Name}: {Describe(error)}", ViewerNoticeKind.Error);
+                SetNotice(new Note.ReadFailed(Name, Describe(error)), ViewerNoticeKind.Error);
         }
         finally
         {
             if (_task == request)
             {
                 _task = null;
-                SetTaskLabel(null);
+                SetActivity(null);
             }
         }
     }
@@ -1207,7 +1225,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _task = request;
         previous?.Cancel();
         SetNotice(null, ViewerNoticeKind.None);
-        _ = Work.ObserveAsync(ShowTaskAsync(request, "Copying…"));
+        _ = Work.ObserveAsync(ShowTaskAsync(request, Activity.Copying));
         try
         {
             var copy = all
@@ -1215,21 +1233,20 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 : await file.ReadCopyAsync(mode, selection.Start, selection.End, encoding, request.Token);
             if (_task != request)
                 return;
-            var limit = $"{ViewerFile.MaxCopyCharacters / (1024.0 * 1024.0):0.0} MB";
             switch (copy)
             {
                 case ViewerCopy.Ready ready:
                     if (!await _putOnClipboard(ready.Text) && _task == request)
-                        SetNotice("Another program is using the clipboard. Try again in a moment.", ViewerNoticeKind.Error);
+                        SetNotice(new Note.ClipboardBusy(), ViewerNoticeKind.Error);
                     break;
                 case ViewerCopy.TooLarge when all:
-                    SetNotice($"{Name} is too large to copy. Copy takes files up to {limit} as text.", ViewerNoticeKind.Warning);
+                    SetNotice(new Note.FileTooLarge(Name), ViewerNoticeKind.Warning);
                     break;
                 case ViewerCopy.TooLarge:
-                    SetNotice($"The selection is too large to copy. Copy takes up to {limit} of text.", ViewerNoticeKind.Warning);
+                    SetNotice(new Note.SelectionTooLarge(), ViewerNoticeKind.Warning);
                     break;
                 case ViewerCopy.FileChanged:
-                    SetNotice($"{Name} changed since it was opened. Press F2 to read it again.", ViewerNoticeKind.Warning);
+                    SetNotice(new Note.FileChanged(Name), ViewerNoticeKind.Warning);
                     break;
             }
         }
@@ -1239,19 +1256,19 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_task == request)
-                SetNotice($"Windows couldn’t read {Name}: {Describe(error)}", ViewerNoticeKind.Error);
+                SetNotice(new Note.ReadFailed(Name, Describe(error)), ViewerNoticeKind.Error);
         }
         finally
         {
             if (_task == request)
             {
                 _task = null;
-                SetTaskLabel(null);
+                SetActivity(null);
             }
         }
     }
 
-    private async Task ShowTaskAsync(ReadCancellation request, string label)
+    private async Task ShowTaskAsync(ReadCancellation request, Activity activity)
     {
         try
         {
@@ -1262,8 +1279,40 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             return;
         }
         if (_task == request)
-            SetTaskLabel(label);
+            SetActivity(activity);
     }
+
+    /// <summary>Raises the text properties again after a change of language. <see cref="NoticeKind"/> is raised too,
+    /// because the window words it with a function that runs again only when it changes.</summary>
+    internal void RefreshText()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(Title), nameof(ModeName), nameof(EmptyTitle), nameof(EmptyDetail), nameof(SizeText),
+                     nameof(PositionText), nameof(Notice), nameof(NoticeKind),
+                 })
+            Raise(name);
+    }
+
+    private static string Words(Note note) => note switch
+    {
+        Note.PastPercent => Strings.Get("viewer", "past_percent"),
+        Note.PastOffset past => Strings.Format("viewer", "past_offset", past.Length, past.Offset),
+        Note.PastLine past => Strings.Format("viewer", "past_line", past.Lines, past.Line),
+        Note.GoToHelp { Mode: ViewerMode.Hex } => Strings.Get("viewer", "go_to_hex_help"),
+        Note.GoToHelp => Strings.Get("viewer", "go_to_text_help"),
+        Note.ReadFailed failed => Strings.Format("viewer", "read_error", failed.Name, failed.Detail),
+        Note.HexPairs => Strings.Get("viewer", "hex_pairs"),
+        Note.FindLimit => Strings.Format("viewer", "find_limit", ViewerFile.MaxFindTextLength),
+        Note.NotFound missing => Strings.Format("viewer", "not_found", missing.Text),
+        Note.ClipboardBusy => Strings.Get("viewer", "clipboard_busy"),
+        Note.FileTooLarge large => Strings.Format("viewer", "file_too_large", large.Name, CopyLimitMegabytes),
+        Note.SelectionTooLarge => Strings.Format("viewer", "selection_too_large", CopyLimitMegabytes),
+        Note.FileChanged changed => Strings.Format("viewer", "file_changed", changed.Name),
+        _ => string.Empty
+    };
+
+    private static double CopyLimitMegabytes => ViewerFile.MaxCopyCharacters / (1024.0 * 1024.0);
 
     // Windows' own words for the failure, such as "Access is denied.", when it is a Windows error.
     internal static string Describe(Exception error) =>
@@ -1271,10 +1320,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             ? new Win32Exception(error.HResult & 0xFFFF).Message
             : error.Message;
 
-    private void Fail(string verb, Exception error)
+    private void Fail(Step step, Exception error) => Fail(new Failure(step, Name, FailureReason.Given, Describe(error)));
+
+    private void Fail(Failure failure)
     {
-        _failureTitle = $"Windows couldn’t {verb} {Name}";
-        _failureDetail = Describe(error);
+        _failure = failure;
         _pendingRows = 0;
         SetState(ViewerState.Failed);
     }
@@ -1305,15 +1355,15 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         RaiseNotice();
     }
 
-    private void SetTaskLabel(string? label)
+    private void SetActivity(Activity? activity)
     {
-        if (_taskLabel == label)
+        if (_activity == activity)
             return;
-        _taskLabel = label;
+        _activity = activity;
         RaiseNotice();
     }
 
-    private void SetNotice(string? notice, ViewerNoticeKind kind)
+    private void SetNotice(Note? notice, ViewerNoticeKind kind)
     {
         if (_notice == notice && _noticeKind == kind)
             return;
@@ -1354,6 +1404,54 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     /// <summary>A place in the file: the start of a line or hex row, and the row within a wrapped line.</summary>
     private readonly record struct Position(long Top, int TopRow);
+
+    /// <summary>The step of opening a file that failed.</summary>
+    private enum Step
+    {
+        Open,
+        Unpack,
+        Read
+    }
+
+    private enum FailureReason
+    {
+        /// <summary>Windows or the archive gave its own words, the failure's detail.</summary>
+        Given,
+        Damaged,
+        /// <summary>The archive gave no reason why the file was not written.</summary>
+        NotWritten
+    }
+
+    /// <param name="Name">The file's name when the step failed.</param>
+    private sealed record Failure(Step Step, string Name, FailureReason Reason, string Detail = "");
+
+    /// <summary>The work whose progress the status line shows.</summary>
+    private enum Activity
+    {
+        GoingToLine,
+        Searching,
+        Copying
+    }
+
+    /// <summary>What the status line says, kept as facts; <see cref="Words"/> words it when it is read.</summary>
+    private abstract record Note
+    {
+        private Note() { }
+
+        internal sealed record PastPercent : Note;
+        internal sealed record PastOffset(long Length, long Offset) : Note;
+        internal sealed record PastLine(long Lines, long Line) : Note;
+        internal sealed record GoToHelp(ViewerMode Mode) : Note;
+        /// <param name="Detail">Windows' own words.</param>
+        internal sealed record ReadFailed(string Name, string Detail) : Note;
+        internal sealed record HexPairs : Note;
+        internal sealed record FindLimit : Note;
+        internal sealed record NotFound(string Text) : Note;
+        internal sealed record ClipboardBusy : Note;
+        internal sealed record FileTooLarge(string Name) : Note;
+        internal sealed record SelectionTooLarge : Note;
+        internal sealed record FileChanged(string Name) : Note;
+    }
 
     private sealed record Page(ViewerMode Mode, ViewerEncoding Encoding, Position At,
         IReadOnlyList<ViewerTextLine> Lines, IReadOnlyList<ViewerHexRow> HexRows, bool ReachesEnd);

@@ -22,35 +22,47 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <ToggleButton x:Name="FiltersToggle" Content="Filters" AccessKey="I"
-                          ToolTipService.ToolTip="Show or hide the filters (Ctrl+Shift+F)" />
-            <TextBox x:Name="Query" Grid.Column="1" PlaceholderText="Find files and folders" IsSpellCheckEnabled="False"
-                     AutomationProperties.Name="Search" />
+            <ToggleButton x:Name="FiltersToggle"
+                          Content="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'filters_key'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'filters_tip'), Mode=OneWay}" />
+            <TextBox x:Name="Query" Grid.Column="1" IsSpellCheckEnabled="False"
+                     PlaceholderText="{x:Bind Catalogue.Text.Get('search', 'query_placeholder'), Mode=OneWay}"
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'query_name'), Mode=OneWay}" />
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                <ToggleButton x:Name="MatchCaseToggle" Content="Match case" AccessKey="C"
+                <ToggleButton x:Name="MatchCaseToggle"
+                              Content="{x:Bind Catalogue.Text.Get('search', 'match_case'), Mode=OneWay}"
+                              AccessKey="{x:Bind Catalogue.Text.Get('search', 'match_case_key'), Mode=OneWay}"
                               IsChecked="{x:Bind Model.MatchCase, Mode=OneTime}"
-                              ToolTipService.ToolTip="Find only names with the same capital and small letters (Alt+C)" />
-                <ToggleButton x:Name="MatchPathToggle" Content="Match path" AccessKey="P"
+                              ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'match_case_tip'), Mode=OneWay}" />
+                <ToggleButton x:Name="MatchPathToggle"
+                              Content="{x:Bind Catalogue.Text.Get('search', 'match_path'), Mode=OneWay}"
+                              AccessKey="{x:Bind Catalogue.Text.Get('search', 'match_path_key'), Mode=OneWay}"
                               IsChecked="{x:Bind Model.MatchPath, Mode=OneTime}"
-                              ToolTipService.ToolTip="Match the words in the whole path, not only in the name (Alt+P)" />
-                <ComboBox x:Name="MatchMode" AccessKey="A" AutomationProperties.Name="Match"
-                          ToolTipService.ToolTip="Where each typed word must match (Alt+A)">
-                    <x:String>Start of words</x:String>
-                    <x:String>Start of name</x:String>
-                    <x:String>Anywhere</x:String>
-                    <x:String>Whole words</x:String>
-                    <x:String>Regular expression</x:String>
+                              ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'match_path_tip'), Mode=OneWay}" />
+                <ComboBox x:Name="MatchMode"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'match_key'), Mode=OneWay}"
+                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'match'), Mode=OneWay}"
+                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'match_tip'), Mode=OneWay}">
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_word_start'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_name_start'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_anywhere'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_whole_words'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_regex'), Mode=OneWay}" />
                 </ComboBox>
             </StackPanel>
             <controls:ButtonRow Grid.Column="3">
-                <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
-                                       ToolTipService.ToolTip="Open with its program (Enter)"
+                <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('search', 'open'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'open_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
-                <controls:ActionButton x:Name="LocateButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}" Text="Locate"
-                                       ToolTipService.ToolTip="Show in Commander (Ctrl+Enter)"
+                <controls:ActionButton x:Name="LocateButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('search', 'locate'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'locate_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
-                <controls:ActionButton x:Name="ExportButton" Glyph="{x:Bind icons:Segoe.Upload, Mode=OneTime}" Text="Export"
-                                       ToolTipService.ToolTip="Save every match, not only the listed rows, to a CSV, TSV or text file (Ctrl+S)"
+                <controls:ActionButton x:Name="ExportButton" Glyph="{x:Bind icons:Segoe.Upload, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('search', 'export'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'export_tip'), Mode=OneWay}"
                                        IsEnabled="{x:Bind Model.CanExport, Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
@@ -64,10 +76,12 @@
             <FontIcon Glyph="{x:Bind icons:Segoe.Funnel, Mode=OneTime}" FontSize="20" VerticalAlignment="Center"
                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <TextBlock Grid.Column="1" Text="{x:Bind Model.FilterText, Mode=OneWay}" Style="{StaticResource IdentifierTextStyle}"
-                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Filters"
+                       controls:Trimming.ShowsToolTip="True"
+                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}"
                        AutomationProperties.LiveSetting="Polite" />
             <controls:ActionButton x:Name="ClearFiltersButton" Grid.Column="2" Glyph="{x:Bind icons:Segoe.Eraser, Mode=OneTime}"
-                                   Text="Clear" ToolTipService.ToolTip="Clear filters" />
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'clear'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'clear_tip'), Mode=OneWay}" />
         </Grid>
         <!-- The inspector's row has a set height, so a preview that loads never moves the results. -->
         <Grid x:Name="ResultsArea" Grid.Row="2">
@@ -82,49 +96,65 @@
             </Grid.ColumnDefinitions>
         <!-- A margin again, so the results reach the edge while the pane is hidden. -->
         <ScrollViewer x:Name="FilterPane" Width="228" Margin="0,8,8,0" Visibility="Collapsed"
-                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Filters">
+                      VerticalScrollBarVisibility="Auto"
+                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}">
             <StackPanel Spacing="12" Padding="0,0,12,0">
-                <TextBlock Text="Filters" Style="{StaticResource GroupTitleTextStyle}" />
-                <TextBox x:Name="LocationBox" Header="Location" AccessKey="L" PlaceholderText="Everywhere"
-                         IsSpellCheckEnabled="False"
-                         ToolTipService.ToolTip="The folder to search in; empty searches everywhere (Alt+L)" />
-                <controls:ActionButton x:Name="BrowseButton" Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}" Text="Browse"
-                                       HorizontalAlignment="Stretch" ToolTipService.ToolTip="Choose the folder to search in" />
-                <CheckBox x:Name="DirectChildrenBox" Content="Only directly in this folder" AccessKey="D" IsEnabled="False" />
-                <ComboBox x:Name="KindBox" Header="Kind" AccessKey="K" HorizontalAlignment="Stretch">
-                    <x:String>All</x:String>
-                    <x:String>Folders</x:String>
-                    <x:String>Files</x:String>
-                    <x:String>Audio</x:String>
-                    <x:String>Archives</x:String>
-                    <x:String>Documents</x:String>
-                    <x:String>Executables</x:String>
-                    <x:String>Pictures</x:String>
-                    <x:String>Videos</x:String>
+                <TextBlock Text="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}" Style="{StaticResource GroupTitleTextStyle}" />
+                <TextBox x:Name="LocationBox" IsSpellCheckEnabled="False"
+                         Header="{x:Bind Catalogue.Text.Get('search', 'location'), Mode=OneWay}"
+                         AccessKey="{x:Bind Catalogue.Text.Get('search', 'location_key'), Mode=OneWay}"
+                         PlaceholderText="{x:Bind Catalogue.Text.Get('search', 'location_placeholder'), Mode=OneWay}"
+                         ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'location_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="BrowseButton" Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
+                                       HorizontalAlignment="Stretch"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'browse_tip'), Mode=OneWay}" />
+                <CheckBox x:Name="DirectChildrenBox" IsEnabled="False"
+                          Content="{x:Bind Catalogue.Text.Get('search', 'direct_children'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'direct_children_key'), Mode=OneWay}" />
+                <!-- Each list maps its choices by position to its filter, so a choice's words never change the query. -->
+                <ComboBox x:Name="KindBox" HorizontalAlignment="Stretch"
+                          Header="{x:Bind Catalogue.Text.Get('search', 'kind'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'kind_key'), Mode=OneWay}">
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_all'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_folders'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_files'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_audio'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_archives'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_documents'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_executables'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_pictures'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'kind_videos'), Mode=OneWay}" />
                 </ComboBox>
-                <ComboBox x:Name="ModifiedBox" Header="Modified" AccessKey="M" HorizontalAlignment="Stretch">
-                    <x:String>Any time</x:String>
-                    <x:String>Today</x:String>
-                    <x:String>Yesterday</x:String>
-                    <x:String>Last 7 days</x:String>
-                    <x:String>Last 30 days</x:String>
-                    <x:String>Last 365 days</x:String>
-                    <x:String>Custom</x:String>
+                <ComboBox x:Name="ModifiedBox" HorizontalAlignment="Stretch"
+                          Header="{x:Bind Catalogue.Text.Get('search', 'modified'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'modified_key'), Mode=OneWay}">
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_any'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_today'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_yesterday'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_7_days'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_30_days'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_365_days'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'modified_custom'), Mode=OneWay}" />
                 </ComboBox>
-                <CalendarDatePicker x:Name="ModifiedFromBox" Header="From" AccessKey="R" HorizontalAlignment="Stretch"
-                                    Visibility="Collapsed" />
-                <CalendarDatePicker x:Name="ModifiedToBox" Header="To" AccessKey="O" HorizontalAlignment="Stretch"
-                                    Visibility="Collapsed" />
-                <ComboBox x:Name="SizeBox" Header="Size" AccessKey="S" HorizontalAlignment="Stretch">
-                    <x:String>Any size</x:String>
-                    <x:String>Empty</x:String>
-                    <x:String>Tiny (up to 10 KB)</x:String>
-                    <x:String>Small (10–100 KB)</x:String>
-                    <x:String>Medium (100 KB–1 MB)</x:String>
-                    <x:String>Large (1–16 MB)</x:String>
-                    <x:String>Huge (16–128 MB)</x:String>
-                    <x:String>Gigantic (over 128 MB)</x:String>
-                    <x:String>Custom</x:String>
+                <CalendarDatePicker x:Name="ModifiedFromBox" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                    Header="{x:Bind Catalogue.Text.Get('search', 'from'), Mode=OneWay}"
+                                    AccessKey="{x:Bind Catalogue.Text.Get('search', 'from_key'), Mode=OneWay}" />
+                <CalendarDatePicker x:Name="ModifiedToBox" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                    Header="{x:Bind Catalogue.Text.Get('search', 'to'), Mode=OneWay}"
+                                    AccessKey="{x:Bind Catalogue.Text.Get('search', 'to_key'), Mode=OneWay}" />
+                <ComboBox x:Name="SizeBox" HorizontalAlignment="Stretch"
+                          Header="{x:Bind Catalogue.Text.Get('search', 'size'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'size_key'), Mode=OneWay}">
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_any'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_empty'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_tiny'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_small'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_medium'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_large'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_huge'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_gigantic'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'size_custom'), Mode=OneWay}" />
                 </ComboBox>
                 <Grid x:Name="SizeRange" ColumnSpacing="8" RowSpacing="12" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>
@@ -135,31 +165,38 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <NumberBox x:Name="MinimumSizeBox" Header="Minimum" AccessKey="N" Minimum="0" Maximum="999999999"
+                    <NumberBox x:Name="MinimumSizeBox" Minimum="0" Maximum="999999999"
+                               Header="{x:Bind Catalogue.Text.Get('search', 'minimum'), Mode=OneWay}"
+                               AccessKey="{x:Bind Catalogue.Text.Get('search', 'minimum_key'), Mode=OneWay}"
                                ValidationMode="InvalidInputOverwritten" />
-                    <NumberBox x:Name="MaximumSizeBox" Grid.Column="1" Header="Maximum" AccessKey="X" Minimum="0" Maximum="999999999"
+                    <NumberBox x:Name="MaximumSizeBox" Grid.Column="1" Minimum="0" Maximum="999999999"
+                               Header="{x:Bind Catalogue.Text.Get('search', 'maximum'), Mode=OneWay}"
+                               AccessKey="{x:Bind Catalogue.Text.Get('search', 'maximum_key'), Mode=OneWay}"
                                ValidationMode="InvalidInputOverwritten" />
-                    <ComboBox x:Name="SizeUnitBox" Grid.Row="1" Grid.ColumnSpan="2" Header="Unit" AccessKey="U"
-                              HorizontalAlignment="Stretch">
-                        <x:String>KB</x:String>
-                        <x:String>MB</x:String>
-                        <x:String>GB</x:String>
+                    <ComboBox x:Name="SizeUnitBox" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Stretch"
+                              Header="{x:Bind Catalogue.Text.Get('search', 'unit'), Mode=OneWay}"
+                              AccessKey="{x:Bind Catalogue.Text.Get('search', 'unit_key'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'unit_kb'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'unit_mb'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'unit_gb'), Mode=OneWay}" />
                     </ComboBox>
                 </Grid>
-                <ComboBox x:Name="AttributeBox" Header="Attributes" AccessKey="T" HorizontalAlignment="Stretch">
-                    <x:String>Any</x:String>
-                    <x:String>Hidden</x:String>
-                    <x:String>Not hidden</x:String>
-                    <x:String>System</x:String>
-                    <x:String>Not system</x:String>
-                    <x:String>Read-only</x:String>
-                    <x:String>Not read-only</x:String>
-                    <x:String>Link</x:String>
-                    <x:String>Not a link</x:String>
-                    <x:String>Compressed</x:String>
-                    <x:String>Not compressed</x:String>
-                    <x:String>Encrypted</x:String>
-                    <x:String>Not encrypted</x:String>
+                <ComboBox x:Name="AttributeBox" HorizontalAlignment="Stretch"
+                          Header="{x:Bind Catalogue.Text.Get('search', 'attributes'), Mode=OneWay}"
+                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'attributes_key'), Mode=OneWay}">
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_hidden'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_hidden'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_system'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_system'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_read_only'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_read_only'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_link'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_link'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_compressed'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_compressed'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_encrypted'), Mode=OneWay}" />
+                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_encrypted'), Mode=OneWay}" />
                 </ComboBox>
             </StackPanel>
         </ScrollViewer>
@@ -168,9 +205,10 @@
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
             <table:Table x:Name="Results" SortMode="External" IsTabStop="True"
-                         AutomationProperties.Name="Search results">
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'results_name'), Mode=OneWay}">
+                <!-- The columns' names are set in ApplyText. -->
                 <table:Table.Columns>
-                    <table:Column x:Name="NameColumn" Id="name" DisplayName="Name" Width="220" CanHide="False">
+                    <table:Column x:Name="NameColumn" Id="name" Width="220" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow"
                                           xmlns:desktop="using:Syno.SyCo.Services.Desktop">
@@ -193,7 +231,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="PathColumn" Id="path" DisplayName="Path" Width="320">
+                    <table:Column x:Name="PathColumn" Id="path" Width="320">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
                                 <TextBlock Text="{x:Bind Folder, Mode=OneWay}"
@@ -204,7 +242,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SizeColumn" Id="size" DisplayName="Size" Width="96" CellAlignment="Right"
+                    <table:Column x:Name="SizeColumn" Id="size" Width="96" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -216,7 +254,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="ModifiedColumn" Id="modified" DisplayName="Date modified" ShortName="Modified" Width="140"
+                    <table:Column x:Name="ModifiedColumn" Id="modified" Width="140"
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -227,7 +265,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="CreatedColumn" Id="created" DisplayName="Date created" ShortName="Created" Width="140"
+                    <table:Column x:Name="CreatedColumn" Id="created" Width="140"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -238,7 +276,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="ExtensionColumn" Id="extension" DisplayName="Extension" ShortName="Ext" Width="72"
+                    <table:Column x:Name="ExtensionColumn" Id="extension" Width="72"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -249,7 +287,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="AttributesColumn" Id="attributes" DisplayName="Attributes" Width="88"
+                    <table:Column x:Name="AttributesColumn" Id="attributes" Width="88"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -260,7 +298,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="FilesColumn" Id="files" DisplayName="Files" Width="80" CellAlignment="Right"
+                    <table:Column x:Name="FilesColumn" Id="files" Width="80" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -272,7 +310,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="FoldersColumn" Id="folders" DisplayName="Folders" Width="80" CellAlignment="Right"
+                    <table:Column x:Name="FoldersColumn" Id="folders" Width="80" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -284,7 +322,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="WritesColumn" Id="writes" DisplayName="Writes" Width="80" CellAlignment="Right"
+                    <table:Column x:Name="WritesColumn" Id="writes" Width="80" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -296,7 +334,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="WrittenColumn" Id="written" DisplayName="Written" Width="110" CellAlignment="Right"
+                    <table:Column x:Name="WrittenColumn" Id="written" Width="110" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
@@ -314,8 +352,10 @@
                                          Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}">
                         <StackPanel Spacing="12">
                         <local:IndexRepairView x:Name="IndexRepair" Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
-                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
-                                               ToolTipService.ToolTip="Search again" HorizontalAlignment="Center"
+                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                               Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'retry_tip'), Mode=OneWay}"
+                                               HorizontalAlignment="Center"
                                                Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
                         </StackPanel>
                     </controls:EmptyState>
@@ -323,7 +363,7 @@
             </table:Table>
         </Border>
             <controls:Splitter x:Name="InspectorSplit" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
-                               AutomationProperties.Name="Resize inspector" />
+                               AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'resize_inspector'), Mode=OneWay}" />
             <Grid x:Name="InspectorHost" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed" />
         </Grid>
         <!-- As tall as the export's Cancel, so the line does not move when an export starts. -->
@@ -347,7 +387,7 @@
                     VerticalAlignment="Center"
                     Glyph="{x:Bind local:SearchPage.NoticeGlyph(Model.Notice, Model.IsNoticeError), Mode=OneWay}"
                     Tone="{x:Bind local:SearchPage.NoticeTone(Model.IsNoticeError), Mode=OneWay}"
-                    Text="{x:Bind local:SearchPage.NoticeName(Model.IsNoticeError), Mode=OneWay}" />
+                    Text="{x:Bind local:SearchPage.NoticeName(Model.IsNoticeError, Catalogue.Text), Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                            VerticalAlignment="Center" controls:Trimming.ShowsToolTip="True"
                            AutomationProperties.LiveSetting="Polite" />
@@ -356,13 +396,13 @@
                 <controls:StatusIcon
                     VerticalAlignment="Center"
                     Glyph="{x:Bind local:SearchPage.ExportGlyph(Model.IsExportError), Mode=OneWay}"
-                    Tone="Critical" Text="Error" />
+                    Tone="Critical" Text="{x:Bind Catalogue.Text.Get('search', 'error'), Mode=OneWay}" />
                 <TextBlock Text="{x:Bind Model.ExportStatus, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                            VerticalAlignment="Center" MaxWidth="480" controls:Trimming.ShowsToolTip="True"
                            AutomationProperties.LiveSetting="Polite" />
-                <controls:ActionButton x:Name="CancelExportButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Cancel"
-                                       IconOnly="True"
-                                       ToolTipService.ToolTip="Stop the export and delete the partial file"
+                <controls:ActionButton x:Name="CancelExportButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'cancel'), Mode=OneWay}" IconOnly="True"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'cancel_export_tip'), Mode=OneWay}"
                                        Visibility="{x:Bind Model.IsExporting, Mode=OneWay}" />
             </StackPanel>
         </Grid>

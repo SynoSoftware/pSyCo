@@ -37,9 +37,9 @@ internal sealed class SettingsCatalog
             new(key, read(file.Current), async value => read(await file.UpdateAsync(current => replace(current, value))), validate);
 
         static string? ProgramPath(string path) =>
-            path.Length == 0 || Path.IsPathFullyQualified(path) ? null : "Enter the full path of a program.";
+            path.Length == 0 || Path.IsPathFullyQualified(path) ? null : Strings.Get("settings", "program_path");
         static string? PerDevice(int count) => count is >= 1 and <= FileOperations.MaximumPerDevice
-            ? null : $"Enter a number from 1 to {FileOperations.MaximumPerDevice}.";
+            ? null : Strings.Format("settings", "per_device", FileOperations.MaximumPerDevice);
 
         Theme = Bind("theme", static current => current.Theme, static (current, choice) => current with { Theme = choice });
         // The choice that applies, so a saved tag the window does not ship shows as Windows default.
@@ -71,92 +71,112 @@ internal sealed class SettingsCatalog
         var showIcons = Bind("showIcons", static current => current.ShowIcons,
             static (current, shown) => current with { ShowIcons = shown });
         // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
-        var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync) { Disabled = () => signIn.ReadError };
+        var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync)
+        {
+            Disabled = () => signIn.ReadError is { } error ? Strings.Format("settings", "sign_in_unreadable", error) : null
+        };
 
         // Built again for each language, so the page reads its labels in the language it shows; the values stay.
         _build = () => new([
-            new Category("general", "General", Segoe.Settings, "ms-appx:///Assets/Settings/general.png", [],
+            new Category("general", Strings.Get("settings", "general"), Segoe.Settings, "ms-appx:///Assets/Settings/general.png", [],
             [
                 new Card("general.language", Segoe.Languages, new Choice<string?>(Language, Strings.Get("languages", "title"),
                 [
                     new(Strings.Get("languages", "windows_default"), null),
                     .. Strings.Languages.Select(static tag => new Option<string?>(Strings.LanguageName(tag), tag)),
                 ])),
-                new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, "Theme",
-                    [new("Windows default", SyCo.Theme.System), new("Light", SyCo.Theme.Light), new("Dark", SyCo.Theme.Dark)])),
-                new Group("general.formats", "Formats",
+                new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, Strings.Get("settings", "theme"),
                 [
-                    new Choice<SizeFormat>(sizeFormat, "Size column",
-                        [new("Bytes", SizeFormat.Bytes), new("KB", SizeFormat.Kilobytes), new("MB", SizeFormat.Megabytes)]),
-                    new Choice<DateFormat>(dateFormat, "Date columns",
+                    new(Strings.Get("settings", "theme_system"), SyCo.Theme.System),
+                    new(Strings.Get("settings", "theme_light"), SyCo.Theme.Light),
+                    new(Strings.Get("settings", "theme_dark"), SyCo.Theme.Dark),
+                ])),
+                new Group("general.formats", Strings.Get("settings", "formats"),
+                [
+                    new Choice<SizeFormat>(sizeFormat, Strings.Get("settings", "size_column"),
                     [
-                        new("Windows short date and time", DateFormat.ShortDateTime),
-                        new("Windows short date", DateFormat.ShortDate),
-                        new("ISO (2026-12-11 17:44)", DateFormat.Iso),
+                        new(Strings.Get("settings", "size_bytes"), SizeFormat.Bytes),
+                        new(Strings.Get("settings", "size_kilobytes"), SizeFormat.Kilobytes),
+                        new(Strings.Get("settings", "size_megabytes"), SizeFormat.Megabytes),
+                    ]),
+                    new Choice<DateFormat>(dateFormat, Strings.Get("settings", "date_columns"),
+                    [
+                        new(Strings.Get("settings", "date_short_date_time"), DateFormat.ShortDateTime),
+                        new(Strings.Get("settings", "date_short_date"), DateFormat.ShortDate),
+                        new(Strings.Get("settings", "date_iso"), DateFormat.Iso),
                     ]),
                 ]),
-                new Card("general.keyBar", Segoe.PanelBottom, new Toggle(KeyBar, "Function key bar")
+                new Card("general.keyBar", Segoe.PanelBottom, new Toggle(KeyBar, Strings.Get("menu", "key_bar"))
                 {
-                    Description = "When it is hidden, the function keys still work.",
+                    Description = Strings.Get("settings", "key_bar_description"),
                 }),
-                new Card("general.showIcons", Segoe.FileImage, new Toggle(showIcons, "File icons")
+                new Card("general.showIcons", Segoe.FileImage, new Toggle(showIcons, Strings.Get("settings", "file_icons"))
                 {
-                    Description = "The panels and Search show each entry's icon before its name.",
+                    Description = Strings.Get("settings", "file_icons_description"),
                 }),
-                new Group("general.startAndClose", "Starting and closing",
+                new Group("general.startAndClose", Strings.Get("settings", "start_and_close"),
                 [
-                    new Toggle(keepRunning, "Keep running in the notification area")
+                    new Toggle(keepRunning, Strings.Get("settings", "keep_running"))
                     {
-                        Description = "Closing the window hides it, and operations go on. Exit in the File menu ends pSyCo."
+                        Description = Strings.Get("settings", "keep_running_description")
                     },
-                    new Toggle(startAtSignIn, "Start at sign-in")
+                    new Toggle(startAtSignIn, Strings.Get("settings", "start_at_sign_in"))
                     {
-                        Description = "With Keep running on, pSyCo starts in the notification area without a window."
+                        Description = Strings.Get("settings", "start_at_sign_in_description")
                     },
                 ]),
-                new Workflow("general.globalShortcuts", "Shortcuts from any program", Segoe.KeyRound, GlobalShortcutsTask),
-                new Card("general.checkForUpdates", Segoe.Download, new Toggle(checkForUpdates, "Check for updates automatically")
-                {
-                    Description = "Once a day, at start, pSyCo asks GitHub for a newer release and shows one in the status bar.",
-                }),
+                new Workflow("general.globalShortcuts", Strings.Get("settings", "global_shortcuts"), Segoe.KeyRound,
+                    GlobalShortcutsTask),
+                new Card("general.checkForUpdates", Segoe.Download,
+                    new Toggle(checkForUpdates, Strings.Get("settings", "check_for_updates"))
+                    {
+                        Description = Strings.Get("settings", "check_for_updates_description"),
+                    }),
             ]),
-            new Category("contextMenu", "Context menu", Segoe.AppWindow, "ms-appx:///Assets/Settings/appearance.png", [],
+            new Category("contextMenu", Strings.Get("settings", "context_menu"), Segoe.AppWindow,
+                "ms-appx:///Assets/Settings/appearance.png", [],
             [
-                new Card("contextMenu.editor", Segoe.Pencil, new FilePath(editor, "Editor", PickProgramAsync)),
-                new Card("contextMenu.viewer", Segoe.Eye, new FilePath(viewer, "Viewer", PickProgramAsync)
+                new Card("contextMenu.editor", Segoe.Pencil, new FilePath(editor, Strings.Get("settings", "editor"), PickProgramAsync)),
+                new Card("contextMenu.viewer", Segoe.Eye, new FilePath(viewer, Strings.Get("settings", "viewer"), PickProgramAsync)
                 {
-                    Description = "View with external viewer opens the file in this program.",
+                    Description = Strings.Get("settings", "viewer_description"),
                 }),
-                new Transaction<ComparisonProgram>("contextMenu.comparison", "Comparison tool", Segoe.Columns2, comparison,
-                    static tool => tool.Program.Length == 0 ? "Built-in"
+                new Transaction<ComparisonProgram>("contextMenu.comparison", Strings.Get("settings", "comparison_tool"),
+                    Segoe.Columns2, comparison,
+                    static tool => tool.Program.Length == 0 ? Strings.Get("settings", "comparison_built_in")
                         : tool.Arguments.Length == 0 ? tool.Program : $"{tool.Program} {tool.Arguments}",
-                    new Form<ComparisonProgram>("Comparison tool", draft =>
+                    new Form<ComparisonProgram>(Strings.Get("settings", "comparison_tool"), draft =>
                     [
                         new FilePath(draft.Field("comparisonTool.program", static tool => tool.Program,
                             static (tool, program) => tool with { Program = program }, static program => ProgramPath(program.Trim())),
-                            "Program", PickProgramAsync),
+                            Strings.Get("settings", "program"), PickProgramAsync),
                         new Syno.Settings.Text(draft.Field("comparisonTool.arguments", static tool => tool.Arguments,
                             static (tool, arguments) => tool with { Arguments = arguments },
-                            disabled: () => draft.Current.Program.Trim().Length == 0 ? "Enter a program first." : null), "Arguments"),
+                            disabled: () => draft.Current.Program.Trim().Length == 0
+                                ? Strings.Get("settings", "program_first") : null),
+                            Strings.Get("settings", "arguments")),
                     ])),
             ]),
-            new Category("keyboard", "Keyboard", Segoe.KeyRound, "ms-appx:///Assets/Settings/general.png", [],
+            new Category("keyboard", Strings.Get("settings", "keyboard"), Segoe.KeyRound, "ms-appx:///Assets/Settings/general.png", [],
             [
-                new Workflow("keyboard.shortcuts", "Shortcuts", Segoe.KeyRound, KeyboardTask),
+                new Workflow("keyboard.shortcuts", Strings.Get("settings", "shortcuts"), Segoe.KeyRound, KeyboardTask),
             ]),
-            new Category("fileOperations", "File operations", Segoe.Files, "ms-appx:///Assets/Settings/transfers.png", [],
+            new Category("fileOperations", Strings.Get("settings", "file_operations"), Segoe.Files,
+                "ms-appx:///Assets/Settings/transfers.png", [],
             [
-                new Card("fileOperations.existingFiles", Segoe.Copy, new Choice<ExistingFiles>(existingFiles, "Existing files",
-                    [.. Dialogs.Policies.Select(static item => new Option<ExistingFiles>(item.Name, item.Policy))])),
-                new Group("fileOperations.perDevice", "At the same time",
+                new Card("fileOperations.existingFiles", Segoe.Copy,
+                    new Choice<ExistingFiles>(existingFiles, Strings.Get("settings", "existing_files"),
+                        [.. Dialogs.Policies.Select(static item => new Option<ExistingFiles>(item.Name, item.Policy))])),
+                new Group("fileOperations.perDevice", Strings.Get("settings", "at_the_same_time"),
                 [
-                    new Number(transfers, "Transfers per device"),
-                    new Number(deletes, "Deletes per device"),
+                    new Number(transfers, Strings.Get("settings", "transfers_per_device")),
+                    new Number(deletes, Strings.Get("settings", "deletes_per_device")),
                 ]),
             ]),
-            new Category("drivesAndService", "Drives and service", Segoe.HardDrive, "ms-appx:///Assets/Settings/general.png", [],
+            new Category("drivesAndService", Strings.Get("settings", "drives_and_service"), Segoe.HardDrive,
+                "ms-appx:///Assets/Settings/general.png", [],
             [
-                new Workflow("drivesAndService.service", "Index service", Segoe.Database, IndexServiceTask),
+                new Workflow("drivesAndService.service", Strings.Get("settings", "index_service"), Segoe.Database, IndexServiceTask),
             ]),
         ]);
         Tasks = new Dictionary<string, Func<FrameworkElement>>

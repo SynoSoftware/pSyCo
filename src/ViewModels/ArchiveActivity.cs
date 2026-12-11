@@ -16,11 +16,36 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
     internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
     protected override OperationAmount? Amount => null;
-    protected override string Running => "Unpacking";
+    protected override string Running => Strings.Get("operations", "unpacking");
     protected override string? ProgressText =>
-        Progress.Files == 0 && Progress.Bytes == 0 ? null : $"{Progress.Files:N0} files · {ByteSize.Format(Progress.Bytes)}";
+        Progress.Files == 0 && Progress.Bytes == 0 ? null : OperationText.ArchiveProgress(Progress.Files, Progress.Bytes);
     protected override bool HasDetails => Report is { } parts && parts.Any(static part =>
         part.Report.Failure is not null || part.Report.RecoveryFailure is not null || NeedAttention(part.Report) != 0);
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } parts)
+                return CouldNotFinishText;
+            var items = parts.SelectMany(static part => part.Report.Items).ToArray();
+            var files = Strings.FormatCount("operations", "files", items.Count(static item => item.Outcome is ExtractOutcome.Written));
+            var failed = parts.Count(static part => Failed(part.Report));
+            var message = failed == parts.Length ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "unpacked", files))
+                : parts.Any(static part => part.Report.Stopped) ? OperationText.Join(StoppedText, Strings.Format("operations", "unpacked", files))
+                : Strings.Format("operations", "unpacked_files", files);
+            if (parts.Length > 1)
+            {
+                message = failed == 0 ? Strings.Format("operations", "from_archives", message, parts.Length)
+                    : Strings.Format("operations", "from_some_archives", message, parts.Length - failed, parts.Length);
+            }
+            var kept = items.Count(static item => item.Outcome is ExtractOutcome.Skipped or ExtractOutcome.AlreadyCurrent);
+            if (kept != 0)
+                message = OperationText.Join(message, Strings.Format("operations", "skipped", kept));
+            if (items.Count(static item => NeedsAttention(item.Outcome)) is var attention and not 0)
+                message = OperationText.Join(message, NeedAttentionText(attention));
+            return message;
+        }
+    }
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
@@ -62,21 +87,7 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
     private void Complete(ImmutableArray<ExtractedArchive> parts)
     {
         Report = parts;
-        var items = parts.SelectMany(static part => part.Report.Items).ToArray();
-        var written = items.Count(static item => item.Outcome is ExtractOutcome.Written);
-        var files = $"{written:N0} {(written == 1 ? "file" : "files")}";
-        var failed = parts.Count(static part => Failed(part.Report));
-        var message = failed == parts.Length ? $"Unpack could not finish · {files} unpacked"
-            : parts.Any(static part => part.Report.Stopped) ? $"Unpack stopped · {files} unpacked"
-            : $"Unpacked {files}";
-        if (parts.Length > 1)
-            message += failed == 0 ? $" from {parts.Length:N0} archives" : $" from {parts.Length - failed:N0} of {parts.Length:N0} archives";
-        var kept = items.Count(static item => item.Outcome is ExtractOutcome.Skipped or ExtractOutcome.AlreadyCurrent);
-        if (kept != 0)
-            message += $" · {kept:N0} skipped";
-        if (items.Count(static item => NeedsAttention(item.Outcome)) is var attention and not 0)
-            message += $" · {attention:N0} need attention";
-        End(message);
+        End();
     }
 }
 
@@ -88,10 +99,29 @@ internal sealed class ArchiveTestActivity(Operation<ArchiveProgress, ArchiveTest
     internal ArchiveProgress Progress { get; private set; }
     internal ArchiveTestReport? Report { get; private set; }
     protected override OperationAmount? Amount => null;
-    protected override string Running => "Testing";
+    protected override string Running => Strings.Get("operations", "testing");
     protected override string? ProgressText =>
-        Progress.Files == 0 && Progress.Bytes == 0 ? null : $"{Progress.Files:N0} files · {ByteSize.Format(Progress.Bytes)}";
+        Progress.Files == 0 && Progress.Bytes == 0 ? null : OperationText.ArchiveProgress(Progress.Files, Progress.Bytes);
     protected override bool HasDetails => Report is { } report && (report.Failure is not null || !report.Problems.IsEmpty);
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } report)
+                return CouldNotFinishText;
+            var files = Strings.FormatCount("operations", "files", report.Files);
+            var message = report.Failure is not null ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "read", files))
+                : report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "read", files))
+                : report.Problems.IsEmpty ? Strings.Format("operations", "no_damage", files)
+                : Strings.Format("operations", "tested", files);
+            if (!report.Problems.IsEmpty)
+                message = OperationText.Join(message, Strings.Format("operations", "damaged", report.Problems.Length));
+            // TAR stores no checksums, so a file there is only known to read to its end.
+            if (report.Unchecked != 0)
+                message = OperationText.Join(message, Strings.Format("operations", "without_checksum", report.Unchecked));
+            return message;
+        }
+    }
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
@@ -108,17 +138,7 @@ internal sealed class ArchiveTestActivity(Operation<ArchiveProgress, ArchiveTest
     private void Complete(ArchiveTestReport report)
     {
         Report = report;
-        var files = $"{report.Files:N0} {(report.Files == 1 ? "file" : "files")}";
-        var message = report.Failure is not null ? $"Test could not finish · {files} read"
-            : report.Stopped ? $"Test stopped · {files} read"
-            : report.Problems.IsEmpty ? $"No damage found in {files}"
-            : $"Tested {files}";
-        if (!report.Problems.IsEmpty)
-            message += $" · {report.Problems.Length:N0} damaged";
-        // TAR stores no checksums, so a file there is only known to read to its end.
-        if (report.Unchecked != 0)
-            message += $" · {report.Unchecked:N0} without a checksum to compare";
-        End(message);
+        End();
     }
 }
 
@@ -133,11 +153,45 @@ internal sealed class PackActivity(Operation<ArchiveProgress, ImmutableArray<Arc
     internal ImmutableArray<ArchiveCreateReport>? Report { get; private set; }
     internal override string Destination => target;
     protected override OperationAmount? Amount => null;
-    protected override string Running => "Packing";
+    protected override string Running => Strings.Get("operations", "packing");
     protected override string? ProgressText =>
-        Progress.Files == 0 && Progress.Bytes == 0 ? null : $"{Progress.Files:N0} files · {ByteSize.Format(Progress.Bytes)}";
+        Progress.Files == 0 && Progress.Bytes == 0 ? null : OperationText.ArchiveProgress(Progress.Files, Progress.Bytes);
     protected override bool HasDetails => Report is { } parts &&
         parts.Any(static part => part.Result is ArchiveWrite.Failed or ArchiveWrite.NameInUse || !part.Skipped.IsEmpty);
+    protected override string Outcome
+    {
+        get
+        {
+            if (Report is not { } parts)
+                return CouldNotFinishText;
+            var files = Strings.FormatCount("operations", "files", parts.Sum(static part => part.Files));
+            var written = parts.Count(static part => part.Result is ArchiveWrite.Written);
+            var skipped = parts.Where(static part => part.Result is ArchiveWrite.Written).Sum(static part => part.Skipped.Length);
+            var nothingWritten = OperationText.Join(CouldNotFinishText, Strings.Get("operations", "no_archive_written"));
+            string message;
+            if (parts is [var report])
+            {
+                message = report.Result switch
+                {
+                    ArchiveWrite.Written => Strings.Format("operations", "packed_into", files, Path.GetFileName(report.Target)),
+                    ArchiveWrite.NameInUse => OperationText.Join(CouldNotFinishText,
+                        Strings.Format("operations", "already_exists", Path.GetFileName(report.Target))),
+                    ArchiveWrite.Stopped => OperationText.Join(StoppedText, Strings.Get("operations", "no_archive_written")),
+                    _ => nothingWritten
+                };
+            }
+            else
+            {
+                var archives = Strings.Format("operations", "archives_of", written, parts.Length);
+                message = parts.Any(static part => part.Result is ArchiveWrite.Stopped)
+                    ? OperationText.Join(StoppedText, Strings.Format("operations", "written", archives))
+                    : written == parts.Length ? Strings.Format("operations", "packed_into_archives", files, parts.Length)
+                    : written == 0 ? nothingWritten
+                    : Strings.Format("operations", "packed_into", files, archives);
+            }
+            return skipped == 0 ? message : OperationText.Join(message, Strings.Format("operations", "left_out", skipped));
+        }
+    }
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
@@ -154,32 +208,6 @@ internal sealed class PackActivity(Operation<ArchiveProgress, ImmutableArray<Arc
     private void Complete(ImmutableArray<ArchiveCreateReport> parts)
     {
         Report = parts;
-        var fileCount = parts.Sum(static part => part.Files);
-        var files = $"{fileCount:N0} {(fileCount == 1 ? "file" : "files")}";
-        var written = parts.Count(static part => part.Result is ArchiveWrite.Written);
-        var skipped = parts.Where(static part => part.Result is ArchiveWrite.Written).Sum(static part => part.Skipped.Length);
-        string message;
-        if (parts is [var report])
-        {
-            var name = Path.GetFileName(report.Target);
-            message = report.Result switch
-            {
-                ArchiveWrite.Written => $"Packed {files} into {name}",
-                ArchiveWrite.NameInUse => $"Pack could not finish · {name} already exists",
-                ArchiveWrite.Stopped => "Pack stopped · no archive was written",
-                _ => "Pack could not finish · no archive was written"
-            };
-        }
-        else
-        {
-            var archives = $"{written:N0} of {parts.Length:N0} archives";
-            message = parts.Any(static part => part.Result is ArchiveWrite.Stopped) ? $"Pack stopped · {archives} written"
-                : written == parts.Length ? $"Packed {files} into {parts.Length:N0} archives"
-                : written == 0 ? "Pack could not finish · no archive was written"
-                : $"Packed {files} into {archives}";
-        }
-        if (skipped != 0)
-            message += $" · {skipped:N0} left out";
-        End(message);
+        End();
     }
 }

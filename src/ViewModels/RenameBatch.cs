@@ -10,7 +10,7 @@ namespace Syno.SyCo.ViewModels;
 
 internal readonly record struct RenameSort(RenameSortKey Key, bool Descending);
 
-internal readonly record struct RenameView(string NewName, RenameItemState State, string StateText);
+internal readonly record struct RenameView(string NewName, RenameItemState State, RenameNote Note);
 
 /// <summary>New names as one text, one per line, for the entries of the list in the order it had when the text was made.</summary>
 internal sealed record RenameNames(ImmutableArray<RenameItem> Items, string Text);
@@ -44,12 +44,12 @@ internal sealed class RenamePlan
         get
         {
             var text = Items.Length == 1
-                ? Changed == 1 ? "The entry gets a new name." : "The entry keeps its name."
-                : $"{Changed:N0} of {Items.Length:N0} entries {(Changed == 1 ? "gets" : "get")} a new name.";
+                ? Changed == 1 ? Strings.Get("rename", "summary_one_changed") : Strings.Get("rename", "summary_one_kept")
+                : Strings.FormatCount("rename", "summary_changed", Changed, Items.Length);
             if (Numbered != 0)
-                text += Numbered == 1 ? " 1 is numbered." : $" {Numbered:N0} are numbered.";
+                text = Strings.Format("rename", "sentences", text, Strings.FormatCount("rename", "summary_numbered", Numbered));
             if (Invalid != 0)
-                text += Invalid == 1 ? " 1 can't be renamed." : $" {Invalid:N0} can't be renamed.";
+                text = Strings.Format("rename", "sentences", text, Strings.FormatCount("rename", "summary_invalid", Invalid));
             return text;
         }
     }
@@ -124,22 +124,22 @@ internal sealed class RenamePlan
                 var inUse = !targets.Add(path) ||
                     known(Path.GetDirectoryName(path)!, Path.GetFileName(path)) && !vacated.Contains(path);
                 views.Add(inUse
-                    ? new(relative, RenameItemState.Numbered, "Typed. The name is in use, so it gets a number")
-                    : new(relative, RenameItemState.Changed, "Typed"));
+                    ? new(relative, RenameItemState.Numbered, new RenameNote.TypedInUse())
+                    : new(relative, RenameItemState.Changed, new RenameNote.Typed()));
                 continue;
             }
             if (kept is not null && kept.TryGetValue(index, out var error) && name is RenameName.Changed { RelativePath: var earlier })
             {
-                views.Add(new(earlier, RenameItemState.Changed, $"Keeps the name of the step before. {Describe(error)}"));
+                views.Add(new(earlier, RenameItemState.Changed, new RenameNote.KeptStep(error)));
                 continue;
             }
             views.Add(name switch
             {
-                RenameName.Changed changed => new(changed.RelativePath, RenameItemState.Changed, string.Empty),
+                RenameName.Changed changed => new(changed.RelativePath, RenameItemState.Changed, new RenameNote.None()),
                 RenameName.Numbered numbered => new(numbered.RelativePath, RenameItemState.Numbered,
-                    $"Numbered: {numbered.RequestedPath} is in use"),
-                RenameName.Invalid invalid => new(item.OldName, RenameItemState.Invalid, Describe(invalid.Error)),
-                _ => new(item.OldName, RenameItemState.Unchanged, "No change"),
+                    new RenameNote.Numbered(numbered.RequestedPath)),
+                RenameName.Invalid invalid => new(item.OldName, RenameItemState.Invalid, new RenameNote.Invalid(invalid.Error)),
+                _ => new(item.OldName, RenameItemState.Unchanged, new RenameNote.Unchanged()),
             });
         }
         return new(items, finals.ToImmutable(), views.MoveToImmutable());
@@ -168,17 +168,6 @@ internal sealed class RenamePlan
         RenameName.Changed changed => changed.RelativePath,
         RenameName.Numbered numbered => numbered.RelativePath,
         _ => null
-    };
-
-    private static string Describe(RenameNameError error) => error switch
-    {
-        RenameNameError.MissingModified => "No date modified",
-        RenameNameError.MissingTaken => "No date taken",
-        RenameNameError.MissingClipboard => "No text on the clipboard",
-        RenameNameError.DateOutOfRange => "Not valid: the date is out of range",
-        RenameNameError.SearchTimedOut => "Not valid: Search for took too long",
-        RenameNameError.NumberingUnavailable => "Not valid: no numbered name is free",
-        _ => "Not valid: a name can't contain : * ? \" < > | or be a Windows device name"
     };
 }
 
@@ -213,7 +202,8 @@ public sealed class RenameBatch : INotifyPropertyChanged
     // The name each entry has after the earlier steps, as a path below its folder; an entry the steps left keeps its name.
     private ImmutableDictionary<RenameItem, string> _steps = ImmutableDictionary<RenameItem, string>.Empty;
     private int _step = 1;
-    private string _scope = string.Empty;
+    // Folder is the one folder the entries are in, or null when they are in several.
+    private (int Entries, string? Folder, int Folders) _scope;
     private RenameNameLookup _known = static (_, _) => false;
     private RenameSort? _sort;
     private DateTimeOffset _opened = DateTimeOffset.Now;
@@ -228,14 +218,15 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private long _staleSince;
     private ReadCancellation? _request;
     private Task<bool> _pending = Task.FromResult(true);
-    private string? _ruleError;
-    private string? _message;
+    // The rules that did not parse, kept with the fields they were read from, which the status quotes.
+    private (RenameRuleParse Parse, RenameFields Fields)? _ruleError;
+    private Notice? _message;
     private bool _updating;
 
     private LastBatch? _lastBatch;
     private bool _running;
     private bool _changedWhileRunning;
-    private string? _busyText;
+    private BatchRun? _busyRun;
     private bool _busy;
     private bool _closed;
 
@@ -388,17 +379,27 @@ public sealed class RenameBatch : INotifyPropertyChanged
         }
     }
 
-    public string Status => _busyText ?? (_updating ? "Updating names…" : _ruleError ?? _message ??
-        (_items.IsEmpty || _shownVersion == 0 ? string.Empty : _step > 1 ? $"Step {_step}. {_plan.Summary}" : _plan.Summary));
+    public string Status => _busyRun switch
+    {
+        BatchRun.Rename => Strings.Get("rename", "renaming"),
+        BatchRun.Undo => Strings.Get("rename", "undoing"),
+        _ => _updating ? Strings.Get("rename", "updating")
+            : _ruleError is { } error ? Describe(error.Parse, error.Fields)
+            : _message is { } message ? Describe(message)
+            : _items.IsEmpty || _shownVersion == 0 ? string.Empty
+            : _step > 1 ? Strings.Format("rename", "step", _step, _plan.Summary) : _plan.Summary
+    };
 
     /// <summary>What the list holds, such as "12 entries from D:\Photos" or "40 entries from 3 folders".</summary>
-    public string Scope => _scope;
+    public string Scope => _scope.Entries == 0 ? string.Empty
+        : _scope.Folder is { } folder ? Strings.FormatCount("rename", "scope", _scope.Entries, folder)
+        : Strings.FormatCount("rename", "scope_folders", _scope.Entries, _scope.Folders);
 
-    public bool IsStatusError => _busyText is null && !_updating && _ruleError is not null;
+    public bool IsStatusError => _busyRun is null && !_updating && _ruleError is not null;
 
-    public string EmptyTitle => _allRenamed ? "Every entry was renamed" : "Nothing to rename";
+    public string EmptyTitle => _allRenamed ? Strings.Get("rename", "all_renamed") : Strings.Get("rename", "nothing_to_rename");
 
-    public string EmptyDetail => _allRenamed ? string.Empty : "Select entries in a panel, then press Ctrl+M.";
+    public string EmptyDetail => _allRenamed ? string.Empty : Strings.Get("rename", "empty_detail");
 
     internal bool IsEdited(RenameItem item) => _edits.ContainsKey(item);
 
@@ -486,9 +487,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
     internal async Task<bool> SetNamesAsync(RenameNames names, string text)
     {
         var count = CountNames(text);
-        if (DescribeNameCount(count, names.Items.Length) is { } problem)
+        if (count != names.Items.Length)
         {
-            _message = problem;
+            _message = new NamesMismatch(count, names.Items.Length);
             RaiseStatus();
             return false;
         }
@@ -502,7 +503,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         });
         if (_closed || _running || names.Items != _items)
         {
-            _message = "The list changed, so the names were not used. Open Edit names again.";
+            _message = new NamesListChanged();
             RaiseStatus();
             return false;
         }
@@ -526,35 +527,38 @@ public sealed class RenameBatch : INotifyPropertyChanged
     internal async Task<RenameNames?> ReadNamesFileAsync(string path)
     {
         var items = _items;
-        string? problem;
+        NamesProblem problem;
+        string? detail = null;
         try
         {
             await using var file = await ViewerFile.OpenAsync(path);
-            problem = file.Length > MaxNamesFileBytes ? "it is larger than 16 MB"
-                : file.Format.Mode == ViewerMode.Hex ? "it isn't a text file"
-                : null;
-            if (problem is null)
+            if (file.Length > MaxNamesFileBytes)
+                problem = NamesProblem.TooLarge;
+            else if (file.Format.Mode == ViewerMode.Hex)
+                problem = NamesProblem.NotText;
+            else
             {
                 switch (await file.ReadCopyAsync(ViewerMode.Text))
                 {
                     case ViewerCopy.Ready { Text: var text }:
                         return new RenameNames(items, text);
                     case ViewerCopy.TooLarge:
-                        problem = "it is larger than 16 MB";
+                        problem = NamesProblem.TooLarge;
                         break;
                     default:
-                        problem = "it changed while it was read";
+                        problem = NamesProblem.Changed;
                         break;
                 }
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            problem = error.Message.TrimEnd('.');
+            problem = NamesProblem.Unreadable;
+            detail = error.Message.TrimEnd('.');
         }
         if (!_closed)
         {
-            _message = $"Couldn't read {Path.GetFileName(path)}: {problem}.";
+            _message = new NamesUnreadable(Path.GetFileName(path), problem, detail);
             RaiseStatus();
         }
         return null;
@@ -581,7 +585,8 @@ public sealed class RenameBatch : INotifyPropertyChanged
 
     /// <returns>What keeps the names from being used, such as "12 names for 14 entries.", or null when the counts agree.</returns>
     internal static string? DescribeNameCount(int names, int entries) => names == entries ? null :
-        $"{names:N0} {(names == 1 ? "name" : "names")} for {entries:N0} {(entries == 1 ? "entry" : "entries")}. Write one name on each line.";
+        Strings.Format("rename", "name_count", Strings.FormatCount("rename", "names", names),
+            Strings.FormatCount("rename", "entries", entries));
 
     private static string[] SplitNames(string text, int count)
     {
@@ -742,7 +747,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         {
             if (_closed)
                 return;
-            _message = $"Couldn't save the saved renames: {error.Message}";
+            _message = new RulesUnsaved(error.Message);
             RaiseStatus();
         }
     }
@@ -819,7 +824,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 return false;
             if (parse is not RenameRuleParse.Ready { Rule: var rule })
             {
-                _ruleError = Describe(parse, fields);
+                _ruleError = (parse, fields);
                 _updating = false;
                 RaiseStatus();
                 RefreshCommands();
@@ -862,7 +867,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         for (var index = 0; index < plan.Items.Length; index++)
         {
             var view = plan.Views[index];
-            plan.Items[index].Show(view.NewName, view.State, view.StateText);
+            plan.Items[index].Show(view.NewName, view.State, view.Note);
         }
         RaiseStatus();
         RefreshCommands();
@@ -940,7 +945,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         var plan = _plan;
         var generation = _generation;
         _ = Work.ObserveAsync(RememberAsync(_fields));
-        var report = await RunAsync("Renaming…",
+        var report = await RunAsync(BatchRun.Rename,
             () => _rename(ImmutableArray.CreateRange(plan.Items, static item => item.Row), plan.Names));
         if (_closed || report is null)
             return;
@@ -958,7 +963,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         var renamed = report.Outcomes.Count(static outcome => outcome is RenameOutcome.Renamed);
         if (report.CanUndo)
         {
-            _lastBatch = new(report, plan.Items[0].Row.Parent, UndoQuestion(plan, report, renamed));
+            _lastBatch = new(report, plan.Items[0].Row.Parent, renamed, OnlyRenamed(plan, report, renamed));
         }
 
         var failed = 0;
@@ -980,19 +985,15 @@ public sealed class RenameBatch : INotifyPropertyChanged
                         continue;
                     case RenameOutcome.Failed failure:
                         failed++;
-                        view = view with
-                        {
-                            State = RenameItemState.Failed,
-                            StateText = $"Couldn't rename: {OperationText.Reason(failure.Outcome)}"
-                        };
+                        view = view with { State = RenameItemState.Failed, Note = new RenameNote.Failed(failure.Outcome) };
                         break;
                     case RenameOutcome.NotStarted:
                         failed++;
-                        view = view with { State = RenameItemState.Failed, StateText = "Not renamed: Rename stopped" };
+                        view = view with { State = RenameItemState.Failed, Note = new RenameNote.NotStarted() };
                         break;
                     case RenameOutcome.Duplicate:
                         name = new RenameName.Unchanged();
-                        view = new(item.OldName, RenameItemState.Invalid, "Listed twice");
+                        view = new(item.OldName, RenameItemState.Invalid, new RenameNote.Duplicate());
                         break;
                 }
                 items.Add(item);
@@ -1015,39 +1016,42 @@ public sealed class RenameBatch : INotifyPropertyChanged
         else
             failed = report.Outcomes.Count(static outcome => outcome is RenameOutcome.Failed or RenameOutcome.NotStarted);
 
-        _message = (renamed == 1 ? "Renamed 1 entry." : $"Renamed {renamed:N0} entries.") +
-            (failed == 0 ? string.Empty : failed == 1 ? " 1 couldn't be renamed." : $" {failed:N0} couldn't be renamed.");
+        _message = new RenameDone(renamed, failed);
         RaiseStatus();
         RefreshCommands();
     }
 
-    private static string UndoQuestion(RenamePlan plan, RenameReport report, int renamed)
+    /// <returns>The old and new name of the one entry renamed, or null when the batch renamed another count.</returns>
+    private static (string From, string To)? OnlyRenamed(RenamePlan plan, RenameReport report, int renamed)
     {
         if (renamed != 1)
-            return $"Undo the last Multi-Rename of {renamed:N0} entries?";
+            return null;
         for (var index = 0; ; index++)
         {
             if (report.Outcomes[index] is RenameOutcome.Renamed { RelativePath: var to })
-                return $"Undo renaming \"{plan.Items[index].OldName}\" to \"{to}\"?";
+                return (plan.Items[index].OldName, to);
         }
     }
+
+    private static string UndoQuestion(LastBatch batch) => batch.Only is { } only
+        ? Strings.Format("rename", "undo_entry_question", only.From, only.To)
+        : Strings.Format("rename", "undo_batch_question", batch.Renamed);
 
     private async Task UndoAsync()
     {
         if (_running || _closed || _lastBatch is not { } batch)
             return;
-        if (!await _confirmUndo(batch.Question) || _running || _closed || !ReferenceEquals(batch, _lastBatch))
+        if (!await _confirmUndo(UndoQuestion(batch)) || _running || _closed || !ReferenceEquals(batch, _lastBatch))
             return;
 
-        var report = await RunAsync("Undoing…", () => _undo(batch.Report, batch.Folder));
+        var report = await RunAsync(BatchRun.Undo, () => _undo(batch.Report, batch.Folder));
         if (_closed || report is null)
             return;
         // Only the last batch is kept, and an Undo is not kept itself.
         _lastBatch = null;
         var undone = report.Outcomes.Count(static outcome => outcome is RenameOutcome.Renamed);
         var failed = report.Outcomes.Count(static outcome => outcome is RenameOutcome.Failed or RenameOutcome.NotStarted);
-        _message = (undone == 1 ? "Undid the rename of 1 entry." : $"Undid the renames of {undone:N0} entries.") +
-            (failed == 0 ? string.Empty : failed == 1 ? " 1 couldn't be undone." : $" {failed:N0} couldn't be undone.");
+        _message = new UndoDone(undone, failed);
         RaiseStatus();
         RefreshCommands();
         if (_changedWhileRunning)
@@ -1055,12 +1059,12 @@ public sealed class RenameBatch : INotifyPropertyChanged
     }
 
     /// <summary>Runs one batch. Changes meanwhile wait for its end, and the page dims only for a slow batch.</summary>
-    private async Task<RenameReport?> RunAsync(string busyText, Func<Task<RenameReport?>> run)
+    private async Task<RenameReport?> RunAsync(BatchRun kind, Func<Task<RenameReport?>> run)
     {
         _running = true;
         _changedWhileRunning = false;
         using var ended = new CancellationTokenSource();
-        _ = Work.ObserveAsync(ShowBusyAsync(busyText, ended.Token));
+        _ = Work.ObserveAsync(ShowBusyAsync(kind, ended.Token));
         try
         {
             return await run();
@@ -1069,21 +1073,21 @@ public sealed class RenameBatch : INotifyPropertyChanged
         {
             ended.Cancel();
             _running = false;
-            _busyText = null;
+            _busyRun = null;
             _busy = false;
             RaiseStatus();
             RefreshCommands();
         }
     }
 
-    private async Task ShowBusyAsync(string text, CancellationToken ended)
+    private async Task ShowBusyAsync(BatchRun kind, CancellationToken ended)
     {
         try
         {
             await Task.Delay(BusyDelay, ended);
             if (ended.IsCancellationRequested)
                 return;
-            _busyText = text;
+            _busyRun = kind;
             RaiseStatus();
             await Task.Delay(SlowDelay - BusyDelay, ended);
             if (ended.IsCancellationRequested)
@@ -1127,13 +1131,35 @@ public sealed class RenameBatch : INotifyPropertyChanged
         return variables.ToImmutable();
     }
 
+    // The reason of an invalid expression is the engine's own text, which follows the translated sentence.
     private static string Describe(RenameRuleParse parse, RenameFields fields) => parse switch
     {
-        RenameRuleParse.Invalid { Error: RenameMaskError.Unclosed } => "A [ has no ].",
-        RenameRuleParse.Invalid { Error: RenameMaskError.Unknown } invalid => $"{Excerpt(invalid, fields)} isn't a placeholder.",
-        RenameRuleParse.Invalid invalid => $"The {(invalid.Field == RenameField.Extension ? "extension" : "name")} mask is too long.",
-        RenameRuleParse.InvalidExpression expression =>
-            $"{(expression.Field == RenameField.Replacement ? "Replace with" : "Search for")} isn't valid: {expression.Reason}",
+        RenameRuleParse.Invalid { Error: RenameMaskError.Unclosed } => Strings.Get("rename", "mask_unclosed"),
+        RenameRuleParse.Invalid { Error: RenameMaskError.Unknown } invalid =>
+            Strings.Format("rename", "mask_unknown", Excerpt(invalid, fields)),
+        RenameRuleParse.Invalid { Field: RenameField.Extension } => Strings.Get("rename", "extension_mask_too_long"),
+        RenameRuleParse.Invalid => Strings.Get("rename", "name_mask_too_long"),
+        RenameRuleParse.InvalidExpression { Field: RenameField.Replacement } expression =>
+            Strings.Format("rename", "replace_invalid", expression.Reason),
+        RenameRuleParse.InvalidExpression expression => Strings.Format("rename", "search_invalid", expression.Reason),
+        _ => string.Empty
+    };
+
+    private static string Describe(Notice notice) => notice switch
+    {
+        NamesMismatch mismatch => DescribeNameCount(mismatch.Names, mismatch.Entries) ?? string.Empty,
+        NamesListChanged => Strings.Get("rename", "names_list_changed"),
+        NamesUnreadable { Problem: NamesProblem.TooLarge } unreadable => Strings.Format("rename", "names_too_large", unreadable.File),
+        NamesUnreadable { Problem: NamesProblem.NotText } unreadable => Strings.Format("rename", "names_not_text", unreadable.File),
+        NamesUnreadable { Problem: NamesProblem.Changed } unreadable => Strings.Format("rename", "names_changed", unreadable.File),
+        NamesUnreadable unreadable => Strings.Format("rename", "names_unreadable", unreadable.File, unreadable.Detail),
+        RulesUnsaved unsaved => Strings.Format("rename", "rules_unsaved", unsaved.Detail),
+        RenameDone { Failed: 0 } done => Strings.FormatCount("rename", "renamed", done.Renamed),
+        RenameDone done => Strings.Format("rename", "sentences", Strings.FormatCount("rename", "renamed", done.Renamed),
+            Strings.FormatCount("rename", "not_renamed", done.Failed)),
+        UndoDone { Failed: 0 } done => Strings.FormatCount("rename", "undone", done.Undone),
+        UndoDone done => Strings.Format("rename", "sentences", Strings.FormatCount("rename", "undone", done.Undone),
+            Strings.FormatCount("rename", "not_undone", done.Failed)),
         _ => string.Empty
     };
 
@@ -1155,14 +1181,13 @@ public sealed class RenameBatch : INotifyPropertyChanged
 
     private void ShowScope()
     {
-        var scope = string.Empty;
+        (int Entries, string? Folder, int Folders) scope = default;
         if (!_items.IsEmpty)
         {
             var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in _items)
                 folders.Add(item.Row.Parent);
-            var entries = _items.Length == 1 ? "1 entry" : $"{_items.Length:N0} entries";
-            scope = folders.Count == 1 ? $"{entries} from {_items[0].Row.Parent}" : $"{entries} from {folders.Count:N0} folders";
+            scope = (_items.Length, folders.Count == 1 ? _items[0].Row.Parent : null, folders.Count);
         }
         if (scope == _scope)
             return;
@@ -1186,6 +1211,32 @@ public sealed class RenameBatch : INotifyPropertyChanged
 
     private void Raise(string property) => PropertyChanged?.Invoke(this, new(property));
 
-    /// <summary>The batch Undo reverses, the folder its operation names, and the question Undo asks.</summary>
-    private sealed record LastBatch(RenameReport Report, string Folder, string Question);
+    /// <summary>Announces the page's words and the rows' words again after a change of language. No name is computed again.</summary>
+    internal void RefreshText()
+    {
+        Raise(nameof(Status));
+        Raise(nameof(Scope));
+        Raise(nameof(EmptyTitle));
+        Raise(nameof(EmptyDetail));
+        foreach (var item in _items)
+            item.RefreshText();
+    }
+
+    /// <summary>The batch Undo reverses, the folder its operation names, and what Undo's question names.</summary>
+    /// <param name="Only">The old and new name of the one entry renamed; null when the batch renamed another count.</param>
+    private sealed record LastBatch(RenameReport Report, string Folder, int Renamed, (string From, string To)? Only);
+
+    private enum BatchRun { Rename, Undo }
+
+    private enum NamesProblem { TooLarge, NotText, Changed, Unreadable }
+
+    /// <summary>The last result the status line shows, until the names are computed again.</summary>
+    private abstract record Notice;
+    private sealed record NamesMismatch(int Names, int Entries) : Notice;
+    private sealed record NamesListChanged : Notice;
+    /// <param name="Detail">The reason Windows gave, for <see cref="NamesProblem.Unreadable"/>.</param>
+    private sealed record NamesUnreadable(string File, NamesProblem Problem, string? Detail) : Notice;
+    private sealed record RulesUnsaved(string Detail) : Notice;
+    private sealed record RenameDone(int Renamed, int Failed) : Notice;
+    private sealed record UndoDone(int Undone, int Failed) : Notice;
 }

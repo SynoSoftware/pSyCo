@@ -20,6 +20,9 @@ public sealed partial class GlobalShortcutsView : UserControl
 
     internal GlobalShortcutEditor Model { get; }
 
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
     internal static string WarningGlyph(string message) => message.Length == 0 ? string.Empty : Segoe.TriangleAlert;
 
     private void OnClearCommander(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.ClearAsync(Model.Commander));

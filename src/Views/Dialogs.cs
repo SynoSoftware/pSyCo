@@ -24,8 +24,15 @@ internal sealed partial class Dialogs(FrameworkElement host)
 
     static Dialogs()
     {
-        Dialog.CancelText = "Cancel";
-        Dialog.CancelToolTip = "Close and change nothing";
+        ApplyCancelText();
+        Strings.Changed += ApplyCancelText;
+    }
+
+    // Every dialog's Cancel is the kit's, which holds no text of its own.
+    private static void ApplyCancelText()
+    {
+        Dialog.CancelText = Strings.Get("buttons", "cancel");
+        Dialog.CancelToolTip = Strings.Get("buttons", "cancel_tip");
     }
 
     internal bool IsOpen => _active is not null;
@@ -36,12 +43,18 @@ internal sealed partial class Dialogs(FrameworkElement host)
         var original = source?.Name ?? string.Empty;
         var (title, glyph, action, tip, automation) = prompt.Action switch
         {
-            EntryNameAction.Rename => ("Rename", CommandIcons.Rename, "Rename", "Give the item this name", "Rename"),
-            EntryNameAction.CreateFile => ("New file", Segoe.FilePlus, "Create",
-                "Create an empty file here and open it in the editor. A file that has this name opens as it is.", "NewFile"),
-            _ => ("New folder", CommandIcons.NewFolder, "Create", "Create the folder here", "NewFolder"),
+            EntryNameAction.Rename => (Strings.Caption(CommandId.Rename), CommandIcons.Rename, Strings.Caption(CommandId.Rename),
+                Strings.Get("dialogs", "rename_tip"), "Rename"),
+            EntryNameAction.CreateFile => (Strings.Caption(CommandId.NewFile), Segoe.FilePlus, Strings.Get("buttons", "create"),
+                Strings.Get("dialogs", "new_file_tip"), "NewFile"),
+            _ => (Strings.Caption(CommandId.NewFolder), CommandIcons.NewFolder, Strings.Get("buttons", "create"),
+                Strings.Get("dialogs", "new_folder_tip"), "NewFolder"),
         };
-        var name = new TextBox { Header = "Name", Text = original, AccessKey = "N", IsSpellCheckEnabled = false };
+        var name = new TextBox
+        {
+            Header = Strings.Get("dialogs", "name"), Text = original, AccessKey = Strings.Get("dialogs", "name_key"),
+            IsSpellCheckEnabled = false,
+        };
         AutomationProperties.SetAutomationId(name, prompt.Action switch
         {
             EntryNameAction.Rename => "RenameName",
@@ -71,11 +84,10 @@ internal sealed partial class Dialogs(FrameworkElement host)
         void Check()
         {
             var valid = EntryEdits.IsValidName(name.Text);
-            issue.Show(valid || name.Text.Length == 0 ? null
-                : "A name can’t contain \\ / : * ? \" < > | or be a Windows device name.");
+            issue.Show(valid || name.Text.Length == 0 ? null : Strings.Get("dialogs", "invalid_name"));
             dialog.IsPrimaryButtonEnabled = valid && name.Text != original;
-            dialog.Footer = name.Text.Length == 0 ? new DialogFooter.Detail("Enter a name.")
-                : valid && name.Text == original ? new DialogFooter.Detail("Enter a different name.") : null;
+            dialog.Footer = name.Text.Length == 0 ? new DialogFooter.Detail(Strings.Get("dialogs", "enter_name"))
+                : valid && name.Text == original ? new DialogFooter.Detail(Strings.Get("dialogs", "enter_different_name")) : null;
         }
     }
 
@@ -84,18 +96,20 @@ internal sealed partial class Dialogs(FrameworkElement host)
     {
         var names = new TextBox
         {
-            Header = "Names", Text = _mask, PlaceholderText = "*.jpg;*.png", AccessKey = "N", IsSpellCheckEnabled = false,
+            Header = Strings.Get("dialogs", "names"), Text = _mask, PlaceholderText = "*.jpg;*.png",
+            AccessKey = Strings.Get("dialogs", "names_key"), IsSpellCheckEnabled = false,
         };
-        ToolTipService.SetToolTip(names, "Separate names with a semicolon. Names after | are left out: *.jpg;*.png|thumb*");
+        ToolTipService.SetToolTip(names, Strings.Get("dialogs", "mask_tip"));
         AutomationProperties.SetAutomationId(names, "SelectionMask");
+        var caption = Strings.Caption(select ? CommandId.SelectByMask : CommandId.UnselectByMask);
         var dialog = new Dialog
         {
-            Title = select ? "Select" : "Unselect",
+            Title = caption,
             Glyph = Segoe.SquareCheck,
             Content = Lines(names),
-            PrimaryButtonText = select ? "Select" : "Unselect",
+            PrimaryButtonText = caption,
             PrimaryGlyph = Segoe.SquareCheck,
-            PrimaryToolTip = select ? "Add the matching items to the selection" : "Take the matching items out of the selection",
+            PrimaryToolTip = select ? Strings.Get("dialogs", "select_tip") : Strings.Get("dialogs", "unselect_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "SelectionMaskDialog");
         names.Loaded += (_, _) => names.SelectAll();
@@ -110,7 +124,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
         {
             var valid = NameMask.Parse(names.Text) is not null;
             dialog.IsPrimaryButtonEnabled = valid;
-            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name or a wildcard.");
+            dialog.Footer = valid ? null : new DialogFooter.Detail(Strings.Get("dialogs", "enter_mask"));
         }
     }
 
@@ -119,18 +133,19 @@ internal sealed partial class Dialogs(FrameworkElement host)
     {
         var names = new TextBox
         {
-            Header = "Names", Text = _findText, PlaceholderText = "report *.pdf", AccessKey = "N", IsSpellCheckEnabled = false,
+            Header = Strings.Get("dialogs", "names"), Text = _findText, PlaceholderText = Strings.Get("dialogs", "find_placeholder"),
+            AccessKey = Strings.Get("dialogs", "names_key"), IsSpellCheckEnabled = false,
         };
-        ToolTipService.SetToolTip(names, "Finds names with words that start with the text. Wildcards and Search's syntax work too.");
+        ToolTipService.SetToolTip(names, Strings.Get("dialogs", "find_text_tip"));
         AutomationProperties.SetAutomationId(names, "FindText");
         var dialog = new Dialog
         {
-            Title = "Find in folder",
+            Title = Strings.Caption(CommandId.FindInPanel),
             Glyph = Segoe.Search,
             Content = Lines(Fact(folder), names),
-            PrimaryButtonText = "Find",
+            PrimaryButtonText = Strings.Get("buttons", "find"),
             PrimaryGlyph = Segoe.Search,
-            PrimaryToolTip = "Show the matching items of this folder and its subfolders in the panel",
+            PrimaryToolTip = Strings.Get("dialogs", "find_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "FindInFolderDialog");
         names.Loaded += (_, _) => names.SelectAll();
@@ -145,27 +160,32 @@ internal sealed partial class Dialogs(FrameworkElement host)
         {
             var valid = !string.IsNullOrWhiteSpace(names.Text);
             dialog.IsPrimaryButtonEnabled = valid;
-            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name or a wildcard.");
+            dialog.Footer = valid ? null : new DialogFooter.Detail(Strings.Get("dialogs", "enter_mask"));
         }
     }
 
     internal async Task<DeleteChoice> ConfirmDeleteAsync(DeletePrompt prompt)
     {
-        var lines = Lines(Fact(prompt.Results is { Folders: > 1 } many ? $"In {many.Folders:N0} folders" : prompt.Folder.Path));
+        var lines = Lines(Fact(prompt.Results is { Folders: > 1 } many
+            ? Strings.Format("delete", "in_folders", many.Folders) : prompt.Folder.Path));
         if (prompt.Results?.Size is { } size)
             lines.Children.Add(Fact(size));
         if (prompt.HasFolders)
-            lines.Children.Add(Sentence("Folders are deleted with everything in them."));
+            lines.Children.Add(Sentence(Strings.Get("delete", "folders_with_contents")));
         if (ProtectedKinds(prompt.ProtectedAttributes) is { } kinds)
-            lines.Children.Add(Sentence($"The selection includes {kinds} items."));
+            lines.Children.Add(Sentence(Strings.Format("delete", "includes_protected", kinds)));
         if (prompt.Results?.Unlisted is { } unlisted)
             lines.Children.Add(Sentence(unlisted));
         TextBox? word = null;
         if (prompt.Results is { HasUnseen: true })
         {
             // Search reaches files on every drive, so a selection the person did not see waits for a typed word.
-            lines.Children.Add(Sentence("Some of them aren’t on screen. They won’t go to the Recycle Bin."));
-            word = new TextBox { Header = $"Type “{ResultsDelete.Word}” to confirm", AccessKey = "T", IsSpellCheckEnabled = false };
+            lines.Children.Add(Sentence(Strings.Get("delete", "unseen")));
+            word = new TextBox
+            {
+                Header = Strings.Format("delete", "type_word", ResultsDelete.Word), AccessKey = Strings.Get("delete", "type_word_key"),
+                IsSpellCheckEnabled = false,
+            };
             AutomationProperties.SetAutomationId(word, "DeleteWord");
             lines.Children.Add(word);
         }
@@ -177,16 +197,16 @@ internal sealed partial class Dialogs(FrameworkElement host)
         var dialog = new Dialog
         {
             Title = prompt.Entries is [var entry]
-                ? $"Permanently delete “{entry.Name}”?" : $"Permanently delete {prompt.Entries.Length:N0} items?",
+                ? Strings.Format("delete", "title_named", entry.Name) : Strings.Format("delete", "title_many", prompt.Entries.Length),
             Glyph = Segoe.Trash2,
             Content = lines,
         };
         AutomationProperties.SetAutomationId(dialog, "DeleteDialog");
         if (queued is null)
         {
-            dialog.PrimaryButtonText = "Delete";
+            dialog.PrimaryButtonText = Strings.Caption(CommandId.Delete);
             dialog.PrimaryGlyph = Segoe.Trash2;
-            dialog.PrimaryToolTip = "Delete now. Nothing goes to the Recycle Bin.";
+            dialog.PrimaryToolTip = Strings.Get("delete", "delete_tip");
             dialog.Destructive = true;
             if (word is not null)
             {
@@ -196,12 +216,12 @@ internal sealed partial class Dialogs(FrameworkElement host)
             return await ShowAsync(dialog) == ContentDialogResult.Primary ? DeleteChoice.Delete : DeleteChoice.Cancel;
         }
 
-        dialog.PrimaryButtonText = "Queue";
+        dialog.PrimaryButtonText = Strings.Get("delete", "queue");
         dialog.PrimaryGlyph = Segoe.Hourglass;
-        dialog.PrimaryToolTip = "Delete the other items now, and these when their transfer ends";
-        dialog.SecondaryButtonText = "Delete";
+        dialog.PrimaryToolTip = Strings.Get("delete", "queue_tip");
+        dialog.SecondaryButtonText = Strings.Caption(CommandId.Delete);
         dialog.SecondaryGlyph = Segoe.Trash2;
-        dialog.SecondaryToolTip = "Delete everything now. The transfer reports these items as not found.";
+        dialog.SecondaryToolTip = Strings.Get("delete", "delete_all_tip");
         return await ShowAsync(dialog) switch
         {
             ContentDialogResult.Primary => DeleteChoice.Queue,
@@ -214,12 +234,12 @@ internal sealed partial class Dialogs(FrameworkElement host)
     {
         var dialog = new Dialog
         {
-            Title = "Continue deleting?",
+            Title = Strings.Get("delete", "continue_title"),
             Glyph = Segoe.Trash2,
             Content = Lines(Fact(operation.Source)),
-            PrimaryButtonText = "Delete",
+            PrimaryButtonText = Strings.Caption(CommandId.Delete),
             PrimaryGlyph = Segoe.Trash2,
-            PrimaryToolTip = "Delete what is left. Nothing goes to the Recycle Bin.",
+            PrimaryToolTip = Strings.Get("delete", "continue_tip"),
             Destructive = true,
         };
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
@@ -228,16 +248,16 @@ internal sealed partial class Dialogs(FrameworkElement host)
     internal async Task<bool> ConfirmExitAsync(ImmutableArray<ExitOperation> operations)
     {
         var lines = Lines();
-        AddGroup("Can continue after restart", operations.Where(static operation => operation.HasRecoveryRecord));
-        AddGroup("Will be canceled", operations.Where(static operation => !operation.HasRecoveryRecord));
+        AddGroup(Strings.Get("dialogs", "exit_resumable"), operations.Where(static operation => operation.HasRecoveryRecord));
+        AddGroup(Strings.Get("dialogs", "exit_canceled"), operations.Where(static operation => !operation.HasRecoveryRecord));
         var dialog = new Dialog
         {
-            Title = "Stop work and exit?",
+            Title = Strings.Get("dialogs", "exit_title"),
             Glyph = Segoe.Power,
             Content = lines,
-            PrimaryButtonText = "Exit",
+            PrimaryButtonText = Strings.Caption(CommandId.Exit),
             PrimaryGlyph = Segoe.Power,
-            PrimaryToolTip = "Stop these operations and close pSyCo",
+            PrimaryToolTip = Strings.Get("dialogs", "exit_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "ExitDialog");
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
@@ -254,9 +274,10 @@ internal sealed partial class Dialogs(FrameworkElement host)
             lines.Children.Add(title);
             foreach (var item in items.Take(Shown))
                 lines.Children.Add(Fact(item.Destination is { } destination
-                    ? $"{OperationText.Name(item.Kind)} {item.Source} to {destination}" : $"{OperationText.Name(item.Kind)} {item.Source}"));
+                    ? Strings.Format("dialogs", "exit_item_to", OperationText.Name(item.Kind), item.Source, destination)
+                    : Strings.Format("dialogs", "exit_item", OperationText.Name(item.Kind), item.Source)));
             if (items.Length > Shown)
-                lines.Children.Add(Fact($"and {items.Length - Shown:N0} more"));
+                lines.Children.Add(Fact(Strings.Format("dialogs", "exit_more", items.Length - Shown)));
         }
     }
 
@@ -292,16 +313,15 @@ internal sealed partial class Dialogs(FrameworkElement host)
     private static string Describe(DeleteOverlaps overlaps)
     {
         if (overlaps.Transfers is not [var transfer])
-            return $"{overlaps.SelectedEntries:N0} of these items are used by {overlaps.Transfers.Length:N0} transfers.";
+            return Strings.Format("delete", "used_by_transfers", overlaps.SelectedEntries, overlaps.Transfers.Length);
 
-        var work = transfer.Kind switch
+        return transfer.Kind switch
         {
-            FileOperationKind.Copy => "copied",
-            FileOperationKind.Move => "moved",
-            FileOperationKind.Mirror => "mirrored",
-            _ => "synchronized"
+            FileOperationKind.Copy => Strings.Format("delete", "queued_copy", transfer.SelectedEntries, transfer.Destination),
+            FileOperationKind.Move => Strings.Format("delete", "queued_move", transfer.SelectedEntries, transfer.Destination),
+            FileOperationKind.Mirror => Strings.Format("delete", "queued_mirror", transfer.SelectedEntries, transfer.Destination),
+            _ => Strings.Format("delete", "queued_sync", transfer.SelectedEntries, transfer.Destination)
         };
-        return $"{transfer.SelectedEntries:N0} of these items are queued to be {work} to {transfer.Destination}.";
     }
 
     /// <returns>The protected kinds among <paramref name="attributes"/> as words, such as "read-only and hidden".</returns>
@@ -309,16 +329,17 @@ internal sealed partial class Dialogs(FrameworkElement host)
     {
         List<string> kinds = [];
         if ((attributes & FileAttributes.ReadOnly) != 0)
-            kinds.Add("read-only");
+            kinds.Add(Strings.Get("delete", "read_only"));
         if ((attributes & FileAttributes.Hidden) != 0)
-            kinds.Add("hidden");
+            kinds.Add(Strings.Get("delete", "hidden"));
         if ((attributes & FileAttributes.System) != 0)
-            kinds.Add("system");
+            kinds.Add(Strings.Get("delete", "system"));
         return kinds.Count switch
         {
             0 => null,
             1 => kinds[0],
-            _ => $"{string.Join(", ", kinds.Take(kinds.Count - 1))} and {kinds[^1]}"
+            2 => Strings.Format("delete", "kinds_two", kinds[0], kinds[1]),
+            _ => Strings.Format("delete", "kinds_three", kinds[0], kinds[1], kinds[2])
         };
     }
 

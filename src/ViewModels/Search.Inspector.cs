@@ -72,16 +72,14 @@ public sealed partial class Search
     {
         List<string> parts = [];
         if (SizeOf(facts.Files, facts.UnknownSizes, facts.Bytes) is { } size)
-            parts.Add($"{Counted(facts.Files, "file")}, {size}");
+            parts.Add(Strings.FormatCount("search", "totals_files", facts.Files, size));
         var folders = facts.Count - facts.Unread - facts.Gone - facts.Files;
         if (folders > 0)
-            parts.Add(Counted(folders, "folder"));
+            parts.Add(Strings.FormatCount("search", "totals_folders", folders));
         if (facts.Unread > 0)
-            parts.Add($"{facts.Unread:N0} not read yet");
+            parts.Add(Strings.Format("search", "totals_unread", facts.Unread));
         if (facts.Gone > 0)
-            parts.Add($"{facts.Gone:N0} gone");
+            parts.Add(Strings.Format("search", "totals_gone", facts.Gone));
         return string.Join(" · ", parts);
     }
-
-    private static string Counted(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count:N0} {noun}s";
 }

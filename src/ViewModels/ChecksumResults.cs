@@ -20,12 +20,19 @@ internal abstract record PastedChecksum
     internal sealed record Found(string Value, ImmutableArray<ChecksumKind> Kinds) : PastedChecksum;
 
     /// <summary>The text holds no checksum, so nothing starts; the reason says so.</summary>
-    internal sealed record Refused(string Reason) : PastedChecksum;
+    internal sealed record Refused(PastedChecksumProblem Problem) : PastedChecksum
+    {
+        internal string Reason => Problem switch
+        {
+            PastedChecksumProblem.NoText => Strings.Get("checksum_results", "no_text"),
+            _ => Strings.Get("checksum_results", "no_checksum")
+        };
+    }
 
     internal static PastedChecksum Read(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
-            return new Refused("The clipboard holds no text. Copy a checksum first.");
+            return new Refused(PastedChecksumProblem.NoText);
         var start = text.Length > MaxReadChars ? text[..MaxReadChars] : text;
         foreach (var word in start.Split(Separators, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -36,7 +43,7 @@ internal abstract record PastedChecksum
             if (!kinds.IsEmpty)
                 return new Found(digits.ToLowerInvariant(), kinds);
         }
-        return new Refused("The clipboard holds no checksum. A checksum has 8, 32, 40, 64, 96 or 128 hex digits.");
+        return new Refused(PastedChecksumProblem.NoChecksum);
     }
 }
 
@@ -106,33 +113,50 @@ public sealed class ChecksumResults : INotifyPropertyChanged
             var totals = _tally.ToString();
             return _run switch
             {
-                RunState.Running => totals.Length == 0 ? "Reading the checksum file…" : $"Checking… {totals}",
-                RunState.Stopped => totals.Length == 0 ? "Stopped before any file was checked." : $"Stopped. {totals}",
-                RunState.Failed => totals.Length == 0 ? "Verify could not finish." : $"Verify could not finish. {totals}",
+                RunState.Running => totals.Length == 0
+                    ? Strings.Get("checksum_results", "reading")
+                    : Strings.Format("checksum_results", "checking", totals),
+                RunState.Stopped => totals.Length == 0
+                    ? Strings.Get("checksum_results", "stopped_none")
+                    : Strings.Format("checksum_results", "stopped", totals),
+                RunState.Failed => totals.Length == 0
+                    ? Strings.Get("checksum_results", "failed")
+                    : Strings.Format("checksum_results", "failed_totals", totals),
                 _ when _expected is not null && _all is [{ State: ChecksumState.Matches or ChecksumState.Different } only] =>
-                    $"{(only.State == ChecksumState.Matches ? "Matches" : "Differs")}. {only.Detail}",
-                _ when _tally.Count == 0 => "The checksum file lists no files.",
-                _ => _tally.Problems == 0 ? $"All {_tally.Count:N0} files match." : totals
+                    only.State == ChecksumState.Matches
+                        ? Strings.Format("checksum_results", "pasted_matches", only.Detail)
+                        : Strings.Format("checksum_results", "pasted_differs", only.Detail),
+                _ when _tally.Count == 0 => Strings.Get("checksum_results", "no_files"),
+                _ => _tally.Problems == 0 ? Strings.Format("checksum_results", "all_match", _tally.Count) : totals
             };
         }
     }
 
     public string EmptyTitle => _run switch
     {
-        RunState.Running => _all.Count == 0 ? "Reading…" : string.Empty,
-        _ when _all.Count != 0 => "No problems",
-        RunState.Complete => "No files listed",
-        _ => "Nothing checked"
+        RunState.Running => _all.Count == 0 ? Strings.Get("checksum_results", "reading_title") : string.Empty,
+        _ when _all.Count != 0 => Strings.Get("checksum_results", "no_problems_title"),
+        RunState.Complete => Strings.Get("checksum_results", "no_files_title"),
+        _ => Strings.Get("checksum_results", "nothing_checked_title")
     };
 
     public string EmptyDetail => _run switch
     {
         RunState.Running => string.Empty,
-        _ when _all.Count != 0 => "Every listed file matches. Clear Problems only to see them.",
-        RunState.Complete => "The checksum file has no line with a checksum.",
-        RunState.Stopped => "Verify stopped before it checked a file.",
-        _ => "Verify could not finish. File operations has its report."
+        _ when _all.Count != 0 => Strings.Get("checksum_results", "no_problems_detail"),
+        RunState.Complete => Strings.Get("checksum_results", "no_files_detail"),
+        RunState.Stopped => Strings.Get("checksum_results", "stopped_detail"),
+        _ => Strings.Get("checksum_results", "failed_detail")
     };
+
+    /// <summary>Raises the texts again in the current language, the rows' included; the rows and the filter stay.</summary>
+    internal void RefreshText()
+    {
+        foreach (var row in _all)
+            row.RefreshText();
+        Raise(nameof(Summary));
+        RaiseEmpty();
+    }
 
     /// <summary>Adds the outcomes past the ones already listed. <paramref name="checks"/> is the operation's whole
     /// list so far, in its order.</summary>
@@ -239,9 +263,14 @@ public sealed class ChecksumResults : INotifyPropertyChanged
     private enum RunState { Running, Complete, Stopped, Failed }
 }
 
-/// <summary>One listed file and what Verify found for it.</summary>
-public sealed class ChecksumRow
+/// <summary>
+/// One listed file and what Verify found for it. Its texts are made when read; the list's owner calls
+/// <see cref="RefreshText"/> after a change of language.
+/// </summary>
+public sealed class ChecksumRow : INotifyPropertyChanged
 {
+    private readonly string? _expected;
+
     /// <param name="expected">The pasted checksum the file was checked against; null for a file a checksum file lists.</param>
     internal ChecksumRow(ChecksumCheck check, string folder, string? expected = null)
     {
@@ -249,25 +278,39 @@ public sealed class ChecksumRow
         State = StateOf(check.Outcome);
         var below = folder.TrimEnd('\\') + "\\";
         Name = check.Path.StartsWith(below, StringComparison.OrdinalIgnoreCase) ? check.Path[below.Length..] : check.Path;
-        Detail = (expected, check) switch
-        {
-            ({ } pasted, { Outcome: ChecksumOutcome.Match, Kind: { } kind }) => $"{KindName(kind)} {pasted}",
-            ({ } pasted, { Outcome: ChecksumOutcome.Mismatch mismatch }) => $"Clipboard {pasted}, file {mismatch.Actual}",
-            _ when State == ChecksumState.Matches => string.Empty,
-            _ => OperationText.Reason(check.Outcome)
-        };
+        _expected = expected;
     }
 
     internal ChecksumCheck Check { get; }
     public ChecksumState State { get; }
     public string StateText => Words(State);
     public string Name { get; }
-    public string Detail { get; }
+
+    public string Detail => (_expected, Check) switch
+    {
+        ({ } pasted, { Outcome: ChecksumOutcome.Match, Kind: { } kind }) =>
+            Strings.Format("checksum_results", "kind_checksum", KindName(kind), pasted),
+        ({ } pasted, { Outcome: ChecksumOutcome.Mismatch mismatch }) =>
+            Strings.Format("checksum_results", "clipboard_and_file", pasted, mismatch.Actual),
+        _ when State == ChecksumState.Matches => string.Empty,
+        _ => OperationText.Reason(Check.Outcome)
+    };
+
     public string LineText => Check.Line == 0 ? string.Empty : Check.Line.ToString("N0");
     internal int Line => Check.Line;
 
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void RefreshText()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new(nameof(Detail)));
+    }
+
     // A list row's accessible name is its item's text.
-    public override string ToString() => Detail.Length == 0 ? $"{StateText} {Name}" : $"{StateText} {Name}. {Detail}";
+    public override string ToString() => Detail is { Length: > 0 } detail
+        ? Strings.Format("checksum_results", "row_with_detail", StateText, Name, detail)
+        : Strings.Format("checksum_results", "row", StateText, Name);
 
     internal static ChecksumState StateOf(ChecksumOutcome outcome) => outcome switch
     {
@@ -294,11 +337,11 @@ public sealed class ChecksumRow
 
     internal static string Words(ChecksumState state) => state switch
     {
-        ChecksumState.Matches => "OK",
-        ChecksumState.Different => "Different",
-        ChecksumState.Missing => "Missing",
-        ChecksumState.ReadFailed => "Can't read",
-        _ => "Not checked"
+        ChecksumState.Matches => Strings.Get("checksum_results", "state_matches"),
+        ChecksumState.Different => Strings.Get("checksum_results", "state_different"),
+        ChecksumState.Missing => Strings.Get("checksum_results", "state_missing"),
+        ChecksumState.ReadFailed => Strings.Get("checksum_results", "state_read_failed"),
+        _ => Strings.Get("checksum_results", "state_not_checked")
     };
 }
 
@@ -335,20 +378,20 @@ internal sealed class ChecksumTally
     {
         if (Count == 0)
             return string.Empty;
-        List<string> parts = [$"{_counts[(int)ChecksumState.Matches]:N0} OK"];
+        List<string> parts = [Strings.FormatCount("checksum_results", "tally_matches", _counts[(int)ChecksumState.Matches])];
         foreach (var state in new[] { ChecksumState.Different, ChecksumState.Missing, ChecksumState.ReadFailed, ChecksumState.NotChecked })
         {
             if (_counts[(int)state] is var count and not 0)
-                parts.Add($"{count:N0} {Words(state)}");
+                parts.Add(Counted(state, count));
         }
         return string.Join(" · ", parts);
     }
 
-    private static string Words(ChecksumState state) => state switch
+    private static string Counted(ChecksumState state, int count) => state switch
     {
-        ChecksumState.Different => "different",
-        ChecksumState.Missing => "missing",
-        ChecksumState.ReadFailed => "can't be read",
-        _ => "not checked"
+        ChecksumState.Different => Strings.FormatCount("checksum_results", "tally_different", count),
+        ChecksumState.Missing => Strings.FormatCount("checksum_results", "tally_missing", count),
+        ChecksumState.ReadFailed => Strings.FormatCount("checksum_results", "tally_read_failed", count),
+        _ => Strings.FormatCount("checksum_results", "tally_not_checked", count)
     };
 }

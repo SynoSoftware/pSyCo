@@ -16,8 +16,14 @@ internal abstract record ElevatedRun
     /// <summary>The person said no to Windows' permission prompt.</summary>
     internal sealed record Refused : ElevatedRun;
 
-    /// <summary>Windows' words for the failure, or the exit code when the commands wrote none.</summary>
+    /// <summary>Windows' words for the failure.</summary>
     internal sealed record Failed(string Reason) : ElevatedRun;
+
+    /// <summary>Windows did not start the commands and gave no reason.</summary>
+    internal sealed record NotStarted : ElevatedRun;
+
+    /// <summary>The commands failed with <paramref name="Code"/> and wrote no reason.</summary>
+    internal sealed record Ended(int Code) : ElevatedRun;
 }
 
 /// <summary>
@@ -52,10 +58,11 @@ internal static class IndexServiceControl
         {
             using var process = Process.Start(start);
             if (process is null)
-                return new ElevatedRun.Failed("Windows didn't start the commands.");
+                return new ElevatedRun.NotStarted();
             await process.WaitForExitAsync().ConfigureAwait(false);
-            return process.ExitCode == 0 ? new ElevatedRun.Done()
-                : new ElevatedRun.Failed(LastLine(log) ?? $"The commands ended with code {process.ExitCode}.");
+            if (process.ExitCode == 0)
+                return new ElevatedRun.Done();
+            return LastLine(log) is { } reason ? new ElevatedRun.Failed(reason) : new ElevatedRun.Ended(process.ExitCode);
         }
         catch (Win32Exception error) when (error.NativeErrorCode == ErrorCancelled)
         {

@@ -55,7 +55,7 @@ internal sealed record ChecksumPrompt(FolderReference Folder, ImmutableArray<Fol
 /// <param name="Unlisted">Says that matches past the listed rows stay; null when it does not apply.</param>
 internal sealed record ResultsDelete(int Folders, string? Size, bool HasUnseen, string? Unlisted)
 {
-    internal const string Word = "delete";
+    internal static string Word => Strings.Get("operations", "delete_word");
 
     internal static bool Confirms(string typed) =>
         string.Equals(typed.Trim(), Word, StringComparison.CurrentCultureIgnoreCase);
@@ -75,7 +75,8 @@ internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Fo
     /// <summary>How many folders the entries come from; search results can name many.</summary>
     internal int Folders { get; init; } = 1;
 
-    internal string From => Folders > 1 ? $"From {Folders:N0} folders" : $"From {Folder.Path}";
+    internal string From => Folders > 1 ? Strings.Format("operations", "from_folders", Folders)
+        : Strings.Format("operations", "from_folder", Folder.Path);
 
     /// <summary>The folder below which "Keep folders" keeps each entry's folder path: the searched folder for rows in a
     /// panel, the folder that holds all the entries for Search results.</summary>
@@ -267,7 +268,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 .Select(static entry => entry.Name).ToArray();
             if (names.Length == 0)
             {
-                await showFailure("Select a checksum file, such as an .sfv, .md5 or .sha256 file.");
+                await showFailure(Strings.Get("operations", "select_checksum_file"));
                 return null;
             }
             if (await OpenForNewWorkAsync() is not { } session)
@@ -276,7 +277,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 [.. names.Select(name => new ChecksumSource.Listed(Path.Join(selection.Folder.Path, name)))];
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
             var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
-            show(activity, names is [var name] ? name : $"{names.Length:N0} checksum files");
+            show(activity, names is [var name] ? name : Strings.Format("operations", "checksum_files", names.Length));
             return activity;
         });
 
@@ -298,7 +299,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         {
             if (selection.Entries is not [{ IsDirectory: false } file])
             {
-                await showFailure("Select one file to check against the checksum on the clipboard.");
+                await showFailure(Strings.Get("operations", "select_one_file"));
                 return null;
             }
             if (await OpenForNewWorkAsync() is not { } session)
@@ -469,7 +470,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("File operations could not open their recovery folder.");
+                await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return null;
         }
         finally
@@ -550,7 +551,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("File operations could not open their recovery folder.");
+                await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return null;
         }
     }
@@ -581,7 +582,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 return null;
             if (prompt.ReadDestination(options.Destination) is not TransferDestination.Input.Accepted accepted)
             {
-                await showFailure("Enter a valid destination path.");
+                await showFailure(Strings.Get("operations", "invalid_destination"));
                 return null;
             }
             var choice = new TransferChoice(options, accepted.Destination);
@@ -631,7 +632,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("File operations could not open their recovery folder.");
+                await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return null;
         }
         finally
@@ -746,7 +747,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         // These operations take one source folder; rows from below the panel's folder lie in many.
         if (captured is not FolderSnapshot snapshot)
         {
-            await showFailure("This command acts on the entries of one folder. Press Esc to show the folder, and select the entries there.");
+            await showFailure(Strings.Get("operations", "one_folder_only"));
             return;
         }
         // An archive folder is read only; its commands that write are off, and this keeps a late request out.
@@ -772,7 +773,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("File operations could not open their recovery folder.");
+                await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return;
         }
         finally
@@ -917,7 +918,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var entered = prompt.ReadDestination(options.Destination);
         if (entered is not TransferDestination.Input.Accepted accepted)
         {
-            await showFailure("Enter a valid destination path.");
+            await showFailure(Strings.Get("operations", "invalid_destination"));
             return null;
         }
 
@@ -1012,9 +1013,9 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 if (token.IsCancellationRequested)
                     return;
                 if (result is InterruptedDismissal.InUse)
-                    await showFailure("This interrupted operation is in use.");
+                    await showFailure(Strings.Get("operations", "interrupted_in_use"));
                 else if (result is InterruptedDismissal.Incomplete)
-                    await showFailure("Some renamed items could not get their old names back. They keep their temporary names.");
+                    await showFailure(Strings.Get("operations", "rename_undo_incomplete"));
                 else
                     RemoveInterrupted(record);
                 return;
@@ -1057,7 +1058,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (!token.IsCancellationRequested)
-                await showFailure("The interrupted operation could not be opened.");
+                await showFailure(Strings.Get("operations", "interrupted_open_failed"));
             return;
         }
         finally

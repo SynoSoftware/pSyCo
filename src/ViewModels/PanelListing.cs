@@ -50,7 +50,7 @@ internal sealed class PanelListing(Commander commander, Func<string, Task> showN
         try
         {
             if (await CaptureAsync() is not { Rows.Length: > 0 } listing ||
-                await pickFile(Path.GetFileName(listing.Folder) is { Length: > 0 } name ? name : "Listing") is not { } file)
+                await pickFile(Path.GetFileName(listing.Folder) is { Length: > 0 } name ? name : Strings.Get("panel", "listing_file")) is not { } file)
                 return;
 
             var error = await Task.Run<Exception?>(() =>
@@ -67,8 +67,8 @@ internal sealed class PanelListing(Commander commander, Func<string, Task> showN
                 }
             });
             var saved = Path.GetFileName(file.Path);
-            await showNotice(error is not null ? $"Couldn’t write {saved}: {error.Message}"
-                : listing.Rows.Length == 1 ? $"Saved 1 entry to {saved}." : $"Saved {listing.Rows.Length:N0} entries to {saved}.");
+            await showNotice(error is not null ? Strings.Format("panel", "listing_failed", saved, error.Message)
+                : Strings.FormatCount("panel", "listing_saved", listing.Rows.Length, saved));
         }
         finally
         {

@@ -28,8 +28,12 @@ public sealed partial class App : Application
         // process of its own that holds no data folder and ends when its one window closes.
         if (request.Action is StartAction.Compare compare)
         {
-            CompareWindow.OpenAlone(new(compare.Left, compare.Right), request.Problems.IsEmpty ? null
-                : "pSyCo could not use part of its command line. " + string.Join(" ", request.Problems));
+            // This process shows text too, so it takes the saved language; it only reads the settings file.
+            var data = request.DataFolder ?? await Task.Run(() => Path.Combine(
+                KnownFolder(Environment.SpecialFolder.LocalApplicationData), "SynapseCommander"));
+            Strings.Apply((await PreferencesFile.OpenAsync(data)).Current.Language);
+            CompareWindow.OpenAlone(new(compare.Left, compare.Right),
+                request.Problems.IsEmpty ? null : MainWindow.ProblemNotice(request.Problems));
             return;
         }
         // Keep the original data directory for saved tabs and window placement.
@@ -47,14 +51,21 @@ public sealed partial class App : Application
             case InstanceClaim.Unanswered unanswered:
                 // Nobody waits for a start at sign-in, so it ends without a message.
                 if (!request.IsSignIn)
-                    await RunningInstance.ShowUnansweredAsync(unanswered, directories.Data);
+                {
+                    await RunningInstance.ShowWarningAsync(unanswered.Connected
+                        ? Strings.Format("start", "unanswered_connected", directories.Data)
+                        : Strings.Format("start", "unanswered_starting", directories.Data));
+                }
                 Exit();
                 return;
             case InstanceClaim.Claimed claimed:
                 _instance = claimed.Instance;
                 break;
             case InstanceClaim.Unlocked unlocked:
-                request = request with { Problems = request.Problems.Add(unlocked.Problem) };
+                request = request with
+                {
+                    Problems = request.Problems.Add(new StartProblem.DataFolderUnlocked(directories.Data, unlocked.Detail))
+                };
                 break;
         }
 

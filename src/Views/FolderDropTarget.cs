@@ -130,7 +130,9 @@ internal sealed class FolderDropTarget
         }
 
         args.AcceptedOperation = kind == FileOperationKind.Move ? DataPackageOperation.Move : DataPackageOperation.Copy;
-        args.DragUIOverride.Caption = $"{(kind == FileOperationKind.Move ? "Move" : "Copy")} to {NameOf(folder.Path)}";
+        args.DragUIOverride.Caption = kind == FileOperationKind.Move
+            ? Strings.Format("panel", "drop_move", NameOf(folder.Path))
+            : Strings.Format("panel", "drop_copy", NameOf(folder.Path));
         args.DragUIOverride.IsCaptionVisible = true;
         args.DragUIOverride.IsGlyphVisible = true;
         Highlight(folder.Row);

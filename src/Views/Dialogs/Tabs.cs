@@ -13,18 +13,18 @@ internal sealed partial class Dialogs
         var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } last ? last : folder;
         var box = new TextBox
         {
-            Header = "Name", Text = name ?? string.Empty, PlaceholderText = folderName, MaxLength = ViewState.TabNameLimit,
-            AccessKey = "N", IsSpellCheckEnabled = false,
+            Header = Strings.Get("tabs", "name"), Text = name ?? string.Empty, PlaceholderText = folderName,
+            MaxLength = ViewState.TabNameLimit, AccessKey = Strings.Get("tabs", "name_key"), IsSpellCheckEnabled = false,
         };
         AutomationProperties.SetAutomationId(box, "TabName");
         var dialog = new Dialog
         {
-            Title = "Rename tab",
+            Title = Strings.Caption(CommandId.RenameTab),
             Glyph = CommandIcons.Rename,
             Content = Lines(Fact(folder), box),
-            PrimaryButtonText = "Rename",
+            PrimaryButtonText = Strings.Caption(CommandId.Rename),
             PrimaryGlyph = CommandIcons.Rename,
-            PrimaryToolTip = "Show this name on the tab. With no name, the tab shows its folder’s name.",
+            PrimaryToolTip = Strings.Get("tabs", "rename_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "RenameTabDialog");
         box.Loaded += (_, _) => box.SelectAll();

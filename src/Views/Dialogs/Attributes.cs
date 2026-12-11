@@ -9,12 +9,12 @@ namespace Syno.SyCo.Views;
 
 internal sealed partial class Dialogs
 {
-    private static readonly (FileAttributes Attribute, string Name, string AccessKey)[] ChangeableAttributes =
+    private static (FileAttributes Attribute, string Name, string AccessKey)[] ChangeableAttributes() =>
     [
-        (FileAttributes.ReadOnly, "Read-only", "R"),
-        (FileAttributes.Hidden, "Hidden", "H"),
-        (FileAttributes.System, "System", "S"),
-        (FileAttributes.Archive, "Archive", "A"),
+        (FileAttributes.ReadOnly, Strings.Get("attributes", "read_only"), Strings.Get("attributes", "read_only_key")),
+        (FileAttributes.Hidden, Strings.Get("attributes", "hidden"), Strings.Get("attributes", "hidden_key")),
+        (FileAttributes.System, Strings.Get("attributes", "system"), Strings.Get("attributes", "system_key")),
+        (FileAttributes.Archive, Strings.Get("attributes", "archive"), Strings.Get("attributes", "archive_key")),
     ];
 
     /// <summary>
@@ -33,10 +33,10 @@ internal sealed partial class Dialogs
         };
         var boxes = new List<(FileAttributes Attribute, CheckBox Box)>();
         var clicked = new HashSet<CheckBox>();
-        foreach (var (attribute, label, key) in ChangeableAttributes)
+        foreach (var (attribute, label, key) in ChangeableAttributes())
         {
             var box = new CheckBox { Content = label, AccessKey = key, IsThreeState = true, IsChecked = prompt.Shared(attribute) };
-            ToolTipService.SetToolTip(box, "A check sets it, an empty box clears it, a filled box leaves it as it is.");
+            ToolTipService.SetToolTip(box, Strings.Get("attributes", "box_tip"));
             AutomationProperties.SetAutomationId(box, $"Attribute{attribute}");
             Grid.SetRow(box, boxes.Count / 2);
             Grid.SetColumn(box, boxes.Count % 2);
@@ -45,29 +45,31 @@ internal sealed partial class Dialogs
         }
 
         var now = DateTime.Now;
-        var setDate = new CheckBox { Content = "Set modified date and time", AccessKey = "M" };
+        var setDate = new CheckBox { Content = Strings.Get("attributes", "set_modified"), AccessKey = Strings.Get("attributes", "set_modified_key") };
         AutomationProperties.SetAutomationId(setDate, "SetModified");
         var date = new CalendarDatePicker
         {
-            Header = "Date", AccessKey = "D", Date = new DateTimeOffset(now.Date), IsEnabled = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Header = Strings.Get("attributes", "date"), AccessKey = Strings.Get("attributes", "date_key"), Date = new DateTimeOffset(now.Date),
+            IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         var time = new TimePicker
         {
-            Header = "Time", AccessKey = "T", SelectedTime = new TimeSpan(now.Hour, now.Minute, 0), IsEnabled = false,
+            Header = Strings.Get("attributes", "time"), AccessKey = Strings.Get("attributes", "time_key"),
+            SelectedTime = new TimeSpan(now.Hour, now.Minute, 0), IsEnabled = false,
         };
         // Copies the date and time of the entry under the cursor, as gozler-ui does. The time box shows minutes, so
         // the copied value keeps its seconds while the boxes still show it.
         DateTimeOffset? copied = null;
         var copyDate = new ActionButton
         {
-            Glyph = Segoe.CalendarClock, Text = "Copy date", AccessKey = "C", VerticalAlignment = VerticalAlignment.Bottom,
+            Glyph = Segoe.CalendarClock, Text = Strings.Get("attributes", "copy_date"), AccessKey = Strings.Get("attributes", "copy_date_key"),
+            VerticalAlignment = VerticalAlignment.Bottom,
             Visibility = prompt.Cursor is null ? Visibility.Collapsed : Visibility.Visible,
             IsEnabled = prompt.Cursor?.Modified is not null,
         };
         ToolTipService.SetToolTip(copyDate, prompt.Cursor is not { } cursor ? null
-            : cursor.Modified is null ? $"The date of “{cursor.Name}” is not known"
-            : $"Set the date and time of “{cursor.Name}”, the entry under the cursor");
+            : cursor.Modified is null ? Strings.Format("attributes", "date_unknown", cursor.Name)
+            : Strings.Format("attributes", "copy_date_tip", cursor.Name));
         AutomationProperties.SetAutomationId(copyDate, "CopyCursorDate");
         var when = new Grid
         {
@@ -83,21 +85,21 @@ internal sealed partial class Dialogs
 
         var contents = new CheckBox
         {
-            Content = "Include the contents of folders", AccessKey = "I",
+            Content = Strings.Get("attributes", "include_contents"), AccessKey = Strings.Get("attributes", "include_contents_key"),
             Visibility = prompt.HasFolders ? Visibility.Visible : Visibility.Collapsed,
         };
-        ToolTipService.SetToolTip(contents,
-            "Also change every file and folder inside the marked folders. A link to another folder is changed but not entered.");
+        ToolTipService.SetToolTip(contents, Strings.Get("attributes", "include_contents_tip"));
         AutomationProperties.SetAutomationId(contents, "IncludeContents");
 
         var dialog = new Dialog
         {
-            Title = prompt.Entries is [var entry] ? $"Attributes of “{entry.Name}”" : $"Attributes of {prompt.Entries.Length:N0} items",
+            Title = prompt.Entries is [var entry]
+                ? Strings.Format("attributes", "title_named", entry.Name) : Strings.Format("attributes", "title_many", prompt.Entries.Length),
             Glyph = Segoe.Tag,
             Content = Lines(Fact(prompt.Folder.Path), grid, setDate, when, contents),
-            PrimaryButtonText = "Apply",
+            PrimaryButtonText = Strings.Get("buttons", "apply"),
             PrimaryGlyph = Segoe.Tag,
-            PrimaryToolTip = "Change the attributes you clicked, and the date if it is set",
+            PrimaryToolTip = Strings.Get("attributes", "apply_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "AttributesDialog");
         foreach (var (_, box) in boxes)
@@ -156,8 +158,8 @@ internal sealed partial class Dialogs
             var incomplete = setDate.IsChecked == true && (date.Date is null || time.SelectedTime is null);
             var unchanged = Read().ChangesNothing;
             dialog.IsPrimaryButtonEnabled = !incomplete && !unchanged;
-            dialog.Footer = incomplete ? new DialogFooter.Detail("Choose a date and a time.")
-                : unchanged ? new DialogFooter.Detail("Click an attribute or set the date.") : null;
+            dialog.Footer = incomplete ? new DialogFooter.Detail(Strings.Get("attributes", "choose_date"))
+                : unchanged ? new DialogFooter.Detail(Strings.Get("attributes", "choose_change")) : null;
         }
     }
 }

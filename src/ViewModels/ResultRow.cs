@@ -15,6 +15,8 @@ public sealed class ResultRow : INotifyPropertyChanged
     private static readonly PropertyChangedEventArgs Filled = new(string.Empty);
 
     private static readonly PropertyChangedEventArgs TakenChanged = new(nameof(IsTaken));
+    private static readonly PropertyChangedEventArgs NameChanged = new(nameof(Name));
+    private static readonly PropertyChangedEventArgs SizeTextChanged = new(nameof(SizeText));
 
     private readonly TakenPaths _taken;
 
@@ -34,7 +36,7 @@ public sealed class ResultRow : INotifyPropertyChanged
     public string Name => Entry switch
     {
         null => string.Empty,
-        { Path: null } => "No longer exists",
+        { Path: null } => Strings.Get("search", "no_longer_exists"),
         { Path: { } path } => NameOf(path)
     };
 
@@ -48,7 +50,7 @@ public sealed class ResultRow : INotifyPropertyChanged
     {
         null or { IsGone: true } => string.Empty,
         { Bytes: ulong bytes } => ListFormats.Size(bytes),
-        { IsDirectory: true } => "Folder",
+        { IsDirectory: true } => Strings.Get("search", "folder"),
         _ => string.Empty
     };
 
@@ -95,6 +97,14 @@ public sealed class ResultRow : INotifyPropertyChanged
 
     /// <summary>Tells the row's cells that <see cref="ListFormats"/> changed.</summary>
     internal void PublishFormats() => PropertyChanged?.Invoke(this, Filled);
+
+    /// <summary>Tells the row's cells that the language changed. Only two properties hold words: the name of a gone
+    /// entry and a folder's size.</summary>
+    internal void RefreshText()
+    {
+        PropertyChanged?.Invoke(this, NameChanged);
+        PropertyChanged?.Invoke(this, SizeTextChanged);
+    }
 }
 
 /// <summary>

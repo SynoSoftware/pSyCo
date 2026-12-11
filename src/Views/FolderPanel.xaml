@@ -18,8 +18,8 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <DropDownButton x:Name="Locations" AutomationProperties.Name="Drives and recent folders"
-                            ToolTipService.ToolTip="Drives and recent folders">
+            <DropDownButton x:Name="Locations"
+                            ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('panel', 'locations_tip'), Mode=OneWay}">
                 <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" Glyph="{x:Bind icons:Segoe.HardDrive}" FontSize="16" />
                 <DropDownButton.Flyout>
                     <MenuFlyout x:Name="DriveMenu" Placement="BottomEdgeAlignedLeft" />
@@ -48,7 +48,8 @@
                 CornerRadius="{ThemeResource ControlCornerRadius}">
             <table:Table x:Name="Listing" IsTabStop="True">
                 <table:Table.Columns>
-                    <table:Column Id="Name" DisplayName="Name" Width="180" CanHide="False">
+                    <!-- ApplyText sets each column's DisplayName from the catalogue. -->
+                    <table:Column x:Name="NameColumn" Id="Name" Width="180" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <!-- The icon's box keeps its 16 px while the icon is read; hidden, it takes no space. -->
@@ -65,21 +66,21 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Extension" DisplayName="Ext" Width="52" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="ExtensionColumn" Id="Extension" Width="52" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind Extension}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="FolderColumn" Id="Folder" DisplayName="Folder" Width="160" IsVisible="False">
+                    <table:Column x:Name="FolderColumn" Id="Folder" Width="160" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind Location}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="GroupColumn" Id="Group" DisplayName="Group" Width="60" CellAlignment="Right"
+                    <table:Column x:Name="GroupColumn" Id="Group" Width="60" CellAlignment="Right"
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
@@ -87,21 +88,21 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Size" DisplayName="Size" Width="72" CellAlignment="Right" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="SizeColumn" Id="Size" Width="72" CellAlignment="Right" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Modified" DisplayName="Date modified" Width="128" CanShrink="False" CanGrow="False">
+                    <table:Column x:Name="ModifiedColumn" Id="Modified" Width="128" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Attributes" DisplayName="Attributes" Width="88" CanShrink="False" CanGrow="False"
+                    <table:Column x:Name="AttributesColumn" Id="Attributes" Width="88" CanShrink="False" CanGrow="False"
                                   IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
@@ -130,9 +131,9 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="Calculating folder sizes…" VerticalAlignment="Center" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" />
-                <Button x:Name="StopSizing" Grid.Column="1" Content="Stop" />
+                <TextBlock Text="{x:Bind Catalogue.Text.Get('panel', 'calculating'), Mode=OneWay}" VerticalAlignment="Center"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="StopSizing" Grid.Column="1" Content="{x:Bind Catalogue.Text.Get('status', 'stop'), Mode=OneWay}" />
             </Grid>
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite" />

@@ -23,11 +23,12 @@ public sealed partial class SearchPage : UserControl
     private static readonly QueryMatch[] MatchModes =
         [QueryMatch.WordStart, QueryMatch.NameStart, QueryMatch.Anywhere, QueryMatch.WholeWords, QueryMatch.Regex];
 
-    internal static readonly (string Label, string Extension, SearchExportFormat Format)[] ExportFormats =
+    /// <summary>The export formats as the Save dialog lists them, named in the current language.</summary>
+    internal static (string Label, string Extension, SearchExportFormat Format)[] ExportFormats =>
     [
-        ("Comma-separated values", ".csv", SearchExportFormat.Csv),
-        ("Tab-separated values", ".tsv", SearchExportFormat.Tsv),
-        ("Text, one path per line", ".txt", SearchExportFormat.Txt)
+        (Strings.Get("export", "csv"), ".csv", SearchExportFormat.Csv),
+        (Strings.Get("export", "tsv"), ".tsv", SearchExportFormat.Tsv),
+        (Strings.Get("export", "txt"), ".txt", SearchExportFormat.Txt)
     ];
 
     // The table's 32 px header and five of its 32 px rows, with its border and the 8 px gap above it: the least the
@@ -54,10 +55,10 @@ public sealed partial class SearchPage : UserControl
         _shell = shell;
         _window = window;
         InitializeComponent();
-        _inspectorPane = new QuickViewPane(_inspector, "Inspector", "Ctrl+Q shows or hides the inspector; Esc returns to the results");
-        AutomationProperties.SetName(_inspectorPane, "Inspector");
+        _inspectorPane = new QuickViewPane(_inspector, Strings.Caption(CommandId.Inspector), Strings.Get("search", "inspector_keys"));
         _inspectorPane.PreviewKeyDown += OnInspectorKey;
         InspectorHost.Children.Add(_inspectorPane);
+        ApplyText();
         shell.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(MainViewModel.SearchInspector))
@@ -90,23 +91,25 @@ public sealed partial class SearchPage : UserControl
         ShowFilters();
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
 
-        AddMenuItem("Open", Segoe.ExternalLink, "Enter", () => model.CanAct, () => Act(Results.Selection.Current as ResultRow, locate: false));
-        AddMenuItem("Show in Commander", Segoe.LocateFixed, "Ctrl+Enter", () => model.CanAct,
+        AddMenuItem(() => Strings.Get("search", "open"), Segoe.ExternalLink, "Enter", () => model.CanAct,
+            () => Act(Results.Selection.Current as ResultRow, locate: false));
+        AddMenuItem(() => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed, "Ctrl+Enter", () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: true));
-        AddMenuItem("Open file location", Segoe.FolderOpen, "Ctrl+Shift+Enter", () => model.CanOpenLocation,
+        AddMenuItem(() => Strings.Get("search", "open_location"), Segoe.FolderOpen, "Ctrl+Shift+Enter", () => model.CanOpenLocation,
             () => _ = Work.ObserveAsync(model.OpenLocationAsync()));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem("Copy path", Segoe.Link, "Ctrl+Shift+C", () => model.CanCopy, () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
-        AddMenuItem("Copy name", CommandIcons.Rename, string.Empty, () => model.CanCopy,
+        AddMenuItem(() => Strings.Caption(CommandId.CopyPaths), Segoe.Link, "Ctrl+Shift+C", () => model.CanCopy,
+            () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
+        AddMenuItem(() => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, string.Empty, () => model.CanCopy,
             () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
-        AddMenuItem("Copy to folder…", CommandIcons.For(CommandId.Copy), "F5", () => model.CanOperate,
+        AddMenuItem(() => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy), "F5", () => model.CanOperate,
             () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
-        AddMenuItem("Move to folder…", CommandIcons.For(CommandId.Move), "F6", () => model.CanOperate,
+        AddMenuItem(() => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move), "F6", () => model.CanOperate,
             () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
-        AddMenuItem("Delete", CommandIcons.For(CommandId.Delete), "F8", () => model.CanOperate,
+        AddMenuItem(() => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete), "F8", () => model.CanOperate,
             () => _ = Work.ObserveAsync(model.DeleteAsync()));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem("Properties", Segoe.Info, "Alt+Enter", () => model.CanShowProperties,
+        AddMenuItem(() => Strings.Caption(CommandId.ShowProperties), Segoe.Info, "Alt+Enter", () => model.CanShowProperties,
             () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
 
         model.PropertyChanged += OnModelChanged;
@@ -163,9 +166,42 @@ public sealed partial class SearchPage : UserControl
             SetFilters(model.Filters with { SizeUnit = (SizeUnit)Math.Max(0, SizeUnitBox.SelectedIndex) });
         AttributeBox.SelectionChanged += (_, _) =>
             SetFilters(model.Filters with { Attribute = (AttributeFilter)Math.Max(0, AttributeBox.SelectedIndex) });
+
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
     }
 
     internal Search Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>Sets the text that code gives the page: the table's own text, its column names and the inspector's name.
+    /// The row menu words its items when it opens.</summary>
+    private void ApplyText()
+    {
+        Results.Strings = Strings.Table;
+        NameColumn.DisplayName = Strings.Get("search", "column_name");
+        PathColumn.DisplayName = Strings.Get("search", "column_path");
+        SizeColumn.DisplayName = Strings.Get("search", "column_size");
+        ModifiedColumn.DisplayName = Strings.Get("search", "column_modified");
+        ModifiedColumn.ShortName = Strings.Get("search", "column_modified_short");
+        CreatedColumn.DisplayName = Strings.Get("search", "column_created");
+        CreatedColumn.ShortName = Strings.Get("search", "column_created_short");
+        ExtensionColumn.DisplayName = Strings.Get("search", "column_extension");
+        ExtensionColumn.ShortName = Strings.Get("search", "column_extension_short");
+        AttributesColumn.DisplayName = Strings.Get("search", "column_attributes");
+        FilesColumn.DisplayName = Strings.Get("search", "column_files");
+        FoldersColumn.DisplayName = Strings.Get("search", "column_folders");
+        WritesColumn.DisplayName = Strings.Get("search", "column_writes");
+        WrittenColumn.DisplayName = Strings.Get("search", "column_written");
+        AutomationProperties.SetName(_inspectorPane, Strings.Caption(CommandId.Inspector));
+        _inspectorPane.ShowCaption(Strings.Caption(CommandId.Inspector), Strings.Get("search", "inspector_keys"));
+    }
 
     /// <summary>Puts the caret in the search box with its text selected, so typing replaces it.</summary>
     internal bool FocusQuery()
@@ -233,7 +269,9 @@ public sealed partial class SearchPage : UserControl
 
     public static Tone NoticeTone(bool isError) => isError ? Tone.Critical : Tone.Caution;
 
-    public static string NoticeName(bool isError) => isError ? "Error" : "Warning";
+    /// <param name="language">The catalogue, which the binding names so the word follows a change of language.</param>
+    public static string NoticeName(bool isError, Catalogue language) =>
+        isError ? Strings.Get("search", "error") : Strings.Get("search", "warning");
 
     public static string ExportGlyph(bool isError) => isError ? Segoe.CircleX : string.Empty;
 
@@ -405,7 +443,7 @@ public sealed partial class SearchPage : UserControl
     {
         if (_isPicking || !Model.CanExport)
             return;
-        var picker = new FileSavePicker { SuggestedFileName = "Search results", DefaultFileExtension = ".csv" };
+        var picker = new FileSavePicker { SuggestedFileName = Strings.Get("export", "file_name"), DefaultFileExtension = ".csv" };
         foreach (var (label, extension, _) in ExportFormats)
             picker.FileTypeChoices.Add(label, [extension]);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, _window);
@@ -531,17 +569,21 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    private void AddMenuItem(string text, string glyph, string key, Func<bool> canRun, Action run)
+    private void AddMenuItem(Func<string> text, string glyph, string key, Func<bool> canRun, Action run)
     {
         var item = new MenuFlyoutItem
         {
-            Text = text,
             Icon = new FontIcon { Glyph = glyph },
             KeyboardAcceleratorTextOverride = key,
         };
         item.Click += (_, _) => run();
-        // The menu shows the acts the selection allows when it opens, as a disabled item rather than a gap.
-        _rowMenu.Opening += (_, _) => item.IsEnabled = canRun();
+        // The menu shows the acts the selection allows when it opens, as a disabled item rather than a gap, in the
+        // current language.
+        _rowMenu.Opening += (_, _) =>
+        {
+            item.Text = text();
+            item.IsEnabled = canRun();
+        };
         _rowMenu.Items.Add(item);
     }
 

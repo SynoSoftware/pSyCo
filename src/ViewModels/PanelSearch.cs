@@ -40,7 +40,7 @@ internal sealed class PanelSearch
     private ulong _visited;
     private ulong _unfollowedLinks;
     private FolderReadFailure? _firstFailure;
-    private string? _problem;
+    private Problem? _problem;
     private DuplicateProgress _duplicateProgress;
     private DuplicateReport? _duplicateReport;
     private int _duplicateGroups;
@@ -190,7 +190,7 @@ internal sealed class PanelSearch
             }
             catch (QuerySyntaxException error)
             {
-                End(PanelSearchState.Failed, $"column {error.Column}: {error.Message}");
+                End(PanelSearchState.Failed, new Problem.Syntax(error.Column, error.Message));
                 return;
             }
 
@@ -211,7 +211,7 @@ internal sealed class PanelSearch
                         opening = next;
                         break;
                     default:
-                        End(PanelSearchState.Failed, Describe(opening));
+                        End(PanelSearchState.Failed, ProblemOf(opening));
                         return;
                 }
             }
@@ -223,13 +223,13 @@ internal sealed class PanelSearch
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception
             or InvalidDataException)
         {
-            End(PanelSearchState.Failed, error.Message);
+            End(PanelSearchState.Failed, new Problem.Failed(error.Message));
         }
         finally
         {
             // An unexpected failure still ends the search, so the panel never says it is searching when it is not.
             if (State == PanelSearchState.Searching)
-                End(PanelSearchState.Failed, "the search stopped unexpectedly");
+                End(PanelSearchState.Failed, new Problem.Unexpected());
             await _stop.DisposeAsync();
         }
     }
@@ -313,7 +313,7 @@ internal sealed class PanelSearch
     {
         if (await start(token) is not { } operation)
         {
-            End(PanelSearchState.Failed, "file operations aren’t available");
+            End(PanelSearchState.Failed, new Problem.NoOperations());
             return;
         }
         var seen = operation.ReadProgress();
@@ -379,14 +379,14 @@ internal sealed class PanelSearch
         if (State != PanelSearchState.Failed || _found.Count > 0)
             parts.Add(counts);
         if (IsBranch && _folders.Count > 0)
-            parts.Add(_folders.Count == 1 ? "in 1 folder" : $"in {_folders.Count:N0} folders");
+            parts.Add(Strings.FormatCount("panel", "in_folders", _folders.Count));
         if (_firstFailure is { } failure)
-            parts.Add($"Some folders couldn’t be read, such as {failure.Folder}");
+            parts.Add(Strings.Format("panel", "unread_folders", failure.Folder));
         if (_unfollowedLinks > 0)
-            parts.Add(_unfollowedLinks == 1 ? "1 link not followed" : $"{_unfollowedLinks:N0} links not followed");
-        parts.Add(State == PanelSearchState.Searching ? "Esc stops"
-            : IsBranch ? "Esc or Ctrl+B shows the folder" : "Esc shows the folder");
-        return string.Join(" · ", parts);
+            parts.Add(Strings.FormatCount("panel", "unfollowed_links", (long)_unfollowedLinks));
+        parts.Add(State == PanelSearchState.Searching ? Strings.Get("panel", "esc_stops")
+            : IsBranch ? Strings.Get("panel", "esc_shows_folder_branch") : Strings.Get("panel", "esc_shows_folder"));
+        return string.Join(Strings.Get("panel", "separator"), parts);
     }
 
     /// <summary>The progress while the search reads; afterwards the groups, and what the groups may lack.</summary>
@@ -396,57 +396,67 @@ internal sealed class PanelSearch
         List<string> parts = [State switch
         {
             PanelSearchState.Searching when progress is { Candidates: 0, Compared: 0 } =>
-                $"Finding duplicates, {progress.Listed:N0} files listed",
+                Strings.Format("panel", "duplicates_listing", progress.Listed),
             PanelSearchState.Searching =>
-                $"Comparing {progress.Compared:N0} of {progress.Candidates:N0} files · {Groups(progress.Groups)} found",
-            PanelSearchState.Finished => $"Duplicates: {Groups(_duplicateGroups)}",
-            PanelSearchState.Stopped => $"Duplicates, stopped: {Groups(_duplicateGroups)} found",
-            PanelSearchState.Limited => $"Duplicates: the first {Groups(_duplicateGroups)} of {_duplicateReport!.Groups.Length:N0}",
-            _ => $"Couldn’t find duplicates: {_problem}"
+                Strings.FormatCount("panel", "duplicates_comparing", progress.Groups, progress.Compared, progress.Candidates),
+            PanelSearchState.Finished => Strings.FormatCount("panel", "duplicates_found", _duplicateGroups),
+            PanelSearchState.Stopped => Strings.FormatCount("panel", "duplicates_stopped", _duplicateGroups),
+            PanelSearchState.Limited =>
+                Strings.FormatCount("panel", "duplicates_limited", _duplicateGroups, _duplicateReport!.Groups.Length),
+            _ => Strings.Format("panel", "duplicates_failed", ProblemText())
         }];
         if (State != PanelSearchState.Searching && _found.Count > 0)
             parts.Add(counts);
         if (_duplicateReport is { } report)
         {
             if (report.Unread.Length > 0)
-                parts.Add(report.Unread.Length == 1 ? "1 file couldn’t be read" : $"{report.Unread.Length:N0} files couldn’t be read");
+                parts.Add(Strings.FormatCount("panel", "unread_files", report.Unread.Length));
             if (report.UnknownSizes > 0)
-                parts.Add($"{report.UnknownSizes:N0} files left out because the index doesn’t know their size yet");
+                parts.Add(Strings.Format("panel", "unknown_sizes", report.UnknownSizes));
             if (report.HardLinks > 0)
-                parts.Add(report.HardLinks == 1 ? "1 hard link left out" : $"{report.HardLinks:N0} hard links left out");
+                parts.Add(Strings.FormatCount("panel", "hard_links", report.HardLinks));
             if (report.Listing == DuplicateListing.PartialIndex)
-                parts.Add("listed from the index, which may miss some files");
+                parts.Add(Strings.Get("panel", "partial_index"));
         }
         if (_firstFailure is { } failure)
-            parts.Add($"Some folders couldn’t be read, such as {failure.Folder}");
-        parts.Add(State == PanelSearchState.Searching ? "Esc stops" : "Esc shows the folder");
-        return string.Join(" · ", parts);
-
-        static string Groups(int count) => count == 1 ? "1 group" : $"{count:N0} groups";
+            parts.Add(Strings.Format("panel", "unread_folders", failure.Folder));
+        parts.Add(State == PanelSearchState.Searching ? Strings.Get("panel", "esc_stops") : Strings.Get("panel", "esc_shows_folder"));
+        return string.Join(Strings.Get("panel", "separator"), parts);
     }
 
     private string DescribeFind() => State switch
     {
-        PanelSearchState.Searching => $"Searching for “{Text}”, {_visited:N0} entries read",
-        PanelSearchState.Finished => $"Results for “{Text}”",
-        PanelSearchState.Stopped => $"Results for “{Text}”, stopped",
-        PanelSearchState.Limited => $"The first {RowLimit:N0} results for “{Text}”",
-        _ => $"Couldn’t search for “{Text}”: {_problem}"
+        PanelSearchState.Searching => Strings.Format("panel", "find_searching", Text, _visited),
+        PanelSearchState.Finished => Strings.Format("panel", "find_results", Text),
+        PanelSearchState.Stopped => Strings.Format("panel", "find_stopped", Text),
+        PanelSearchState.Limited => Strings.Format("panel", "find_limited", RowLimit, Text),
+        _ => Strings.Format("panel", "find_failed", Text, ProblemText())
     };
 
     private string DescribeBranch() => (State, _origin) switch
     {
-        (PanelSearchState.Searching, RowOrigin.None) => "Branch view, opening",
-        (PanelSearchState.Searching, RowOrigin.Index or RowOrigin.PartialIndex) => "Branch view, reading the index",
-        (PanelSearchState.Searching, _) => $"Branch view, reading the disk, {_visited:N0} entries read",
-        (PanelSearchState.Finished, RowOrigin.Index) => "Branch view from the index, which covers the whole branch",
-        (PanelSearchState.Finished, RowOrigin.PartialIndex) => "Branch view from the index, which may miss some files of the branch",
-        (PanelSearchState.Finished, RowOrigin.DiskOutsideIndex) =>
-            "Branch view read from the disk, because the index doesn’t cover the whole branch",
-        (PanelSearchState.Finished, _) => "Branch view read from the disk",
-        (PanelSearchState.Stopped, _) => "Branch view, stopped",
-        (PanelSearchState.Limited, _) => $"Branch view of the first {RowLimit:N0} files",
-        _ => $"Couldn’t show the branch: {_problem}"
+        (PanelSearchState.Searching, RowOrigin.None) => Strings.Get("panel", "branch_opening"),
+        (PanelSearchState.Searching, RowOrigin.Index or RowOrigin.PartialIndex) => Strings.Get("panel", "branch_reading_index"),
+        (PanelSearchState.Searching, _) => Strings.Format("panel", "branch_reading_disk", _visited),
+        (PanelSearchState.Finished, RowOrigin.Index) => Strings.Get("panel", "branch_from_index"),
+        (PanelSearchState.Finished, RowOrigin.PartialIndex) => Strings.Get("panel", "branch_from_partial_index"),
+        (PanelSearchState.Finished, RowOrigin.DiskOutsideIndex) => Strings.Get("panel", "branch_from_disk_outside_index"),
+        (PanelSearchState.Finished, _) => Strings.Get("panel", "branch_from_disk"),
+        (PanelSearchState.Stopped, _) => Strings.Get("panel", "branch_stopped"),
+        (PanelSearchState.Limited, _) => Strings.Format("panel", "branch_limited", RowLimit),
+        _ => Strings.Format("panel", "branch_failed", ProblemText())
+    };
+
+    private string ProblemText() => _problem switch
+    {
+        Problem.Syntax syntax => Strings.Format("panel", "problem_syntax", syntax.Column, syntax.Detail),
+        Problem.NeedsIndex needs => Strings.Format("panel", "problem_needs_index", needs.Terms),
+        Problem.Unreadable unreadable => Strings.Format("panel", "problem_unreadable", unreadable.Folder, unreadable.Detail),
+        Problem.NotSearchable => Strings.Get("panel", "problem_not_searchable"),
+        Problem.Unexpected => Strings.Get("panel", "problem_unexpected"),
+        Problem.NoOperations => Strings.Get("panel", "problem_no_operations"),
+        Problem.Failed failed => failed.Detail,
+        _ => string.Empty
     };
 
     /// <returns>The folder below the searched folder that <paramref name="parent"/> names; empty for the searched folder.</returns>
@@ -477,7 +487,7 @@ internal sealed class PanelSearch
         }
     }
 
-    private void End(PanelSearchState state, string? problem = null)
+    private void End(PanelSearchState state, Problem? problem = null)
     {
         State = state;
         _problem = problem;
@@ -492,12 +502,27 @@ internal sealed class PanelSearch
         Changed?.Invoke();
     }
 
-    private static string Describe(SearchOpening opening) => (opening as SearchOpening.Unavailable)?.Fallback switch
+    private static Problem ProblemOf(SearchOpening opening) => (opening as SearchOpening.Unavailable)?.Fallback switch
     {
-        SearchFallback.Unsupported unsupported => $"these terms need the index service: {string.Join(", ", unsupported.Predicates)}",
-        SearchFallback.Unreadable unreadable => $"{unreadable.Failure.Folder} can’t be read. {unreadable.Failure.Error.Message}",
-        _ => "the folder can’t be searched"
+        // The terms are search syntax, which stays English.
+        SearchFallback.Unsupported unsupported => new Problem.NeedsIndex(string.Join(", ", unsupported.Predicates)),
+        SearchFallback.Unreadable unreadable => new Problem.Unreadable(unreadable.Failure.Folder, unreadable.Failure.Error.Message),
+        _ => new Problem.NotSearchable()
     };
+
+    /// <summary>Why a search failed, kept as facts so the status line words it in the current language.</summary>
+    private abstract record Problem
+    {
+        internal sealed record Syntax(int Column, string Detail) : Problem;
+        internal sealed record NeedsIndex(string Terms) : Problem;
+        internal sealed record Unreadable(string Folder, string Detail) : Problem;
+        internal sealed record NotSearchable : Problem;
+        internal sealed record Unexpected : Problem;
+        internal sealed record NoOperations : Problem;
+
+        /// <param name="Detail">Windows' message, shown as it is.</param>
+        internal sealed record Failed(string Detail) : Problem;
+    }
 
     /// <summary>Where the rows come from, which the branch view's status line names, so a listing that may miss
     /// files never looks complete.</summary>

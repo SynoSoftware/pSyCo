@@ -19,65 +19,67 @@ internal sealed partial class Dialogs
         var glyph = CommandIcons.For(CommandId.Unpack);
         var destination = new TextBox
         {
-            Header = "To",
-            AccessKey = "T",
+            Header = Strings.Get("transfer", "to"),
+            AccessKey = Strings.Get("transfer", "to_key"),
             Text = prompt.Destination.Length == 0 || Path.EndsInDirectorySeparator(prompt.Destination)
                 ? prompt.Destination : prompt.Destination + Path.DirectorySeparatorChar,
-            PlaceholderText = "Next to the archive",
+            PlaceholderText = Strings.Get("archives", "next_to_archive"),
             IsSpellCheckEnabled = false,
         };
-        ToolTipService.SetToolTip(destination, "Leave it empty to unpack next to the archive.");
+        ToolTipService.SetToolTip(destination, Strings.Get("archives", "destination_tip"));
         AutomationProperties.SetAutomationId(destination, "UnpackDestination");
         var issue = new FieldIssue();
-        var initialPolicy = Math.Max(Array.FindIndex(Policies, item => item.Policy == DefaultPolicy()), 0);
+        var policies = Policies;
+        var initialPolicy = Math.Max(Array.FindIndex(policies, item => item.Policy == DefaultPolicy()), 0);
         var policy = new ComboBox
         {
-            Header = "Existing files",
-            AccessKey = "E",
+            Header = Strings.Get("transfer", "existing_files"),
+            AccessKey = Strings.Get("transfer", "existing_files_key"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = Policies.Select(static item => item.Name).ToArray(),
+            ItemsSource = policies.Select(static item => item.Name).ToArray(),
             SelectedIndex = initialPolicy,
         };
         AutomationProperties.SetAutomationId(policy, "UnpackPolicy");
-        var effect = Fact(Policies[initialPolicy].Effect);
+        var effect = Fact(policies[initialPolicy].Effect);
         var ownFolders = new CheckBox
         {
-            Content = "Each archive into its own folder",
-            AccessKey = "A",
+            Content = Strings.Get("archives", "own_folders"),
+            AccessKey = Strings.Get("archives", "own_folders_key"),
             IsChecked = true,
             Visibility = prompt.OffersOwnFolders ? Visibility.Visible : Visibility.Collapsed,
         };
-        ToolTipService.SetToolTip(ownFolders, "Unpack each archive into a folder named after it, so the entries of several archives do not mix.");
+        ToolTipService.SetToolTip(ownFolders, Strings.Get("archives", "own_folders_tip"));
         AutomationProperties.SetAutomationId(ownFolders, "UnpackOwnFolders");
 
-        var source = prompt.Archives is [var archive] ? $"From {archive}" : $"From {prompt.Archives.Length:N0} archives";
+        var source = prompt.Archives is [var archive]
+            ? Strings.Format("archives", "from", archive) : Strings.Format("archives", "from_archives", prompt.Archives.Length);
         var dialog = new Dialog
         {
-            Title = prompt.Entries is [var entry] ? $"Unpack “{entry}”"
-                : !prompt.Entries.IsEmpty ? $"Unpack {prompt.Entries.Length:N0} items"
-                : prompt.Archives is [var only] ? $"Unpack “{Path.GetFileName(only)}”"
-                : $"Unpack {prompt.Archives.Length:N0} archives",
+            Title = prompt.Entries is [var entry] ? Strings.Format("archives", "unpack_named", entry)
+                : !prompt.Entries.IsEmpty ? Strings.Format("archives", "unpack_items", prompt.Entries.Length)
+                : prompt.Archives is [var only] ? Strings.Format("archives", "unpack_named", Path.GetFileName(only))
+                : Strings.Format("archives", "unpack_archives", prompt.Archives.Length),
             Glyph = glyph,
             Content = Lines(Fact(source), destination, issue.Line, policy, effect, ownFolders),
-            PrimaryButtonText = "Unpack",
+            PrimaryButtonText = Strings.Caption(CommandId.Unpack),
             PrimaryGlyph = glyph,
-            PrimaryToolTip = "Start unpacking. Stored names never leave the destination folder.",
+            PrimaryToolTip = Strings.Get("archives", "unpack_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "UnpackDialog");
         destination.Loaded += (_, _) => destination.SelectAll();
         destination.TextChanged += (_, _) => issue.Show(null);
-        policy.SelectionChanged += (_, _) => effect.Text = Policies[Math.Max(policy.SelectedIndex, 0)].Effect;
+        policy.SelectionChanged += (_, _) => effect.Text = policies[Math.Max(policy.SelectedIndex, 0)].Effect;
         dialog.PrimaryButtonClick += (_, args) =>
         {
             if (Operations.UnpackDestination(destination.Text, prompt.Destination, prompt.Archives[0]) is not null)
                 return;
             args.Cancel = true;
-            issue.Show("This path isn’t valid. A name can’t contain * ? \" < > |");
+            issue.Show(Strings.Get("dialogs", "invalid_path"));
         };
 
         if (await ShowAsync(dialog) != ContentDialogResult.Primary)
             return null;
-        return new UnpackOptions(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy,
+        return new UnpackOptions(destination.Text, policies[Math.Max(policy.SelectedIndex, 0)].Policy,
             prompt.OffersOwnFolders && ownFolders.IsChecked == true);
     }
 
@@ -85,13 +87,17 @@ internal sealed partial class Dialogs
     internal async Task<PackOptions?> ConfirmPackAsync(PackPrompt prompt)
     {
         var glyph = CommandIcons.For(CommandId.Pack);
-        var target = new TextBox { Header = "Archive", AccessKey = "A", Text = prompt.Target, IsSpellCheckEnabled = false };
+        var target = new TextBox
+        {
+            Header = Strings.Get("archives", "archive"), AccessKey = Strings.Get("archives", "archive_key"), Text = prompt.Target,
+            IsSpellCheckEnabled = false,
+        };
         AutomationProperties.SetAutomationId(target, "PackTarget");
         var issue = new FieldIssue();
         var format = new ComboBox
         {
-            Header = "Format",
-            AccessKey = "F",
+            Header = Strings.Get("archives", "format"),
+            AccessKey = Strings.Get("archives", "format_key"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = ArchiveNames.Creatable.Select(ArchiveNames.Label).ToArray(),
             SelectedIndex = 0,
@@ -99,21 +105,22 @@ internal sealed partial class Dialogs
         AutomationProperties.SetAutomationId(format, "PackFormat");
         var separate = new CheckBox
         {
-            Content = "Each item into its own archive",
-            AccessKey = "E",
+            Content = Strings.Get("archives", "separate"),
+            AccessKey = Strings.Get("archives", "separate_key"),
             Visibility = prompt.Entries.Length > 1 ? Visibility.Visible : Visibility.Collapsed,
         };
-        ToolTipService.SetToolTip(separate, "Pack each marked item into an archive named after it, in the archive’s folder.");
+        ToolTipService.SetToolTip(separate, Strings.Get("archives", "separate_tip"));
         AutomationProperties.SetAutomationId(separate, "PackSeparate");
 
         var dialog = new Dialog
         {
-            Title = prompt.Entries is [var entry] ? $"Pack “{entry.Name}”" : $"Pack {prompt.Entries.Length:N0} items",
+            Title = prompt.Entries is [var entry]
+                ? Strings.Format("archives", "pack_named", entry.Name) : Strings.Format("archives", "pack_items", prompt.Entries.Length),
             Glyph = glyph,
-            Content = Lines(Fact($"From {prompt.Folder}"), target, issue.Line, format, separate),
-            PrimaryButtonText = "Pack",
+            Content = Lines(Fact(Strings.Format("archives", "from", prompt.Folder)), target, issue.Line, format, separate),
+            PrimaryButtonText = Strings.Caption(CommandId.Pack),
             PrimaryGlyph = glyph,
-            PrimaryToolTip = "Write a new archive. An existing file is never replaced.",
+            PrimaryToolTip = Strings.Get("archives", "pack_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "PackDialog");
         target.Loaded += (_, _) =>
@@ -139,7 +146,7 @@ internal sealed partial class Dialogs
             if (IsValidPath(target.Text))
                 return;
             args.Cancel = true;
-            issue.Show("This path isn’t valid. A name can’t contain * ? \" < > |");
+            issue.Show(Strings.Get("dialogs", "invalid_path"));
         };
         Check();
 
@@ -153,7 +160,7 @@ internal sealed partial class Dialogs
         {
             var named = Path.GetFileName(target.Text.Trim()).Length != 0;
             dialog.IsPrimaryButtonEnabled = named;
-            dialog.Footer = named ? null : new DialogFooter.Detail("Enter the archive’s name.");
+            dialog.Footer = named ? null : new DialogFooter.Detail(Strings.Get("archives", "enter_name"));
         }
 
         bool IsValidPath(string text)
@@ -173,20 +180,19 @@ internal sealed partial class Dialogs
     /// <summary>Asks for an archive's password. It lives only in memory with the opened archive and is never saved.</summary>
     internal async Task<string?> RequestPasswordAsync(PasswordPrompt prompt)
     {
-        var password = new PasswordBox { Header = "Password", AccessKey = "P" };
+        var password = new PasswordBox { Header = Strings.Get("archives", "password"), AccessKey = Strings.Get("archives", "password_key") };
         AutomationProperties.SetAutomationId(password, "ArchivePassword");
         var issue = new FieldIssue();
         if (prompt.WasWrong)
-            issue.Show("This password doesn’t open the archive. Try again.");
+            issue.Show(Strings.Get("archives", "wrong_password"));
         var dialog = new Dialog
         {
-            Title = $"Password for “{Path.GetFileName(prompt.Archive)}”",
+            Title = Strings.Format("archives", "password_title", Path.GetFileName(prompt.Archive)),
             Glyph = Segoe.Lock,
-            Content = Lines(Fact(prompt.Archive), Sentence("The archive is encrypted. pSyCo keeps the password only while the archive is open."),
-                password, issue.Line),
-            PrimaryButtonText = "Open",
+            Content = Lines(Fact(prompt.Archive), Sentence(Strings.Get("archives", "encrypted")), password, issue.Line),
+            PrimaryButtonText = Strings.Get("buttons", "open"),
             PrimaryGlyph = Segoe.Lock,
-            PrimaryToolTip = "Open the archive with this password",
+            PrimaryToolTip = Strings.Get("archives", "open_tip"),
         };
         AutomationProperties.SetAutomationId(dialog, "ArchivePasswordDialog");
         password.PasswordChanged += (_, _) => Check();
@@ -196,7 +202,7 @@ internal sealed partial class Dialogs
         void Check()
         {
             dialog.IsPrimaryButtonEnabled = password.Password.Length != 0;
-            dialog.Footer = password.Password.Length != 0 ? null : new DialogFooter.Detail("Enter the password.");
+            dialog.Footer = password.Password.Length != 0 ? null : new DialogFooter.Detail(Strings.Get("archives", "enter_password"));
         }
     }
 }

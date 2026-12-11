@@ -37,6 +37,7 @@ public sealed partial class CompareWindow : Window
     private readonly Window? _main;
     private readonly Dialogs _dialogs;
     private readonly List<(RadioMenuFlyoutItem Item, CompareSide Side, ViewerEncoding Encoding)> _encodingItems = [];
+    private readonly List<MenuFlyoutSubItem> _otherCodePages = [];
     private readonly Rectangle _leftCaret = NewCaret();
     private readonly Rectangle _rightCaret = NewCaret();
     private (CompareRowEdit Edit, TextBox Box)? _editor;
@@ -59,6 +60,8 @@ public sealed partial class CompareWindow : Window
         RightSide.Children.Insert(1, _rightCaret);
         BuildEncodingMenu(LeftEncodingMenu, CompareSide.Left);
         BuildEncodingMenu(RightEncodingMenu, CompareSide.Right);
+        ApplyText();
+        Strings.Changed += ApplyText;
 
         Model.PropertyChanged += OnModelChanged;
         Root.Loaded += OnLoaded;
@@ -92,6 +95,37 @@ public sealed partial class CompareWindow : Window
     }
 
     internal CompareDocument Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the captions that code builds: the tooltips with a key, the encoding menus and the document's text. The
+    /// XAML's fixed captions follow the language through their bindings.
+    /// </summary>
+    private void ApplyText()
+    {
+        ToolTipService.SetToolTip(PreviousButton, ViewerWindow.WithKey(Strings.Get("compare", "previous_difference"), "Alt+Up"));
+        ToolTipService.SetToolTip(NextButton, ViewerWindow.WithKey(Strings.Get("compare", "next_difference"), "Alt+Down"));
+        ToolTipService.SetToolTip(EditBox, ViewerWindow.WithKey(Strings.Get("compare", "edit_tip"), "F6"));
+        ToolTipService.SetToolTip(CopyLeftButton, ViewerWindow.WithKey(Strings.Get("compare", "copy_to_left"), "Alt+Left"));
+        ToolTipService.SetToolTip(CopyRightButton, ViewerWindow.WithKey(Strings.Get("compare", "copy_to_right"), "Alt+Right"));
+        ToolTipService.SetToolTip(UndoButton, ViewerWindow.WithKey(Strings.Get("compare", "undo_tip"), "Ctrl+Z"));
+        ToolTipService.SetToolTip(RedoButton, ViewerWindow.WithKey(Strings.Get("compare", "redo_tip"), "Ctrl+Y"));
+        ToolTipService.SetToolTip(FindButton, ViewerWindow.WithKey(Strings.Get("compare", "find_tip"), "Ctrl+F"));
+        ToolTipService.SetToolTip(FindPreviousButton, ViewerWindow.WithKey(Strings.Get("viewer", "find_previous"), "Shift+F3"));
+        ToolTipService.SetToolTip(FindNextButton,
+            ViewerWindow.WithKey(Strings.Get("viewer", "find_next"), Strings.Format("keys", "or", "F3", "Enter")));
+        ToolTipService.SetToolTip(CloseFindButton, ViewerWindow.WithKey(Strings.Get("viewer", "close_find"), "Esc"));
+        foreach (var other in _otherCodePages)
+            other.Text = Strings.Get("viewer", "other_code_pages");
+        foreach (var (item, _, encoding) in _encodingItems)
+            item.Text = ViewerWindow.EncodingText(encoding);
+        ShowEncodings();
+        if (_editor is { } open)
+            NameEditor(open.Edit.Side, open.Box);
+        Model.RefreshText();
+    }
 
     /// <summary>Opens a Compare window of two files beside the main window, below and to the right of the last one.</summary>
     /// <param name="main">The window that activates when this one closes.</param>
@@ -296,6 +330,7 @@ public sealed partial class CompareWindow : Window
         IsHitTestVisible = false,
     };
 
+    // ApplyText names the items.
     private void BuildEncodingMenu(MenuFlyoutSubItem menu, CompareSide side)
     {
         foreach (var encoding in new[]
@@ -303,18 +338,18 @@ public sealed partial class CompareWindow : Window
                      ViewerEncoding.Ansi, ViewerEncoding.Oem, ViewerEncoding.Utf8, ViewerEncoding.Utf16LittleEndian,
                      ViewerEncoding.Utf16BigEndian,
                  })
-            AddEncoding(menu.Items, encoding, ViewerDocument.NameOf(encoding));
+            AddEncoding(menu.Items, encoding);
         menu.Items.Add(new MenuFlyoutSeparator());
-        var other = new MenuFlyoutSubItem { Text = "Other code pages" };
+        var other = new MenuFlyoutSubItem();
         foreach (var page in ViewerEncodings.OtherCodePages)
-            AddEncoding(other.Items, page.Encoding, $"{ViewerWindow.ScriptOf(page.Encoding)} ({page.Name})");
+            AddEncoding(other.Items, page.Encoding);
         menu.Items.Add(other);
+        _otherCodePages.Add(other);
 
-        void AddEncoding(IList<MenuFlyoutItemBase> items, ViewerEncoding encoding, string text)
+        void AddEncoding(IList<MenuFlyoutItemBase> items, ViewerEncoding encoding)
         {
             var item = new RadioMenuFlyoutItem
             {
-                Text = text,
                 GroupName = $"{side}Encoding",
                 Command = Model.ChooseEncoding(side, encoding),
             };
@@ -327,8 +362,12 @@ public sealed partial class CompareWindow : Window
     {
         foreach (var (item, side, encoding) in _encodingItems)
             item.IsChecked = (side == CompareSide.Left ? Model.LeftEncoding : Model.RightEncoding) == encoding;
-        LeftEncodingMenu.Text = Model.LeftEncoding is { } left ? $"Left encoding ({ViewerDocument.NameOf(left)})" : "Left encoding";
-        RightEncodingMenu.Text = Model.RightEncoding is { } right ? $"Right encoding ({ViewerDocument.NameOf(right)})" : "Right encoding";
+        LeftEncodingMenu.Text = Model.LeftEncoding is { } left
+            ? Strings.Format("compare", "left_encoding_named", ViewerDocument.NameOf(left))
+            : Strings.Get("compare", "left_encoding");
+        RightEncodingMenu.Text = Model.RightEncoding is { } right
+            ? Strings.Format("compare", "right_encoding_named", ViewerDocument.NameOf(right))
+            : Strings.Get("compare", "right_encoding");
     }
 
     private void AddKey(VirtualKey key, VirtualKeyModifiers modifiers, Action act)
@@ -481,13 +520,20 @@ public sealed partial class CompareWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(4, Math.Max(0, LeftDocument.Padding.Top + edit.PageRow * _lineHeight - 6), 4, 0),
         };
-        AutomationProperties.SetName(box, $"Line in the {(edit.Side == CompareSide.Left ? "left" : "right")} file");
-        ToolTipService.SetToolTip(box, "Enter puts the text in the file. Shift+Enter starts a new line. Esc leaves it unchanged.");
+        NameEditor(edit.Side, box);
         box.LostFocus += (_, _) => EndEdit(commit: true);
         (edit.Side == CompareSide.Left ? LeftSide : RightSide).Children.Add(box);
         _editor = (edit, box);
         box.Focus(FocusState.Programmatic);
         box.Select(box.Text.Length, 0);
+    }
+
+    private static void NameEditor(CompareSide side, TextBox box)
+    {
+        AutomationProperties.SetName(box, side == CompareSide.Left
+            ? Strings.Get("compare", "line_left")
+            : Strings.Get("compare", "line_right"));
+        ToolTipService.SetToolTip(box, Strings.Get("compare", "line_tip"));
     }
 
     private void EndEdit(bool commit)
@@ -676,6 +722,7 @@ public sealed partial class CompareWindow : Window
         _isClosed = true;
         s_open.Remove(this);
         AppWindow.Closing -= OnClosing;
+        Strings.Changed -= ApplyText;
         Model.PropertyChanged -= OnModelChanged;
         _dialogs.Close();
         _ = Work.ObserveAsync(Model.CloseAsync());

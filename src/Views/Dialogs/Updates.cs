@@ -69,8 +69,8 @@ internal sealed partial class Dialogs
         // Retry stays in its place, disabled, while the check runs again, so the buttons do not move.
         void ShowChecking()
         {
-            dialog.Title = "Check for updates";
-            text.Text = "Asking github.com for the latest release of pSyCo…";
+            dialog.Title = Strings.Caption(CommandId.CheckForUpdates);
+            text.Text = Strings.Get("updates", "checking");
             dialog.IsPrimaryButtonEnabled = false;
             if (dialog.PrimaryButtonText.Length == 0)
                 dialog.Unasked = true;
@@ -83,25 +83,24 @@ internal sealed partial class Dialogs
             {
                 case UpdateOutcome.Available available:
                     page = available.Page;
-                    dialog.Title = $"pSyCo {available.Latest} is available";
-                    text.Text = $"You have {running}.";
-                    SetPrimary("Download", Segoe.Download,
-                        "Open the release’s page on GitHub in the browser, where you download its setup");
-                    dialog.CloseButtonText = "Close";
+                    dialog.Title = Strings.Format("updates", "available", available.Latest);
+                    text.Text = Strings.Format("updates", "running", running);
+                    SetPrimary(Strings.Get("buttons", "download"), Segoe.Download, Strings.Get("updates", "download_tip"));
+                    dialog.CloseButtonText = Strings.Get("buttons", "close");
                     break;
                 case UpdateOutcome.Current current:
-                    dialog.Title = "pSyCo is up to date";
+                    dialog.Title = Strings.Get("updates", "up_to_date");
                     text.Text = running.IsNewerThan(current.Latest)
-                        ? $"You have {running}, which is newer than the latest release, {current.Latest}."
-                        : $"You have the latest version, {running}.";
+                        ? Strings.Format("updates", "running_newer", running, current.Latest)
+                        : Strings.Format("updates", "running_latest", running);
                     dialog.PrimaryButtonText = string.Empty;
                     dialog.Unasked = true;
-                    dialog.CloseButtonText = "Close";
+                    dialog.CloseButtonText = Strings.Get("buttons", "close");
                     break;
                 case UpdateOutcome.Failed failed:
-                    dialog.Title = "Couldn’t check for updates";
-                    text.Text = failed.Reason;
-                    SetPrimary("Retry", Segoe.RotateCw, "Ask github.com again");
+                    dialog.Title = Strings.Get("updates", "failed");
+                    text.Text = Describe(failed.Reason);
+                    SetPrimary(Strings.Get("buttons", "retry"), Segoe.RotateCw, Strings.Get("updates", "retry_tip"));
                     break;
             }
         }
@@ -114,5 +113,27 @@ internal sealed partial class Dialogs
             dialog.IsPrimaryButtonEnabled = true;
             dialog.Unasked = false;
         }
+    }
+
+    private static string Describe(UpdateFailure failure) => failure switch
+    {
+        UpdateFailure.TimedOut timedOut => Strings.Format("updates", "timed_out", timedOut.Seconds),
+        UpdateFailure.Unreachable unreachable => Strings.Format("updates", "unreachable", WholeSentence(unreachable.Detail)),
+        UpdateFailure.ConnectionBroke broke => Strings.Format("updates", "connection_broke", WholeSentence(broke.Detail)),
+        UpdateFailure.NoRelease => Strings.Get("updates", "no_release"),
+        UpdateFailure.RateLimited => Strings.Get("updates", "rate_limited"),
+        UpdateFailure.ErrorStatus error => Strings.Format("updates", "error_status", error.Status),
+        UpdateFailure.TooLarge => Strings.Get("updates", "too_large"),
+        UpdateFailure.PreRelease preRelease => Strings.Format("updates", "pre_release", preRelease.Tag),
+        UpdateFailure.NoVersion noVersion => Strings.Format("updates", "no_version", noVersion.Tag),
+        UpdateFailure.ForeignPage => Strings.Get("updates", "foreign_page"),
+        _ => Strings.Get("updates", "unreadable")
+    };
+
+    // Windows' own words, as one sentence that ends with a full stop.
+    private static string WholeSentence(string message)
+    {
+        var text = message.Trim();
+        return text.EndsWith('.') ? text : text + ".";
     }
 }

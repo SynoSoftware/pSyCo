@@ -23,8 +23,14 @@ public sealed class FolderNode : INotifyPropertyChanged
     public bool HasUnreadChildren { get; private set; } = true;
     public bool IsLoading { get; private set; }
 
+    // Windows' message about the read of the subfolders; null when they were read.
+    private string? _failure;
+
     /// <summary>Why the folder's subfolders could not be read, or could be read only in part; null when they were read.</summary>
-    public string? Reason { get; private set; }
+    public string? Reason => _failure is null ? null : Strings.Format("folder_tree", "unreadable", _failure);
+
+    /// <summary>The accessible name of the folder's progress ring.</summary>
+    public string LoadingName => Strings.Get("folder_tree", "reading");
 
     public bool IsExpanded
     {
@@ -49,15 +55,25 @@ public sealed class FolderNode : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(IsLoading)));
     }
 
-    internal void SetRead(IEnumerable<FolderNode> children, string? reason)
+    /// <param name="failure">Windows' message about the read; null when it read every subfolder.</param>
+    internal void SetRead(IEnumerable<FolderNode> children, string? failure)
     {
         foreach (var child in children)
             Children.Add(child);
-        Reason = reason;
+        _failure = failure;
         HasUnreadChildren = false;
         Reading ??= Task.CompletedTask;
         PropertyChanged?.Invoke(this, new(nameof(Reason)));
         PropertyChanged?.Invoke(this, new(nameof(HasUnreadChildren)));
+    }
+
+    /// <summary>Raises the text this node and the nodes below it show, after a change of language.</summary>
+    internal void RefreshText()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(Reason)));
+        PropertyChanged?.Invoke(this, new(nameof(LoadingName)));
+        foreach (var child in Children)
+            child.RefreshText();
     }
 
     /// <summary>Adds a subfolder at its place in name order, the order of the read.</summary>
@@ -109,8 +125,17 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     /// <summary>The first folder the filter found, for the tree to select; null without a filter or a match.</summary>
     internal FolderNode? FirstMatch { get; private set; }
 
+    private FilterResult? _result;
+
     /// <summary>One short line about the filter's result; null when there is nothing to say.</summary>
-    internal string? Status { get; private set; }
+    internal string? Status => _result switch
+    {
+        FilterResult.Unindexed { Found: false } none => Strings.Format("folder_tree", "unindexed_none", none.Text),
+        FilterResult.Unindexed => Strings.Get("folder_tree", "unindexed"),
+        FilterResult.NoMatch none => Strings.Format("folder_tree", "no_match", none.Text),
+        FilterResult.Partial partial => Strings.Format("folder_tree", "partial", partial.Shown, partial.Total),
+        _ => null
+    };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -139,7 +164,7 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
             return;
         node.SetLoading(false);
         node.SetRead(read.Names.Select(name => new FolderNode(System.IO.Path.Join(node.Path, name), name)),
-            read.Failure is { } failure ? $"Couldn’t read every folder here: {failure.Message}" : null);
+            read.Failure?.Message);
     }
 
     /// <summary>
@@ -201,14 +226,11 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         {
             var paths = new List<string>();
             CollectRead(Root, text, paths);
-            ShowMatches(paths, paths.Count == 0
-                ? $"No folder opened so far has “{text}” in its name. Without the index, the filter looks only there."
-                : "Without the index, the filter looks only in the folders opened so far.");
+            ShowMatches(paths, new FilterResult.Unindexed(text, Found: paths.Count > 0));
             return;
         }
-        ShowMatches(matches.Paths, matches.Paths.Count == 0 ? $"No folder name contains “{text}”."
-            : matches.Total > (ulong)matches.Paths.Count
-                ? $"Showing {matches.Paths.Count:N0} of {matches.Total:N0} folders. Type more to narrow them." : null);
+        ShowMatches(matches.Paths, matches.Paths.Count == 0 ? new FilterResult.NoMatch(text)
+            : matches.Total > (ulong)matches.Paths.Count ? new FilterResult.Partial(matches.Paths.Count, matches.Total) : null);
     }
 
     private static void CollectRead(FolderNode node, string text, List<string> paths)
@@ -222,7 +244,7 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     }
 
     /// <summary>Builds a tree of the matches and the folders on the way to them, all open, so each match shows in its place.</summary>
-    private void ShowMatches(IReadOnlyList<string> paths, string? status)
+    private void ShowMatches(IReadOnlyList<string> paths, FilterResult? result)
     {
         var top = new FolderNode(root, root, isRoot: true) { IsExpanded = true };
         var nodes = new Dictionary<string, FolderNode>(StringComparer.OrdinalIgnoreCase) { [string.Empty] = top };
@@ -248,18 +270,38 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
             first ??= parent;
         }
         foreach (var node in nodes.Values)
-            node.SetRead([], reason: null);
-        Show([top], first, status);
+            node.SetRead([], failure: null);
+        Show([top], first, result);
     }
 
-    private void Show(IReadOnlyList<FolderNode> top, FolderNode? first, string? status)
+    private void Show(IReadOnlyList<FolderNode> top, FolderNode? first, FilterResult? result)
     {
         Shown.Clear();
         foreach (var node in top)
             Shown.Add(node);
         FirstMatch = first;
-        Status = status;
+        _result = result;
         PropertyChanged?.Invoke(this, new(nameof(FirstMatch)));
         PropertyChanged?.Invoke(this, new(nameof(Status)));
+    }
+
+    /// <summary>Raises the text the tree shows, after a change of language; nothing is read again.</summary>
+    internal void RefreshText()
+    {
+        foreach (var node in Shown)
+            node.RefreshText();
+        PropertyChanged?.Invoke(this, new(nameof(Status)));
+    }
+
+    /// <summary>What the filter found, which the status line words.</summary>
+    private abstract record FilterResult
+    {
+        /// <summary>Without the index, the filter looked only in the folders opened so far; <paramref name="Found"/> when it found any.</summary>
+        internal sealed record Unindexed(string Text, bool Found) : FilterResult;
+
+        internal sealed record NoMatch(string Text) : FilterResult;
+
+        /// <summary>The index found more folders than the tree shows.</summary>
+        internal sealed record Partial(int Shown, ulong Total) : FilterResult;
     }
 }

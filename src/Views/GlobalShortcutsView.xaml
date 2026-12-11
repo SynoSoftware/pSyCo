@@ -20,15 +20,17 @@
 
         <TextBlock Text="{x:Bind Model.Commander.Label, Mode=OneTime}" VerticalAlignment="Center"
                    Style="{StaticResource BodyTextStyle}" />
-        <views:ShortcutKeyBox x:Name="CommanderBox" Grid.Column="1" PlaceholderText="Press the keys together"
+        <views:ShortcutKeyBox x:Name="CommanderBox" Grid.Column="1"
+                              PlaceholderText="{x:Bind Catalogue.Text.Get('presence', 'key_placeholder'), Mode=OneWay}"
                               Text="{x:Bind Model.Commander.KeyText, Mode=OneWay}"
-                              AutomationProperties.Name="Show Commander shortcut"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('presence', 'commander_key_name'), Mode=OneWay}"
                               AutomationProperties.AutomationId="ShowCommanderShortcut"
-                              ToolTipService.ToolTip="After the window closes, the shortcut works only while pSyCo keeps running in the notification area" />
-        <controls:ActionButton Grid.Column="2" Text="Clear" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                              ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('presence', 'key_tip'), Mode=OneWay}" />
+        <controls:ActionButton Grid.Column="2" Text="{x:Bind Catalogue.Text.Get('presence', 'clear'), Mode=OneWay}"
+                               Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
                                IsEnabled="{x:Bind Model.Commander.CanClear, Mode=OneWay}" Click="OnClearCommander"
                                AutomationProperties.AutomationId="ShowCommanderShortcutClear"
-                               ToolTipService.ToolTip="Remove the shortcut that shows Commander" />
+                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('presence', 'clear_commander_tip'), Mode=OneWay}" />
         <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <controls:StatusIcon Glyph="{x:Bind views:GlobalShortcutsView.WarningGlyph(Model.Commander.Message), Mode=OneWay}"
                                  Tone="Caution" />
@@ -39,15 +41,17 @@
 
         <TextBlock Grid.Row="1" Text="{x:Bind Model.Search.Label, Mode=OneTime}" VerticalAlignment="Center"
                    Style="{StaticResource BodyTextStyle}" />
-        <views:ShortcutKeyBox x:Name="SearchBox" Grid.Row="1" Grid.Column="1" PlaceholderText="Press the keys together"
+        <views:ShortcutKeyBox x:Name="SearchBox" Grid.Row="1" Grid.Column="1"
+                              PlaceholderText="{x:Bind Catalogue.Text.Get('presence', 'key_placeholder'), Mode=OneWay}"
                               Text="{x:Bind Model.Search.KeyText, Mode=OneWay}"
-                              AutomationProperties.Name="Show Search shortcut"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('presence', 'search_key_name'), Mode=OneWay}"
                               AutomationProperties.AutomationId="ShowSearchShortcut"
-                              ToolTipService.ToolTip="After the window closes, the shortcut works only while pSyCo keeps running in the notification area" />
-        <controls:ActionButton Grid.Row="1" Grid.Column="2" Text="Clear" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                              ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('presence', 'key_tip'), Mode=OneWay}" />
+        <controls:ActionButton Grid.Row="1" Grid.Column="2" Text="{x:Bind Catalogue.Text.Get('presence', 'clear'), Mode=OneWay}"
+                               Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
                                IsEnabled="{x:Bind Model.Search.CanClear, Mode=OneWay}" Click="OnClearSearch"
                                AutomationProperties.AutomationId="ShowSearchShortcutClear"
-                               ToolTipService.ToolTip="Remove the shortcut that shows Search" />
+                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('presence', 'clear_search_tip'), Mode=OneWay}" />
         <StackPanel Grid.Row="1" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <controls:StatusIcon Glyph="{x:Bind views:GlobalShortcutsView.WarningGlyph(Model.Search.Message), Mode=OneWay}"
                                  Tone="Caution" />

@@ -34,9 +34,10 @@
                                        ToolTipService.ToolTip="{x:Bind Model.FixTooltip, Mode=OneWay}"
                                        Visibility="{x:Bind Model.HasFix, Mode=OneWay}" IsEnabled="{x:Bind Model.CanFix, Mode=OneWay}"
                                        Click="OnFix" AutomationProperties.AutomationId="IndexServiceFix" />
-                <controls:ActionButton Text="Copy" Glyph="{x:Bind icons:Segoe.Copy, Mode=OneTime}" Click="OnCopy"
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('buttons', 'copy'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.Copy, Mode=OneTime}" Click="OnCopy"
                                        AutomationProperties.AutomationId="IndexServiceReport"
-                                       ToolTipService.ToolTip="Copy a report of the index service, its drives and its last errors, to paste into a bug report" />
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('index', 'copy_tip'), Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
 
@@ -55,10 +56,11 @@
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <table:Table IsTabStop="True" SelectionMode="Single" ItemsSource="{x:Bind Model.Drives, Mode=OneWay}"
-                         AutomationProperties.Name="Drives" AutomationProperties.AutomationId="IndexDrivesTable">
+            <table:Table x:Name="DrivesTable" IsTabStop="True" SelectionMode="Single" ItemsSource="{x:Bind Model.Drives, Mode=OneWay}"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('index', 'drives'), Mode=OneWay}"
+                         AutomationProperties.AutomationId="IndexDrivesTable">
                 <table:Table.Columns>
-                    <table:Column DisplayName="Drive" Width="140" CanHide="False">
+                    <table:Column x:Name="DriveColumn" Width="140" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:IndexDriveRow">
                                 <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
@@ -66,7 +68,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="State" Width="340" CanHide="False">
+                    <table:Column x:Name="StateColumn" Width="340" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:IndexDriveRow">
                                 <Grid ColumnSpacing="8">
@@ -83,7 +85,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column DisplayName="Entries" Width="140" CellAlignment="Right">
+                    <table:Column x:Name="EntriesColumn" Width="140" CellAlignment="Right">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:IndexDriveRow">
                                 <TextBlock Text="{x:Bind Entries, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"

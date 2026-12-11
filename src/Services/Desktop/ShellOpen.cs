@@ -68,7 +68,7 @@ internal static class ShellOpen
     /// <returns>What to tell the person when <paramref name="program"/> did not start; null when it started.</returns>
     internal static string? DescribeProgram(int error, string program) => error switch
     {
-        ErrorFileNotFound or ErrorPathNotFound => $"“{program}” doesn’t exist. Choose the program again in Settings.",
+        ErrorFileNotFound or ErrorPathNotFound => Strings.Format("shell", "program_missing", program),
         _ => Describe(error, Path.GetFileName(program))
     };
 
@@ -93,10 +93,10 @@ internal static class ShellOpen
     internal static string? Describe(int error, string name) => error switch
     {
         0 or ErrorCancelled => null,
-        ErrorFileNotFound or ErrorPathNotFound => $"“{name}” no longer exists.",
-        ErrorAccessDenied => $"Access to “{name}” is denied.",
-        ErrorNoAssociation => $"No app is set to open “{name}”.",
-        _ => $"Couldn’t open “{name}” (Windows error {error})."
+        ErrorFileNotFound or ErrorPathNotFound => Strings.Format("shell", "missing", name),
+        ErrorAccessDenied => Strings.Format("shell", "access_denied", name),
+        ErrorNoAssociation => Strings.Format("shell", "no_app", name),
+        _ => Strings.Format("shell", "open_failed", name, error)
     };
 
     private static int Start(ProcessStartInfo start)

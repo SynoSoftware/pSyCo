@@ -109,8 +109,7 @@ public sealed class Engine
                 ArchiveOpening.NeedsPassword => new FolderRead.NeedsPassword(file, WasWrong: false),
                 ArchiveOpening.WrongPassword => new FolderRead.NeedsPassword(file, WasWrong: true),
                 ArchiveOpening.NotArchive => new FolderRead.NotArchive(file),
-                ArchiveOpening.Failed failed => new FolderRead.Unavailable(
-                    $"Couldn’t read “{Path.GetFileName(file)}”: {failed.Error.Message}"),
+                ArchiveOpening.Failed failed => new FolderRead.Unavailable(new ArchiveProblem.Unreadable(file, failed.Error.Message)),
                 _ => new FolderRead.Unavailable()
             };
 
@@ -127,8 +126,8 @@ public sealed class Engine
         }
         await listing.DisposeAsync().ConfigureAwait(false);
         return new FolderRead.Unavailable(listing.Failure is DirectoryNotFoundException
-            ? $"“{Path.GetFileName(file)}” has no folder “{inner}”."
-            : $"Couldn’t read “{Path.GetFileName(file)}”: {listing.Failure?.Message}");
+            ? new ArchiveProblem.MissingFolder(file, inner)
+            : new ArchiveProblem.Unreadable(file, listing.Failure?.Message));
     }
 
     /// <returns>The archive file that <paramref name="path"/> lies in, and the folder below it; null when a folder on

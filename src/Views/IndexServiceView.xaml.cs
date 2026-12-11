@@ -17,15 +17,34 @@ public sealed partial class IndexServiceView : UserControl
     {
         Model = model;
         InitializeComponent();
-        Loaded += (_, _) => Model.SetViewing(IndexViewer.DrivesTask, true);
+        Loaded += (_, _) =>
+        {
+            Model.SetViewing(IndexViewer.DrivesTask, true);
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
         Unloaded += (_, _) =>
         {
             Model.SetViewing(IndexViewer.DrivesTask, false);
+            Strings.Changed -= ApplyText;
             Bindings.StopTracking();
         };
+        ApplyText();
     }
 
     internal IndexHealth Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>Sets the drive table's column names and its own text in the current language.</summary>
+    private void ApplyText()
+    {
+        DrivesTable.Strings = Strings.Table;
+        DriveColumn.DisplayName = Strings.Get("index", "column_drive");
+        StateColumn.DisplayName = Strings.Get("index", "column_state");
+        EntriesColumn.DisplayName = Strings.Get("index", "column_entries");
+    }
 
     internal static Visibility HasText(string text) => text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     internal static Visibility HasRows(IReadOnlyList<IndexDriveRow> rows) => rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

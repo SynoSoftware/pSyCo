@@ -22,6 +22,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private OperationLane _selectedLane;
     private IReadOnlyList<OperationRow> _selection = [];
     private IReadOnlyList<ConflictRow> _selectedConflicts = [];
+    private OperationCounts _counts;
     private bool _isAttached;
 
     internal OperationLanes(Operations operations, Func<InterruptedOperation, Task<bool>> confirmDelete)
@@ -46,12 +47,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     public IReadOnlyList<OperationRow> Transfers { get; private set; } = [];
     public IReadOnlyList<OperationRow> Deletes { get; private set; } = [];
-    public ObservableCollection<InterruptedOperation> Interrupted { get; } = [];
+    public ObservableCollection<InterruptedRow> Interrupted { get; } = [];
     public ObservableCollection<MirrorPrompt> MirrorQuestions { get; } = [];
     public bool HasInterrupted => Interrupted.Count != 0;
     public bool HasMirrorQuestions => MirrorQuestions.Count != 0;
     /// <summary>The counts beside the page title, such as "2 running · 1 waiting · 3 questions".</summary>
-    public string Summary { get; private set; } = string.Empty;
+    public string Summary => OperationText.Summary(_counts);
     public OperationDetail Detail { get; } = new();
 
     public OperationCommand Pause { get; }
@@ -101,6 +102,19 @@ public sealed class OperationLanes : INotifyPropertyChanged
             row.Activity.PropertyChanged -= OnActivityChanged;
     }
 
+    /// <summary>Announces every text of the page's rows and details again, after the language changed.</summary>
+    internal void RefreshText()
+    {
+        foreach (var row in _rows.Values)
+            row.RefreshText();
+        foreach (var row in Interrupted)
+            row.RefreshText();
+        foreach (var prompt in MirrorQuestions)
+            prompt.RefreshText();
+        Notify(nameof(Summary));
+        Detail.RefreshText();
+    }
+
     /// <summary>The selection of the lane the person works in. The details show it when it is one operation.</summary>
     internal void Select(OperationLane lane, IReadOnlyList<object> items)
     {
@@ -122,11 +136,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Replace.Refresh();
     }
 
-    internal void Continue(InterruptedOperation operation) =>
-        _ = Work.ObserveAsync(_operations.ContinueAsync(operation.Id, _confirmDelete));
+    internal void Continue(InterruptedRow row) =>
+        _ = Work.ObserveAsync(_operations.ContinueAsync(row.Operation.Id, _confirmDelete));
 
-    internal void Dismiss(InterruptedOperation operation) =>
-        _ = Work.ObserveAsync(_operations.DismissAsync(operation.Id));
+    internal void Dismiss(InterruptedRow row) =>
+        _ = Work.ObserveAsync(_operations.DismissAsync(row.Operation.Id));
 
     internal void Answer(MirrorPrompt prompt, MirrorDecision decision) =>
         _ = Work.ObserveAsync(prompt.Operation.AnswerAsync(decision));
@@ -235,7 +249,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private void PublishInterrupted()
     {
         var hadAny = HasInterrupted;
-        IReadOnlyList<InterruptedOperation> wanted = _operations.Recovery is { } recovery ? recovery.Operations : [];
+        IReadOnlyList<InterruptedOperation> operations = _operations.Recovery is { } recovery ? recovery.Operations : [];
+        var wanted = operations.Select(operation =>
+            Interrupted.FirstOrDefault(row => row.Operation == operation) ?? new InterruptedRow(operation)).ToArray();
         Reconcile(Interrupted, wanted);
         if (hadAny != HasInterrupted)
             Notify(nameof(HasInterrupted));
@@ -299,22 +315,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
                 questions += activity.Questions.Count + (activity is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
         }
 
-        List<string> parts = [];
-        if (running != 0)
-            parts.Add($"{running:N0} running");
-        if (waiting != 0)
-            parts.Add($"{waiting:N0} waiting");
-        if (paused != 0)
-            parts.Add($"{paused:N0} paused");
-        if (questions != 0)
-            parts.Add(questions == 1 ? "1 question" : $"{questions:N0} questions");
-        if (Interrupted.Count != 0)
-            parts.Add($"{Interrupted.Count:N0} interrupted");
-
-        var summary = string.Join(" · ", parts);
-        if (summary == Summary)
+        var counts = new OperationCounts(running, waiting, paused, questions, Interrupted.Count);
+        if (counts == _counts)
             return;
-        Summary = summary;
+        _counts = counts;
         Notify(nameof(Summary));
     }
 
@@ -436,21 +440,23 @@ public sealed class OperationCommand(Action execute, Func<bool> canExecute) : IC
 public sealed class OperationRow : INotifyPropertyChanged
 {
     private static readonly PropertyChangedEventArgs StateChanged = new(nameof(State));
+    private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
     private static readonly PropertyChangedEventArgs DoneChanged = new(nameof(Done));
+    private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
     private IReadOnlyList<ReportLine>? _report;
 
     internal OperationRow(OperationActivity activity)
     {
         Activity = activity;
-        Title = OperationText.Title(activity.Kind, activity.Source, activity.Destination);
         State = ReadCurrentState();
         Done = ReadDoneText();
     }
 
     internal OperationActivity Activity { get; }
     internal OperationLane Lane => Activity.Kind == FileOperationKind.Delete ? OperationLane.Deletes : OperationLane.Transfers;
-    public string Title { get; }
+    public string Title => OperationText.Title(Activity.Kind, Activity.Source, Activity.Destination);
     public OperationState State { get; private set; }
+    public string StatusText => OperationText.Word(State);
     /// <summary>The overall percentage, or a dash while the total is unknown or the operation has ended.</summary>
     public string Done { get; private set; }
 
@@ -470,7 +476,20 @@ public sealed class OperationRow : INotifyPropertyChanged
             return false;
         State = state;
         PropertyChanged?.Invoke(this, StateChanged);
+        PropertyChanged?.Invoke(this, StatusTextChanged);
         return true;
+    }
+
+    /// <summary>Announces the row's text and its report's again, after the language changed.</summary>
+    internal void RefreshText()
+    {
+        PropertyChanged?.Invoke(this, TitleChanged);
+        PropertyChanged?.Invoke(this, StatusTextChanged);
+        ReadDone();
+        if (_report is null)
+            return;
+        foreach (var line in _report)
+            line.RefreshText();
     }
 
     internal void ReadDone()
@@ -484,7 +503,7 @@ public sealed class OperationRow : INotifyPropertyChanged
 
     private string ReadDoneText() => Activity.OverallFraction is { } fraction ? OperationText.Percent(fraction) : OperationText.None;
 
-    // Follows the order of OperationActivity.PublishMessage, so the word and the status line agree.
+    // Follows the order of OperationActivity.State, so the word and the status line agree.
     private OperationState ReadCurrentState()
     {
         var activity = Activity;
@@ -602,6 +621,14 @@ public sealed class OperationDetail : INotifyPropertyChanged
         Read(property: null);
     }
 
+    /// <summary>Words every value again after the language changed. The questions and the report keep their rows.</summary>
+    internal void RefreshText()
+    {
+        Read(property: null);
+        foreach (var row in _conflicts)
+            row.RefreshText();
+    }
+
     /// <summary>Reads the values that the named activity property affects, or every value when it is null.</summary>
     internal void Read(string? property)
     {
@@ -631,8 +658,9 @@ public sealed class OperationDetail : INotifyPropertyChanged
         Percent = amount is { } known ? OperationText.Percent(known.Fraction) : OperationText.None;
         Amount = amount switch
         {
-            { Unit: ProgressUnit.Bytes } bytes => $"{ByteSize.Format((double)bytes.Done)} of {ByteSize.Format((double)bytes.Total)}",
-            { } items => $"{items.Done:N0} of {items.Total:N0} items",
+            { Unit: ProgressUnit.Bytes } bytes => Strings.Format("operations", "bytes_of_total",
+                ByteSize.Format((double)bytes.Done), ByteSize.Format((double)bytes.Total)),
+            { } items => Strings.Format("operations", "items_of_total", items.Done, items.Total),
             null => OperationText.None
         };
     }
@@ -681,32 +709,80 @@ public sealed class OperationDetail : INotifyPropertyChanged
 }
 
 /// <summary>A file the transfer asks about: the name in use at its destination and why.</summary>
-public sealed class ConflictRow
+public sealed class ConflictRow : INotifyPropertyChanged
 {
     internal ConflictRow(TransferQuestion question)
     {
         Question = question;
         Name = Path.GetFileName(question.Source) is { Length: > 0 } name ? name : question.Source;
         Destination = question.Destination;
-        Reason = OperationText.Reason(question.Reason);
     }
 
     internal TransferQuestion Question { get; }
     public string Name { get; }
     public string Destination { get; }
-    public string Reason { get; }
+    public string Reason => OperationText.Reason(Question.Reason);
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void RefreshText() => PropertyChanged?.Invoke(this, new(nameof(Reason)));
 
     public override string ToString() => Name;
 }
 
 /// <summary>One item of an ended operation's report: what it is, its full path, and why it needs attention.</summary>
-public sealed record ReportLine(string Name, string FullPath, string Reason)
+public sealed class ReportLine : INotifyPropertyChanged
 {
+    private readonly string? _path;
+    private readonly int _item;
+    private readonly Func<string> _wordReason;
+
+    /// <param name="path">The item's path; null when the report names none.</param>
+    /// <param name="reason">Words why the item needs attention, in the current language.</param>
+    internal ReportLine(string? path, Func<string> reason)
+    {
+        _path = path;
+        _wordReason = reason;
+        Reason = reason();
+    }
+
+    /// <param name="item">The item's number in its batch, from 1, for an item the report names by no path.</param>
+    internal ReportLine(int item, Func<string> reason)
+    {
+        _item = item;
+        _wordReason = reason;
+        Reason = reason();
+    }
+
+    public string Name => _path is null ? Label : Path.GetFileName(_path) is { Length: > 0 } name ? name : _path;
+    public string FullPath => _path ?? Label;
+
+    /// <summary>
+    /// Worded when the line is made and again when the language changes, not when the table shows the line, because
+    /// a reason can hold Windows' own message, which Windows formats for each request.
+    /// </summary>
+    public string Reason { get; private set; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private string Label => _item == 0 ? OperationText.None : Strings.Format("outcomes", "item_number", _item);
+
+    internal void RefreshText()
+    {
+        Reason = _wordReason();
+        if (_path is null)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(Name)));
+            PropertyChanged?.Invoke(this, new(nameof(FullPath)));
+        }
+        PropertyChanged?.Invoke(this, new(nameof(Reason)));
+    }
+
     public override string ToString() => Name;
 }
 
 /// <summary>The one question a Mirror asks before it deletes destination files that the source lacks.</summary>
-public sealed class MirrorPrompt
+public sealed class MirrorPrompt : INotifyPropertyChanged
 {
     internal MirrorPrompt(TransferActivity operation, MirrorQuestion question)
     {
@@ -716,35 +792,135 @@ public sealed class MirrorPrompt
 
     internal TransferActivity Operation { get; }
     public MirrorQuestion Question { get; }
+    public string Title => Strings.Format("operations", "mirror_title", Question.Source, Question.Destination);
+    public string DeleteText => Strings.Get("operations", "delete_them");
+    public string DeleteTip => Strings.Get("operations", "delete_them_tip");
+    public string CancelText => Strings.Get("operations", "cancel_mirror");
+    public string CancelTip => Strings.Get("operations", "cancel_mirror_tip");
+    public string KeepText => Strings.Get("operations", "keep_them");
+    public string KeepTip => Strings.Get("operations", "keep_them_tip");
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>Announces the texts again after the language changed. It announces <see cref="Question"/> too, because
+    /// the page words the description from it.</summary>
+    internal void RefreshText()
+    {
+        foreach (var property in new[] { nameof(Question), nameof(Title), nameof(DeleteText), nameof(DeleteTip),
+            nameof(CancelText), nameof(CancelTip), nameof(KeepText), nameof(KeepTip) })
+            PropertyChanged?.Invoke(this, new(property));
+    }
 }
+
+/// <summary>An operation that the last exit interrupted, which waits for Continue or Dismiss.</summary>
+public sealed class InterruptedRow : INotifyPropertyChanged
+{
+    internal InterruptedRow(InterruptedOperation operation) => Operation = operation;
+
+    internal InterruptedOperation Operation { get; }
+    public string Title => OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
+    public string ContinueText => Strings.Get("operations", "continue");
+    public string ContinueTip => Strings.Get("operations", "continue_tip");
+    public string DismissText => Strings.Get("operations", "dismiss");
+    public string DismissTip => Strings.Get("operations", "dismiss_tip");
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void RefreshText()
+    {
+        foreach (var property in new[] { nameof(Title), nameof(ContinueText), nameof(ContinueTip), nameof(DismissText),
+            nameof(DismissTip) })
+            PropertyChanged?.Invoke(this, new(property));
+    }
+}
+
+/// <summary>How many operations of the lanes are in each state, and how many questions and interrupted operations wait.</summary>
+internal readonly record struct OperationCounts(int Running, int Waiting, int Paused, int Questions, int Interrupted);
 
 /// <summary>The page's words for operations, their questions and their report items.</summary>
 internal static class OperationText
 {
     internal const string None = "—";
 
-    internal static string Percent(double fraction) => $"{Math.Floor(fraction * 100):N0}%";
+    internal static string Percent(double fraction) => Strings.Format("status", "percent", Math.Floor(fraction * 100));
+
+    /// <summary>Two parts of a status line, such as "Copying" and "3 completed", in one.</summary>
+    internal static string Join(string first, string second) => Strings.Format("operations", "join", first, second);
+
+    /// <summary>What an archive operation has read or written so far.</summary>
+    internal static string ArchiveProgress(int files, long bytes) =>
+        Join(Strings.Format("operations", "files_progress", files), ByteSize.Format(bytes));
 
     internal static string Title(FileOperationKind kind, string? source, string? destination) => kind switch
     {
         FileOperationKind.Sync or FileOperationKind.Mirror when source is not null && destination is not null =>
-            $"{kind} {source} to {destination}",
-        _ when destination is not null => $"{Name(kind)} to {destination}",
-        _ when source is not null => $"{Name(kind)} in {source}",
+            Strings.Format("operations", "title_from_to", Name(kind), source, destination),
+        _ when destination is not null => Strings.Format("operations", "title_to", Name(kind), destination),
+        _ when source is not null => Strings.Format("operations", "title_in", Name(kind), source),
         _ => Name(kind)
     };
 
-    /// <summary>The operation's word, the same as its command's: the engine's Extract is the window's Unpack.</summary>
-    internal static string Name(FileOperationKind kind) => kind == FileOperationKind.Extract ? "Unpack" : kind.ToString();
+    /// <summary>The operation's word, its command's caption where one command starts it: the engine's Extract is the
+    /// window's Unpack.</summary>
+    internal static string Name(FileOperationKind kind) => kind switch
+    {
+        FileOperationKind.Sync => Strings.Get("operations", "kind_sync"),
+        FileOperationKind.Mirror => Strings.Get("operations", "kind_mirror"),
+        FileOperationKind.Copy => Strings.Caption(CommandId.Copy),
+        FileOperationKind.Move => Strings.Caption(CommandId.Move),
+        FileOperationKind.Delete => Strings.Caption(CommandId.Delete),
+        FileOperationKind.Rename => Strings.Caption(CommandId.Rename),
+        FileOperationKind.Extract => Strings.Caption(CommandId.Unpack),
+        FileOperationKind.Attributes => Strings.Caption(CommandId.ChangeAttributes),
+        FileOperationKind.Checksums => Strings.Get("operations", "kind_checksums"),
+        FileOperationKind.Pack => Strings.Caption(CommandId.Pack),
+        FileOperationKind.Test => Strings.Get("operations", "kind_test"),
+        _ => kind.ToString()
+    };
+
+    /// <summary>The word the lanes show for a state.</summary>
+    internal static string Word(OperationState state) => state switch
+    {
+        OperationState.Preparing => Strings.Get("operations", "state_preparing"),
+        OperationState.Queued => Strings.Get("operations", "state_queued"),
+        OperationState.Running => Strings.Get("operations", "state_running"),
+        OperationState.Paused => Strings.Get("operations", "state_paused"),
+        OperationState.Question => Strings.Get("operations", "state_question"),
+        OperationState.Waiting => Strings.Get("operations", "state_waiting"),
+        OperationState.Stopping => Strings.Get("operations", "state_stopping"),
+        OperationState.Finished => Strings.Get("operations", "state_finished"),
+        OperationState.Stopped => Strings.Get("operations", "state_stopped"),
+        OperationState.Issues => Strings.Get("operations", "state_issues"),
+        _ => Strings.Get("operations", "state_failed")
+    };
+
+    /// <summary>The counts beside the page title, each only when it is not 0.</summary>
+    internal static string Summary(OperationCounts counts)
+    {
+        string? text = null;
+        if (counts.Running != 0)
+            text = Append(text, Strings.Format("operations", "summary_running", counts.Running));
+        if (counts.Waiting != 0)
+            text = Append(text, Strings.Format("operations", "summary_waiting", counts.Waiting));
+        if (counts.Paused != 0)
+            text = Append(text, Strings.Format("operations", "summary_paused", counts.Paused));
+        if (counts.Questions != 0)
+            text = Append(text, Strings.FormatCount("operations", "summary_questions", counts.Questions));
+        if (counts.Interrupted != 0)
+            text = Append(text, Strings.Format("operations", "summary_interrupted", counts.Interrupted));
+        return text ?? string.Empty;
+
+        static string Append(string? text, string part) => text is null ? part : Join(text, part);
+    }
 
     internal static string Reason(TransferConflict conflict) => conflict switch
     {
-        TransferConflict.Replacement => "A file with this name exists",
-        TransferConflict.DifferentKind => "An item of another kind has this name",
-        TransferConflict.AmbiguousName => "More than one item matches this name",
-        TransferConflict.ContentMismatch => "The existing file has other content",
-        TransferConflict.UnverifiedContent => "The existing file could not be compared",
-        _ => "The name is in use"
+        TransferConflict.Replacement => Strings.Get("outcomes", "replacement"),
+        TransferConflict.DifferentKind => Strings.Get("outcomes", "different_kind"),
+        TransferConflict.AmbiguousName => Strings.Get("outcomes", "ambiguous_name"),
+        TransferConflict.ContentMismatch => Strings.Get("outcomes", "content_mismatch"),
+        TransferConflict.UnverifiedContent => Strings.Get("outcomes", "unverified_content"),
+        _ => Strings.Get("outcomes", "name_in_use")
     };
 
     internal static IReadOnlyList<ReportLine> Report(OperationActivity activity)
@@ -754,173 +930,196 @@ internal static class OperationText
         {
             case DeleteActivity { Report: { } report }:
                 if (report.Failure is { } failure)
-                    lines.Add(Line(PathOf(failure) ?? activity.Source, Reason(failure)));
+                    lines.Add(new(PathOf(failure) ?? activity.Source, () => Reason(failure)));
                 foreach (var issue in report.Issues)
-                    lines.Add(Line(issue.Path, Reason(issue.Outcome)));
+                    lines.Add(new(issue.Path, () => Reason(issue.Outcome)));
                 break;
             case AttributeActivity { Report: { } report }:
                 foreach (var issue in report.Issues)
-                    lines.Add(Line(issue.Path, Reason(issue.Failure)));
+                    lines.Add(new(issue.Path, () => Reason(issue.Failure)));
                 break;
             case ExtractActivity { Report: { } extracted }:
                 foreach (var (archive, destination, report) in extracted)
                 {
                     if (report.Failure is { } extractFailure)
-                        lines.Add(Line(archive, extractFailure.Message));
+                        lines.Add(new(archive, () => Strings.Format("outcomes", "unpack_failed", extractFailure.Message.TrimEnd('.'))));
                     if (report.RecoveryFailure is { } extractRecovery)
-                        lines.Add(Line(PathOf(extractRecovery) ?? destination, Reason(extractRecovery)));
+                        lines.Add(new(PathOf(extractRecovery) ?? destination, () => Reason(extractRecovery)));
                     foreach (var item in report.Items)
                     {
                         if (ExtractActivity.NeedsAttention(item.Outcome))
-                            lines.Add(Line(Path.Join(destination, item.Path), Reason(item.Outcome)));
+                            lines.Add(new(Path.Join(destination, item.Path), () => Reason(item.Outcome)));
                     }
                 }
                 break;
             case ArchiveTestActivity { Report: { } report }:
                 if (report.Failure is { } testFailure)
-                    lines.Add(Line(activity.Source, $"Reading stopped before the end: {testFailure.Message.TrimEnd('.')}"));
+                    lines.Add(new(activity.Source, () => Strings.Format("outcomes", "reading_stopped", testFailure.Message.TrimEnd('.'))));
                 foreach (var problem in report.Problems)
-                    lines.Add(Line(Path.Join(activity.Source, problem.Path), problem.Outcome is ExtractOutcome.Damaged
-                        ? "It is damaged: its data does not match the checksum the archive stores" : Reason(problem.Outcome)));
+                {
+                    lines.Add(new(Path.Join(activity.Source, problem.Path), () => problem.Outcome is ExtractOutcome.Damaged
+                        ? Strings.Get("outcomes", "damaged_checksum") : Reason(problem.Outcome)));
+                }
                 break;
             case PackActivity { Report: { } packed }:
                 foreach (var report in packed)
                 {
                     if (report.Result is ArchiveWrite.Failed failedWrite)
-                        lines.Add(Line(failedWrite.Path, $"No archive was written: {WindowsMessage(failedWrite.HResult)}"));
+                    {
+                        var windows = WindowsMessage(failedWrite.HResult);
+                        lines.Add(new(failedWrite.Path, () => Strings.Format("outcomes", "no_archive_written", windows)));
+                    }
                     else if (report.Result is ArchiveWrite.NameInUse)
-                        lines.Add(Line(report.Target, "An item with this name exists, so no archive was written"));
+                        lines.Add(new(report.Target, static () => Strings.Get("outcomes", "archive_name_in_use")));
                     foreach (var skip in report.Skipped)
-                        lines.Add(Line(skip.Path, $"Left out: {WindowsMessage(skip.HResult)}"));
+                    {
+                        var windows = WindowsMessage(skip.HResult);
+                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out", windows)));
+                    }
                 }
                 break;
             case ChecksumCreateActivity { Report: { } report }:
                 foreach (var issue in report.Issues)
-                    lines.Add(Line(issue.Path, $"Left out: {Reason(issue.Outcome)}"));
+                    lines.Add(new(issue.Path, () => Strings.Format("outcomes", "left_out", Reason(issue.Outcome))));
                 foreach (var output in report.Outputs)
                 {
                     if (output.Write is ChecksumWrite.Exists)
-                        lines.Add(Line(output.Path, "A file with this name exists, so it was kept"));
+                        lines.Add(new(output.Path, static () => Strings.Get("outcomes", "checksum_file_kept")));
                     else if (output.Write is ChecksumWrite.Failed failed)
-                        lines.Add(Line(output.Path, $"Not written: {WindowsMessage(failed.HResult)}"));
+                    {
+                        var windows = WindowsMessage(failed.HResult);
+                        lines.Add(new(output.Path, () => Strings.Format("outcomes", "not_written", windows)));
+                    }
                 }
                 break;
             case ChecksumVerifyActivity { Report: { } report }:
                 foreach (var check in report.Checks)
                 {
                     if (check.Outcome is not ChecksumOutcome.Match)
-                        lines.Add(Line(check.Path, Reason(check.Outcome)));
+                        lines.Add(new(check.Path, () => Reason(check.Outcome)));
                 }
                 break;
             case RenameActivity { Report: { } report }:
                 if (report.RecoveryFailure is { } recovery)
-                    lines.Add(Line(PathOf(recovery) ?? activity.Source, Reason(recovery)));
+                    lines.Add(new(PathOf(recovery) ?? activity.Source, () => Reason(recovery)));
                 for (var index = 0; index < report.Outcomes.Length; index++)
                 {
                     if (report.Outcomes[index] is RenameOutcome.Failed failed)
-                        lines.Add(Line(failed.RelativePath ?? PathOf(failed.Outcome) ?? $"Item {index + 1:N0}", Reason(failed.Outcome)));
+                    {
+                        lines.Add((failed.RelativePath ?? PathOf(failed.Outcome)) is { } path
+                            ? new ReportLine(path, () => Reason(failed.Outcome))
+                            : new ReportLine(index + 1, () => Reason(failed.Outcome)));
+                    }
                     else if (report.Outcomes[index] is RenameOutcome.Duplicate)
-                        lines.Add(Line($"Item {index + 1:N0}", "It is listed twice, so it was renamed once"));
+                        lines.Add(new(index + 1, static () => Strings.Get("outcomes", "listed_twice")));
                 }
                 break;
             case TransferActivity { Report: { } report }:
                 if (report.PreparationFailure is { } preparation)
-                    lines.Add(Line(PathOf(preparation) ?? activity.Source, Reason(preparation)));
+                    lines.Add(new(PathOf(preparation) ?? activity.Source, () => Reason(preparation)));
                 if (report.RecoveryFailure is { } recoveryFailure)
-                    lines.Add(Line(PathOf(recoveryFailure) ?? activity.Source, Reason(recoveryFailure)));
+                    lines.Add(new(PathOf(recoveryFailure) ?? activity.Source, () => Reason(recoveryFailure)));
                 foreach (var item in report.Details)
                 {
-                    if (Reason(item) is { } reason)
-                        lines.Add(Line(item.Source, reason));
+                    if (NeedsAttention(item))
+                        lines.Add(new(item.Source, () => Reason(item)));
                 }
                 if (report.Mirror is { } mirror)
                 {
                     if (mirror.Failure is { } mirrorFailure)
-                        lines.Add(Line(PathOf(mirrorFailure) ?? activity.Destination, Reason(mirrorFailure)));
+                        lines.Add(new(PathOf(mirrorFailure) ?? activity.Destination, () => Reason(mirrorFailure)));
                     foreach (var refusal in mirror.Refusals)
-                        lines.Add(Line(PathOf(refusal), $"Not deleted: {Reason(refusal)}"));
+                        lines.Add(new(PathOf(refusal), () => Strings.Format("outcomes", "not_deleted_because", Reason(refusal))));
                 }
                 break;
         }
         return lines;
     }
 
-    private static ReportLine Line(string? path, string reason) =>
-        path is null ? new(None, None, reason) : new(Path.GetFileName(path) is { Length: > 0 } name ? name : path, path, reason);
-
-    // Null for an outcome that needs no attention.
-    private static string? Reason(TransferItem item) => item switch
+    /// <summary>The items a transfer's report lists: those not done as the person asked.</summary>
+    private static bool NeedsAttention(TransferItem item) => item switch
     {
-        TransferItem.Edit { Outcome: EntryEditOutcome.Applied or EntryEditOutcome.Unchanged } => null,
+        TransferItem.Edit { Outcome: EntryEditOutcome.Applied or EntryEditOutcome.Unchanged } => false,
+        TransferItem.Edit => true,
+        TransferItem.Kept { AlreadyCurrent: false } => true,
+        TransferItem.Conflict => true,
+        TransferItem.Folder { Completed: false } => true,
+        TransferItem.Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } => true,
+        _ => false
+    };
+
+    /// <summary>Why a transfer's item needs attention, for an item that <see cref="NeedsAttention(TransferItem)"/> lists.</summary>
+    private static string Reason(TransferItem item) => item switch
+    {
         TransferItem.Edit edit => Reason(edit.Outcome),
-        TransferItem.Kept { AlreadyCurrent: false } => "Skipped",
+        TransferItem.Kept => Strings.Get("outcomes", "skipped"),
         TransferItem.Conflict conflict => Reason(conflict.Reason),
-        TransferItem.Folder { Completed: false } => "Not finished",
-        TransferItem.Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } copied =>
-            $"Copied, but the source stays: {Reason(copied.RemovalFailure)}",
-        _ => null
+        TransferItem.Folder => Strings.Get("outcomes", "not_finished"),
+        TransferItem.Copied copied => Strings.Format("outcomes", "source_stays", Reason(copied.RemovalFailure)),
+        _ => Strings.Get("outcomes", "needs_attention")
     };
 
     internal static string Reason(ChecksumOutcome outcome) => outcome switch
     {
-        ChecksumOutcome.Match => "The checksum matches",
-        ChecksumOutcome.Mismatch => "The file's checksum is different",
-        ChecksumOutcome.Missing => "It wasn't found",
+        ChecksumOutcome.Match => Strings.Get("outcomes", "checksum_matches"),
+        ChecksumOutcome.Mismatch => Strings.Get("outcomes", "checksum_differs"),
+        ChecksumOutcome.Missing => Strings.Get("outcomes", "not_found"),
         ChecksumOutcome.ReadFailed failed => WindowsMessage(failed.HResult),
-        ChecksumOutcome.Unsupported unsupported => $"{unsupported.Method} isn't supported, so it wasn't checked",
-        _ => "The line holds no checksum that can be read"
+        ChecksumOutcome.Unsupported unsupported => Strings.Format("outcomes", "method_unsupported", unsupported.Method),
+        _ => Strings.Get("outcomes", "checksum_unreadable")
     };
 
     private static string Reason(ExtractOutcome outcome) => outcome switch
     {
-        ExtractOutcome.NameInUse => "An item with this name exists or changed meanwhile, so it was kept",
-        ExtractOutcome.Link => "It is a link, which was not written",
-        ExtractOutcome.Unsupported => "This kind of entry isn't supported",
+        ExtractOutcome.NameInUse => Strings.Get("outcomes", "unpack_name_in_use"),
+        ExtractOutcome.Link => Strings.Get("outcomes", "link"),
+        ExtractOutcome.Unsupported => Strings.Get("outcomes", "entry_unsupported"),
         ExtractOutcome.Failed failed => WindowsMessage(failed.WindowsError),
-        ExtractOutcome.ReadFailed read => $"The archive couldn't be read here: {read.Error.Message.TrimEnd('.')}",
-        ExtractOutcome.Damaged => "It is damaged in the archive, so it was not kept",
-        _ => "Not unpacked"
+        ExtractOutcome.ReadFailed read => Strings.Format("outcomes", "archive_unreadable", read.Error.Message.TrimEnd('.')),
+        ExtractOutcome.Damaged => Strings.Get("outcomes", "damaged"),
+        _ => Strings.Get("outcomes", "not_unpacked")
     };
 
     private static string Reason(AttributeFailure failure) => failure switch
     {
-        AttributeFailure.Changed => "It changed after it was selected, so it was left as it is",
-        AttributeFailure.VolumeUnavailable => "The drive isn't available",
+        AttributeFailure.Changed => Strings.Get("outcomes", "attributes_changed"),
+        AttributeFailure.VolumeUnavailable => Strings.Get("outcomes", "drive_unavailable"),
         AttributeFailure.Failed failed => WindowsMessage(failed.WindowsError),
-        _ => "Not changed"
+        _ => Strings.Get("outcomes", "attributes_not_changed")
     };
 
     private static string Reason(DeleteOutcome outcome) => outcome switch
     {
-        DeleteOutcome.Changed => "It changed after it was selected, so it was kept",
-        DeleteOutcome.KeptForTransfer => "Kept because its copy didn't finish",
-        DeleteOutcome.VolumeUnavailable => "The drive isn't available",
+        DeleteOutcome.Changed => Strings.Get("outcomes", "delete_changed"),
+        DeleteOutcome.KeptForTransfer => Strings.Get("outcomes", "kept_for_transfer"),
+        DeleteOutcome.VolumeUnavailable => Strings.Get("outcomes", "drive_unavailable"),
         DeleteOutcome.Failed failed => WindowsMessage(failed.WindowsError),
-        _ => "Not deleted"
+        _ => Strings.Get("outcomes", "not_deleted")
     };
 
     internal static string Reason(EntryEditOutcome outcome) => outcome switch
     {
-        EntryEditOutcome.Applied => "Done",
-        EntryEditOutcome.Unchanged => "Unchanged",
-        EntryEditOutcome.InvalidName => "The name isn't valid",
-        EntryEditOutcome.InvalidParent => "The folder isn't available",
-        EntryEditOutcome.NameInUse => "The name is in use",
-        EntryEditOutcome.SourceChanged => "It changed after it was selected",
-        EntryEditOutcome.DestinationChanged => "The destination changed meanwhile",
-        EntryEditOutcome.DifferentVolume => "It is on another drive",
-        EntryEditOutcome.UnsupportedEntry => "This kind of item isn't supported",
-        EntryEditOutcome.DestinationInsideSource => "The destination is inside the source",
-        EntryEditOutcome.UnresolvedPath => "It wasn't found",
+        EntryEditOutcome.Applied => Strings.Get("outcomes", "done"),
+        EntryEditOutcome.Unchanged => Strings.Get("outcomes", "unchanged"),
+        EntryEditOutcome.InvalidName => Strings.Get("outcomes", "invalid_name"),
+        EntryEditOutcome.InvalidParent => Strings.Get("outcomes", "invalid_parent"),
+        EntryEditOutcome.NameInUse => Strings.Get("outcomes", "name_in_use"),
+        EntryEditOutcome.SourceChanged => Strings.Get("outcomes", "source_changed"),
+        EntryEditOutcome.DestinationChanged => Strings.Get("outcomes", "destination_changed"),
+        EntryEditOutcome.DifferentVolume => Strings.Get("outcomes", "different_volume"),
+        EntryEditOutcome.UnsupportedEntry => Strings.Get("outcomes", "unsupported_entry"),
+        EntryEditOutcome.DestinationInsideSource => Strings.Get("outcomes", "destination_inside_source"),
+        EntryEditOutcome.UnresolvedPath => Strings.Get("outcomes", "not_found"),
         EntryEditOutcome.CopyFailed failed => WindowsMessage(failed.HResult),
-        EntryEditOutcome.Interrupted => "It was interrupted",
-        EntryEditOutcome.RecoveryFailed failed => $"Its recovery record failed: {WindowsMessage(failed.HResult)}",
-        EntryEditOutcome.RecoveryStorageOverlap => "It holds the recovery folder",
-        EntryEditOutcome.ReplacementIncomplete incomplete => $"The old item couldn't be replaced: {Reason(incomplete.Failure)}",
+        EntryEditOutcome.Interrupted => Strings.Get("outcomes", "interrupted"),
+        EntryEditOutcome.RecoveryFailed failed => Strings.Format("outcomes", "recovery_failed", WindowsMessage(failed.HResult)),
+        EntryEditOutcome.RecoveryStorageOverlap => Strings.Get("outcomes", "recovery_storage_overlap"),
+        EntryEditOutcome.ReplacementIncomplete incomplete =>
+            Strings.Format("outcomes", "replacement_incomplete", Reason(incomplete.Failure)),
         EntryEditOutcome.Refused refused => WindowsMessage(refused.WindowsError),
-        EntryEditOutcome.OutsideBase => "Its folder isn’t inside the folder whose paths are kept, so it stayed",
-        EntryEditOutcome.CopyDiffers differs => $"The copy read back differs from the source. Check the copy: {differs.Path}",
-        _ => "It needs attention"
+        EntryEditOutcome.OutsideBase => Strings.Get("outcomes", "outside_base"),
+        EntryEditOutcome.CopyDiffers differs => Strings.Format("outcomes", "copy_differs", differs.Path),
+        _ => Strings.Get("outcomes", "needs_attention")
     };
 
     private static string? PathOf(EntryEditOutcome outcome) => outcome switch
@@ -955,7 +1154,7 @@ internal static class OperationText
         {
             0 => Marshal.GetPInvokeErrorMessage(code),
             Win32Facility => Marshal.GetPInvokeErrorMessage(code & 0xFFFF),
-            _ => Marshal.GetExceptionForHR(code)?.Message ?? $"Error 0x{code:X8}"
+            _ => Marshal.GetExceptionForHR(code)?.Message ?? Strings.Format("outcomes", "error_code", code)
         };
         return text.TrimEnd('.', ' ', '\r', '\n');
     }

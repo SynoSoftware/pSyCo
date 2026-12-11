@@ -13,8 +13,8 @@ internal static class NotificationTip
         var tip = (unfinished, status) switch
         {
             (_, null) or (<= 0, _) => "pSyCo",
-            (1, _) => $"pSyCo · {status}",
-            _ => $"pSyCo · {unfinished:N0} operations · {status}"
+            (1, _) => Strings.Format("presence", "tip_single", status),
+            _ => Strings.Format("presence", "tip_several", unfinished, status)
         };
         return tip.Length <= MaxLength ? tip : string.Concat(tip.AsSpan(0, MaxLength - 1), "…");
     }

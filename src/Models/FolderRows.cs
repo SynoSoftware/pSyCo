@@ -21,14 +21,24 @@ internal abstract record FolderRead
 
     internal sealed record Listed(FolderRows Rows) : FolderRead;
 
-    /// <param name="Reason">Why, in words for the person; null when Windows gave no reason.</param>
-    internal sealed record Unavailable(string? Reason = null) : FolderRead;
+    /// <param name="Problem">Why an archive gave no listing; null for a folder, or when Windows gave no reason.</param>
+    internal sealed record Unavailable(ArchiveProblem? Problem = null) : FolderRead;
 
     /// <summary>The file is not an archive that pSyCo reads, whatever its extension says.</summary>
     internal sealed record NotArchive(string File) : FolderRead;
 
     /// <summary>The archive holds encrypted entries; <paramref name="WasWrong"/> when the given password did not open it.</summary>
     internal sealed record NeedsPassword(string Archive, bool WasWrong) : FolderRead;
+}
+
+/// <summary>Why the archive file <paramref name="Archive"/> gave no listing.</summary>
+internal abstract record ArchiveProblem(string Archive)
+{
+    /// <param name="Detail">The library's message, which the window shows after its own sentence.</param>
+    internal sealed record Unreadable(string Archive, string? Detail) : ArchiveProblem(Archive);
+
+    /// <param name="Folder">The folder inside the archive that the request named.</param>
+    internal sealed record MissingFolder(string Archive, string Folder) : ArchiveProblem(Archive);
 }
 
 /// <summary>The question for the password of <paramref name="Archive"/>; <paramref name="WasWrong"/> after a wrong one.</summary>
@@ -322,7 +332,7 @@ public class EntryRow : INotifyPropertyChanged
     {
         { Bytes: ulong size, Source: FolderSizeSource.PartialDisk } => $"≥{ListFormats.Size(size)}",
         { Bytes: ulong size } => ListFormats.Size(size),
-        _ => Entry.IsDirectory ? "Folder" : string.Empty
+        _ => Entry.IsDirectory ? Strings.Get("columns", "folder_size") : string.Empty
     };
     public string ModifiedText => Modified is { } modified ? ListFormats.Date(modified) : string.Empty;
     public string AttributesText => AttributeLetters.Of(Entry.Attributes);
@@ -340,6 +350,9 @@ public class EntryRow : INotifyPropertyChanged
 
     /// <summary>Tells the row's cells that <see cref="ListFormats"/> changed; an empty name updates every cell.</summary>
     internal void PublishFormats() => PropertyChanged?.Invoke(this, new(string.Empty));
+
+    /// <summary>Tells the Size cell that the language changed; the panel calls it on its rows.</summary>
+    internal void RefreshText() => PropertyChanged?.Invoke(this, new(nameof(SizeText)));
 
     internal bool ApplySize(FolderTotals totals)
     {

@@ -20,6 +20,13 @@ public sealed partial class OperationsPage : UserControl
     // Both lanes need about 440 to show a status, an operation and its percentage; the details take 400 and the gap 24.
     private const double SideBySideWidth = 864;
     private readonly MenuFlyout _rowMenu = new();
+    private readonly MenuFlyoutItem _pauseItem;
+    private readonly MenuFlyoutItem _resumeItem;
+    private readonly MenuFlyoutItem _stopItem;
+    private readonly MenuFlyoutItem _moveUpItem;
+    private readonly MenuFlyoutItem _moveDownItem;
+    private readonly MenuFlyoutItem _runNowItem;
+    private readonly MenuFlyoutItem _clearItem;
 
     internal OperationsPage(Operations operations, Func<InterruptedOperation, Task<bool>> confirmDelete)
     {
@@ -51,18 +58,29 @@ public sealed partial class OperationsPage : UserControl
             DeletesTable.Release(rows);
         };
         Main.SizeChanged += (_, size) => PlaceDetails(size.NewSize.Width >= SideBySideWidth);
-        AddMenuItem("Pause", Segoe.Pause, "Ctrl+P", Model.Pause);
-        AddMenuItem("Resume", Segoe.Play, "Ctrl+S", Model.Resume);
-        AddMenuItem("Stop", StopGlyph, "Delete", Model.Stop);
+        _pauseItem = AddMenuItem(Segoe.Pause, Model.Pause);
+        _resumeItem = AddMenuItem(Segoe.Play, Model.Resume);
+        _stopItem = AddMenuItem(StopGlyph, Model.Stop);
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem("Move up", Segoe.ArrowUp, "Alt+Up", Model.MoveUp);
-        AddMenuItem("Move down", Segoe.ArrowDown, "Alt+Down", Model.MoveDown);
-        AddMenuItem("Run now", Segoe.ArrowUpToLine, string.Empty, Model.RunNow);
+        _moveUpItem = AddMenuItem(Segoe.ArrowUp, Model.MoveUp);
+        _moveDownItem = AddMenuItem(Segoe.ArrowDown, Model.MoveDown);
+        _runNowItem = AddMenuItem(Segoe.ArrowUpToLine, Model.RunNow);
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem("Clear", Segoe.Eraser, "Ctrl+Delete", Model.Clear);
+        _clearItem = AddMenuItem(Segoe.Eraser, Model.Clear);
+
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        ApplyText();
     }
 
     public OperationLanes Model { get; }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
 
     public static string StopGlyph => CommandIcons.Stop;
 
@@ -103,22 +121,18 @@ public sealed partial class OperationsPage : UserControl
         return lane.FocusRows(FocusState.Keyboard);
     }
 
-    public static string Describe(FileOperationKind kind, string source, string? destination) =>
-        OperationText.Title(kind, source, destination);
-
-    public static string MirrorTitle(MirrorQuestion question) => $"Mirror {question.Source} to {question.Destination}";
-
     public static string MirrorText(MirrorQuestion question)
     {
         var tally = question.Tally;
-        List<string> counts = [];
-        if (tally.Files != 0)
-            counts.Add(tally.Files == 1 ? "1 file" : $"{tally.Files:N0} files");
-        if (tally.Folders != 0)
-            counts.Add(tally.Folders == 1 ? "1 folder" : $"{tally.Folders:N0} folders");
-        var text = $"Mirror will permanently delete {string.Join(" and ", counts)} ({ByteSize.Format(tally.Bytes)}) " +
-            $"from {question.Destination} because they aren't in {question.Source}.";
-        return Dialogs.ProtectedKinds(tally.ProtectedAttributes) is { } kinds ? $"{text} Some of them are {kinds}." : text;
+        var counts = tally.Files != 0 && tally.Folders != 0
+            ? Strings.Format("operations", "files_and_folders", Strings.FormatCount("operations", "files", tally.Files),
+                Strings.FormatCount("operations", "folders", tally.Folders))
+            : tally.Folders != 0 ? Strings.FormatCount("operations", "folders", tally.Folders)
+            : Strings.FormatCount("operations", "files", tally.Files);
+        var size = ByteSize.Format(tally.Bytes);
+        return Dialogs.ProtectedKinds(tally.ProtectedAttributes) is { } kinds
+            ? Strings.Format("operations", "mirror_text_protected", counts, size, question.Destination, question.Source, kinds)
+            : Strings.Format("operations", "mirror_text", counts, size, question.Destination, question.Source);
     }
 
     public static string StatusGlyph(OperationState state) => state switch
@@ -144,29 +158,48 @@ public sealed partial class OperationsPage : UserControl
         _ => Tone.Neutral
     };
 
-    public static string StatusText(OperationState state) => state switch
+    /// <summary>
+    /// Sets the text that code builds: the row menu, the column names and the tables' own words, and announces the
+    /// rows' and details' text again. Selection, focus and scroll stay.
+    /// </summary>
+    private void ApplyText()
     {
-        OperationState.Preparing => "Preparing",
-        OperationState.Queued => "Queued",
-        OperationState.Running => "Running",
-        OperationState.Paused => "Paused",
-        OperationState.Question => "Question",
-        OperationState.Waiting => "Waiting",
-        OperationState.Stopping => "Stopping",
-        OperationState.Finished => "Done",
-        OperationState.Stopped => "Stopped",
-        OperationState.Issues => "Issues",
-        _ => "Failed"
-    };
+        SetMenuText(_pauseItem, Strings.Get("operations", "pause"), Strings.Get("operations", "pause_shortcut"));
+        SetMenuText(_resumeItem, Strings.Get("operations", "resume"), Strings.Get("operations", "resume_shortcut"));
+        SetMenuText(_stopItem, Strings.Get("operations", "stop"), Strings.Get("operations", "stop_shortcut"));
+        SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.Get("operations", "move_up_shortcut"));
+        SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.Get("operations", "move_down_shortcut"));
+        SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), string.Empty);
+        SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.Get("operations", "clear_shortcut"));
 
-    private void AddMenuItem(string text, string glyph, string key, OperationCommand command) =>
-        _rowMenu.Items.Add(new MenuFlyoutItem
-        {
-            Text = text,
-            Icon = new FontIcon { Glyph = glyph },
-            KeyboardAcceleratorTextOverride = key,
-            Command = command,
-        });
+        foreach (var table in new[] { TransfersTable, DeletesTable, ConflictsTable, ReportTable })
+            table.Strings = Strings.Table;
+        foreach (var column in new[] { TransfersStatusColumn, DeletesStatusColumn })
+            column.DisplayName = Strings.Get("operations", "status");
+        foreach (var column in new[] { TransfersOperationColumn, DeletesOperationColumn })
+            column.DisplayName = Strings.Get("operations", "operation");
+        foreach (var column in new[] { TransfersProgressColumn, DeletesProgressColumn })
+            column.DisplayName = Strings.Get("operations", "progress");
+        ConflictNameColumn.DisplayName = Strings.Get("operations", "name");
+        ReportItemColumn.DisplayName = Strings.Get("operations", "item");
+        foreach (var column in new[] { ConflictReasonColumn, ReportReasonColumn })
+            column.DisplayName = Strings.Get("operations", "reason");
+
+        Model.RefreshText();
+    }
+
+    private static void SetMenuText(MenuFlyoutItem item, string text, string shortcut)
+    {
+        item.Text = text;
+        item.KeyboardAcceleratorTextOverride = shortcut;
+    }
+
+    private MenuFlyoutItem AddMenuItem(string glyph, OperationCommand command)
+    {
+        var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph }, Command = command };
+        _rowMenu.Items.Add(item);
+        return item;
+    }
 
     // The lanes' keys. The table ignores Alt, so Alt+Up and Alt+Down reach the page; a handled key never reaches the
     // window's own shortcuts, such as Delete for deleting files.
@@ -210,14 +243,14 @@ public sealed partial class OperationsPage : UserControl
 
     private void OnContinue(object sender, RoutedEventArgs args)
     {
-        if (((FrameworkElement)sender).DataContext is InterruptedOperation operation)
-            Model.Continue(operation);
+        if (((FrameworkElement)sender).DataContext is InterruptedRow row)
+            Model.Continue(row);
     }
 
     private void OnDismiss(object sender, RoutedEventArgs args)
     {
-        if (((FrameworkElement)sender).DataContext is InterruptedOperation operation)
-            Model.Dismiss(operation);
+        if (((FrameworkElement)sender).DataContext is InterruptedRow row)
+            Model.Dismiss(row);
     }
 
     private void OnMirrorDelete(object sender, RoutedEventArgs args) => AnswerMirror(sender, MirrorDecision.DeleteThem);

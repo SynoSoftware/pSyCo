@@ -19,14 +19,96 @@ internal abstract record InspectorPreview
     internal sealed record Reading : InspectorPreview;
 
     /// <summary>The first rows of a file, as the Viewer reads them: text in its encoding, or hex.</summary>
-    internal sealed record Page(string Text, string Description) : InspectorPreview;
+    /// <param name="Extent">How much of the file the rows show, which the status line words.</param>
+    internal sealed record Page(string Text, PageExtent Extent) : InspectorPreview;
 
     /// <summary>An image file. The view decodes it at the pane's size, so a large photo never holds its full pixels.</summary>
     internal sealed record Picture(string Path) : InspectorPreview;
 
     /// <summary>Words instead of content: a folder's size, the totals of the marks, or why there is no preview.</summary>
     /// <param name="CanOpen">The file's default app can show what the pane cannot.</param>
-    internal sealed record Message(string Text, bool CanOpen) : InspectorPreview;
+    internal sealed record Message(InspectorNote Note, bool CanOpen) : InspectorPreview
+    {
+        /// <summary>The note in the current language.</summary>
+        internal string Text => Note.Text;
+    }
+}
+
+/// <summary>What the preview says instead of content, kept as facts; <see cref="Text"/> words them when read.</summary>
+internal abstract record InspectorNote
+{
+    private InspectorNote() { }
+
+    internal abstract string Text { get; }
+
+    internal sealed record Nothing : InspectorNote
+    {
+        internal override string Text => Strings.Get("inspector", "nothing");
+    }
+
+    internal sealed record InArchive : InspectorNote
+    {
+        internal override string Text => Strings.Get("inspector", "in_archive");
+    }
+
+    // The plan's PDF preview renders through Windows.Data.Pdf, whose use from a desktop app is not yet confirmed, so
+    // Quick View shows a PDF's facts and its default app until a build confirms the call.
+    internal sealed record Pdf : InspectorNote
+    {
+        internal override string Text => Strings.Get("inspector", "pdf");
+    }
+
+    internal sealed record Empty : InspectorNote
+    {
+        internal override string Text => Strings.Get("inspector", "empty");
+    }
+
+    /// <param name="Detail">Windows' message.</param>
+    internal sealed record Unreadable(string Name, string Detail) : InspectorNote
+    {
+        internal override string Text => Strings.Format("inspector", "unreadable", Name, Detail);
+    }
+
+    /// <param name="Codec">The name of the Microsoft Store extension that decodes the format.</param>
+    internal sealed record NoCodec(string Codec) : InspectorNote
+    {
+        internal override string Text => Strings.Format("inspector", "no_codec", Codec);
+    }
+
+    /// <param name="Reason">Windows' message.</param>
+    internal sealed record PictureFailed(string Reason) : InspectorNote
+    {
+        internal override string Text => Strings.Format("inspector", "picture_failed", Reason);
+    }
+
+    /// <param name="Totals">The totals of the marks as the followed list's status line words them.</param>
+    internal sealed record Marks(string Totals) : InspectorNote
+    {
+        internal override string Text => Totals;
+    }
+
+    /// <summary>A folder's size as the panel knows it; the pane never walks the folder.</summary>
+    /// <param name="OffersMeasure">The host page offers Calculate folder sizes, so the note may name it.</param>
+    internal sealed record FolderSize(FolderTotals? Totals, bool OffersMeasure) : InspectorNote
+    {
+        internal override string Text => Totals is not { Bytes: not null } totals
+            ? OffersMeasure ? Strings.Get("inspector", "folder_unmeasured") : Strings.Get("inspector", "folder_no_index_size")
+            : Inspector.ContentsOf(totals) is { } contents
+                ? Strings.Format("inspector", "folder_size_contents", Inspector.SizeOf(totals), contents)
+                : Strings.Format("inspector", "folder_size", Inspector.SizeOf(totals));
+    }
+}
+
+/// <summary>How much of a file the preview's page shows.</summary>
+internal abstract record PageExtent
+{
+    private PageExtent() { }
+
+    /// <summary>Hex rows: <paramref name="Shown"/> of the file's <paramref name="Length"/> bytes.</summary>
+    internal sealed record Bytes(long Shown, long Length) : PageExtent;
+
+    /// <summary>Text lines in <paramref name="Encoding"/>; <paramref name="ReachesEnd"/> when they show the whole file.</summary>
+    internal sealed record Lines(string Encoding, int Count, bool ReachesEnd) : PageExtent;
 }
 
 /// <summary>
@@ -63,12 +145,6 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(150);
     private const int PageRows = 60;
 
-    // The plan's PDF preview renders through Windows.Data.Pdf, whose use from a desktop app is not yet confirmed, so
-    // Quick View shows a PDF's facts and its default app until a build confirms the call.
-    private static readonly InspectorPreview.Message PdfNotShown = new(
-        "The preview doesn’t show PDF pages yet: pSyCo hasn’t confirmed that Windows can render them for it. Open shows the file in its app.",
-        CanOpen: true);
-
     // The formats whose Windows codec is a Microsoft Store extension, and its name there.
     private static readonly Dictionary<string, string> StoreCodecs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -87,7 +163,8 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     private EntryRow? _observedRow;
     private ReadCancellation? _read;
     private DateTimeOffset? _created;
-    private string? _openMessage;
+    // The Windows error of the last Open and the entry's name, while Windows refused it.
+    private (int Error, string Name)? _openFailure;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -99,13 +176,39 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     /// <summary>Null until the inspector first follows a list.</summary>
     internal InspectorPreview? Preview { get; private set; }
 
-    internal string Status => _openMessage ?? Preview switch
+    internal string Status => _openFailure is { } failure ? ShellOpen.Describe(failure.Error, failure.Name) ?? string.Empty : Preview switch
     {
-        InspectorPreview.Reading => "Reading…",
-        InspectorPreview.Page page => page.Description,
-        InspectorPreview.Picture => "Shown at the pane's size.",
+        InspectorPreview.Reading => Strings.Get("inspector", "reading"),
+        InspectorPreview.Page page => Describe(page.Extent),
+        InspectorPreview.Picture => Strings.Get("inspector", "picture"),
         _ => string.Empty
     };
+
+    private string Describe(PageExtent extent) => extent switch
+    {
+        PageExtent.Bytes bytes when bytes.Shown >= bytes.Length => Strings.Format("inspector", "hex_whole", bytes.Length),
+        PageExtent.Bytes bytes when offersPanelCommands =>
+            Strings.Format("inspector", "hex_part_view", bytes.Shown, bytes.Length),
+        PageExtent.Bytes bytes => Strings.Format("inspector", "hex_part", bytes.Shown, bytes.Length),
+        PageExtent.Lines { ReachesEnd: true } lines => Strings.Format("inspector", "text_whole", lines.Encoding, lines.Count),
+        PageExtent.Lines lines when offersPanelCommands =>
+            Strings.Format("inspector", "text_part_view", lines.Encoding, lines.Count),
+        PageExtent.Lines lines => Strings.Format("inspector", "text_part", lines.Encoding, lines.Count),
+        _ => string.Empty
+    };
+
+    /// <summary>
+    /// Words the title, the facts and the status again in the current language; nothing is read again. A message
+    /// preview words itself when read, so the view reads <see cref="InspectorPreview.Message.Text"/> again.
+    /// </summary>
+    internal void RefreshText()
+    {
+        // An inspector that follows no list keeps what it showed last.
+        if (_subject is null)
+            return;
+        ShowFacts();
+        Raise(nameof(Status));
+    }
 
     /// <summary>
     /// Follows the cursor and marks of <paramref name="source"/>; null while the pane does not show, which cancels the
@@ -134,7 +237,7 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
             return;
         var error = await ShellOpen.OpenAsync(entry.Path, entry.Row.Folder);
         if (ReferenceEquals(_subject, entry))
-            SetOpenMessage(ShellOpen.Describe(error, entry.Row.Name));
+            SetOpenFailure(ShellOpen.Describe(error, entry.Row.Name) is null ? null : (error, entry.Row.Name));
     }
 
     /// <summary>The view could not decode the picture that shows; <paramref name="reason"/> is Windows' message.</summary>
@@ -142,10 +245,9 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     {
         if (!ReferenceEquals(Preview, picture))
             return;
-        var text = StoreCodecs.TryGetValue(Path.GetExtension(picture.Path), out var codec)
-            ? $"Windows has no codec for this image on this PC. The {codec} from the Microsoft Store add it."
-            : $"Windows couldn’t show this image: {reason}";
-        SetPreview(new InspectorPreview.Message(text, CanOpen: true));
+        InspectorNote note = StoreCodecs.TryGetValue(Path.GetExtension(picture.Path), out var codec)
+            ? new InspectorNote.NoCodec(codec) : new InspectorNote.PictureFailed(reason);
+        SetPreview(new InspectorPreview.Message(note, CanOpen: true));
     }
 
     private void OnSourceChanged(object? sender, PropertyChangedEventArgs args)
@@ -173,7 +275,7 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         _subject = subject;
         _created = null;
         ObserveRow((subject as Subject.Entry)?.Row);
-        SetOpenMessage(null);
+        SetOpenFailure(null);
         ShowFacts();
         SetPreview(PreviewWithoutRead(subject) ?? new InspectorPreview.Reading());
         if (subject is Subject.Nothing or Subject.Entry { InArchive: true })
@@ -192,10 +294,9 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
 
     private InspectorPreview? PreviewWithoutRead(Subject subject) => subject switch
     {
-        Subject.Nothing => new InspectorPreview.Message("No file or folder is under the cursor.", CanOpen: false),
+        Subject.Nothing => new InspectorPreview.Message(new InspectorNote.Nothing(), CanOpen: false),
         Subject.Entry { Row.Entry.IsDirectory: true } entry => FolderPreview(entry.Row),
-        Subject.Entry { InArchive: true } =>
-            new InspectorPreview.Message("This file is inside an archive. F3 unpacks a copy and views it.", CanOpen: false),
+        Subject.Entry { InArchive: true } => new InspectorPreview.Message(new InspectorNote.InArchive(), CanOpen: false),
         _ => null
     };
 
@@ -208,7 +309,7 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         try
         {
             await Task.Delay(SettleDelay, request.Token);
-            var result = await Task.Run(() => ReadCoreAsync(subject, offersPanelCommands, request.Token), request.Token);
+            var result = await Task.Run(() => ReadCoreAsync(subject, request.Token), request.Token);
             if (_read != request)
                 return;
             if (result.Created is { } created && _created != created)
@@ -231,10 +332,11 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
 
     /// <summary>Runs off the window's thread. A null preview keeps the one that shows, which needed no read.</summary>
     private static async Task<(InspectorPreview? Preview, DateTimeOffset? Created)> ReadCoreAsync(Subject subject,
-        bool offersPanelCommands, CancellationToken token)
+        CancellationToken token)
     {
         if (subject is Subject.Marked marked)
-            return (new InspectorPreview.Message(marked.Source.DescribeMarks(marked.Marks), CanOpen: false), null);
+            return (new InspectorPreview.Message(new InspectorNote.Marks(marked.Source.DescribeMarks(marked.Marks)), CanOpen: false),
+                null);
         if (subject is not Subject.Entry entry)
             return (null, null);
 
@@ -248,12 +350,12 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
             if (ImageExtensions.Contains(extension))
                 return (new InspectorPreview.Picture(entry.Path), created);
             if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-                return (PdfNotShown, created);
-            return (await ReadPageAsync(entry.Path, offersPanelCommands, token), created);
+                return (new InspectorPreview.Message(new InspectorNote.Pdf(), CanOpen: true), created);
+            return (await ReadPageAsync(entry.Path, token), created);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return (new InspectorPreview.Message($"Windows couldn’t read {row.Name}: {ViewerDocument.Describe(error)}", CanOpen: false),
+            return (new InspectorPreview.Message(new InspectorNote.Unreadable(row.Name, ViewerDocument.Describe(error)), CanOpen: false),
                 created);
         }
     }
@@ -266,55 +368,45 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     }
 
     /// <summary>The first page as the Viewer shows it: text in the encoding the Viewer detects, or hex.</summary>
-    private static async Task<InspectorPreview> ReadPageAsync(string path, bool offersView, CancellationToken token)
+    private static async Task<InspectorPreview> ReadPageAsync(string path, CancellationToken token)
     {
         var file = await ViewerFile.OpenAsync(path, token);
         await using (file)
         {
-            var viewHint = offersView ? " · F3 views the whole file" : string.Empty;
             if (file.Length == 0)
-                return new InspectorPreview.Message("The file is empty.", CanOpen: false);
+                return new InspectorPreview.Message(new InspectorNote.Empty(), CanOpen: false);
             if (file.Format.Mode == ViewerMode.Hex)
             {
                 var rows = await file.ReadHexPageAsync(0, PageRows, token);
                 var shown = rows.Sum(row => (long)row.ByteCount);
-                return new InspectorPreview.Page(string.Join('\n', rows.Select(row => row.Text)), shown >= file.Length
-                    ? $"Hex · {file.Length:N0} bytes"
-                    : $"Hex · first {shown:N0} of {file.Length:N0} bytes{viewHint}");
+                return new InspectorPreview.Page(string.Join('\n', rows.Select(row => row.Text)),
+                    new PageExtent.Bytes(shown, file.Length));
             }
 
             var encoding = file.Format.Encoding;
             var lines = await ViewerDocument.ReadLinesAsync(file, encoding, file.GetTextStart(encoding), PageRows, token);
-            var name = ViewerDocument.NameOf(encoding);
             var reachesEnd = lines.Count == 0 || lines[^1].End >= file.Length;
-            return new InspectorPreview.Page(string.Join('\n', lines.Select(line => line.Text)), reachesEnd
-                ? $"{name} text · {lines.Count:N0} lines"
-                : $"{name} text · first {lines.Count:N0} lines{viewHint}");
+            return new InspectorPreview.Page(string.Join('\n', lines.Select(line => line.Text)),
+                new PageExtent.Lines(ViewerDocument.NameOf(encoding), lines.Count, reachesEnd));
         }
     }
 
     /// <summary>The size as the panel knows it now, from the index or a measurement; the pane never walks the folder.</summary>
-    private InspectorPreview.Message FolderPreview(EntryRow row)
-    {
-        if (row.Totals is not { Bytes: not null } totals)
-            return new(offersPanelCommands
-                ? "The folder's size is not measured yet. Calculate folder sizes measures it."
-                : "The index gives no size for this folder.", CanOpen: false);
-        return new(ContentsOf(totals) is { } contents ? $"{SizeOf(totals)}, in {contents}." : $"{SizeOf(totals)}.", CanOpen: false);
-    }
+    private InspectorPreview.Message FolderPreview(EntryRow row) =>
+        new(new InspectorNote.FolderSize(row.Totals, offersPanelCommands), CanOpen: false);
 
-    private static string SizeOf(FolderTotals totals) => totals switch
+    internal static string SizeOf(FolderTotals totals) => totals switch
     {
-        { Bytes: ulong bytes, Source: FolderSizeSource.PartialDisk } => $"At least {ByteSize.Format(bytes)} (some folders couldn’t be read)",
-        { Bytes: ulong bytes, Source: FolderSizeSource.Index } => $"{ByteSize.Format(bytes)} from the index",
-        { Bytes: ulong bytes } => $"{ByteSize.Format(bytes)} measured on the disk",
-        _ => "Not measured"
+        { Bytes: ulong bytes, Source: FolderSizeSource.PartialDisk } => Strings.Format("inspector", "size_partial", ByteSize.Format(bytes)),
+        { Bytes: ulong bytes, Source: FolderSizeSource.Index } => Strings.Format("inspector", "size_index", ByteSize.Format(bytes)),
+        { Bytes: ulong bytes } => Strings.Format("inspector", "size_disk", ByteSize.Format(bytes)),
+        _ => Strings.Get("inspector", "not_measured")
     };
 
-    private static string? ContentsOf(FolderTotals totals) => (totals.Files, totals.Folders) switch
+    internal static string? ContentsOf(FolderTotals totals) => (totals.Files, totals.Folders) switch
     {
-        (ulong files, ulong folders) => $"{files:N0} files and {folders:N0} folders",
-        (ulong files, null) => $"{files:N0} files",
+        (ulong files, ulong folders) => Strings.Format("inspector", "files_and_folders", files, folders),
+        (ulong files, null) => Strings.Format("inspector", "files", files),
         _ => null
     };
 
@@ -323,7 +415,7 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         var (title, facts) = _subject switch
         {
             Subject.Entry entry => (entry.Row.Name, FactsOf(entry, _created)),
-            Subject.Marked marked => ($"{marked.Marks.Count:N0} selected", ImmutableArray<InspectorFact>.Empty),
+            Subject.Marked marked => (Strings.Format("inspector", "title_selected", marked.Marks.Count), ImmutableArray<InspectorFact>.Empty),
             _ => (string.Empty, ImmutableArray<InspectorFact>.Empty)
         };
         if (Title != title)
@@ -342,15 +434,17 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     {
         var row = entry.Row;
         var facts = ImmutableArray.CreateBuilder<InspectorFact>(6);
-        facts.Add(new("Name", row.Name));
-        facts.Add(new("Path", entry.Path));
-        facts.Add(new("Size", row.Entry.Size is long bytes ? $"{ByteSize.Format(bytes)} ({bytes:N0} bytes)"
-            : row.Totals is { } totals ? SizeOf(totals) : "Not measured"));
+        facts.Add(new(Strings.Get("inspector", "name"), row.Name));
+        facts.Add(new(Strings.Get("inspector", "path"), entry.Path));
+        facts.Add(new(Strings.Get("inspector", "size"), row.Entry.Size is long bytes
+            ? Strings.Format("inspector", "file_size", ByteSize.Format(bytes), bytes)
+            : row.Totals is { } totals ? SizeOf(totals) : Strings.Get("inspector", "not_measured")));
         if (row.Modified is { } modified)
-            facts.Add(new("Modified", modified.ToLocalTime().ToString("G")));
+            facts.Add(new(Strings.Get("inspector", "modified"), modified.ToLocalTime().ToString("G")));
         if (created is { } at)
-            facts.Add(new("Created", at.ToLocalTime().ToString("G")));
-        facts.Add(new("Attributes", AttributeLetters.Of(row.Entry.Attributes) is { Length: > 0 } letters ? letters : "None"));
+            facts.Add(new(Strings.Get("inspector", "created"), at.ToLocalTime().ToString("G")));
+        facts.Add(new(Strings.Get("inspector", "attributes"),
+            AttributeLetters.Of(row.Entry.Attributes) is { Length: > 0 } letters ? letters : Strings.Get("inspector", "no_attributes")));
         return facts.DrainToImmutable();
     }
 
@@ -388,11 +482,11 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         Raise(nameof(Status));
     }
 
-    private void SetOpenMessage(string? message)
+    private void SetOpenFailure((int Error, string Name)? failure)
     {
-        if (_openMessage == message)
+        if (_openFailure == failure)
             return;
-        _openMessage = message;
+        _openFailure = failure;
         Raise(nameof(Status));
     }
 

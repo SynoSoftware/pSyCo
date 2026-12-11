@@ -27,7 +27,7 @@ internal abstract record DuplicateKeep
 internal sealed record DuplicateSelection(IReadOnlyList<EntryRow> Marks, int Files, int Groups, ulong Bytes)
 {
     internal string Describe() =>
-        $"Marked {Marks.Count:N0} of {Files:N0} files in {Groups:N0} {(Groups == 1 ? "group" : "groups")} · {ByteSize.Format(Bytes)}";
+        Strings.FormatCount("panel", "duplicates_marked", Groups, Marks.Count, Files, ByteSize.Format(Bytes));
 
     /// <param name="rows">The rows the panel shows; the copies of one group need not stand together.</param>
     internal static DuplicateSelection Choose(IReadOnlyList<EntryRow> rows, DuplicateKeep keep)

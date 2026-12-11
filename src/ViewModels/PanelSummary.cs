@@ -19,9 +19,9 @@ internal sealed class PanelSummary
     internal string Text => _filter switch
     {
         null => Describe(_listed, _marked),
-        RowFilter.Marked => $"{Describe(_listed, _marked)} · Only selected, {_hidden:N0} hidden · Esc shows all",
-        RowFilter.Equal => $"{Describe(_listed, _marked)} · Differences only, {_hidden:N0} equal hidden · Esc shows all",
-        _ => $"{Describe(_listed, _marked)} · {_hidden:N0} hidden by filter · Esc shows all"
+        RowFilter.Marked => Strings.Format("panel", "filter_marked", Describe(_listed, _marked), _hidden),
+        RowFilter.Equal => Strings.Format("panel", "filter_equal", Describe(_listed, _marked), _hidden),
+        _ => Strings.Format("panel", "filter_text", Describe(_listed, _marked), _hidden)
     };
 
     /// <param name="hidden">The entries of the folder that <paramref name="filter"/> hides, so the line never passes for the whole folder.</param>
@@ -54,15 +54,15 @@ internal sealed class PanelSummary
     internal static string Describe(Tally listed, Tally marked)
     {
         var counted = marked.Items == 0 ? listed : marked;
-        var count = marked.Items != 0 ? $"{marked.Items:N0} of {listed.Items:N0} selected"
-            : listed.Items == 1 ? "1 item" : $"{listed.Items:N0} items";
+        var count = marked.Items != 0 ? Strings.Format("panel", "selected", marked.Items, listed.Items)
+            : Strings.FormatCount("panel", "items", listed.Items);
         if (counted.Items == 0)
             return count;
         if (counted.Unknown == 0)
-            return $"{count} · {ByteSize.Format(counted.Bytes)}";
+            return Strings.Format("panel", "count_size", count, ByteSize.Format(counted.Bytes));
         return counted.Unknown == counted.Items
-            ? $"{count} · ({counted.Unknown:N0} unknown)"
-            : $"{count} · ({ByteSize.Format(counted.Bytes)}, {counted.Unknown:N0} unknown)";
+            ? Strings.Format("panel", "count_unknown", count, counted.Unknown)
+            : Strings.Format("panel", "count_size_unknown", count, ByteSize.Format(counted.Bytes), counted.Unknown);
     }
 
     /// <param name="Unknown">The entries, folders in practice, whose size is not read yet.</param>

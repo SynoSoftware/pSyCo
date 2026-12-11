@@ -32,6 +32,10 @@ public sealed partial class FolderPanel : UserControl
     private MenuFlyout? _placesMenu;
     private PanelSearch? _shownSearch;
     private EntrySort? _folderSort;
+    private Side? _side;
+    private bool _isActive;
+    // The language the panel's text is in, so loading again rewords the rows only after a change of language.
+    private string? _language;
     // What the path bar shows, split from the tab's path each time it changes.
     private PathSegment[] _segments = [];
 
@@ -127,6 +131,43 @@ public sealed partial class FolderPanel : UserControl
             (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder));
         DriveMenu.Opening += (_, _) => OpenDriveMenu();
         DriveMenu.Closed += (_, _) => _driveStatus = null;
+        Loaded += (sender, args) =>
+        {
+            Strings.Changed += ApplyText;
+            if (_language != Strings.Language)
+                ApplyText();
+        };
+        Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        ApplyText();
+    }
+
+    /// <summary>The root of the XAML's text bindings.</summary>
+    internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Sets the text that code builds in the current language: the column names, the table's own text, the names that
+    /// say the side, and the status lines. No folder is read, and the selection, scroll and focus stay.
+    /// </summary>
+    private void ApplyText()
+    {
+        _language = Strings.Language;
+        NameColumn.DisplayName = Strings.Get("columns", "name");
+        ExtensionColumn.DisplayName = Strings.Get("columns", "extension");
+        FolderColumn.DisplayName = Strings.Get("columns", "folder");
+        GroupColumn.DisplayName = Strings.Get("columns", "group");
+        SizeColumn.DisplayName = Strings.Get("columns", "size");
+        ModifiedColumn.DisplayName = Strings.Get("columns", "modified");
+        AttributesColumn.DisplayName = Strings.Get("columns", "attributes");
+        Listing.Strings = Strings.Table;
+        ShowSideNames();
+        ShowActive(_isActive);
+        ShowFreeSpace();
+        ShowStatus();
+        // The status line stays empty until the first listing or search shows.
+        if (Summary.Text.Length > 0)
+            ShowSummary();
+        foreach (var row in _tab.Rows)
+            row.RefreshText();
     }
 
     private void ShowDrive()
@@ -158,15 +199,26 @@ public sealed partial class FolderPanel : UserControl
 
     internal void SetSide(Side side)
     {
-        AutomationProperties.SetName(Locations, $"{side} drives and recent folders");
-        AutomationProperties.SetName(PathBar, $"{side} path");
-        AutomationProperties.SetName(PathBox, $"{side} folder path");
+        _side = side;
+        ShowSideNames();
+    }
+
+    private void ShowSideNames()
+    {
+        if (_side is not { } side)
+            return;
+        var left = side == Side.Left;
+        AutomationProperties.SetName(Locations,
+            left ? Strings.Get("panel", "locations_left") : Strings.Get("panel", "locations_right"));
+        AutomationProperties.SetName(PathBar, left ? Strings.Get("panel", "path_bar_left") : Strings.Get("panel", "path_bar_right"));
+        var pathBox = left ? Strings.Get("panel", "path_box_left") : Strings.Get("panel", "path_box_right");
+        AutomationProperties.SetName(PathBox, pathBox);
         // The box copies its name to its inner text box once, so a swap of the panels renames that too.
         if (Descendant<TextBox>(PathBox) is { } text)
-            AutomationProperties.SetName(text, $"{side} folder path");
-        AutomationProperties.SetName(Listing, $"{side} folder listing");
+            AutomationProperties.SetName(text, pathBox);
+        AutomationProperties.SetName(Listing, left ? Strings.Get("panel", "listing_left") : Strings.Get("panel", "listing_right"));
         AutomationProperties.SetName(StopSizing,
-            $"Stop calculating folder sizes in the {side.ToString().ToLowerInvariant()} panel");
+            left ? Strings.Get("panel", "stop_sizing_left") : Strings.Get("panel", "stop_sizing_right"));
     }
 
     internal Task LoadAsync() => _tab.NavigateAsync(_tab.Path);
@@ -257,8 +309,11 @@ public sealed partial class FolderPanel : UserControl
         ObserveVisibleRows(Listing.RealizedItems);
     }
 
-    internal void ShowActive(bool isActive) =>
-        AutomationProperties.SetItemStatus(Listing, isActive ? "Active panel" : string.Empty);
+    internal void ShowActive(bool isActive)
+    {
+        _isActive = isActive;
+        AutomationProperties.SetItemStatus(Listing, isActive ? Strings.Get("panel", "active") : string.Empty);
+    }
 
     /// <summary>When the typed folder opens, the cursor returns to its listing, as in Explorer.</summary>
     private async Task SubmitPathAsync(string path)
@@ -336,7 +391,7 @@ public sealed partial class FolderPanel : UserControl
     {
         _placesMenu?.Hide();
         var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        var status = new MenuFlyoutItem { Text = "Reading folders…", IsEnabled = false };
+        var status = new MenuFlyoutItem { Text = Strings.Get("panel", "reading_folders"), IsEnabled = false };
         menu.Items.Add(status);
         var read = new CancellationTokenSource();
         _placesMenu = menu;
@@ -368,12 +423,12 @@ public sealed partial class FolderPanel : UserControl
             return;
         if (found is null)
         {
-            status.Text = "Couldn’t read this folder";
+            status.Text = Strings.Get("panel", "folder_unreadable");
             return;
         }
         if (found.Total == 0)
         {
-            status.Text = found.IsComplete ? "No folders" : "Some entries couldn’t be read";
+            status.Text = found.IsComplete ? Strings.Get("panel", "no_folders") : Strings.Get("panel", "some_unreadable");
             return;
         }
 
@@ -385,14 +440,17 @@ public sealed partial class FolderPanel : UserControl
             if (string.Equals(name, onPath, StringComparison.OrdinalIgnoreCase))
             {
                 item.Icon = new SymbolIcon(Symbol.Accept);
-                AutomationProperties.SetItemStatus(item, "On the path");
+                AutomationProperties.SetItemStatus(item, Strings.Get("panel", "on_path"));
             }
             menu.Items.Add(item);
         }
         if (found.Total > found.Names.Length)
-            menu.Items.Add(new MenuFlyoutItem { Text = $"and {found.Total - found.Names.Length:N0} more", IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem
+            {
+                Text = Strings.Format("panel", "more_folders", found.Total - found.Names.Length), IsEnabled = false
+            });
         if (!found.IsComplete)
-            menu.Items.Add(new MenuFlyoutItem { Text = "Some entries couldn’t be read", IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("panel", "some_unreadable"), IsEnabled = false });
     }
 
     private bool IsFocusWithin(UIElement area) =>
@@ -611,11 +669,10 @@ public sealed partial class FolderPanel : UserControl
                 ShowPathArea(editing: PathBox.Visibility == Visibility.Visible);
                 break;
             case nameof(Tab.FreeBytes):
-                FreeSpace.Text = _tab.FreeBytes is { } free ? $"{ByteSize.Format(free)} free" : string.Empty;
+                ShowFreeSpace();
                 break;
             case nameof(Tab.Message):
-                Status.Text = _tab.Message ?? string.Empty;
-                Status.Visibility = _tab.Message is null ? Visibility.Collapsed : Visibility.Visible;
+                ShowStatus();
                 break;
             case nameof(Tab.IsMeasuring):
                 if (!_tab.IsMeasuring && _isShown && StopSizing.FocusState != FocusState.Unfocused)
@@ -623,6 +680,16 @@ public sealed partial class FolderPanel : UserControl
                 Sizing.Visibility = _tab.IsMeasuring ? Visibility.Visible : Visibility.Collapsed;
                 break;
         }
+    }
+
+    private void ShowFreeSpace() =>
+        FreeSpace.Text = _tab.FreeBytes is { } free ? Strings.Format("panel", "free", ByteSize.Format(free)) : string.Empty;
+
+    private void ShowStatus()
+    {
+        var message = _tab.Message;
+        Status.Text = message ?? string.Empty;
+        Status.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OnRevealRequested(object? sender, EntryRow row)
@@ -661,19 +728,20 @@ public sealed partial class FolderPanel : UserControl
                 if (index == _tab.HistoryIndex)
                 {
                     item.Icon = new SymbolIcon(Symbol.Accept);
-                    AutomationProperties.SetItemStatus(item, "Current folder");
+                    AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_folder"));
                 }
                 menu.Items.Add(item);
             }
             if (menu.Items.Count == 0)
-                menu.Items.Add(new MenuFlyoutItem { Text = "No folder history yet", IsEnabled = false });
+                menu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("panel", "no_history"), IsEnabled = false });
         }
         else
         {
             var path = _tab.HasFolder ? _tab.Path : null;
             var favorites = commander.Favorites;
             var isFavorite = path is not null && favorites.Contains(path);
-            var action = path is null ? "Open a folder to add it" : isFavorite ? "Remove current folder" : "Add current folder";
+            var action = path is null ? Strings.Get("panel", "favorite_needs_folder")
+                : isFavorite ? Strings.Get("panel", "favorite_remove") : Strings.Get("panel", "favorite_add");
             var toggle = ActionItem(action, () =>
             {
                 if (path is not null)
@@ -681,7 +749,7 @@ public sealed partial class FolderPanel : UserControl
             });
             toggle.IsEnabled = path is not null && (isFavorite || favorites.Length < ViewState.FavoriteLimit);
             if (!toggle.IsEnabled && path is not null)
-                toggle.Text = "Favorites is full";
+                toggle.Text = Strings.Get("panel", "favorites_full");
             menu.Items.Add(toggle);
             if (!favorites.IsEmpty)
             {
@@ -696,7 +764,7 @@ public sealed partial class FolderPanel : UserControl
     private void OpenDriveMenu()
     {
         DriveMenu.Items.Clear();
-        var status = new MenuFlyoutItem { Text = "Finding drives…", IsEnabled = false };
+        var status = new MenuFlyoutItem { Text = Strings.Get("panel", "finding_drives"), IsEnabled = false };
         _driveStatus = status;
         DriveMenu.Items.Add(status);
         var accessKey = 1;
@@ -725,14 +793,14 @@ public sealed partial class FolderPanel : UserControl
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (_driveStatus == status)
-                status.Text = "Couldn’t list drives";
+                status.Text = Strings.Get("panel", "drives_failed");
             return;
         }
         if (_driveStatus != status)
             return;
         if (drives.Length == 0)
         {
-            status.Text = "No drives available";
+            status.Text = Strings.Get("panel", "no_drives");
             return;
         }
 
@@ -745,7 +813,7 @@ public sealed partial class FolderPanel : UserControl
             if (string.Equals(root, drive, StringComparison.OrdinalIgnoreCase))
             {
                 item.Icon = new SymbolIcon(Symbol.Accept);
-                AutomationProperties.SetItemStatus(item, "Current drive");
+                AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_drive"));
             }
             DriveMenu.Items.Insert(index, item);
         }
@@ -789,8 +857,8 @@ public sealed partial class FolderPanel : UserControl
         var counts = _tab.Search is { } found ? found.Describe(_summary.Text) : _summary.Text;
         var text = search.Mode switch
         {
-            QuickSearchMode.Jump => $"Find: {search.Text}",
-            QuickSearchMode.Filter => $"Filter: {search.Text} · {counts}",
+            QuickSearchMode.Jump => Strings.Format("panel", "quick_find", search.Text),
+            QuickSearchMode.Filter => Strings.Format("panel", "quick_filter", search.Text, counts),
             _ => counts
         };
         if (Summary.Text != text)

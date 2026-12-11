@@ -841,19 +841,19 @@ public sealed class CommandTable
         Command command) => changes.TryGetValue(command.Id, out var keys) ? keys : command.DefaultShortcuts;
 
     /// <returns>Why a command cannot have <paramref name="shortcut"/>, because Windows, a panel or a text box owns it; null when it can.</returns>
-    private string? Refusal(Shortcut shortcut)
+    private ShortcutRefusal? Refusal(Shortcut shortcut)
     {
         if (shortcut.Modifiers.HasFlag(VirtualKeyModifiers.Windows))
-            return "Windows keeps the shortcuts with the Windows key.";
+            return ShortcutRefusal.WindowsKey;
         if (shortcut.Key == VirtualKey.Escape)
-            return "Esc closes menus and dialogs.";
+            return ShortcutRefusal.Escape;
         if (_defaults.ContainsKey(shortcut))
             return null;
         var modifiers = shortcut.Modifiers & ~VirtualKeyModifiers.Shift;
         if (modifiers == VirtualKeyModifiers.None && (int)shortcut.Key is < (int)VirtualKey.F1 or > (int)VirtualKey.F24)
-            return "Panels and text boxes use this key.";
+            return ShortcutRefusal.PanelKey;
         if (modifiers == VirtualKeyModifiers.Menu && shortcut.Key is >= VirtualKey.A and <= VirtualKey.Z)
-            return "Alt with a letter opens the menus.";
+            return ShortcutRefusal.AltLetter;
         return null;
     }
 
@@ -886,5 +886,5 @@ internal abstract record ShortcutEdit
     /// <summary>Other commands have the key; it moves only when the person replaces it.</summary>
     internal sealed record Taken(ImmutableArray<Command> Owners) : ShortcutEdit;
 
-    internal sealed record Refused(string Reason) : ShortcutEdit;
+    internal sealed record Refused(ShortcutRefusal Reason) : ShortcutEdit;
 }
