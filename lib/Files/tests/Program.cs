@@ -11,6 +11,7 @@ if (OperatingSystem.IsWindows())
     await ChecksumChecks.RunAsync();
     await ArchiveChecks.RunAsync();
     await AttributeChecks.RunAsync();
+    await SourceFoldersChecks.RunAsync();
     CheckTransferDestination();
     await CheckEntryEditsAsync();
     await CheckDirectMoveAsync();
@@ -1033,7 +1034,7 @@ static async Task CheckMoveAdmissionAsync()
         var tree = source.CreateSubdirectory("tree");
         tree.CreateSubdirectory("empty");
         await File.WriteAllTextAsync(Path.Join(tree.FullName, "nested.txt"), "tree data", deadline.Token);
-        var movedTree = await operations.StartMove(selection with { Entries = TransferEntries("tree") },
+        var movedTree = await operations.StartMove(selection with { Sources = [selection.Sources[0] with { Entries = TransferEntries("tree") }] },
             deadline.Token).Completion.WaitAsync(deadline.Token);
         Check(movedTree.Details.Any(item => item is TransferItem.Folder { Completed: true, SourceRemoved: true } &&
                                         item.Source == tree.FullName) && !Directory.Exists(tree.FullName) &&
@@ -1782,7 +1783,7 @@ static async Task CheckFilteredTransferAsync()
         }, deadline.Token);
         var taken = await move.DetachTakenAsync().WaitAsync(deadline.Token);
         var report = await move.Completion.WaitAsync(deadline.Token);
-        Check(taken is not null && taken.Entries.Select(static entry => entry.Name).SequenceEqual(["a.jpg", "tree"]),
+        Check(taken?.Folders is [var takenFolder] && takenFolder.Entries.Select(static entry => entry.Name).SequenceEqual(["a.jpg", "tree"]),
             "Move took a selected entry that its filter leaves out.");
         Check(report is { Stopped: false, Details.Length: 2, Counts.LeftOut: 2 } &&
               report.Details.Any(item => item is TransferItem.Folder { Completed: true, SourceRemoved: false } &&
@@ -1974,7 +1975,8 @@ static async Task CheckReplacedTransferSourceAsync()
         var identity = source.Identity ?? throw new InvalidOperationException("Could not identify the captured source folder.");
         var selection = new TransferSelection(source, new TransferDestination.Folder(existing), TransferEntries(name), ExistingFiles.Ask);
         var otherVolume = source with { Identity = identity with { Volume = Guid.NewGuid() } };
-        var wrongVolume = await operations.StartMove(selection with { Source = otherVolume }, deadline.Token)
+        var wrongVolume = await operations.StartMove(selection with { Sources = [selection.Sources[0] with { Folder = otherVolume }] },
+                deadline.Token)
             .Completion.WaitAsync(deadline.Token);
         Check(wrongVolume.PreparationFailure == new EntryEditOutcome.SourceChanged(path) && File.Exists(input) &&
             !File.Exists(Path.Join(existing, name)), "Same-volume Move accepted a source whose captured volume did not match.");
@@ -3048,8 +3050,8 @@ static async Task CheckSelectionRecoveryAsync()
         File.SetLastWriteTimeUtc(current, File.GetLastWriteTimeUtc(selected));
         var continuingMove = restarted.ContinueTransfer(savedMove, deadline.Token);
         var moveScope = await continuingMove.DetachTakenAsync().WaitAsync(deadline.Token);
-        Check(moveScope is not null && moveScope.Folder.Path == from.FullName &&
-            moveScope.Entries.SequenceEqual(entries) && await continuingMove.DetachTakenAsync() is null,
+        Check(moveScope?.Folders is [var movedFolder] && movedFolder.Folder.Path == from.FullName &&
+            movedFolder.Entries.SequenceEqual(entries) && await continuingMove.DetachTakenAsync() is null,
             "Continue did not hand off the saved Move entries exactly once.");
         var continuedMove = await continuingMove.Completion.WaitAsync(deadline.Token);
         Check(continuedMove.Counts.AlreadyCurrent == 1 && File.Exists(selected) &&
@@ -3158,7 +3160,7 @@ static async Task CheckNumberedFragmentRecoveryAsync()
             Check(targetHandle.ReadIdentity(out var to) == 0, "Could not identify the destination folder.");
             var sourceVolume = OperationVolume.Read(sourceHandle) ?? throw new InvalidOperationException("Unknown source volume.");
             var destinationVolume = OperationVolume.Read(targetHandle) ?? throw new InvalidOperationException("Unknown destination volume.");
-            using var record = recovery.Prepare(scope, new(source, from), sourceVolume.Id,
+            using var record = recovery.Prepare(scope, [new(new(source, from), sourceVolume.Id, TransferEntries(name))],
                 new(destination, to), destinationVolume.Id, ExistingFiles.KeepBoth, token);
             id = record.Id;
             var sourceIdentity = ReadIdentity(sourceHandle, name);
@@ -3314,7 +3316,7 @@ static async Task CheckHeldDeleteRecoveryAsync()
         }
         Guid transferId;
         var scope = new TransferScope(OperationId.Create(), FileOperationKind.Sync, new TransferSource.Folder(source), source);
-        using (var transfer = recovery.Prepare(scope, new(source, parentId), volume.Id, new(source, parentId),
+        using (var transfer = recovery.Prepare(scope, [new(new(source, parentId), volume.Id, [])], new(source, parentId),
                volume.Id, ExistingFiles.UpdateChanged, deadline.Token))
         {
             transferId = transfer.Id;
@@ -3325,7 +3327,7 @@ static async Task CheckHeldDeleteRecoveryAsync()
             new(Guid.NewGuid(), OperationRecovery.TransferAccess.Read),
             new(transferId, OperationRecovery.TransferAccess.Write)
         ];
-        using (var record = recovery.PrepareDelete(new(new(source, parentId), volume.Id, [ready, held, written, ancestor])
+        using (var record = recovery.PrepareDelete(new([new(new(source, parentId), volume.Id, [ready, held, written, ancestor])])
         {
             Holds = new Dictionary<int, ImmutableArray<OperationRecovery.SavedDependency>> { [1] = dependencies, [2] = [dependencies[1]] },
             HeldChildren = new Dictionary<int, ImmutableArray<OperationRecovery.SavedChild>>
@@ -3358,8 +3360,8 @@ static async Task CheckHeldDeleteRecoveryAsync()
             "Continue used a truncated recovery record.");
         var continued = session.Operations.ContinueDelete(interrupted, deadline.Token);
         var deleteScope = await continued.DetachTakenAsync().WaitAsync(deadline.Token);
-        Check(deleteScope is not null && deleteScope.Folder.Path == source &&
-            deleteScope.Folder.Identity is not null && deleteScope.Entries.Select(row => row.Name).ToHashSet()
+        Check(deleteScope?.Folders is [var takenFolder] && takenFolder.Folder.Path == source &&
+            takenFolder.Folder.Identity is not null && takenFolder.Entries.Select(row => row.Name).ToHashSet()
                 .SetEquals([ready.Row.Name, held.Row.Name, written.Row.Name, nested.Name]),
             "Continue did not publish the verified Delete scope before waiting for the transfer.");
         while (true)

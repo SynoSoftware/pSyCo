@@ -25,27 +25,6 @@ internal static partial class ChecksumFile
         ["BLAKE3"] = ChecksumKind.Blake3
     };
 
-    private static readonly Dictionary<string, ChecksumKind> Extensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [".sfv"] = ChecksumKind.Crc32, [".md5"] = ChecksumKind.Md5, [".md5sum"] = ChecksumKind.Md5, [".md5sums"] = ChecksumKind.Md5,
-        [".sha"] = ChecksumKind.Sha1, [".sha1"] = ChecksumKind.Sha1, [".sha1sum"] = ChecksumKind.Sha1, [".sha1sums"] = ChecksumKind.Sha1,
-        [".sha256"] = ChecksumKind.Sha256, [".sha256sum"] = ChecksumKind.Sha256, [".sha256sums"] = ChecksumKind.Sha256,
-        [".sha384"] = ChecksumKind.Sha384, [".sha512"] = ChecksumKind.Sha512, [".sha512sum"] = ChecksumKind.Sha512,
-        [".sha512sums"] = ChecksumKind.Sha512,
-        [".sha3_256"] = ChecksumKind.Sha3_256, [".sha3-256"] = ChecksumKind.Sha3_256,
-        [".sha3_384"] = ChecksumKind.Sha3_384, [".sha3-384"] = ChecksumKind.Sha3_384,
-        [".sha3_512"] = ChecksumKind.Sha3_512, [".sha3-512"] = ChecksumKind.Sha3_512,
-        [".blake3"] = ChecksumKind.Blake3, [".bk3"] = ChecksumKind.Blake3
-    };
-
-    /// <summary>The kind that a checksum file's name implies, such as <c>photos.sha256</c> or <c>md5sums</c>.</summary>
-    internal static ChecksumKind? KindFromName(string fileName)
-    {
-        if (Extensions.TryGetValue(Path.GetExtension(fileName), out var kind))
-            return kind;
-        return Extensions.TryGetValue("." + Path.GetFileName(fileName), out kind) ? kind : null;
-    }
-
     /// <summary>
     /// Opens a checksum file in UTF-8 with a byte order mark, UTF-16 with or without one, UTF-8 without one when
     /// all of the file is valid UTF-8, or else ANSI. Disposes the stream if it cannot be read.

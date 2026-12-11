@@ -1,9 +1,38 @@
+using System.Collections.Immutable;
+
 namespace Syno.Files;
 
 public readonly record struct OperationSnapshot<TProgress>(TProgress Progress, bool Ended);
 
-/// <summary>The source entries reserved for removal by an accepted Move or Delete.</summary>
-public sealed record TakenEntries(FolderReference Folder, IEnumerable<FolderEntry> Entries);
+/// <summary>The selected entries of one folder.</summary>
+public sealed record SourceFolder(FolderReference Folder, ImmutableArray<FolderEntry> Entries)
+{
+    /// <summary>The deepest folder that holds every one of <paramref name="folders"/>: the folder itself when there is
+    /// one, and the first of them when they share no folder, as folders on two drives do.</summary>
+    public static string CommonFolder(IEnumerable<string> folders)
+    {
+        string[] paths = [.. folders];
+        if (paths.Length < 2)
+            return paths.Length == 1 ? paths[0] : string.Empty;
+
+        string? common = Path.TrimEndingDirectorySeparator(paths[0]);
+        foreach (var folder in paths.AsSpan(1))
+        {
+            var path = Path.TrimEndingDirectorySeparator(folder);
+            while (common is not null && !IsAtOrBelow(common, path))
+                common = Path.GetDirectoryName(common);
+            if (common is null)
+                return paths[0];
+        }
+        return common;
+
+        static bool IsAtOrBelow(string folder, string path) => path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
+            (path.Length == folder.Length || path[folder.Length] == '\\' || folder.EndsWith('\\'));
+    }
+}
+
+/// <summary>The source entries reserved for removal by an accepted Move or Delete, by the folder that holds them.</summary>
+public sealed record TakenEntries(ImmutableArray<SourceFolder> Folders);
 
 /// <summary>Observes and stops one accepted file operation.</summary>
 public class Operation<TProgress, TReport> where TProgress : struct

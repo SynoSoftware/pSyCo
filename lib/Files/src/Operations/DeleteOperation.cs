@@ -4,9 +4,11 @@ using Syno.Index;
 
 namespace Syno.Files;
 
-internal sealed record DeleteSelection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, ReviewedDelete? Review = null);
+/// <param name="Folders">The selected entries by the folder that holds them, each folder once.</param>
+/// <param name="Review">The accepted overlap review of a selection from one folder.</param>
+internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, ReviewedDelete? Review = null);
 
-/// <summary>Schedules a captured folder selection for permanent Delete.</summary>
+/// <summary>Schedules a captured selection of one or more folders for permanent Delete.</summary>
 [SupportedOSPlatform("windows")]
 internal sealed class DeleteOperation(OperationQueue queue, int workers, OperationRecovery? recovery = null, IndexClient? index = null)
 {
@@ -17,7 +19,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         CancellationToken laneToken) =>
         new((operation, stop) => RemoveAsync(selection, operation, stop), cancellationToken, laneToken)
         {
-            Taken = Task.FromResult<TakenEntries?>(new(selection.Folder, selection.Entries))
+            Taken = Task.FromResult<TakenEntries?>(new(selection.Folders))
         };
 
     internal Operation<DeleteProgress, DeleteReport> Continue(Guid id, CancellationToken token, CancellationToken laneToken)
@@ -29,102 +31,35 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     private async Task<DeleteReport> RemoveAsync(DeleteSelection selection,
         Operation<DeleteProgress, DeleteReport> operation, CancellationToken cancellationToken)
     {
-        var (folder, entries, review) = selection;
-        var parentPath = folder.Path;
-        if (cancellationToken.IsCancellationRequested || entries.IsDefaultOrEmpty)
+        var (folders, review) = selection;
+        if (cancellationToken.IsCancellationRequested || folders.All(static folder => folder.Entries.IsDefaultOrEmpty))
             return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, []);
 
-        var opened = EntryHandle.OpenParent(parentPath);
-        if (opened is EntryOpen.Failed failure)
-            return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested,
-                [new(parentPath, new DeleteOutcome.Failed(failure.WindowsError))]);
-
-        List<DeleteRoot> roots = [];
+        // A folder that cannot be read is reported, and the other folders still run.
+        List<PreparedFolder> prepared = [];
         List<DeleteIssue> issues = [];
         try
         {
-            using var parent = ((EntryOpen.Opened)opened).Entry;
-            var volume = OperationVolume.Read(parent);
-            if (cancellationToken.IsCancellationRequested)
-                return new DeleteReport(0, 0, true, []);
-            if (volume is null)
-                return new DeleteReport(0, 0, false, [new(parentPath, new DeleteOutcome.VolumeUnavailable())]);
-            EntryIdentity parentIdentity = default;
-            if (recovery is not null || folder.Identity.HasValue)
-            {
-                var error = parent.ReadIdentity(out parentIdentity);
-                if (error != 0)
-                    return new DeleteReport(0, 0, false, [new(parentPath, new DeleteOutcome.Failed(error))]);
-            }
-            if (folder.Identity is { } expected && (volume.VolumeGuid != expected.Volume || parentIdentity.FileId != expected.FileId))
-                return new DeleteReport(0, 0, false, [new(parentPath, new DeleteOutcome.Changed())]);
-
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            List<string>? directories = index is null ? null : [];
-            var hasFolders = false;
-            foreach (var row in entries)
+            foreach (var folder in folders)
             {
                 if (cancellationToken.IsCancellationRequested)
                     break;
-                if (!names.Add(row.Name))
-                    continue;
-
-                var accepted = roots.Count;
-                if (row.Identity is not { } listed)
-                    Capture(parent, row, roots, issues);
-                else if (recovery is null && review is null)
-                    roots.Add(new DeleteRoot(row));
-                else if (!WindowsPath.IsLeaf(row.Name))
-                    issues.Add(new DeleteIssue(row.Name, new DeleteOutcome.Failed(InvalidName)));
-                else if (volume.VolumeGuid is null)
-                    issues.Add(new DeleteIssue(row.Name, new DeleteOutcome.VolumeUnavailable()));
-                else if (volume.VolumeGuid != listed.Volume)
-                    issues.Add(new DeleteIssue(row.Name, new DeleteOutcome.Changed()));
-                else
-                    roots.Add(new DeleteRoot(row, new EntryIdentity(parentIdentity.Volume,
-                        unchecked((ulong)listed.FileId), (ulong)(listed.FileId >> 64))));
-
-                if (row.IsDirectory && roots.Count != accepted)
-                {
-                    hasFolders = true;
-                    if (directories is not null)
-                    {
-                        if (directories.Count == IndexClient.FolderSizeNameLimit ||
-                            (row.Attributes & FileAttributes.ReparsePoint) != 0 || !WindowsPath.IsLeaf(row.Name))
-                            directories = null;
-                        else
-                            directories.Add(row.Name);
-                    }
-                }
+                if (!folder.Entries.IsDefaultOrEmpty && Prepare(folder, folders.Length > 1) is { } ready)
+                    prepared.Add(ready);
             }
-
-            if (cancellationToken.IsCancellationRequested || roots.Count == 0)
+            if (cancellationToken.IsCancellationRequested || prepared.Count == 0)
                 return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly());
 
-            var rootCount = (ulong)roots.Count;
-            if (!hasFolders)
-                operation.Update(rootCount, static (progress, total) => progress with { EstimatedItems = total });
-            else if (directories is { Count: > 0 } folderNames && index is { } client)
-                operation.UpdateInBackground<ulong>(async stop =>
-                {
-                    var result = await client.ReadTreeTotalsAsync(parentPath, folderNames, EstimateTimeout, stop).ConfigureAwait(false);
-                    return result is IndexOutcome<IndexedTreeTotals>.Available { Value.Items: var descendants } &&
-                        descendants <= ulong.MaxValue - rootCount ? descendants + rootCount : null;
-                }, static (progress, total) => progress with { EstimatedItems = total }, cancellationToken);
-
-            using var record = recovery?.PrepareDelete(new(new(parentPath, parentIdentity), volume.Id, roots)
+            Estimate(prepared, operation, cancellationToken);
+            using var record = recovery?.PrepareDelete(new([.. prepared.Select(static folder => folder.Save())])
             {
-                Holds = review?.SaveHolds(roots, cancellationToken),
-                HeldChildren = review?.SaveChildren(roots, cancellationToken)
+                Holds = review?.SaveHolds(prepared[0].Roots, cancellationToken),
+                HeldChildren = review?.SaveChildren(prepared[0].Roots, cancellationToken)
             }, cancellationToken);
             record?.ObserveRecord(operation.SetRecoveryRecord);
-            var prepared = new Prepared(new(parentPath, parent), volume, roots, Continues: false) { Review = review };
-            var report = await RunAsync(prepared, operation, record, cancellationToken).ConfigureAwait(false);
-            if (issues.Count != 0)
-            {
-                issues.AddRange(report.Issues);
-                report = report with { Issues = issues.AsReadOnly() };
-            }
+            var report = await RunAsync(prepared, review, restored: null, continues: false, operation, record, cancellationToken)
+                .ConfigureAwait(false);
+            report = WithIssues(report, issues);
             return record?.Finish(report) ?? report;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -133,14 +68,145 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         }
         finally
         {
-            foreach (var root in roots)
-                root.Dispose();
+            foreach (var folder in prepared)
+                folder.Dispose();
         }
+
+        PreparedFolder? Prepare(SourceFolder source, bool several)
+        {
+            var parentPath = source.Folder.Path;
+            var opened = EntryHandle.OpenParent(parentPath);
+            if (opened is EntryOpen.Failed failure)
+            {
+                issues.Add(new(parentPath, new DeleteOutcome.Failed(failure.WindowsError)));
+                return null;
+            }
+
+            var parent = ((EntryOpen.Opened)opened).Entry;
+            List<DeleteRoot> roots = [];
+            var accepted = false;
+            try
+            {
+                var volume = OperationVolume.Read(parent);
+                if (volume is null)
+                {
+                    issues.Add(new(parentPath, new DeleteOutcome.VolumeUnavailable()));
+                    return null;
+                }
+                EntryIdentity parentIdentity = default;
+                if (recovery is not null || source.Folder.Identity.HasValue)
+                {
+                    var error = parent.ReadIdentity(out parentIdentity);
+                    if (error != 0)
+                    {
+                        issues.Add(new(parentPath, new DeleteOutcome.Failed(error)));
+                        return null;
+                    }
+                }
+                if (source.Folder.Identity is { } expected &&
+                    (volume.VolumeGuid != expected.Volume || parentIdentity.FileId != expected.FileId))
+                {
+                    issues.Add(new(parentPath, new DeleteOutcome.Changed()));
+                    return null;
+                }
+
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                List<string>? directories = index is null ? null : [];
+                var hasFolders = false;
+                foreach (var row in source.Entries)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        return null;
+                    if (!names.Add(row.Name))
+                        continue;
+
+                    var count = roots.Count;
+                    var path = several ? Path.Join(parentPath, row.Name) : row.Name;
+                    if (row.Identity is not { } listed)
+                        Capture(parent, row, path, roots, issues);
+                    else if (recovery is null && review is null)
+                        roots.Add(new DeleteRoot(row));
+                    else if (!WindowsPath.IsLeaf(row.Name))
+                        issues.Add(new DeleteIssue(path, new DeleteOutcome.Failed(InvalidName)));
+                    else if (volume.VolumeGuid is null)
+                        issues.Add(new DeleteIssue(path, new DeleteOutcome.VolumeUnavailable()));
+                    else if (volume.VolumeGuid != listed.Volume)
+                        issues.Add(new DeleteIssue(path, new DeleteOutcome.Changed()));
+                    else
+                        roots.Add(new DeleteRoot(row, new EntryIdentity(parentIdentity.Volume,
+                            unchecked((ulong)listed.FileId), (ulong)(listed.FileId >> 64))));
+
+                    if (row.IsDirectory && roots.Count != count)
+                    {
+                        hasFolders = true;
+                        if (directories is not null)
+                        {
+                            if (directories.Count == IndexClient.FolderSizeNameLimit ||
+                                (row.Attributes & FileAttributes.ReparsePoint) != 0 || !WindowsPath.IsLeaf(row.Name))
+                                directories = null;
+                            else
+                                directories.Add(row.Name);
+                        }
+                    }
+                }
+                if (roots.Count == 0)
+                    return null;
+                accepted = true;
+                return new PreparedFolder(new(parentPath, parent), volume, parentIdentity, roots)
+                {
+                    Directories = hasFolders ? directories : []
+                };
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    foreach (var root in roots)
+                        root.Dispose();
+                    parent.Dispose();
+                }
+            }
+        }
+    }
+
+    /// <summary>Publishes the planned item count: the selected entries and, from the index, everything inside selected folders.</summary>
+    /// <remarks>Without a count for every folder, the Delete shows no planned count.</remarks>
+    private void Estimate(List<PreparedFolder> folders, Operation<DeleteProgress, DeleteReport> operation, CancellationToken token)
+    {
+        ulong selected = 0;
+        List<PreparedFolder> lookups = [];
+        foreach (var folder in folders)
+        {
+            selected += (ulong)folder.Roots.Count;
+            if (folder.Directories is null)
+                return;
+            if (folder.Directories.Count != 0)
+                lookups.Add(folder);
+        }
+
+        if (lookups.Count == 0)
+            operation.Update(selected, static (progress, total) => progress with { EstimatedItems = total });
+        else if (index is { } client)
+            operation.UpdateInBackground<ulong>(async stop =>
+            {
+                var total = selected;
+                foreach (var folder in lookups)
+                {
+                    var result = await client.ReadTreeTotalsAsync(folder.Parent.Path, folder.Directories!, EstimateTimeout, stop)
+                        .ConfigureAwait(false);
+                    if (result is not IndexOutcome<IndexedTreeTotals>.Available { Value.Items: var descendants } ||
+                        descendants > ulong.MaxValue - total)
+                        return null;
+                    total += descendants;
+                }
+                return total;
+            }, static (progress, total) => progress with { EstimatedItems = total }, token);
     }
 
     private async Task<DeleteReport> ContinueAsync(Guid id, Operation<DeleteProgress, DeleteReport> operation,
         TaskCompletionSource<TakenEntries?> taken, CancellationToken token)
     {
+        List<PreparedFolder> prepared = [];
         try
         {
             token.ThrowIfCancellationRequested();
@@ -150,33 +216,46 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             using var record = claimed!;
             record.ObserveRecord(operation.SetRecoveryRecord);
             var saved = (OperationRecovery.Saved.Delete)record.Intent;
-            var path = saved.Source.Path;
-            var opened = EntryHandle.OpenParent(path);
-            if (opened is EntryOpen.Failed unavailable)
-                return new DeleteReport(0, 0, false, [new(path, new DeleteOutcome.Failed(unavailable.WindowsError))]);
-            using var parent = ((EntryOpen.Opened)opened).Entry;
-            var error = parent.ReadIdentity(out var identity);
-            if (error != 0)
-                return new DeleteReport(0, 0, false, [new(path, new DeleteOutcome.Failed(error))]);
-            if (identity != saved.Source.Identity)
-                return new DeleteReport(0, 0, false, [new(path, new DeleteOutcome.Changed())]);
 
-            var volume = OperationVolume.Read(parent);
-            if (volume is null)
-                return new DeleteReport(0, 0, false, [new(path, new DeleteOutcome.VolumeUnavailable())]);
-            if (volume.Id != saved.SourceVolume)
-                return new DeleteReport(0, 0, false, [new(path, new DeleteOutcome.Changed())]);
-
-            var guid = volume.VolumeGuid;
-            var folder = new FolderReference(path, guid is Guid local ? new FileIdentity(local, identity.FileId) : null);
-            taken.TrySetResult(new(folder, saved.Roots.Select(root => guid is Guid localVolume && root.Identity is { } entry
-                ? root.Row with { Identity = new FileIdentity(localVolume, entry.FileId) } : root.Row)));
-            var prepared = new Prepared(new(path, parent), volume, saved.Roots, Continues: true)
+            // A folder that changed or cannot be read is reported, and the other folders still run.
+            List<DeleteIssue> issues = [];
+            var entries = ImmutableArray.CreateBuilder<SourceFolder>(saved.Folders.Length);
+            foreach (var folder in saved.Folders)
             {
-                Restored = saved.HasHolds ? RestoreHolds(saved, volume.VolumeGuid, token) : null
-            };
-            var report = await RunAsync(prepared, operation, record, token).ConfigureAwait(false);
-            return record.Finish(report);
+                var path = folder.Root.Path;
+                var opened = EntryHandle.OpenParent(path);
+                if (opened is EntryOpen.Failed unavailable)
+                {
+                    issues.Add(new(path, new DeleteOutcome.Failed(unavailable.WindowsError)));
+                    continue;
+                }
+                var parent = ((EntryOpen.Opened)opened).Entry;
+                var error = parent.ReadIdentity(out var identity);
+                var volume = error == 0 && identity == folder.Root.Identity ? OperationVolume.Read(parent) : null;
+                DeleteOutcome? refused = error != 0 ? new DeleteOutcome.Failed(error)
+                    : identity != folder.Root.Identity ? new DeleteOutcome.Changed()
+                    : volume is null ? new DeleteOutcome.VolumeUnavailable()
+                    : volume.Id != folder.Volume ? new DeleteOutcome.Changed() : null;
+                if (refused is not null)
+                {
+                    parent.Dispose();
+                    issues.Add(new(path, refused));
+                    continue;
+                }
+
+                var guid = volume!.VolumeGuid;
+                entries.Add(new(new FolderReference(path, guid is Guid local ? new FileIdentity(local, identity.FileId) : null),
+                    [.. folder.Roots.Select(root => guid is Guid localVolume && root.Identity is { } entry
+                        ? root.Row with { Identity = new FileIdentity(localVolume, entry.FileId) } : root.Row)]));
+                prepared.Add(new PreparedFolder(new(path, parent), volume, identity, folder.Roots));
+            }
+            taken.TrySetResult(entries.Count == 0 ? null : new(entries.ToImmutable()));
+            if (prepared.Count == 0)
+                return new DeleteReport(0, 0, false, issues.AsReadOnly());
+
+            var restored = saved.HasHolds ? RestoreHolds(saved, prepared[0].Volume.VolumeGuid, token) : null;
+            var report = await RunAsync(prepared, review: null, restored, continues: true, operation, record, token).ConfigureAwait(false);
+            return record.Finish(WithIssues(report, issues));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -185,6 +264,8 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         finally
         {
             taken.TrySetResult(null);
+            foreach (var folder in prepared)
+                folder.Parent.Handle.Dispose();
         }
     }
 
@@ -235,17 +316,23 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
 
     private readonly record struct HeldTransfer(OperationRecovery.SavedDependency Link, EntryIdentity Parent);
 
-    private async Task<DeleteReport> RunAsync(Prepared prepared, Operation<DeleteProgress, DeleteReport> operation,
-        OperationRecovery.Lease? record, CancellationToken token)
+    /// <summary>Removes every folder's entries in one turn that holds the devices of all their volumes.</summary>
+    /// <param name="review">The overlap review of a Delete of one folder.</param>
+    /// <param name="restored">The saved holds of a Delete of one folder.</param>
+    private async Task<DeleteReport> RunAsync(IReadOnlyList<PreparedFolder> folders, ReviewedDelete? review, DeleteWork? restored,
+        bool continues, Operation<DeleteProgress, DeleteReport> operation, OperationRecovery.Lease? record, CancellationToken token)
     {
-        if (recovery?.CheckLocation(prepared.Parent, prepared.Roots) is { } failure)
-            return new DeleteReport(0, 0, false, []) { Failure = failure };
-        var id = queue.Enqueue(OperationLane.Deletes, prepared.Volume.Devices, operation.Id);
+        foreach (var folder in folders)
+        {
+            if (recovery?.CheckLocation(folder.Parent, folder.Roots) is { } failure)
+                return new DeleteReport(0, 0, false, []) { Failure = failure };
+        }
+        var id = queue.Enqueue(OperationLane.Deletes, folders.SelectMany(static folder => folder.Volume.Devices), operation.Id);
         return await queue.RunAsync(id, async (work, stop) =>
         {
             try
             {
-                if (record is not null && !prepared.Continues)
+                if (record is not null && !continues)
                 {
                     if (!await queue.EnterWorkAsync(work.Turn, stop).ConfigureAwait(false))
                         return new DeleteReport(0, 0, true, []);
@@ -259,9 +346,26 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                         queue.LeaveWork(work.Turn);
                     }
                 }
-                return await new DeleteWalk(workers, work, prepared.Volume.VolumeGuid, prepared.Continues)
-                    .RemoveAsync(prepared.Parent.Handle, prepared.Restored ?? prepared.Review?.Bind(prepared.Roots, stop) ?? new DeleteWork(prepared.Roots),
-                        operation, stop).ConfigureAwait(false);
+
+                if (folders is [var only])
+                    return await new DeleteWalk(workers, work, only.Volume.VolumeGuid, continues)
+                        .RemoveAsync(only.Parent.Handle, restored ?? review?.Bind(only.Roots, stop) ?? new DeleteWork(only.Roots),
+                            operation, stop).ConfigureAwait(false);
+
+                List<DeleteIssue> issues = [];
+                var stopped = false;
+                foreach (var folder in folders)
+                {
+                    var report = await new DeleteWalk(workers, work, folder.Volume.VolumeGuid, continues)
+                        .RemoveAsync(folder.Parent.Handle, new DeleteWork(folder.Roots), operation, stop).ConfigureAwait(false);
+                    foreach (var issue in report.Issues)
+                        issues.Add(issue with { Path = Path.Join(folder.Parent.Path, issue.Path) });
+                    stopped = report.Stopped;
+                    if (stopped)
+                        break;
+                }
+                var counts = operation.ReadProgress().Progress;
+                return new DeleteReport(counts.Items, counts.Bytes, stopped || stop.IsCancellationRequested, issues.AsReadOnly());
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -270,19 +374,36 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         }, token).ConfigureAwait(false);
     }
 
-    private sealed record Prepared(EntryEdits.EditParent Parent, OperationVolume Volume, IReadOnlyList<DeleteRoot> Roots,
-        bool Continues)
+    private static DeleteReport WithIssues(DeleteReport report, List<DeleteIssue> issues)
     {
-        internal ReviewedDelete? Review { get; init; }
-        internal DeleteWork? Restored { get; init; }
+        if (issues.Count == 0)
+            return report;
+        issues.AddRange(report.Issues);
+        return report with { Issues = issues.AsReadOnly() };
     }
 
-    private static void Capture(EntryHandle parent, FolderEntry row, List<DeleteRoot> roots, List<DeleteIssue> issues)
+    /// <param name="Directories">The selected folders' names for the index's count; null when the count cannot be read.</param>
+    private sealed record PreparedFolder(EntryEdits.EditParent Parent, OperationVolume Volume, EntryIdentity Identity,
+        IReadOnlyList<DeleteRoot> Roots) : IDisposable
+    {
+        internal List<string>? Directories { get; init; } = [];
+
+        internal OperationRecovery.SavedDeleteFolder Save() => new(new(Parent.Path, Identity), Volume.Id, Roots);
+
+        public void Dispose()
+        {
+            foreach (var root in Roots)
+                root.Dispose();
+            Parent.Handle.Dispose();
+        }
+    }
+
+    private static void Capture(EntryHandle parent, FolderEntry row, string path, List<DeleteRoot> roots, List<DeleteIssue> issues)
     {
         var child = parent.OpenChild(row.Name, EntryAccess.Inspect);
         if (child is EntryOpen.Failed unavailable)
         {
-            issues.Add(new DeleteIssue(row.Name, new DeleteOutcome.Failed(unavailable.WindowsError)));
+            issues.Add(new DeleteIssue(path, new DeleteOutcome.Failed(unavailable.WindowsError)));
             return;
         }
 
@@ -292,7 +413,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         {
             var error = selected.ReadIdentity(out var identity);
             if (error != 0)
-                issues.Add(new DeleteIssue(row.Name, new DeleteOutcome.Failed(error)));
+                issues.Add(new DeleteIssue(path, new DeleteOutcome.Failed(error)));
             else
             {
                 // Keep the ID pinned until the walk verifies its own handle.

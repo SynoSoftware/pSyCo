@@ -151,10 +151,17 @@ public sealed class FileOperations
     public TransferRun StartCopy(TransferSelection selection, CancellationToken cancellationToken = default) =>
         StartTransfer(selection, TransferAction.Copy, cancellationToken);
 
-    private TransferRun StartTransfer(TransferSelection selection, TransferAction action, CancellationToken token) =>
-        Submit(() => _transfers.Start(selection, action, token, _transferStop.Token), static operation => operation.Completion,
+    /// <remarks>Entries from several folders run as one operation: one turn that holds every source volume and the
+    /// destination, one report and one recovery record. A source folder that cannot be read is reported and the others
+    /// run. Two selected entries with one name each keep their content: the second gets a number, or the Skip policy skips it.</remarks>
+    private TransferRun StartTransfer(TransferSelection selection, TransferAction action, CancellationToken token)
+    {
+        var source = selection.DescribeSource();
+        return Submit(() => _transfers.Start(source, selection.Destination, selection.Policy, action, token, _transferStop.Token),
+            static operation => operation.Completion,
             operation => DescribeTransfer(operation, action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
-                new TransferSource.Selection(selection.Source.Path, selection.Entries, selection.Source.Identity), selection.Destination.Path));
+                source, selection.Destination.Path));
+    }
 
     public TransferRun StartSync(string source, string destination,
         CancellationToken cancellationToken = default) =>
@@ -254,9 +261,21 @@ public sealed class FileOperations
 
     /// <remarks>Call after confirming permanent Delete. Pass the folder reference captured with the selection.</remarks>
     public Operation<DeleteProgress, DeleteReport> StartDelete(FolderReference folder, ImmutableArray<FolderEntry> entries,
-        CancellationToken cancellationToken = default) =>
-        Submit(() => _deletes.Start(new(folder, entries), cancellationToken, _deleteStop.Token),
-            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, folder.Path, null));
+        CancellationToken cancellationToken = default) => StartDelete([new SourceFolder(folder, entries)], cancellationToken);
+
+    /// <summary>Deletes the entries of several folders permanently as one operation: one turn that holds every volume,
+    /// one report and one recovery record. A folder that cannot be read is reported and the others run.</summary>
+    /// <remarks>Call after confirming permanent Delete. Name each folder once. The review of overlaps with transfers
+    /// covers one folder, so this Delete is never queued behind a transfer.</remarks>
+    public Operation<DeleteProgress, DeleteReport> StartDelete(ImmutableArray<SourceFolder> folders,
+        CancellationToken cancellationToken = default)
+    {
+        if (folders.IsDefaultOrEmpty)
+            throw new ArgumentException("A Delete requires a folder.", nameof(folders));
+        var source = SourceFolder.CommonFolder(folders.Select(static folder => folder.Folder.Path));
+        return Submit(() => _deletes.Start(new(folders), cancellationToken, _deleteStop.Token),
+            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, source, null));
+    }
 
     /// <remarks>Call after confirming Queue. A review can be accepted once in the session that provided it.</remarks>
     public Operation<DeleteProgress, DeleteReport> QueueDelete(DeleteOverlaps review, CancellationToken cancellationToken = default) =>
@@ -264,7 +283,8 @@ public sealed class FileOperations
         {
             if (review.Reviewed is not { } selection || selection.Session != this || !selection.TryAccept())
                 throw new InvalidOperationException("This Delete review cannot be queued in this session.");
-            return _deletes.Start(new(selection.Folder, selection.Entries, selection), cancellationToken, _deleteStop.Token);
+            return _deletes.Start(new([new SourceFolder(selection.Folder, selection.Entries)], selection), cancellationToken,
+                _deleteStop.Token);
         }, static operation => operation.Completion,
             operation => Describe(operation, FileOperationKind.Delete, review.Reviewed!.Folder.Path, null));
 
@@ -324,6 +344,12 @@ public sealed class FileOperations
         lock (_submissions)
             return _shutdown is null && _queue.MoveBefore(operation, before);
     }
+
+    /// <summary>The most operations of one lane that run at the same time on one device.</summary>
+    public const int MaximumPerDevice = OperationQueue.MaximumLimit;
+
+    /// <summary>Sets how many operations of the lane run at the same time on one device, from 1 to <see cref="MaximumPerDevice"/>.</summary>
+    public void SetPerDevice(OperationLane lane, int limit) => _queue.SetLimit(lane, limit);
 
     /// <remarks>Signals operations already accepted in this lane, including preparation. Their handles report completion.</remarks>
     public Task StopLaneAsync(OperationLane lane)

@@ -4,7 +4,13 @@ using System.Text;
 
 namespace Syno.Files;
 
-public readonly record struct ChecksumProgress(int Files, long Bytes);
+public readonly record struct ChecksumProgress(int Files, long Bytes)
+{
+    internal ImmutableList<ChecksumCheck>? FoundChecks { get; init; }
+
+    /// <summary>What a Verify has found so far, in the order of its report.</summary>
+    public ImmutableList<ChecksumCheck> Checks => FoundChecks ?? ImmutableList<ChecksumCheck>.Empty;
+}
 
 /// <summary>Where a Create writes its checksum files.</summary>
 public abstract record ChecksumLayout
@@ -119,7 +125,9 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             _ => throw new ArgumentOutOfRangeException(nameof(sources))
         }) ?? throw new ArgumentException("A source needs a full path.", nameof(sources));
         return new((operation, stop) => RunAsync(folder, operation, stop,
-            (reader, turnStop) => new Verification(sources, reader).Run(turnStop),
+            (reader, turnStop) => new Verification(sources, reader,
+                check => operation.Update(check, static (progress, found) => progress with { FoundChecks = progress.Checks.Add(found) }))
+                .Run(turnStop),
             static (path, error) => new ChecksumVerifyReport([new(path, null, error)], Stopped: false),
             static () => new ChecksumVerifyReport([], Stopped: true)), token, laneToken);
     }
@@ -142,7 +150,7 @@ internal sealed class ChecksumOperation(OperationQueue queue)
 
         var id = queue.Enqueue(OperationLane.Transfers, volume.Devices, operation.Id);
         void Publish(int files, long bytes) => operation.Update((files, bytes),
-            static (progress, change) => new(progress.Files + change.files, progress.Bytes + change.bytes));
+            static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes });
         // Each run returns its own report on a stop, keeping what it already checked.
         return await queue.RunAsync(id, (work, stop) => Task.FromResult(run(new FileReader(work, Publish), stop)), token)
             .ConfigureAwait(false);
@@ -205,9 +213,16 @@ internal sealed class ChecksumOperation(OperationQueue queue)
         }
     }
 
-    private sealed class Verification(ImmutableArray<ChecksumSource> sources, FileReader reader)
+    /// <param name="found">Publishes each outcome as it is added, so the person sees the results while the rest are read.</param>
+    private sealed class Verification(ImmutableArray<ChecksumSource> sources, FileReader reader, Action<ChecksumCheck> found)
     {
         private readonly ImmutableArray<ChecksumCheck>.Builder _checks = ImmutableArray.CreateBuilder<ChecksumCheck>();
+
+        private void Add(ChecksumCheck check)
+        {
+            _checks.Add(check);
+            found(check);
+        }
 
         internal ChecksumVerifyReport Run(CancellationToken stop)
         {
@@ -227,7 +242,7 @@ internal sealed class ChecksumOperation(OperationQueue queue)
                             if (ChecksumFile.CrcInName(Path.GetFileName(named.Path)) is { } crc)
                                 Check(named.Path, [ChecksumKind.Crc32], crc, stop);
                             else
-                                _checks.Add(new(named.Path, null, Unreadable));
+                                Add(new(named.Path, null, Unreadable));
                             break;
                     }
                 }
@@ -250,13 +265,13 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                _checks.Add(new(checksumFile, null, Outcome(error)));
+                Add(new(checksumFile, null, Outcome(error)));
                 return;
             }
 
             using (text)
             {
-                IEnumerator<ChecksumLine> lines = ChecksumFile.Read(text, ChecksumFile.KindFromName(checksumFile), stop).GetEnumerator();
+                IEnumerator<ChecksumLine> lines = ChecksumFile.Read(text, ChecksumKinds.FromFileName(checksumFile), stop).GetEnumerator();
                 using (lines)
                 {
                     while (true)
@@ -268,24 +283,24 @@ internal sealed class ChecksumOperation(OperationQueue queue)
                         }
                         catch (Exception error) when (error is IOException or DecoderFallbackException)
                         {
-                            _checks.Add(new(checksumFile, null, new ChecksumOutcome.ReadFailed(error.HResult)));
+                            Add(new(checksumFile, null, new ChecksumOutcome.ReadFailed(error.HResult)));
                             break;
                         }
                         switch (lines.Current)
                         {
                             case ChecksumLine.Entry { Kind: null } unsupported:
-                                _checks.Add(new(Resolve(folder, unsupported.Name), null, new ChecksumOutcome.Unsupported(unsupported.Method),
+                                Add(new(Resolve(folder, unsupported.Name), null, new ChecksumOutcome.Unsupported(unsupported.Method),
                                     checksumFile, unsupported.Number));
                                 break;
                             case ChecksumLine.Entry entry when entry.Kind!.Value.IsSupported():
                                 Check(Resolve(folder, entry.Name), [entry.Kind.Value], entry.Expected, stop, checksumFile, entry.Number);
                                 break;
                             case ChecksumLine.Entry entry:
-                                _checks.Add(new(Resolve(folder, entry.Name), entry.Kind, new ChecksumOutcome.Unsupported(entry.Method),
+                                Add(new(Resolve(folder, entry.Name), entry.Kind, new ChecksumOutcome.Unsupported(entry.Method),
                                     checksumFile, entry.Number));
                                 break;
                             default:
-                                _checks.Add(new(checksumFile, null, Unreadable, checksumFile, lines.Current.Number));
+                                Add(new(checksumFile, null, Unreadable, checksumFile, lines.Current.Number));
                                 break;
                         }
                     }
@@ -312,24 +327,24 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             var usable = kinds.Where(kind => kind.IsSupported() && kind.Digits() == expected.Length).ToArray();
             if (usable.Length == 0)
             {
-                _checks.Add(new(path, null, Unreadable, listedIn, line));
+                Add(new(path, null, Unreadable, listedIn, line));
                 return;
             }
             var (hashes, _, failure) = reader.Hash(path, usable, stop);
             if (failure is not null)
             {
-                _checks.Add(new(path, usable[0], failure, listedIn, line));
+                Add(new(path, usable[0], failure, listedIn, line));
                 return;
             }
             for (var index = 0; index < usable.Length; index++)
             {
                 if (Convert.ToHexStringLower(hashes![index]) == expected)
                 {
-                    _checks.Add(new(path, usable[index], Match, listedIn, line));
+                    Add(new(path, usable[index], Match, listedIn, line));
                     return;
                 }
             }
-            _checks.Add(new(path, usable[0], new ChecksumOutcome.Mismatch(Convert.ToHexStringLower(hashes![0])), listedIn, line));
+            Add(new(path, usable[0], new ChecksumOutcome.Mismatch(Convert.ToHexStringLower(hashes![0])), listedIn, line));
         }
     }
 

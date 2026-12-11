@@ -8,7 +8,7 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract, Attributes }
+public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract, Attributes, Checksums, Pack }
 
 public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination);
 
@@ -32,19 +32,25 @@ internal sealed class OperationRecovery(string directory)
     private const int RenameFormat = 6;
     private const int ExtractFormat = 7;
     private const int FilteredTransferFormat = 8;
+    // A Copy or Move of entries from several folders; a single folder keeps the earlier formats.
+    private const int FoldersTransferFormat = 9;
+    // A Delete of entries from several folders; it holds no entry for a transfer.
+    private const int FoldersDeleteFormat = 10;
     private const int MaxPathLength = 32_767;
     private const int SharingViolation = unchecked((int)0x80070020);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<CompletedTransfer?>> _transfers = new();
 
-    internal Lease Prepare(TransferScope scope, TransferRoot source, VolumeId sourceVolume,
-        TransferRoot destination, VolumeId destinationVolume, ExistingFiles policy,
-        CancellationToken token)
+    /// <param name="sources">Every source folder with its selected entries; a Sync's one folder has none.</param>
+    internal Lease Prepare(TransferScope scope, ImmutableArray<SavedSource> sources, TransferRoot destination,
+        VolumeId destinationVolume, ExistingFiles policy, CancellationToken token)
     {
         var id = Guid.NewGuid();
         var completion = _transfers.GetOrAdd(id, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
-        var selection = scope.Source as TransferSource.Selection;
-        var saved = new Saved.Transfer(scope.Kind, source, sourceVolume, destination, destinationVolume, policy,
-            selection?.Entries ?? []) { DestinationName = scope.DestinationName, Filter = selection?.Filter };
+        var saved = new Saved.Transfer(scope.Kind, sources, destination, destinationVolume, policy)
+        {
+            DestinationName = scope.DestinationName,
+            Filter = scope.Source.CopyFilter
+        };
         return new(this, id, saved, token, completion: completion);
     }
 
@@ -169,7 +175,7 @@ internal sealed class OperationRecovery(string directory)
             {
                 using var stream = Open(path);
                 var saved = Read(stream, includeSelection: false, token);
-                operations.Add(new(id, saved.Kind, saved.Source.Path, saved switch
+                operations.Add(new(id, saved.Kind, saved.DisplayPath, saved switch
                 {
                     Saved.Transfer transfer => transfer.DestinationPath,
                     Saved.Extract extract => extract.Destination.Path,
@@ -278,11 +284,13 @@ internal sealed class OperationRecovery(string directory)
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         var format = reader.ReadInt32();
         if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat or RenameFormat
-            or ExtractFormat or FilteredTransferFormat))
+            or ExtractFormat or FilteredTransferFormat or FoldersTransferFormat or FoldersDeleteFormat))
             throw new InvalidDataException("Unknown operation recovery format.");
         var kind = (FileOperationKind)reader.ReadByte();
-        if (!Enum.IsDefined(kind) || kind == FileOperationKind.Attributes || (format is HeldDeleteFormat or HeldChildrenFormat) && kind != FileOperationKind.Delete ||
-            format is (NamedTransferFormat or FilteredTransferFormat) && kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
+        if (!Enum.IsDefined(kind) || kind == FileOperationKind.Attributes ||
+            (format is HeldDeleteFormat or HeldChildrenFormat or FoldersDeleteFormat) && kind != FileOperationKind.Delete ||
+            format is (NamedTransferFormat or FilteredTransferFormat or FoldersTransferFormat) &&
+            kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
             (format == RenameFormat) != (kind == FileOperationKind.Rename) ||
             (format == ExtractFormat) != (kind == FileOperationKind.Extract))
             throw new InvalidDataException("Unknown operation kind.");
@@ -297,25 +305,22 @@ internal sealed class OperationRecovery(string directory)
         }
         if (kind == FileOperationKind.Delete)
         {
+            if (format == FoldersDeleteFormat)
+                return ReadDeleteFolders(reader, stream, new(source, volume, []), includeSelection, token);
             var count = ReadCount(reader, stream, MinimumRowBytes + 3 * sizeof(ulong));
             if (!includeSelection)
-                return new Saved.Delete(source, volume, []);
-            List<DeleteRoot> roots = [];
-            for (var index = 0; index < count; index++)
-            {
-                token.ThrowIfCancellationRequested();
-                roots.Add(new(ReadEntry(reader, stream), ReadIdentity(reader)));
-            }
+                return new Saved.Delete([new(source, volume, [])]);
+            var roots = ReadDeleteRoots(reader, stream, count, token);
             var holds = format is HeldDeleteFormat or HeldChildrenFormat ? ReadHolds(reader, stream, count, token) : null;
             var children = format == HeldChildrenFormat ? ReadHeldChildren(reader, stream, roots, token) : null;
             if (format == HeldDeleteFormat && holds!.Count == 0 ||
                 children is not null && holds is not null && children.Keys.Any(holds.ContainsKey))
                 throw new InvalidDataException("Invalid held selection in the Delete record.");
             RequireEnd(stream);
-            return new Saved.Delete(source, volume, roots) { Holds = holds, HeldChildren = children };
+            return new Saved.Delete([new(source, volume, roots)]) { Holds = holds, HeldChildren = children };
         }
-        var saved = new Saved.Transfer(kind, source, volume,
-            ReadRoot(reader, stream), new(ReadText(reader, stream)), ExistingFiles.UpdateChanged, []);
+        var saved = new Saved.Transfer(kind, [new(source, volume, [])],
+            ReadRoot(reader, stream), new(ReadText(reader, stream)), ExistingFiles.UpdateChanged);
         if (format is NamedTransferFormat or FilteredTransferFormat)
         {
             // The filtered format writes an empty name when the transfer keeps the entry's own name.
@@ -327,17 +332,23 @@ internal sealed class OperationRecovery(string directory)
                 saved = saved with { DestinationName = name };
             }
         }
-        if (format == FilteredTransferFormat)
+        if (format is FilteredTransferFormat or FoldersTransferFormat)
         {
-            var filter = NameMask.Parse(ReadText(reader, stream)) ??
-                throw new InvalidDataException("Invalid copy filter in the transfer record.");
-            saved = saved with { Filter = filter };
+            // The format of several folders writes an empty filter when the transfer has none.
+            var text = ReadText(reader, stream, allowEmpty: format == FoldersTransferFormat);
+            if (text.Length != 0)
+                saved = saved with
+                {
+                    Filter = NameMask.Parse(text) ?? throw new InvalidDataException("Invalid copy filter in the transfer record.")
+                };
         }
         if (kind is FileOperationKind.Copy or FileOperationKind.Move)
         {
             var policy = (ExistingFiles)reader.ReadByte();
             if (!Enum.IsDefined(policy))
                 throw new InvalidDataException("Unknown existing-file policy.");
+            if (format == FoldersTransferFormat)
+                return ReadTransferFolders(reader, stream, saved with { Policy = policy }, includeSelection, token);
             var count = ReadCount(reader, stream, MinimumRowBytes);
             if (saved.DestinationName is not null && count != 1)
                 throw new InvalidDataException("A named transfer must have one selected entry.");
@@ -349,11 +360,80 @@ internal sealed class OperationRecovery(string directory)
                 token.ThrowIfCancellationRequested();
                 rows.Add(ReadEntry(reader, stream));
             }
-            saved = saved with { Policy = policy, Entries = rows.ToImmutable() };
+            saved = saved with { Policy = policy, Sources = [saved.Sources[0] with { Entries = rows.ToImmutable() }] };
             return ReadTransferTail(reader, stream, saved, token);
         }
         RequireEnd(stream);
         return saved;
+    }
+
+    private const int MinimumFolderBytes = 2 * (sizeof(int) + sizeof(char)) + 3 * sizeof(ulong);
+
+    /// <summary>Reads the folders after the first one, whose root and volume open the record.</summary>
+    private static ImmutableArray<(TransferRoot Root, VolumeId Volume)> ReadFolders(BinaryReader reader, FileStream stream,
+        TransferRoot first, VolumeId volume, CancellationToken token)
+    {
+        var count = ReadCount(reader, stream, MinimumFolderBytes);
+        if (count < 2)
+            throw new InvalidDataException("A record of several folders lists fewer than two.");
+        var folders = ImmutableArray.CreateBuilder<(TransferRoot, VolumeId)>(count);
+        folders.Add((first, volume));
+        for (var index = 1; index < count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            folders.Add((ReadRoot(reader, stream), new VolumeId(ReadText(reader, stream))));
+        }
+        return folders.MoveToImmutable();
+    }
+
+    private static Saved.Transfer ReadTransferFolders(BinaryReader reader, FileStream stream, Saved.Transfer saved,
+        bool includeSelection, CancellationToken token)
+    {
+        var folders = ReadFolders(reader, stream, saved.Source, saved.SourceVolume, token);
+        var sources = ImmutableArray.CreateBuilder<SavedSource>(folders.Length);
+        foreach (var (root, volume) in folders)
+        {
+            var entries = ImmutableArray<FolderEntry>.Empty;
+            if (includeSelection)
+            {
+                var rows = ImmutableArray.CreateBuilder<FolderEntry>(ReadCount(reader, stream, MinimumRowBytes));
+                for (var index = 0; index < rows.Capacity; index++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    rows.Add(ReadEntry(reader, stream));
+                }
+                entries = rows.MoveToImmutable();
+            }
+            sources.Add(new(root, volume, entries));
+        }
+        saved = saved with { Sources = sources.MoveToImmutable() };
+        return includeSelection ? ReadTransferTail(reader, stream, saved, token) : saved;
+    }
+
+    private static Saved.Delete ReadDeleteFolders(BinaryReader reader, FileStream stream, SavedDeleteFolder first,
+        bool includeSelection, CancellationToken token)
+    {
+        var folders = ReadFolders(reader, stream, first.Root, first.Volume, token);
+        var saved = ImmutableArray.CreateBuilder<SavedDeleteFolder>(folders.Length);
+        foreach (var (root, volume) in folders)
+        {
+            saved.Add(new(root, volume, includeSelection
+                ? ReadDeleteRoots(reader, stream, ReadCount(reader, stream, MinimumRowBytes + 3 * sizeof(ulong)), token) : []));
+        }
+        if (includeSelection)
+            RequireEnd(stream);
+        return new Saved.Delete(saved.MoveToImmutable());
+    }
+
+    private static List<DeleteRoot> ReadDeleteRoots(BinaryReader reader, FileStream stream, int count, CancellationToken token)
+    {
+        List<DeleteRoot> roots = [];
+        for (var index = 0; index < count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            roots.Add(new(ReadEntry(reader, stream), ReadIdentity(reader)));
+        }
+        return roots;
     }
 
     private const int MinimumRowBytes = sizeof(int) + sizeof(char) + sizeof(int) + 2 * sizeof(long) + sizeof(byte);
@@ -450,6 +530,7 @@ internal sealed class OperationRecovery(string directory)
     {
         Dictionary<int, EntryIdentity>? captures = null;
         Dictionary<FragmentEntry, FragmentEntry>? fragments = null;
+        FolderEntry[] entries = [.. saved.Sources.SelectMany(static source => source.Entries)];
         var recordEnd = stream.Length;
         // Only complete appends can establish an entry's identity on Continue.
         while (recordEnd - stream.Position >= CaptureBytes)
@@ -471,7 +552,7 @@ internal sealed class OperationRecovery(string directory)
                 var end = stream.Position + length;
                 var source = ReadFragmentEntry(reader, stream);
                 var destination = ReadFragmentEntry(reader, stream);
-                if (stream.Position != end || source.Parent.Volume != saved.Source.Identity.Volume ||
+                if (stream.Position != end || !saved.Sources.Any(folder => folder.Root.Identity.Volume == source.Parent.Volume) ||
                     destination.Parent.Volume != saved.Destination.Identity.Volume)
                     throw new InvalidDataException("Invalid interrupted output in the operation recovery record.");
                 (fragments ??= [])[source] = destination;
@@ -479,7 +560,7 @@ internal sealed class OperationRecovery(string directory)
             }
 
             var identity = ReadIdentity(reader);
-            if ((uint)index >= (uint)saved.Entries.Length || saved.Entries[index].Identity.HasValue ||
+            if ((uint)index >= (uint)entries.Length || entries[index].Identity.HasValue ||
                 !(captures ??= []).TryAdd(index, identity))
                 throw new InvalidDataException("Invalid captured selection identity in the operation recovery record.");
         }
@@ -669,28 +750,45 @@ internal sealed class OperationRecovery(string directory)
         writer.Write(MemoryMarshal.AsBytes(text.AsSpan()));
     }
 
+    /// <param name="Source">The first source folder; a record of several folders lists the others after it.</param>
     internal abstract record Saved(FileOperationKind Kind, TransferRoot Source, VolumeId SourceVolume)
     {
-        internal sealed record Transfer(FileOperationKind Kind, TransferRoot Source, VolumeId SourceVolume,
-            TransferRoot Destination, VolumeId DestinationVolume, ExistingFiles Policy, ImmutableArray<FolderEntry> Entries)
-            : Saved(Kind, Source, SourceVolume)
+        /// <summary>The folder the operation reads, as the list of interrupted operations names it.</summary>
+        internal virtual string DisplayPath => Source.Path;
+
+        /// <param name="Sources">The source folders in order. A capture's index counts the entries of every folder before it.</param>
+        internal sealed record Transfer(FileOperationKind Kind, ImmutableArray<SavedSource> Sources,
+            TransferRoot Destination, VolumeId DestinationVolume, ExistingFiles Policy)
+            : Saved(Kind, Sources[0].Root, Sources[0].Volume)
         {
             internal IReadOnlyDictionary<int, EntryIdentity>? Captures { get; init; }
             internal IReadOnlyDictionary<FragmentEntry, FragmentEntry>? Fragments { get; init; }
             internal string? DestinationName { get; init; }
             internal NameMask? Filter { get; init; }
             internal string DestinationPath => DestinationName is { } name ? Path.Join(Destination.Path, name) : Destination.Path;
+            internal override string DisplayPath => DescribeSource().Path;
 
-            internal TransferSource DescribeSource() => Kind is FileOperationKind.Copy or FileOperationKind.Move
-                ? new TransferSource.Selection(Source.Path, Entries) { Filter = Filter } : new TransferSource.Folder(Source.Path);
+            internal TransferSource DescribeSource()
+            {
+                if (Kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+                    return new TransferSource.Folder(Source.Path);
+                return Sources is [var only] ? Selection(only)
+                    : new TransferSource.Selections([.. Sources.Select(Selection)]);
+
+                TransferSource.Selection Selection(SavedSource source) => new(source.Root.Path, source.Entries) { Filter = Filter };
+            }
         }
 
-        internal sealed record Delete(TransferRoot Source, VolumeId SourceVolume, IReadOnlyList<DeleteRoot> Roots)
-            : Saved(FileOperationKind.Delete, Source, SourceVolume)
+        /// <param name="Folders">The folders in order. Only a Delete of one folder holds entries for a transfer.</param>
+        internal sealed record Delete(ImmutableArray<SavedDeleteFolder> Folders)
+            : Saved(FileOperationKind.Delete, Folders[0].Root, Folders[0].Volume)
         {
+            /// <summary>The first folder's entries, which <see cref="Holds"/> and <see cref="HeldChildren"/> index.</summary>
+            internal IReadOnlyList<DeleteRoot> Roots => Folders[0].Roots;
             internal IReadOnlyDictionary<int, ImmutableArray<SavedDependency>>? Holds { get; init; }
             internal IReadOnlyDictionary<int, ImmutableArray<SavedChild>>? HeldChildren { get; init; }
             internal bool HasHolds => Holds is { Count: > 0 } || HeldChildren is { Count: > 0 };
+            internal override string DisplayPath => SourceFolder.CommonFolder(Folders.Select(static folder => folder.Root.Path));
         }
 
         /// <summary>A copy out. <see cref="Saved.Source"/> is the archive file.</summary>
@@ -711,6 +809,12 @@ internal sealed class OperationRecovery(string directory)
     /// <param name="Numbers">A taken destination gets a number instead of failing.</param>
     internal sealed record StagedRename(int Row, EntryIdentity Identity, string Origin, string Temporary, string Destination,
         bool IsDirectory, bool Numbers);
+
+    /// <summary>A source folder of a Copy or Move and its selected entries.</summary>
+    internal sealed record SavedSource(TransferRoot Root, VolumeId Volume, ImmutableArray<FolderEntry> Entries);
+
+    /// <summary>A folder of a Delete and its selected entries with the identities captured before the record was written.</summary>
+    internal sealed record SavedDeleteFolder(TransferRoot Root, VolumeId Volume, IReadOnlyList<DeleteRoot> Roots);
 
     internal enum TransferAccess : byte { Read, Write }
     internal readonly record struct SavedDependency(Guid Transfer, TransferAccess Access);
@@ -846,8 +950,10 @@ internal sealed class OperationRecovery(string directory)
                     {
                         writer.Write(saved switch
                         {
+                            Saved.Delete { Folders.Length: > 1 } => FoldersDeleteFormat,
                             Saved.Delete { HeldChildren.Count: > 0 } => HeldChildrenFormat,
                             Saved.Delete { Holds.Count: > 0 } => HeldDeleteFormat,
+                            Saved.Transfer { Sources.Length: > 1 } => FoldersTransferFormat,
                             Saved.Transfer { Filter: not null } => FilteredTransferFormat,
                             Saved.Transfer { DestinationName: not null } => NamedTransferFormat,
                             Saved.Rename => RenameFormat,
@@ -892,15 +998,17 @@ internal sealed class OperationRecovery(string directory)
 
         private void WriteSelection(BinaryWriter writer, CancellationToken stop)
         {
-            if (saved is Saved.Delete delete)
+            if (saved is Saved.Delete { Folders.Length: > 1 } folders)
             {
-                writer.Write(delete.Roots.Count);
-                foreach (var root in delete.Roots)
-                {
-                    stop.ThrowIfCancellationRequested();
-                    WriteEntry(writer, root.Row with { Identity = null });
-                    WriteIdentity(writer, root.Identity ?? throw new InvalidDataException("A Delete root has no verified identity."));
-                }
+                if (folders.HasHolds)
+                    throw new InvalidDataException("A Delete of several folders cannot hold entries for a transfer.");
+                WriteFolders(writer, [.. folders.Folders.Select(static folder => (folder.Root, folder.Volume))]);
+                foreach (var folder in folders.Folders)
+                    WriteDeleteRoots(writer, folder.Roots, stop);
+            }
+            else if (saved is Saved.Delete delete)
+            {
+                WriteDeleteRoots(writer, delete.Roots, stop);
                 if (delete.Holds is { Count: > 0 } holds)
                     WriteHolds(writer, holds, delete.Roots.Count, stop);
                 else if (delete.HeldChildren is { Count: > 0 })
@@ -922,6 +1030,17 @@ internal sealed class OperationRecovery(string directory)
             {
                 WriteRoot(writer, transfer.Destination);
                 WriteText(writer, transfer.DestinationVolume.Value);
+                if (transfer.Sources.Length > 1)
+                {
+                    if (transfer.DestinationName is not null)
+                        throw new InvalidDataException("A transfer of several folders keeps the entries' own names.");
+                    WriteText(writer, transfer.Filter?.Text ?? string.Empty, allowEmpty: true);
+                    writer.Write((byte)transfer.Policy);
+                    WriteFolders(writer, [.. transfer.Sources.Select(static source => (source.Root, source.Volume))]);
+                    foreach (var source in transfer.Sources)
+                        WriteEntries(writer, source.Entries, stop);
+                    return;
+                }
                 if (transfer.Filter is { } filter)
                 {
                     WriteText(writer, transfer.DestinationName ?? string.Empty, allowEmpty: true);
@@ -929,15 +1048,43 @@ internal sealed class OperationRecovery(string directory)
                 }
                 else if (transfer.DestinationName is { } name)
                     WriteText(writer, name);
-                if (transfer.Entries.IsEmpty)
+                var entries = transfer.Sources[0].Entries;
+                if (entries.IsEmpty)
                     return;
                 writer.Write((byte)transfer.Policy);
-                writer.Write(transfer.Entries.Length);
-                foreach (var entry in transfer.Entries)
-                {
-                    stop.ThrowIfCancellationRequested();
-                    WriteEntry(writer, entry);
-                }
+                WriteEntries(writer, entries, stop);
+            }
+        }
+
+        private static void WriteEntries(BinaryWriter writer, ImmutableArray<FolderEntry> entries, CancellationToken stop)
+        {
+            writer.Write(entries.Length);
+            foreach (var entry in entries)
+            {
+                stop.ThrowIfCancellationRequested();
+                WriteEntry(writer, entry);
+            }
+        }
+
+        private static void WriteDeleteRoots(BinaryWriter writer, IReadOnlyList<DeleteRoot> roots, CancellationToken stop)
+        {
+            writer.Write(roots.Count);
+            foreach (var root in roots)
+            {
+                stop.ThrowIfCancellationRequested();
+                WriteEntry(writer, root.Row with { Identity = null });
+                WriteIdentity(writer, root.Identity ?? throw new InvalidDataException("A Delete root has no verified identity."));
+            }
+        }
+
+        /// <summary>Writes the count of folders and every folder after the first, which the record's header holds.</summary>
+        private static void WriteFolders(BinaryWriter writer, ImmutableArray<(TransferRoot Root, VolumeId Volume)> folders)
+        {
+            writer.Write(folders.Length);
+            foreach (var (root, volume) in folders.AsSpan()[1..])
+            {
+                WriteRoot(writer, root);
+                WriteText(writer, volume.Value);
             }
         }
 

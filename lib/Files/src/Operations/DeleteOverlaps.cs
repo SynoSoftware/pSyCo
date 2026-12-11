@@ -151,9 +151,27 @@ internal static class DeleteOverlapReview
             token.ThrowIfCancellationRequested();
             var transfer = active.Scope;
             var source = transfer.Source as TransferSource.Selection;
-            var roots = source?.Entries;
-            var sourceFolder = new FolderReference(transfer.Source.Path, transfer.SourceIdentity) { ResolvedPath = transfer.ResolvedSource };
-            var reads = Match(captured, sourceFolder, roots, selection, ref markedNames, includesDescendants: true, token);
+            Func<string, bool>? reads;
+            ImmutableArray<FolderEntry>? roots;
+            if (transfer.Source is TransferSource.Selections several)
+            {
+                // A transfer from several folders holds no identity for a held Delete, so it is counted and never queued behind.
+                roots = several.Folders.SelectMany(static folder => folder.Entries).ToImmutableArray();
+                List<Func<string, bool>> folders = [];
+                foreach (var part in several.Folders)
+                {
+                    if (Match(captured, new FolderReference(part.Path, part.Identity), part.Entries, selection, ref markedNames,
+                            includesDescendants: true, token) is { } read)
+                        folders.Add(read);
+                }
+                reads = folders.Count == 0 ? null : name => folders.Exists(read => read(name));
+            }
+            else
+            {
+                roots = source?.Entries;
+                var sourceFolder = new FolderReference(transfer.Source.Path, transfer.SourceIdentity) { ResolvedPath = transfer.ResolvedSource };
+                reads = Match(captured, sourceFolder, roots, selection, ref markedNames, includesDescendants: true, token);
+            }
             var destination = new FolderReference(transfer.Destination, transfer.DestinationIdentity)
             {
                 ResolvedPath = transfer.ResolvedDestination

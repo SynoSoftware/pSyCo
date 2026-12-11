@@ -7,6 +7,28 @@ public enum ChecksumKind { Crc32, Md5, Sha1, Sha256, Sha384, Sha512, Sha3_256, S
 
 public static class ChecksumKinds
 {
+    private static readonly Dictionary<string, ChecksumKind> Extensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".sfv"] = ChecksumKind.Crc32, [".md5"] = ChecksumKind.Md5, [".md5sum"] = ChecksumKind.Md5, [".md5sums"] = ChecksumKind.Md5,
+        [".sha"] = ChecksumKind.Sha1, [".sha1"] = ChecksumKind.Sha1, [".sha1sum"] = ChecksumKind.Sha1, [".sha1sums"] = ChecksumKind.Sha1,
+        [".sha256"] = ChecksumKind.Sha256, [".sha256sum"] = ChecksumKind.Sha256, [".sha256sums"] = ChecksumKind.Sha256,
+        [".sha384"] = ChecksumKind.Sha384, [".sha512"] = ChecksumKind.Sha512, [".sha512sum"] = ChecksumKind.Sha512,
+        [".sha512sums"] = ChecksumKind.Sha512,
+        [".sha3_256"] = ChecksumKind.Sha3_256, [".sha3-256"] = ChecksumKind.Sha3_256,
+        [".sha3_384"] = ChecksumKind.Sha3_384, [".sha3-384"] = ChecksumKind.Sha3_384,
+        [".sha3_512"] = ChecksumKind.Sha3_512, [".sha3-512"] = ChecksumKind.Sha3_512,
+        [".blake3"] = ChecksumKind.Blake3, [".bk3"] = ChecksumKind.Blake3
+    };
+
+    /// <summary>The kind that a checksum file's name implies, such as <c>photos.sha256</c> or <c>md5sums</c>;
+    /// null for a name that is not a checksum file's.</summary>
+    public static ChecksumKind? FromFileName(string fileName)
+    {
+        if (Extensions.TryGetValue(Path.GetExtension(fileName), out var kind))
+            return kind;
+        return Extensions.TryGetValue("." + Path.GetFileName(fileName), out kind) ? kind : null;
+    }
+
     public static bool IsSupported(this ChecksumKind kind) => kind switch
     {
         ChecksumKind.Sha3_256 => SHA3_256.IsSupported,

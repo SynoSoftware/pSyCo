@@ -106,8 +106,8 @@ internal static class ChecksumChecks
 
         Require(ChecksumFile.CrcInName("episode[1234ABCD].mkv") == "1234abcd" && ChecksumFile.CrcInName("plain.mkv") is null,
             "A CRC32 in square brackets must be read from the name.");
-        Require(ChecksumFile.KindFromName("photos.sha256") == ChecksumKind.Sha256 &&
-            ChecksumFile.KindFromName("MD5SUMS") == ChecksumKind.Md5 && ChecksumFile.KindFromName("notes.txt") is null,
+        Require(ChecksumKinds.FromFileName("photos.sha256") == ChecksumKind.Sha256 &&
+            ChecksumKinds.FromFileName("MD5SUMS") == ChecksumKind.Md5 && ChecksumKinds.FromFileName("notes.txt") is null,
             "The checksum file's name must imply its kind.");
 
         static ChecksumLine[] Parse(string text, ChecksumKind kind) =>

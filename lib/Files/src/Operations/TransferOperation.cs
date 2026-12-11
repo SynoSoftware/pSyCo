@@ -6,9 +6,13 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-public sealed record TransferSelection(FolderReference Source, TransferDestination Destination, ImmutableArray<FolderEntry> Entries,
-    ExistingFiles Policy)
+/// <param name="Sources">The selected entries by the folder that holds them, each folder once. A Copy or Move takes
+/// the entries of every folder into <paramref name="Destination"/> as one operation.</param>
+public sealed record TransferSelection(ImmutableArray<SourceFolder> Sources, TransferDestination Destination, ExistingFiles Policy)
 {
+    public TransferSelection(FolderReference Source, TransferDestination Destination, ImmutableArray<FolderEntry> Entries,
+        ExistingFiles Policy) : this([new SourceFolder(Source, Entries)], Destination, Policy) { }
+
     public TransferSelection(string Source, TransferDestination Destination, ImmutableArray<FolderEntry> Entries, ExistingFiles Policy)
         : this(new FolderReference(Source), Destination, Entries, Policy) { }
 
@@ -18,6 +22,18 @@ public sealed record TransferSelection(FolderReference Source, TransferDestinati
     /// <summary>Copy or Move takes only the files that match, in the selection and in every folder below it.
     /// The entries it leaves out stay where they are and are counted in <see cref="TransferCounts.LeftOut"/>.</summary>
     public NameMask? Filter { get; init; }
+
+    internal TransferSource DescribeSource()
+    {
+        if (Sources.IsDefaultOrEmpty)
+            throw new ArgumentException("A transfer requires a source folder.", nameof(Sources));
+        SourceFolder[] selected = [.. Sources.Where(static source => !source.Entries.IsDefaultOrEmpty)];
+        return selected.Length > 1 ? new TransferSource.Selections([.. selected.Select(Part)])
+            : Part(selected.Length == 1 ? selected[0] : Sources[0]);
+
+        TransferSource.Selection Part(SourceFolder source) =>
+            new(source.Folder.Path, source.Entries, source.Folder.Identity) { Filter = Filter };
+    }
 }
 
 internal enum TransferAction { Copy, Move }
@@ -31,6 +47,22 @@ internal abstract record TransferSource(string Path, FileIdentity? Identity)
         internal ImmutableArray<FolderEntry> Taken => Filter?.TakenFrom(Entries) ?? Entries;
     }
     internal sealed record Folder(string Path, FileIdentity? Identity = null) : TransferSource(Path, Identity);
+
+    /// <summary>The selections of several folders that one Copy or Move takes into one destination.</summary>
+    /// <remarks><see cref="TransferSource.Path"/> is the folder that holds them all, for display.</remarks>
+    internal sealed record Selections(ImmutableArray<Selection> Folders)
+        : TransferSource(SourceFolder.CommonFolder(Folders.Select(static folder => folder.Path)), Identity: null);
+
+    /// <summary>The folders the transfer reads, in order.</summary>
+    internal ImmutableArray<TransferSource> Parts => this is Selections several
+        ? ImmutableArray<TransferSource>.CastUp(several.Folders) : [this];
+
+    /// <summary>The copy filter, which every selection of one request shares.</summary>
+    internal NameMask? CopyFilter => (Parts[0] as Selection)?.Filter;
+
+    /// <summary>The entries a Move takes from each folder.</summary>
+    internal TakenEntries TakenFolders =>
+        new([.. Parts.OfType<Selection>().Select(static part => new SourceFolder(new FolderReference(part.Path, part.Identity), part.Taken))]);
 }
 
 public enum TransferConflict { Replacement, DifferentKind, AmbiguousName, ContentMismatch, UnverifiedContent }
@@ -110,19 +142,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     internal event Action<Operation<TransferProgress, TransferReport>, TransferScope>? ScopeCaptured;
 
     /// <remarks>Stop interrupts a copy or prevents the next edit. A name conflict preserves the source and other entries continue.</remarks>
-    internal TransferRun Start(TransferSelection selection, TransferAction action, CancellationToken token,
-        CancellationToken laneToken)
+    /// <param name="source">The selection of one folder, or of several folders that go to one destination.</param>
+    internal TransferRun Start(TransferSource source, TransferDestination destination, ExistingFiles policy, TransferAction action,
+        CancellationToken token, CancellationToken laneToken)
     {
         var answers = new TransferAnswers();
-        var source = new TransferSource.Selection(selection.Source.Path, selection.Entries, selection.Source.Identity)
-        {
-            Filter = selection.Filter
-        };
-        var request = new TransferRequest(source, selection.Destination, selection.Policy, action);
+        var request = new TransferRequest(source, destination, policy, action);
         return new TransferRun(answers, (operation, stop) => RunAsync(request, operation, answers, stop), token, laneToken)
         {
-            Taken = action == TransferAction.Move
-                ? Task.FromResult<TakenEntries?>(new(selection.Source, source.Taken)) : null
+            Taken = action == TransferAction.Move ? Task.FromResult<TakenEntries?>(source.TakenFolders) : null
         };
     }
 
@@ -176,7 +204,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 saved.ObserveRecord(operation.SetRecoveryRecord);
                 var restored = (OperationRecovery.Saved.Transfer)saved.Intent;
                 var from = restored.DescribeSource();
-                taken?.TrySetResult(new(new(restored.Source.Path), ((TransferSource.Selection)from).Taken));
+                taken?.TrySetResult(from.TakenFolders);
                 var request = new TransferRequest(from, new TransferDestination.Root(restored.Destination.Path), restored.Policy,
                     kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy);
                 ScopeCaptured?.Invoke(operation, new(operation.Id, kind, request.Source, request.Destination.Path)
@@ -222,27 +250,31 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     {
         var (from, targetPath, _, action) = request;
         var sync = from is TransferSource.Folder;
+        var previous = (OperationRecovery.Saved.Transfer?)restored?.Intent;
+        var requested = from.Parts;
+        var sources = new List<SourcePart>(requested.Length);
+        // A source folder of several that cannot be used is reported, and the other folders still run.
+        var unavailable = ImmutableArray.CreateBuilder<TransferItem>();
         try
         {
             token.ThrowIfCancellationRequested();
             if (from is TransferSource.Selection selected && selected.Entries.IsDefaultOrEmpty)
                 return new TransferReport([], false);
 
-            var sourceOpen = OpenParent(from.Path, sync ? DirectoryAccess : EntryAccess.Traverse);
-            if (sourceOpen is EditParentOpen.Failed unavailableSource)
-                return new TransferReport([], false, unavailableSource.Outcome);
-            var source = ((EditParentOpen.Opened)sourceOpen).Parent;
-            using var sourceHandle = source.Handle;
-            var sourceError = sourceHandle.ReadIdentity(out var sourceId);
-            if (sourceError != 0)
-                return new TransferReport([], false, new EntryEditOutcome.Refused(source.Path, sourceError));
-            var previous = (OperationRecovery.Saved.Transfer?)restored?.Intent;
-            if ((previous is not null && sourceId != previous.Source.Identity) ||
-                (from.Identity is { } selectedFolder && sourceId.FileId != selectedFolder.FileId))
-                return new TransferReport([], false, new EntryEditOutcome.SourceChanged(source.Path));
+            var firstIndex = 0;
+            for (var index = 0; index < requested.Length; index++)
+            {
+                var part = requested[index];
+                var failure = OpenSource(part, index, firstIndex);
+                if (failure is not null && Drop(part.Path, failure) is { } refused)
+                    return refused;
+                // A new record lists only the folders that opened; a saved record lists every folder.
+                if (failure is null || previous is not null)
+                    firstIndex += (part as TransferSource.Selection)?.Entries.Length ?? 0;
+            }
+            if (sources.Count == 0)
+                return End();
 
-            OperationVolume? sourceVolume = null;
-            string? resolvedSource = null;
             OperationVolume? anchorVolume = null;
 
             token.ThrowIfCancellationRequested();
@@ -253,8 +285,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             else if (targetPath is TransferDestination.Typed typed && from is TransferSource.Selection selection)
             {
                 if (selection.Entries is not [var item])
-                    return new TransferReport([], false, new EntryEditOutcome.InvalidParent(typed.Path));
-                var resolved = OpenSelectedDestination(source, typed, item);
+                    return End(new EntryEditOutcome.InvalidParent(typed.Path));
+                var resolved = OpenSelectedDestination(sources[0].Parent, typed, item);
                 destinationOpen = resolved.Parent;
                 destinationName = resolved.Name;
             }
@@ -265,21 +297,21 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
             var unavailableDestination = (EditParentOpen.Failed)destinationOpen;
             if (previous is not null || unavailableDestination.Outcome is not EntryEditOutcome.Refused missing || !IsMissing(missing))
-                return new TransferReport([], false, unavailableDestination.Outcome);
-            if (IdentifySourceVolume() is { } sourceFailure)
-                return new TransferReport([], false, sourceFailure);
+                return End(unavailableDestination.Outcome);
+            if (IdentifySourceVolumes() is { } sourceFailure)
+                return sourceFailure;
 
             var components = new Stack<string>();
             var anchorOpen = FindDestinationAnchor(missing.Path, components, token);
             if (anchorOpen is EditParentOpen.Failed unavailableAnchor)
-                return new TransferReport([], false, unavailableAnchor.Outcome);
+                return End(unavailableAnchor.Outcome);
             var anchor = ((EditParentOpen.Opened)anchorOpen).Parent;
             using var anchorHandle = anchor.Handle;
             anchorVolume = OperationVolume.Read(anchorHandle);
             if (anchorVolume is null)
-                return new TransferReport([], false, new EntryEditOutcome.UnresolvedPath(anchor.Path));
+                return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
-            var turn = queue.Enqueue(OperationLane.Transfers, sourceVolume!.Devices.Concat(anchorVolume.Devices), progress.Id);
+            var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id);
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -287,22 +319,26 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 try
                 {
                     if (!await EnterAsync(work, stop).ConfigureAwait(false))
-                        return new TransferReport([], true);
+                        return End(stopped: true);
 
                     EditParent destination;
                     try
                     {
                         using var stall = new TransferStallWatch(work, TimeProvider.System, progress);
-                        using var watching = stall.Begin(new(source.Path, missing.Path));
+                        using var watching = stall.Begin(new(from.Path, missing.Path));
                         if (anchorHandle.ReadResolvedPath() is not { } resolvedAnchor)
-                            return new TransferReport([], false, new EntryEditOutcome.UnresolvedPath(anchor.Path));
+                            return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
                         var planned = Path.Join(resolvedAnchor, string.Join('\\', components));
-                        if ((CheckNewDestination(from, source, planned, missing.Path) ?? recovery?.CheckLocation(source, planned)) is { } refusal)
-                            return new TransferReport([], false, refusal);
+                        foreach (var part in sources)
+                        {
+                            if ((CheckNewDestination(part.Request, part.Parent, planned, missing.Path) ??
+                                recovery?.CheckLocation(part.Parent, planned)) is { } refusal)
+                                return End(refusal);
+                        }
 
                         var created = CreateDestination(anchor, components, stall, stop);
                         if (created is EditParentOpen.Failed failed)
-                            return new TransferReport([], false, failed.Outcome);
+                            return End(failed.Outcome);
                         destination = ((EditParentOpen.Opened)created).Parent;
                     }
                     finally
@@ -313,26 +349,85 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
-                    return new TransferReport([], true);
+                    return End(stopped: true);
                 }
             }
 
-            EntryEditOutcome? IdentifySourceVolume()
+            EntryEditOutcome? OpenSource(TransferSource part, int index, int first)
             {
-                if (sourceVolume is not null)
-                    return null;
-                sourceVolume = OperationVolume.Read(sourceHandle, resolve: !sync, out resolvedSource);
-                return sourceVolume is null ? new EntryEditOutcome.UnresolvedPath(source.Path)
-                    : CheckSourceVolume(sourceVolume.VolumeGuid);
+                var sourceOpen = OpenParent(part.Path, sync ? DirectoryAccess : EntryAccess.Traverse);
+                if (sourceOpen is EditParentOpen.Failed unavailableSource)
+                    return unavailableSource.Outcome;
+                var parent = ((EditParentOpen.Opened)sourceOpen).Parent;
+                var error = parent.Handle.ReadIdentity(out var identity);
+                EntryEditOutcome? failure = error != 0 ? new EntryEditOutcome.Refused(parent.Path, error)
+                    : previous is not null && identity != previous.Sources[index].Root.Identity ||
+                      part.Identity is { } selectedFolder && identity.FileId != selectedFolder.FileId
+                        ? new EntryEditOutcome.SourceChanged(parent.Path) : null;
+                if (failure is null)
+                    sources.Add(new SourcePart(part, parent, identity, index, first));
+                else
+                    parent.Handle.Dispose();
+                return failure;
             }
 
-            EntryEditOutcome? CheckSourceVolume(Guid? volume)
+            TransferReport? IdentifySourceVolumes()
             {
-                if (from.Identity is not { } expected)
+                foreach (var part in sources.ToArray())
+                {
+                    if (part.Volume is not null)
+                        continue;
+                    part.Volume = OperationVolume.Read(part.Parent.Handle, resolve: !sync, out var resolvedSource);
+                    part.ResolvedPath = resolvedSource;
+                    var failure = part.Volume is null ? new EntryEditOutcome.UnresolvedPath(part.Parent.Path)
+                        : CheckSourceVolume(part, part.Volume.VolumeGuid);
+                    if (failure is not null && Drop(part.Request.Path, failure, part) is { } refused)
+                        return refused;
+                }
+                return null;
+            }
+
+            static EntryEditOutcome? CheckSourceVolume(SourcePart part, Guid? volume)
+            {
+                if (part.Request.Identity is not { } expected)
                     return null;
                 if (volume is null)
-                    return new EntryEditOutcome.UnresolvedPath(source.Path);
-                return volume != expected.Volume ? new EntryEditOutcome.SourceChanged(source.Path) : null;
+                    return new EntryEditOutcome.UnresolvedPath(part.Parent.Path);
+                return volume != expected.Volume ? new EntryEditOutcome.SourceChanged(part.Parent.Path) : null;
+            }
+
+            // Returns the report to end with when no source folder is left to run.
+            TransferReport? Drop(string path, EntryEditOutcome failure, SourcePart? part = null)
+            {
+                if (requested.Length == 1)
+                    return End(failure);
+                unavailable.Add(new TransferItem.Edit(path, failure));
+                if (part is null)
+                    return null;
+                sources.Remove(part);
+                part.Dispose();
+                return sources.Count == 0 ? End() : null;
+            }
+
+            IEnumerable<DeviceId> Devices(OperationVolume destination) =>
+                sources.SelectMany(static part => part.Volume!.Devices).Concat(destination.Devices);
+
+            TransferScope Identify(TransferScope scope, Guid? destinationVolume, EntryIdentity destinationId)
+            {
+                var destinationIdentity = destinationVolume is { } guid ? new FileIdentity(guid, destinationId.FileId) : (FileIdentity?)null;
+                if (from is not TransferSource.Selections)
+                    return scope with
+                    {
+                        SourceIdentity = sources[0].FolderIdentity,
+                        DestinationIdentity = destinationIdentity,
+                        ResolvedSource = sources[0].ResolvedPath
+                    };
+                return scope with
+                {
+                    Source = new TransferSource.Selections([.. sources.Select(static part =>
+                        (TransferSource.Selection)part.Request with { Identity = part.FolderIdentity })]),
+                    DestinationIdentity = destinationIdentity
+                };
             }
 
             async Task<TransferReport> RunAtDestinationAsync(EditParent destination, OperationWork? scheduled, CancellationToken stop)
@@ -340,80 +435,93 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 using var destinationHandle = destination.Handle;
                 var error = destinationHandle.ReadIdentity(out var destinationId);
                 if (error != 0)
-                    return new TransferReport([], false, new EntryEditOutcome.Refused(destination.Path, error));
+                    return End(new EntryEditOutcome.Refused(destination.Path, error));
                 if (previous is not null && destinationId != previous.Destination.Identity)
-                    return new TransferReport([], false, new EntryEditOutcome.DestinationChanged(destination.Path));
-                if (sync && sourceId == destinationId)
-                    return new TransferReport([], false, new EntryEditOutcome.DestinationInsideSource(destination.Path));
-                if (sync && (CheckFolderDestination(source, destination) ?? CheckFolderDestination(destination, source)) is { } overlap)
-                    return new TransferReport([], false, overlap);
+                    return End(new EntryEditOutcome.DestinationChanged(destination.Path));
+                var source = sources[0];
+                if (sync && source.Identity == destinationId)
+                    return End(new EntryEditOutcome.DestinationInsideSource(destination.Path));
+                if (sync && (CheckFolderDestination(source.Parent, destination) ?? CheckFolderDestination(destination, source.Parent)) is { } overlap)
+                    return End(overlap);
 
-                var target = new MoveTarget(destination, destinationId, sourceId);
-                outputs?.Bind(new(source.Path, sourceId), new(destination.Path, destinationId));
+                outputs?.Bind(new(source.Parent.Path, source.Identity), new(destination.Path, destinationId));
                 var kind = sync ? (consent is null ? FileOperationKind.Sync : FileOperationKind.Mirror)
                     : action == TransferAction.Copy ? FileOperationKind.Copy : FileOperationKind.Move;
                 var scope = new TransferScope(progress.Id, kind, from, destination.Path)
                 {
                     DestinationName = destinationName,
-                    Reservations = from is TransferSource.Selection ? new DestinationReservations(destinationId) : null
+                    Reservations = sync ? null : new DestinationReservations(destinationId)
                 };
-                var prepared = new PreparedTransfer(source, target, request, progress, answers, outputs, Recovery: null,
-                    Continues: restored is not null) { Reservations = scope.Reservations, DestinationName = destinationName };
-                var sameVolumeMove = action == TransferAction.Move && sourceId.Volume == destinationId.Volume;
+                var sameVolumeMove = action == TransferAction.Move && sources.All(part => part.Identity.Volume == destinationId.Volume);
                 if (sameVolumeMove && recovery is null && scheduled is null)
                 {
-                    var localVolume = sourceHandle.ReadVolumeGuid();
-                    if (CheckSourceVolume(localVolume) is { } volumeFailure)
-                        return new TransferReport([], false, volumeFailure);
-                    if (localVolume is { } volume)
-                        scope = scope with
+                    foreach (var part in sources.ToArray())
+                    {
+                        var localVolume = part.Parent.Handle.ReadVolumeGuid();
+                        if (CheckSourceVolume(part, localVolume) is { } volumeFailure)
                         {
-                            SourceIdentity = new FileIdentity(volume, sourceId.FileId),
-                            DestinationIdentity = new FileIdentity(volume, destinationId.FileId)
-                        };
-                    ScopeCaptured?.Invoke(progress, scope);
-                    return await RunPreparedAsync(prepared with { SourceVolume = localVolume }, null, stop).ConfigureAwait(false);
+                            if (Drop(part.Request.Path, volumeFailure, part) is { } refused)
+                                return refused;
+                            continue;
+                        }
+                        part.VolumeGuid = localVolume;
+                    }
+                    ScopeCaptured?.Invoke(progress, Identify(scope, sources[0].VolumeGuid, destinationId));
+                    var direct = new PreparedTransfer([.. sources], destination, destinationId, request, progress, answers, outputs,
+                        Recovery: null, Continues: restored is not null) { Reservations = scope.Reservations, DestinationName = destinationName };
+                    return WithUnavailable(await RunPreparedAsync(direct, null, stop).ConfigureAwait(false));
                 }
 
-                if (IdentifySourceVolume() is { } refusal)
-                    return new TransferReport([], false, refusal);
-                var fromVolume = sourceVolume!;
-                var knownVolume = anchorVolume ?? (sourceId.Volume == destinationId.Volume && recovery is null ? fromVolume : null);
+                if (IdentifySourceVolumes() is { } refusal)
+                    return refusal;
+                var knownVolume = anchorVolume ?? (recovery is null
+                    ? sources.FirstOrDefault(part => part.Identity.Volume == destinationId.Volume)?.Volume : null);
                 string? resolvedDestination = null;
                 var to = knownVolume ?? OperationVolume.Read(destinationHandle, resolve: !sync, out resolvedDestination);
                 if (to is null)
-                    return new TransferReport([], false, new EntryEditOutcome.UnresolvedPath(destination.Path));
+                    return End(new EntryEditOutcome.UnresolvedPath(destination.Path));
                 if (!sync && knownVolume?.VolumeGuid is not null)
                     resolvedDestination = destinationHandle.ReadFinalPath(VolumePath.Guid, normalized: true);
 
                 if (previous is not null)
                 {
-                    if (fromVolume.Id != previous.SourceVolume)
-                        return new TransferReport([], false, new EntryEditOutcome.SourceChanged(source.Path));
+                    foreach (var part in sources.ToArray())
+                    {
+                        if (part.Volume!.Id != previous.Sources[part.Index].Volume &&
+                            Drop(part.Request.Path, new EntryEditOutcome.SourceChanged(part.Parent.Path), part) is { } refused)
+                            return refused;
+                    }
                     if (to.Id != previous.DestinationVolume)
-                        return new TransferReport([], false, new EntryEditOutcome.DestinationChanged(destination.Path));
+                        return End(new EntryEditOutcome.DestinationChanged(destination.Path));
                 }
+                foreach (var part in sources)
+                    part.VolumeGuid = part.Volume!.VolumeGuid;
                 using var newRecord = restored is null && recovery is not null
-                    ? recovery.Prepare(scope, new(source.Path, sourceId), fromVolume.Id,
-                        new(destination.Path, destinationId), to.Id, request.Policy, stop)
+                    ? recovery.Prepare(scope, [.. sources.Select(static part => part.Save())], new(destination.Path, destinationId), to.Id,
+                        request.Policy, stop)
                     : null;
                 newRecord?.ObserveRecord(progress.SetRecoveryRecord);
                 var recording = restored ?? newRecord;
-                ScopeCaptured?.Invoke(progress, scope with
+                ScopeCaptured?.Invoke(progress, Identify(scope, to.VolumeGuid, destinationId) with
                 {
-                    SourceIdentity = fromVolume.VolumeGuid is { } sourceGuid ? new FileIdentity(sourceGuid, sourceId.FileId) : null,
-                    DestinationIdentity = to.VolumeGuid is { } targetGuid ? new FileIdentity(targetGuid, destinationId.FileId) : null,
-                    ResolvedSource = resolvedSource,
                     ResolvedDestination = resolvedDestination,
                     RecoveryId = recording?.Id
                 });
-                if (recording is not null && recovery!.CheckLocation(source, destination) is { } storageFailure)
-                    return new TransferReport([], false, storageFailure);
-                prepared = prepared with
+                if (recording is not null)
                 {
-                    Recovery = recording,
-                    SourceVolume = fromVolume.VolumeGuid,
-                    CopyWorkers = action == TransferAction.Copy ? OperationVolume.CopyWorkers(fromVolume, to) : 1
+                    foreach (var part in sources)
+                    {
+                        if (recovery!.CheckLocation(part.Parent, destination) is { } storageFailure)
+                            return End(storageFailure);
+                    }
+                }
+                var prepared = new PreparedTransfer([.. sources], destination, destinationId, request, progress, answers, outputs,
+                    recording, Continues: restored is not null)
+                {
+                    Reservations = scope.Reservations,
+                    DestinationName = destinationName,
+                    // The slowest pair of a source volume and the destination decides how many files move at once.
+                    CopyWorkers = action == TransferAction.Copy ? sources.Min(part => OperationVolume.CopyWorkers(part.Volume!, to)) : 1
                 };
                 stop.ThrowIfCancellationRequested();
 
@@ -424,18 +532,28 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     report = await RunPreparedAsync(prepared, null, stop).ConfigureAwait(false);
                 else
                 {
-                    var id = queue.Enqueue(OperationLane.Transfers, fromVolume.Devices.Concat(to.Devices), progress.Id);
+                    var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id);
                     report = await queue.RunAsync(id, ExecuteAsync, stop).ConfigureAwait(false);
                 }
-                return newRecord?.Finish(report) ?? report;
+                return WithUnavailable(newRecord?.Finish(report) ?? report);
 
                 Task<TransferReport> ExecuteAsync(OperationWork work, CancellationToken workerToken) => consent is null
                     ? RunPreparedAsync(prepared, work, workerToken) : RunMirrorAsync(prepared, outputs!, consent, work, workerToken);
             }
+
+            TransferReport End(EntryEditOutcome? failure = null, bool stopped = false) => new(unavailable.ToImmutable(), stopped, failure);
+
+            TransferReport WithUnavailable(TransferReport report) => unavailable.Count == 0 ? report
+                : report with { Details = unavailable.ToImmutable().AddRange(report.Details) };
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return new TransferReport([], true);
+            return new TransferReport(unavailable.ToImmutable(), true);
+        }
+        finally
+        {
+            foreach (var part in sources)
+                part.Dispose();
         }
     }
 
@@ -471,29 +589,30 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     private async Task<TransferReport> RunPreparedAsync(PreparedTransfer transfer, OperationWork? work, CancellationToken token,
         Task? comparison = null)
     {
-        var (_, _, request, progress, answers, outputs, recoveryRecord, continues) = transfer;
-        var selection = request.Source as TransferSource.Selection;
+        var (sources, destination, destinationId, request, progress, answers, outputs, recoveryRecord, continues) = transfer;
+        var filter = request.Source.CopyFilter;
         // The index gives a folder's total with everything below it, so a filter that leaves out
         // folders has no total: the progress then shows amounts without a percent.
-        if (work.HasValue && selection?.Filter is not { ExcludesFolders: true })
-            progress.UpdateInBackground(stop => selection is null ? ReadFolderEstimateAsync(transfer.Source.Path, stop)
-                    : ReadEstimateAsync(transfer.Source.Path, selection.Taken, stop),
+        if (work.HasValue && filter is not { ExcludesFolders: true })
+            progress.UpdateInBackground(stop => request.Source is TransferSource.Folder
+                    ? ReadFolderEstimateAsync(sources[0].Parent.Path, stop) : ReadEstimateAsync(sources, stop),
                 static (current, estimate) => current with { Estimate = estimate }, token);
         using var stall = work is { } active ? new TransferStallWatch(active, TimeProvider.System, progress) : null;
         using var readAhead = request.Action == TransferAction.Copy ? new DirectoryReadAhead() : null;
-        using var hints = readAhead is not null && !continues && transfer.SourceVolume.HasValue && index is { } client
-            ? new FileHints(client, token) : null;
+        using var hints = readAhead is not null && !continues && sources.All(static part => part.VolumeGuid.HasValue) &&
+            index is { } client ? new FileHints(client, token) : null;
         var walk = new Walk(request.Policy,
             new Dispatch(request.Action, work, stall, progress, transfer.Reservations, work.HasValue ? transfer.CopyWorkers : 1),
             answers, token, outputs, recoveryRecord, continues, closing)
         {
             Hints = hints,
-            Filter = (request.Source as TransferSource.Selection)?.Filter
+            Filter = filter
         };
         try
         {
-            var roots = new Folders(transfer.Source, transfer.Target, token, readAhead) { SourceVolume = transfer.SourceVolume };
-            var finished = await walk.RunAsync(roots, request.Source, transfer.DestinationName).ConfigureAwait(false);
+            var roots = sources.Select(part => new Folders(part.Parent, new MoveTarget(destination, destinationId, part.Identity), token,
+                readAhead) { SourceVolume = part.VolumeGuid }).ToArray();
+            var finished = await walk.RunAsync(roots, sources, transfer.DestinationName).ConfigureAwait(false);
             if (finished && recoveryRecord?.WriteFailed != true)
                 finished = await walk.ApplyAnswersAsync(comparison).ConfigureAwait(false);
             return walk.Report(stopped: !finished || token.IsCancellationRequested);
@@ -515,6 +634,22 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             return null;
         var reply = await index.ReadTreeTotalsAsync(parent, [Path.GetFileName(path)], EstimateTimeout, token).ConfigureAwait(false);
         return reply is IndexOutcome<IndexedTreeTotals>.Available result ? new(result.Value.Items, result.Value.Bytes) : null;
+    }
+
+    /// <returns>The sum of every folder's estimate; null when one of them is unknown.</returns>
+    private async Task<TransferEstimate?> ReadEstimateAsync(ImmutableArray<SourcePart> sources, CancellationToken token)
+    {
+        ulong items = 0;
+        ulong bytes = 0;
+        foreach (var part in sources)
+        {
+            if (await ReadEstimateAsync(part.Parent.Path, ((TransferSource.Selection)part.Request).Taken, token).ConfigureAwait(false)
+                is not { } estimate || items > ulong.MaxValue - estimate.Items || bytes > ulong.MaxValue - estimate.Bytes)
+                return null;
+            items += estimate.Items;
+            bytes += estimate.Bytes;
+        }
+        return new TransferEstimate(items, bytes);
     }
 
     private async Task<TransferEstimate?> ReadEstimateAsync(string source, ImmutableArray<FolderEntry> entries,
@@ -571,14 +706,36 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     }
 
     private sealed record TransferRequest(TransferSource Source, TransferDestination Destination, ExistingFiles Policy, TransferAction Action);
-    private sealed record PreparedTransfer(EditParent Source, MoveTarget Target, TransferRequest Request,
-        Operation<TransferProgress, TransferReport> Progress, TransferAnswers Answers, MirrorOutputs? Outputs,
+    private sealed record PreparedTransfer(ImmutableArray<SourcePart> Sources, EditParent Destination, EntryIdentity DestinationId,
+        TransferRequest Request, Operation<TransferProgress, TransferReport> Progress, TransferAnswers Answers, MirrorOutputs? Outputs,
         OperationRecovery.Lease? Recovery, bool Continues)
     {
         internal DestinationReservations? Reservations { get; init; }
-        internal Guid? SourceVolume { get; init; }
         internal string? DestinationName { get; init; }
         internal int CopyWorkers { get; init; } = 1;
+    }
+
+    /// <summary>One source folder of a transfer, held open from preparation until the transfer ends.</summary>
+    /// <param name="Index">The folder's place among the request's folders and the saved record's folders.</param>
+    /// <param name="FirstIndex">The place of the folder's first entry in the saved record's selection.</param>
+    private sealed class SourcePart(TransferSource request, EditParent parent, EntryIdentity identity, int index, int firstIndex)
+        : IDisposable
+    {
+        internal TransferSource Request { get; } = request;
+        internal EditParent Parent { get; } = parent;
+        internal EntryIdentity Identity { get; } = identity;
+        internal int Index { get; } = index;
+        internal int FirstIndex { get; } = firstIndex;
+        internal OperationVolume? Volume { get; set; }
+        internal Guid? VolumeGuid { get; set; }
+        internal string? ResolvedPath { get; set; }
+
+        internal FileIdentity? FolderIdentity => VolumeGuid is { } volume ? new FileIdentity(volume, Identity.FileId) : null;
+
+        internal OperationRecovery.SavedSource Save() => new(new(Parent.Path, Identity), Volume!.Id,
+            (Request as TransferSource.Selection)?.Entries ?? []);
+
+        public void Dispose() => Parent.Handle.Dispose();
     }
 
     /// <param name="CopyWorkers">How many files a copy moves at once; above 1, the walk hands new files to workers.</param>
@@ -669,31 +826,36 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             };
         }
 
-        internal async Task<bool> RunAsync(Folders roots, TransferSource source, string? destinationName)
+        /// <param name="roots">The folders of <paramref name="sources"/>, in the same order.</param>
+        internal async Task<bool> RunAsync(Folders[] roots, ImmutableArray<SourcePart> sources, string? destinationName)
         {
             try
             {
-                if (source is TransferSource.Folder)
-                    return await SyncAsync(roots).ConfigureAwait(false);
+                if (sources[0].Request is TransferSource.Folder)
+                    return await SyncAsync(roots[0]).ConfigureAwait(false);
 
-                var selected = new HashSet<string>(StringComparer.Ordinal);
-                var entries = ((TransferSource.Selection)source).Entries;
-                for (var index = 0; index < entries.Length; index++)
+                for (var part = 0; part < sources.Length; part++)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var entry = entries[index];
-                    if (!selected.Add(entry.Name))
-                        continue;
-                    if (Filter?.Includes(entry.Name, entry.IsDirectory) == false)
+                    var selected = new HashSet<string>(StringComparer.Ordinal);
+                    var entries = ((TransferSource.Selection)sources[part].Request).Entries;
+                    for (var index = 0; index < entries.Length; index++)
                     {
-                        LeaveOut(entry, folder: null);
-                        continue;
-                    }
+                        token.ThrowIfCancellationRequested();
+                        var entry = entries[index];
+                        if (!selected.Add(entry.Name))
+                            continue;
+                        if (Filter?.Includes(entry.Name, entry.IsDirectory) == false)
+                        {
+                            LeaveOut(entry, folder: null);
+                            continue;
+                        }
 
-                    if (!await PlaceRootAsync(roots, entry, index, destinationName).ConfigureAwait(false) || !await DrainAsync().ConfigureAwait(false))
-                        return false;
-                    if (recoveryRecord?.WriteFailed == true)
-                        return true;
+                        if (!await PlaceRootAsync(roots[part], entry, sources[part].FirstIndex + index, destinationName).ConfigureAwait(false) ||
+                            !await DrainAsync().ConfigureAwait(false))
+                            return false;
+                        if (recoveryRecord?.WriteFailed == true)
+                            return true;
+                    }
                 }
                 return true;
             }

@@ -284,10 +284,12 @@ internal sealed class OperationQueue
         Commit(turn.Lane);
     }
 
+    internal const int MaximumLimit = 3;
+
     internal void SetLimit(OperationLane lane, int limit)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 3);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaximumLimit);
         lock (_gate)
         {
             var queue = GetLane(lane);
