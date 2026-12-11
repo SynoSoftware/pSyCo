@@ -20,6 +20,7 @@ public sealed partial class WorkStatus : UserControl
     private OperationActivity? _shown;
     private OperationActivity? _latestResult;
     private string? _notice;
+    private int _unfinished;
 
     internal WorkStatus(Operations operations, ICommand showOperations)
     {
@@ -36,6 +37,12 @@ public sealed partial class WorkStatus : UserControl
         };
         Show();
     }
+
+    /// <summary>
+    /// Raised with the number of unfinished operations and the status of the one the bar shows first, null when
+    /// none is unfinished.
+    /// </summary>
+    internal event Action<int, string?>? WorkChanged;
 
     /// <summary>Shows a refusal of something the person asked for. It stays until the person closes it.</summary>
     internal void ShowNotice(string message)
@@ -74,8 +81,11 @@ public sealed partial class WorkStatus : UserControl
                 Show();
                 break;
             case nameof(OperationActivity.Message) or nameof(OperationActivity.OverallFraction)
-                or nameof(OperationActivity.CanAct) when ReferenceEquals(activity, _shown) && _notice is null && !activity.HasEnded:
-                ShowActivity(activity);
+                or nameof(OperationActivity.CanAct) when ReferenceEquals(activity, _shown) && !activity.HasEnded:
+                if (_notice is null)
+                    ShowActivity(activity);
+                if (change.PropertyName == nameof(OperationActivity.Message))
+                    PublishWork();
                 break;
         }
     }
@@ -117,7 +127,11 @@ public sealed partial class WorkStatus : UserControl
             ShowText(CommandIcons.For(result.Kind), Tone.Neutral, result.Message, canClose: true);
         else
             Summary.Visibility = Visibility.Collapsed;
+        _unfinished = active;
+        PublishWork();
     }
+
+    private void PublishWork() => WorkChanged?.Invoke(_unfinished, _shown is { HasEnded: false } activity ? activity.Message : null);
 
     private void ShowActivity(OperationActivity activity)
     {

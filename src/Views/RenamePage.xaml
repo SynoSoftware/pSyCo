@@ -22,18 +22,29 @@
                     <StackPanel Spacing="12">
                         <TextBlock Text="Multi-Rename" Style="{StaticResource SurfaceTitleTextStyle}"
                                    AutomationProperties.HeadingLevel="Level1" />
-                        <controls:ActionButton Text="Reset" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
-                                               HorizontalAlignment="Stretch"
-                                               Command="{x:Bind Model.Reset, Mode=OneTime}"
-                                               ToolTipService.ToolTip="Set every rule to its default and drop the names typed in the list" />
+                        <ComboBox x:Name="SavedBox" Header="Saved renames" AccessKey="V" HorizontalAlignment="Stretch"
+                                  ToolTipService.ToolTip="Fill the rules from a saved rename (F2 or Alt+V)" />
+                        <controls:ButtonRow>
+                            <controls:ActionButton x:Name="SaveButton" Text="Save" Glyph="{x:Bind icons:Segoe.Save, Mode=OneTime}"
+                                                   ToolTipService.ToolTip="Save these rules under a name" />
+                            <controls:ActionButton x:Name="DeleteButton" Text="Delete" Glyph="{x:Bind icons:Segoe.Trash2, Mode=OneTime}"
+                                                   IsEnabled="{x:Bind Model.CanDeleteSaved, Mode=OneWay}"
+                                                   ToolTipService.ToolTip="Delete the saved rename chosen in Saved renames" />
+                            <controls:ActionButton Text="Reset" Glyph="{x:Bind icons:Segoe.RotateCcw, Mode=OneTime}"
+                                                   Command="{x:Bind Model.Reset, Mode=OneTime}"
+                                                   ToolTipService.ToolTip="Set every rule to its default and drop the names typed in the list" />
+                        </controls:ButtonRow>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="NameBox" Header="Name" AccessKey="M" IsSpellCheckEnabled="False"
-                                     Text="{x:Bind Model.NameMask, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTipService.ToolTip="The new name. [N] is the old name, [C] the counter (Alt+M)" />
+                            <!-- Editable combo boxes list each box's last texts. The page feeds the model from
+                                 their text boxes on each keystroke, because the combo box's Text changes only
+                                 when the text is committed. -->
+                            <ComboBox x:Name="NameBox" Header="Name" AccessKey="M" IsEditable="True" IsTextSearchEnabled="False"
+                                      HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="The new name. [N] is the old name, [C] the counter. Alt+Down lists the last names (Alt+M)" />
                             <controls:ActionButton x:Name="NameInsert" Grid.Column="1" VerticalAlignment="Bottom"
                                                    Text="Insert" Glyph="{x:Bind icons:Segoe.Plus, Mode=OneTime}"
                                                    ToolTipService.ToolTip="Insert a placeholder at the caret in Name" />
@@ -43,9 +54,9 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="ExtensionBox" Header="Extension" AccessKey="X" IsSpellCheckEnabled="False"
-                                     Text="{x:Bind Model.ExtensionMask, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTipService.ToolTip="The new extension. [E] is the old one; empty leaves out the dot (Alt+X)" />
+                            <ComboBox x:Name="ExtensionBox" Header="Extension" AccessKey="X" IsEditable="True" IsTextSearchEnabled="False"
+                                      HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="The new extension. [E] is the old one; empty leaves out the dot (Alt+X)" />
                             <controls:ActionButton x:Name="ExtensionInsert" Grid.Column="1" VerticalAlignment="Bottom"
                                                    Text="Insert" Glyph="{x:Bind icons:Segoe.Plus, Mode=OneTime}"
                                                    ToolTipService.ToolTip="Insert a placeholder at the caret in Extension" />
@@ -55,12 +66,12 @@
                     <StackPanel Spacing="12">
                         <TextBlock Text="Search and replace" Style="{StaticResource GroupTitleTextStyle}"
                                    AutomationProperties.HeadingLevel="Level2" />
-                        <TextBox Header="Search for" AccessKey="S" IsSpellCheckEnabled="False"
-                                 Text="{x:Bind Model.SearchFor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                 ToolTipService.ToolTip="* is any characters and ? one. | separates pairs, such as ä|ö (Alt+S)" />
-                        <TextBox Header="Replace with" AccessKey="E" IsSpellCheckEnabled="False"
-                                 Text="{x:Bind Model.ReplaceWith, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                 ToolTipService.ToolTip="| separates pairs, such as ae|oe. With a regular expression, $1 is the first group (Alt+E)" />
+                        <ComboBox x:Name="SearchBox" Header="Search for" AccessKey="S" IsEditable="True" IsTextSearchEnabled="False"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTipService.ToolTip="* is any characters and ? one. | separates pairs, such as ä|ö (Alt+S)" />
+                        <ComboBox x:Name="ReplaceBox" Header="Replace with" AccessKey="E" IsEditable="True" IsTextSearchEnabled="False"
+                                  HorizontalAlignment="Stretch"
+                                  ToolTipService.ToolTip="| separates pairs, such as ae|oe. With a regular expression, $1 is the first group (Alt+E)" />
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />

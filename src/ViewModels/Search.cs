@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Syno.Files;
 using Syno.Index;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
 
@@ -21,7 +22,7 @@ internal interface IResultSource
 }
 
 /// <summary>
-/// The Search page's state: the typed text and match options, the answer the index gave for them,
+/// The Search page's state: the typed text, match options and filters, the answer the index gave for them,
 /// the result windows read for the rows on screen and the selection, and the acts on the selected
 /// entries. A reply that no longer belongs to the latest request, or that arrives while the page
 /// is hidden, is dropped.
@@ -374,7 +375,7 @@ public sealed partial class Search : INotifyPropertyChanged
         return Task.CompletedTask;
     }
 
-    private bool IsSettled => _settledText == _text && _settledOptions == _options;
+    private bool IsSettled => _settledText == _text && _settledOptions == _options && _settledFilters == _filters;
 
     private void Stop()
     {
@@ -408,6 +409,7 @@ public sealed partial class Search : INotifyPropertyChanged
             return false;
 
         var options = _options;
+        var filters = _filters;
         var previous = _request;
         await using var request = new ReadCancellation();
         _request = request;
@@ -420,19 +422,19 @@ public sealed partial class Search : INotifyPropertyChanged
             var query = reorder?.Query;
             if (reorder is null)
             {
-                if (string.IsNullOrWhiteSpace(text))
+                if (string.IsNullOrWhiteSpace(text) && filters.IsClear)
                 {
-                    SettleText(text, options, null);
+                    SettleText(text, options, filters, null);
                     ShowAnswer(null);
                     return true;
                 }
                 try
                 {
-                    query = SearchQuery.Parse(text, options);
+                    query = Compose(text, options, filters);
                 }
                 catch (QuerySyntaxException error)
                 {
-                    SettleText(text, options, error);
+                    SettleText(text, options, filters, error);
                     Present();
                     return true;
                 }
@@ -454,7 +456,7 @@ public sealed partial class Search : INotifyPropertyChanged
                 return false;
 
             if (reorder is null)
-                SettleText(text, options, null);
+                SettleText(text, options, filters, null);
             _isSearching = false;
             ShowAnswer(answer);
             return true;
@@ -563,10 +565,11 @@ public sealed partial class Search : INotifyPropertyChanged
         return ReadWindowsAsync();
     }
 
-    private void SettleText(string text, QueryOptions options, QuerySyntaxException? error)
+    private void SettleText(string text, QueryOptions options, SearchFilters filters, QuerySyntaxException? error)
     {
         _settledText = text;
         _settledOptions = options;
+        _settledFilters = filters;
         _queryError = error;
         _actionError = null;
         _isSearching = false;
@@ -768,7 +771,9 @@ public sealed partial class Search : INotifyPropertyChanged
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
 
-    private static string Describe(QuerySyntaxException error) => $"Column {error.Column}: {error.Message}";
+    // A filter's error has no column, because the person did not type its text.
+    private static string Describe(QuerySyntaxException error) =>
+        error.Column > 0 ? $"Column {error.Column}: {error.Message}" : error.Message;
 
     private static string Describe(IndexFailure failure) => failure.Kind switch
     {
@@ -891,8 +896,8 @@ public sealed partial class Search : INotifyPropertyChanged
                 }
                 case SearchOpening.Filesystem disk:
                 {
-                    // A disk walk needs a scope, which this page does not set yet, so it lists
-                    // the first page and says that the walk stopped there.
+                    // A disk walk of the Location folder lists its first page and says that the
+                    // walk stopped there.
                     var rows = disk.Page.Rows;
                     var answer = new Answer(Positions((ulong)rows.Count, taken), (ulong)rows.Count, query, taken)
                     {

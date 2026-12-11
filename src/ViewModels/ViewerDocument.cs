@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Text;
 using Syno.Files;
@@ -16,7 +17,8 @@ internal sealed record ArchiveFile(OpenedArchive Archive, string Entry, string V
 /// One Viewer window's document: the open file, the mode and encoding the page shows in, the page
 /// on screen and the selection. The page is read at a byte position, and only the rows the window
 /// shows are read, so a file of any size opens at once. A reply that no longer belongs to the
-/// latest request is dropped; a closed document drops every reply.
+/// latest request is dropped; a closed document drops every reply. With several files, as from
+/// marked files, Next file and Previous file show the others in the same window.
 /// </summary>
 public sealed class ViewerDocument : INotifyPropertyChanged
 {
@@ -28,6 +30,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     // Find opens with what was looked for last, in any Viewer.
     private static string s_lastFind = string.Empty;
 
+    private readonly ImmutableArray<string> _files;
+    private int _fileIndex;
     private string _path;
     private readonly ArchiveFile? _archiveFile;
     // The copy of the archive's file that the Viewer reads; removed when the Viewer closes.
@@ -75,13 +79,24 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     /// <param name="path">The file; for <paramref name="archiveFile"/>, its path below the archive file, which names it.</param>
     internal ViewerDocument(string path, Func<string, Task<bool>> putOnClipboard, ArchiveFile? archiveFile = null)
+        : this([path], 0, putOnClipboard, archiveFile)
     {
-        _path = path;
+    }
+
+    /// <param name="files">The files Next file and Previous file move through; <paramref name="index"/> is the one shown first.</param>
+    internal ViewerDocument(ImmutableArray<string> files, int index, Func<string, Task<bool>> putOnClipboard,
+        ArchiveFile? archiveFile = null)
+    {
+        _files = files;
+        _fileIndex = Math.Clamp(index, 0, files.Length - 1);
+        _path = files[_fileIndex];
         _archiveFile = archiveFile;
         _putOnClipboard = putOnClipboard;
-        Name = System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : path;
+        Name = FileNameOf(_path);
         _findText = s_lastFind;
         Reload = new(() => _ = Work.ObserveAsync(OpenAsync()), () => !_isClosed);
+        NextFile = new(() => ShowFile(_fileIndex + 1), () => !_isClosed && _fileIndex < _files.Length - 1);
+        PreviousFile = new(() => ShowFile(_fileIndex - 1), () => !_isClosed && _fileIndex > 0);
         Copy = new(() => _ = Work.ObserveAsync(CopyAsync()), () => HasSelection);
         SelectAll = new(() => SetSelection(null, all: true), IsShown);
         FindNext = new(() => _ = Work.ObserveAsync(FindAsync(ViewerFindDirection.Forward)), CanFind);
@@ -93,9 +108,12 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public string Name { get; }
+    public string Name { get; private set; }
 
-    public string Title => $"{Name} – View";
+    public string Title => _files.Length > 1 ? $"{Name} ({_fileIndex + 1} of {_files.Length}) – View" : $"{Name} – View";
+
+    /// <summary>"Text" or "Hex" while a page shows.</summary>
+    public string ModeName => !IsPageShown ? string.Empty : _mode == ViewerMode.Hex ? "Hex" : "Text";
 
     public ViewerState State { get; private set; }
 
@@ -195,6 +213,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     /// <summary>Opens the file again and reads its length again, as Total Commander's F2 does; Retry runs it too.</summary>
     public OperationCommand Reload { get; }
+
+    /// <summary>Shows the next of the files, as Total Commander's N; the last file has none.</summary>
+    public OperationCommand NextFile { get; }
+
+    public OperationCommand PreviousFile { get; }
 
     public OperationCommand Copy { get; }
 
@@ -474,6 +497,36 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         return CloseFileAsync(file, copy);
     }
 
+    /// <summary>
+    /// Shows another of the files from its start, in the mode and encoding its first bytes suggest, as a new Viewer
+    /// would. The page of the file before stays until the other file has opened.
+    /// </summary>
+    private void ShowFile(int index)
+    {
+        if (_isClosed || index < 0 || index >= _files.Length || index == _fileIndex)
+            return;
+        _task?.Cancel();
+        _task = null;
+        SetTaskLabel(null);
+        SetNotice(null, ViewerNoticeKind.None);
+        _fileIndex = index;
+        _path = _files[index];
+        Name = FileNameOf(_path);
+        _hasPage = false;
+        _selection = null;
+        _anchor = null;
+        _isAllSelected = false;
+        if (IsShown())
+            Render();
+        Raise(nameof(Name));
+        Raise(nameof(Title));
+        NextFile.Refresh();
+        PreviousFile.Refresh();
+        _ = Work.ObserveAsync(OpenAsync());
+    }
+
+    private static string FileNameOf(string path) => System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : path;
+
     private static async Task CloseFileAsync(ViewerFile? file, ViewCopy? copy)
     {
         if (file is not null)
@@ -622,7 +675,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     }
 
     /// <summary>Reads whole lines; the engine may return a short page, so it continues from the last line.</summary>
-    private static async Task<IReadOnlyList<ViewerTextLine>> ReadLinesAsync(ViewerFile file, ViewerEncoding encoding,
+    internal static async Task<IReadOnlyList<ViewerTextLine>> ReadLinesAsync(ViewerFile file, ViewerEncoding encoding,
         long from, int count, CancellationToken token)
     {
         var lines = new List<ViewerTextLine>(count);
@@ -783,6 +836,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         Highlights = highlights;
         Raise(nameof(PageText));
         Raise(nameof(Mode));
+        Raise(nameof(ModeName));
         Raise(nameof(IsText));
         Raise(nameof(IsHex));
         Raise(nameof(Encoding));
@@ -1091,7 +1145,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     }
 
     // Windows' own words for the failure, such as "Access is denied.", when it is a Windows error.
-    private static string Describe(Exception error) =>
+    internal static string Describe(Exception error) =>
         ((uint)error.HResult & 0xFFFF0000u) == 0x80070000u
             ? new Win32Exception(error.HResult & 0xFFFF).Message
             : error.Message;
@@ -1112,6 +1166,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         {
             Raise(nameof(State));
             Raise(nameof(IsPageShown));
+            Raise(nameof(ModeName));
             Raise(nameof(CanRetry));
         }
         Raise(nameof(EmptyTitle));

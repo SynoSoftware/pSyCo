@@ -45,7 +45,9 @@ public sealed partial class App : Application
                 Exit();
                 return;
             case InstanceClaim.Unanswered unanswered:
-                await RunningInstance.ShowUnansweredAsync(unanswered, directories.Data);
+                // Nobody waits for a start at sign-in, so it ends without a message.
+                if (!request.IsSignIn)
+                    await RunningInstance.ShowUnansweredAsync(unanswered, directories.Data);
                 Exit();
                 return;
             case InstanceClaim.Claimed claimed:
@@ -61,6 +63,7 @@ public sealed partial class App : Application
         var viewFolder = Path.Combine(directories.Data, "View");
         await Task.Run(() => EmptyViewFolder(viewFolder));
         var readingPreferences = PreferencesFile.OpenAsync(directories.Data);
+        var readingSignIn = SignInStart.ReadAsync(request.DataFolder);
         var store = new ViewStateFile(directories.Data);
         var loaded = await store.LoadAsync();
         if (loaded.Error is { } error)
@@ -77,7 +80,8 @@ public sealed partial class App : Application
         // One index connection serves the folder panels, Search and the operations' size totals.
         var index = new IndexClient();
         var operations = FileOperations.OpenAsync(Path.Combine(directories.Data, "Operations"), index);
-        _window = new MainWindow(store, state, preferences, index, operations, viewFolder);
+        _window = new MainWindow(store, state, preferences, index, operations, viewFolder, await readingSignIn,
+            new RenameRulesFile(directories.Data));
         _window.Accept(request);
         if (_instance is { } instance)
         {

@@ -527,6 +527,8 @@ public sealed class OperationRow : INotifyPropertyChanged
         ExtractActivity { Report.Stopped: true } => OperationState.Stopped,
         PackActivity { Report.Result: ArchiveWrite.Stopped } => OperationState.Stopped,
         PackActivity { Report.Result: not ArchiveWrite.Written } or PackActivity { Report: null } => OperationState.Failed,
+        ArchiveTestActivity { Report: null } or ArchiveTestActivity { Report.Failure: not null } => OperationState.Failed,
+        ArchiveTestActivity { Report.Stopped: true } => OperationState.Stopped,
         _ => Report.Count != 0 ? OperationState.Issues : OperationState.Finished
     };
 }
@@ -634,7 +636,9 @@ public sealed class OperationDetail : INotifyPropertyChanged
     {
         var file = transfer?.CurrentFile;
         File = file?.Name ?? OperationText.None;
-        FilePercent = file is { TotalBytes: { } total and > 0 } current
+        FilePercent = file is { BytesVerified: { } verified, TotalBytes: { } size and > 0 }
+            ? OperationText.Percent(Math.Min(1, (double)verified / size))
+            : file is { TotalBytes: { } total and > 0 } current
             ? OperationText.Percent((double)current.BytesReady / total) : OperationText.None;
     }
 
@@ -763,6 +767,13 @@ internal static class OperationText
                     if (ExtractActivity.NeedsAttention(item.Outcome))
                         lines.Add(Line(Path.Join(activity.Destination, item.Path), Reason(item.Outcome)));
                 }
+                break;
+            case ArchiveTestActivity { Report: { } report }:
+                if (report.Failure is { } testFailure)
+                    lines.Add(Line(activity.Source, $"Reading stopped before the end: {testFailure.Message.TrimEnd('.')}"));
+                foreach (var problem in report.Problems)
+                    lines.Add(Line(Path.Join(activity.Source, problem.Path), problem.Outcome is ExtractOutcome.Damaged
+                        ? "It is damaged: its data does not match the checksum the archive stores" : Reason(problem.Outcome)));
                 break;
             case PackActivity { Report: { } report }:
                 if (report.Result is ArchiveWrite.Failed failedWrite)
@@ -896,6 +907,8 @@ internal static class OperationText
         EntryEditOutcome.RecoveryStorageOverlap => "It holds the recovery folder",
         EntryEditOutcome.ReplacementIncomplete incomplete => $"The old item couldn't be replaced: {Reason(incomplete.Failure)}",
         EntryEditOutcome.Refused refused => WindowsMessage(refused.WindowsError),
+        EntryEditOutcome.OutsideBase => "Its folder isn’t inside the folder whose paths are kept, so it stayed",
+        EntryEditOutcome.CopyDiffers differs => $"The copy read back differs from the source. Check the copy: {differs.Path}",
         _ => "It needs attention"
     };
 
@@ -918,6 +931,8 @@ internal static class OperationText
         EntryEditOutcome.RecoveryStorageOverlap overlap => overlap.Path,
         EntryEditOutcome.ReplacementIncomplete incomplete => incomplete.Path,
         EntryEditOutcome.Refused refused => refused.Path,
+        EntryEditOutcome.OutsideBase outside => outside.Path,
+        EntryEditOutcome.CopyDiffers differs => differs.Path,
         _ => null
     };
 

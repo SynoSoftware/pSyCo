@@ -1,0 +1,17 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.IndexRepairView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls">
+    <!-- In Search's failure state: why the index service can't search, what the person can do, and its fix. -->
+    <StackPanel x:Name="Body" Spacing="12" HorizontalAlignment="Center" Visibility="Collapsed">
+        <TextBlock x:Name="Cause" Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                   HorizontalAlignment="Center" TextAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.AutomationId="SearchIndexCause" />
+        <TextBlock x:Name="Instruction" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap"
+                   HorizontalAlignment="Center" TextAlignment="Center" IsTextSelectionEnabled="True"
+                   AutomationProperties.LiveSetting="Polite" />
+        <controls:ActionButton x:Name="FixButton" HorizontalAlignment="Center" Click="OnFix"
+                               AutomationProperties.AutomationId="SearchIndexFix" />
+    </StackPanel>
+</UserControl>

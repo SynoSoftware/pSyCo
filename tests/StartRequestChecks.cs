@@ -1,4 +1,5 @@
 using System.Text;
+using Syno.Index;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services.Desktop;
 
@@ -33,6 +34,20 @@ static class StartRequestChecks
         var data = Parse("--data-dir", "state", "--open", @"E:\");
         Check(data.DataFolder == @"C:\StartFolder\state" && data.Action == new StartAction.Open(@"E:\") && data.Problems.IsEmpty,
             "--data-dir and an action did not apply together.");
+
+        var shaped = Parse("--sort", "size", "--search", "x", "--location", "docs", "--match-mode", "whole-words",
+            "--match-case", "on", "--sort-direction", "descending");
+        Check(shaped.Action == new StartAction.Search("x", @"C:\StartFolder\docs", QueryMatch.WholeWords, MatchCase: true,
+                  SortKey: SearchSortKey.Size, Descending: true) && shaped.Problems.IsEmpty,
+            "A --search option was lost, or an option before --search did not apply.");
+        Check(Parse("--location", @"D:\Work").Action == new StartAction.Search(null, @"D:\Work"),
+            "--location alone did not show Search in that folder.");
+        var unmatched = Parse("--search", "x", "--match-mode", "fuzzy");
+        Check(unmatched.Action == new StartAction.Search("x") && unmatched.Problems is [var mode] && mode.Contains("“--match-mode fuzzy”"),
+            "An unknown match mode was used, or it hid the search.");
+        var alone = Parse("--sort", "size", @"E:\");
+        Check(alone.Action == new StartAction.Open(@"E:\") && alone.Problems is [var sort] && sort.Contains("“--sort”"),
+            "A sort without --search was not named, or it hid the folder.");
 
         var missing = Parse("--open", @"E:\", "--search");
         Check(missing.Action == new StartAction.Open(@"E:\") && missing.Problems is [var needs] && needs.Contains("“--search”"),

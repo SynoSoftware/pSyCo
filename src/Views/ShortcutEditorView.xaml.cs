@@ -23,7 +23,7 @@ public sealed partial class ShortcutEditorView : UserControl
             CommandList.Selection = new Selection([row], row);
         CommandList.SelectionChanged += (_, selection) =>
             Model.Select((selection.Current ?? selection.Items.FirstOrDefault()) as ShortcutRow);
-        KeyBox.PreviewKeyDown += OnKey;
+        KeyBox.KeyCaptured += Model.Capture;
         // The model outlives this view, so the view stops observing it when Settings removes the view.
         Unloaded += (_, _) => Bindings.StopTracking();
     }
@@ -33,6 +33,25 @@ public sealed partial class ShortcutEditorView : UserControl
     internal static bool HasRow(ShortcutRow? row) => row is not null;
     internal static string AssignWord(bool taken) => taken ? "Replace" : "Assign";
     internal static string AssignGlyph(bool taken) => taken ? Segoe.RefreshCw : Segoe.Plus;
+
+    private void OnAssign(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.AssignAsync());
+    private void OnRemove(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.RemoveAsync());
+    private void OnReset(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.ResetAsync());
+    private void OnResetAll(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.ResetAllAsync());
+}
+
+/// <summary>The box that takes a pressed key for a shortcut. The window's shortcuts do not run while it has the focus.</summary>
+public sealed partial class ShortcutKeyBox : TextBox
+{
+    public ShortcutKeyBox()
+    {
+        IsReadOnly = true;
+        IsSpellCheckEnabled = false;
+        PreviewKeyDown += OnKey;
+    }
+
+    /// <summary>Raised with each key the person presses in the box, with the modifiers held.</summary>
+    internal event Action<Shortcut>? KeyCaptured;
 
     // Tab and Shift+Tab still move the focus, and Esc still leaves; every other key with its modifiers is the key.
     private void OnKey(object sender, KeyRoutedEventArgs args)
@@ -49,24 +68,9 @@ public sealed partial class ShortcutEditorView : UserControl
         if (args.Key == VirtualKey.Tab && (modifiers & ~VirtualKeyModifiers.Shift) == VirtualKeyModifiers.None)
             return;
         args.Handled = true;
-        Model.Capture(new Shortcut(args.Key, modifiers));
+        KeyCaptured?.Invoke(new Shortcut(args.Key, modifiers));
     }
 
     private static bool IsDown(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
-
-    private void OnAssign(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.AssignAsync());
-    private void OnRemove(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.RemoveAsync());
-    private void OnReset(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.ResetAsync());
-    private void OnResetAll(object sender, RoutedEventArgs args) => _ = Work.ObserveAsync(Model.ResetAllAsync());
-}
-
-/// <summary>The box that takes a pressed key for the shortcut editor. The window's shortcuts do not run while it has the focus.</summary>
-public sealed partial class ShortcutKeyBox : TextBox
-{
-    public ShortcutKeyBox()
-    {
-        IsReadOnly = true;
-        IsSpellCheckEnabled = false;
-    }
 }

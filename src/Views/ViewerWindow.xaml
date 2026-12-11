@@ -15,6 +15,9 @@
         </Grid.RowDefinitions>
         <MenuBar x:Name="Menus">
             <MenuBarItem Title="File" AccessKey="F">
+                <MenuFlyoutItem Text="Next file" Command="{x:Bind Model.NextFile, Mode=OneTime}" KeyboardAcceleratorTextOverride="N" />
+                <MenuFlyoutItem Text="Previous file" Command="{x:Bind Model.PreviousFile, Mode=OneTime}" KeyboardAcceleratorTextOverride="P" />
+                <MenuFlyoutSeparator />
                 <MenuFlyoutItem Text="Reload" Command="{x:Bind Model.Reload, Mode=OneTime}" KeyboardAcceleratorTextOverride="F2" />
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem x:Name="CloseItem" Text="Close" KeyboardAcceleratorTextOverride="Esc" />
@@ -35,6 +38,10 @@
                 <MenuFlyoutSeparator />
                 <ToggleMenuFlyoutItem Text="Wrap long lines" Command="{x:Bind Model.ToggleWrap, Mode=OneTime}"
                                       KeyboardAcceleratorTextOverride="W" IsChecked="{x:Bind Model.Wrap, Mode=OneWay}" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem x:Name="ZoomInItem" Text="Zoom in" KeyboardAcceleratorTextOverride="Ctrl+Plus" />
+                <MenuFlyoutItem x:Name="ZoomOutItem" Text="Zoom out" KeyboardAcceleratorTextOverride="Ctrl+Minus" />
+                <MenuFlyoutItem x:Name="ZoomResetItem" Text="Restore default zoom" KeyboardAcceleratorTextOverride="Ctrl+0" />
             </MenuBarItem>
             <MenuBarItem x:Name="EncodingMenu" Title="Encoding" AccessKey="N" />
         </MenuBar>
@@ -93,7 +100,7 @@
                                   HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                   ZoomMode="Disabled" Padding="10,8" Background="Transparent"
                                   Visibility="{x:Bind Model.IsPageShown, Mode=OneWay}"
-                                  AutomationProperties.Name="{x:Bind Model.Name, Mode=OneTime}">
+                                  AutomationProperties.Name="{x:Bind Model.Name, Mode=OneWay}">
                         <TextBlock x:Name="Page" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                    TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
@@ -117,12 +124,14 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{x:Bind Model.EncodingName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
-                <TextBlock Grid.Column="1" Text="{x:Bind Model.SizeText, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
-                <Grid Grid.Column="2" ColumnSpacing="8">
+                <TextBlock Text="{x:Bind Model.ModeName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Model.EncodingName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                <TextBlock Grid.Column="2" Text="{x:Bind Model.SizeText, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                <Grid Grid.Column="3" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -133,7 +142,7 @@
                     <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
                 </Grid>
-                <TextBlock Grid.Column="3" Text="{x:Bind Model.PositionText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                <TextBlock Grid.Column="4" Text="{x:Bind Model.PositionText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                            AutomationProperties.Name="Position" />
             </Grid>
         </Grid>

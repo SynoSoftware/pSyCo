@@ -24,6 +24,15 @@ public sealed record Preferences
     /// <summary>The keys of each command whose keys differ from its default keys. An empty list removes every key.</summary>
     public ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Shortcuts { get; init; } =
         ImmutableDictionary<CommandId, ImmutableArray<Shortcut>>.Empty;
+
+    /// <summary>Closing the window hides it and leaves pSyCo in the notification area; only Exit ends it.</summary>
+    public bool KeepRunning { get; init; }
+
+    /// <summary>The key that shows Commander from any program; null for none.</summary>
+    public Shortcut? ShowCommanderShortcut { get; init; }
+
+    /// <summary>The key that shows Search from any program; null for none.</summary>
+    public Shortcut? ShowSearchShortcut { get; init; }
 }
 
 /// <summary>

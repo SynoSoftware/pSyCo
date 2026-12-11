@@ -1,18 +1,9 @@
+using System.Runtime.InteropServices;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
-
-internal abstract record CompareOpening
-{
-    private CompareOpening() { }
-
-    internal sealed record ChooseFiles(CompareTargets Targets) : CompareOpening;
-    internal sealed record BuiltIn(CompareSession Session) : CompareOpening;
-    internal sealed record External : CompareOpening;
-    internal sealed record Failed(CompareTargets.Pair Targets, Exception Error) : CompareOpening;
-}
 
 /// <summary>Owns one Compare window's revision, pending save, and open Hex files on the window thread.</summary>
 internal sealed class CompareSession : IAsyncDisposable
@@ -25,16 +16,24 @@ internal sealed class CompareSession : IAsyncDisposable
     private Task? _close;
     private bool _closed;
 
-    private CompareSession(ContentComparison result, ViewerFile[] files)
+    private CompareSession(ContentComparison result, ViewerFile[] files, ViewerEncoding leftEncoding, ViewerEncoding rightEncoding)
     {
         Result = result;
         _files = files;
+        LeftEncoding = leftEncoding;
+        RightEncoding = rightEncoding;
     }
 
     internal ContentComparison Result { get; private set; }
     internal bool HasChanges => Result is ContentComparison.Text text &&
         (text.Result.Left.IsModified || text.Result.Right.IsModified);
     internal bool IsSaving => _save is not null;
+
+    /// <summary>The encoding each side was read in: the one chosen for it, or the one the Viewer detects.</summary>
+    internal ViewerEncoding LeftEncoding { get; }
+
+    /// <inheritdoc cref="LeftEncoding"/>
+    internal ViewerEncoding RightEncoding { get; }
 
     internal event EventHandler? Changed;
 
@@ -50,7 +49,8 @@ internal sealed class CompareSession : IAsyncDisposable
             var result = await ContentComparison.ScanAsync(files[0], files[1], options, binary, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             keepFiles = result is ContentComparison.Binary;
-            return new(result, keepFiles ? files : []);
+            return new(result, keepFiles ? files : [],
+                options?.LeftEncoding ?? files[0].Format.Encoding, options?.RightEncoding ?? files[1].Format.Encoding);
         }
         finally
         {
@@ -60,6 +60,19 @@ internal sealed class CompareSession : IAsyncDisposable
     }
 
     internal Task EditAsync(CompareSide side, string text) => ChangeAsync((revision, token) => revision.EditAsync(side, text, token));
+
+    /// <summary>
+    /// Puts <paramref name="text"/> in place of the line that a row shows on <paramref name="side"/>, or, where that
+    /// side has no line in the row, before its next line. Refused when the rows changed since they were displayed.
+    /// </summary>
+    internal Task<bool> EditRowAsync(TextComparison displayed, CompareSide side, int row, string text) =>
+        ChangeAsync((revision, token) => Task.Run(() =>
+        {
+            var line = revision.LineAt(side, row);
+            var hasLine = row < revision.RowCount && revision.LineAt(side, row + 1) > line;
+            var document = side == CompareSide.Left ? revision.Left : revision.Right;
+            return revision.EditAsync(side, Replace(document, line, hasLine, text), token);
+        }, token), displayed);
 
     internal Task<bool> MergeAsync(TextComparison displayed, CompareSide side, TextRowRange rows) =>
         ChangeAsync((revision, token) => revision.MergeAsync(side, rows, token), displayed);
@@ -129,12 +142,34 @@ internal sealed class CompareSession : IAsyncDisposable
         {
             _lifetime.Token.ThrowIfCancellationRequested();
             var revision = Text();
-            if (expected is not null && !ReferenceEquals(revision, expected))
+            if (expected is not null && !ShowsSameRows(revision, expected))
                 return false;
             var revised = await change(revision, _lifetime.Token);
             Publish(revised);
             return true;
         });
+    }
+
+    // A finished save gives a new revision with the same text and rows, so a change that the person aimed at the
+    // rows before it still lands where they aimed it.
+    private static bool ShowsSameRows(TextComparison revision, TextComparison displayed) =>
+        ReferenceEquals(revision, displayed) || (revision.Changes == displayed.Changes &&
+            ReferenceEquals(revision.Left.Text, displayed.Left.Text) && ReferenceEquals(revision.Right.Text, displayed.Right.Text));
+
+    private static string Replace(ComparisonText document, int line, bool hasLine, string text)
+    {
+        var whole = document.Text;
+        if (line < document.Lines.Length)
+        {
+            // Each line is a slice of the side's text, so its place in that text is the slice's start.
+            if (!MemoryMarshal.TryGetString(document.Lines[line], out _, out var start, out var length))
+                throw new InvalidOperationException("A comparison line is not part of its text.");
+            return hasLine
+                ? string.Concat(whole.AsSpan(0, start), text, whole.AsSpan(start + length))
+                : string.Concat(whole.AsSpan(0, start), text + "\n", whole.AsSpan(start));
+        }
+        var separator = whole.Length == 0 || whole[^1] is '\n' or '\r' ? string.Empty : "\n";
+        return string.Concat(whole, separator, text);
     }
 
     private async Task CompleteSaveAsync(Task<TextComparison> captured, ComparisonSaveTarget? left, ComparisonSaveTarget? right,

@@ -7,21 +7,30 @@
     xmlns:local="using:Syno.SyCo.Views"
     xmlns:table="using:Syno.TableView"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
-    <Grid Padding="10,8" RowSpacing="8">
+    <!-- Margins, not row spacing, keep the 8 px gaps, so the hidden filter line leaves none. -->
+    <Grid Padding="10,8">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="Query" PlaceholderText="Find files and folders" IsSpellCheckEnabled="False"
+            <ToggleButton x:Name="FiltersToggle" Content="Filters" AccessKey="I"
+                          ToolTipService.ToolTip="Show or hide the filters (Ctrl+Shift+F)" />
+            <TextBox x:Name="Query" Grid.Column="1" PlaceholderText="Find files and folders" IsSpellCheckEnabled="False"
                      AutomationProperties.Name="Search" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
                 <ToggleButton x:Name="MatchCaseToggle" Content="Match case" AccessKey="C"
                               IsChecked="{x:Bind Model.MatchCase, Mode=OneTime}"
                               ToolTipService.ToolTip="Find only names with the same capital and small letters (Alt+C)" />
@@ -37,7 +46,7 @@
                     <x:String>Regular expression</x:String>
                 </ComboBox>
             </StackPanel>
-            <controls:ButtonRow Grid.Column="2">
+            <controls:ButtonRow Grid.Column="3">
                 <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
                                        ToolTipService.ToolTip="Open with its program (Enter)"
                                        IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
@@ -49,7 +58,105 @@
                                        IsEnabled="{x:Bind Model.CanExport, Mode=OneWay}" />
             </controls:ButtonRow>
         </Grid>
-        <Border Grid.Row="1" BorderThickness="1"
+        <!-- The filters as the search text that says the same, so a filter is never set out of sight. -->
+        <Grid Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" ColumnSpacing="8" Visibility="{x:Bind Model.HasFilters, Mode=OneWay}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <FontIcon Glyph="{x:Bind icons:Segoe.Funnel, Mode=OneTime}" FontSize="20" VerticalAlignment="Center"
+                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.FilterText, Mode=OneWay}" Style="{StaticResource IdentifierTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Filters"
+                       AutomationProperties.LiveSetting="Polite" />
+            <controls:ActionButton x:Name="ClearFiltersButton" Grid.Column="2" Glyph="{x:Bind icons:Segoe.Eraser, Mode=OneTime}"
+                                   Text="Clear" ToolTipService.ToolTip="Clear filters" />
+        </Grid>
+        <!-- A margin again, so the results reach the edge while the pane is hidden. -->
+        <ScrollViewer x:Name="FilterPane" Grid.Row="2" Width="228" Margin="0,8,8,0" Visibility="Collapsed"
+                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Filters">
+            <StackPanel Spacing="12" Padding="0,0,12,0">
+                <TextBlock Text="Filters" Style="{StaticResource GroupTitleTextStyle}" />
+                <TextBox x:Name="LocationBox" Header="Location" AccessKey="L" PlaceholderText="Everywhere"
+                         IsSpellCheckEnabled="False"
+                         ToolTipService.ToolTip="The folder to search in; empty searches everywhere (Alt+L)" />
+                <controls:ActionButton x:Name="BrowseButton" Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}" Text="Browse"
+                                       HorizontalAlignment="Stretch" ToolTipService.ToolTip="Choose the folder to search in" />
+                <CheckBox x:Name="DirectChildrenBox" Content="Only directly in this folder" AccessKey="D" IsEnabled="False" />
+                <ComboBox x:Name="KindBox" Header="Kind" AccessKey="K" HorizontalAlignment="Stretch">
+                    <x:String>All</x:String>
+                    <x:String>Folders</x:String>
+                    <x:String>Files</x:String>
+                    <x:String>Audio</x:String>
+                    <x:String>Archives</x:String>
+                    <x:String>Documents</x:String>
+                    <x:String>Executables</x:String>
+                    <x:String>Pictures</x:String>
+                    <x:String>Videos</x:String>
+                </ComboBox>
+                <ComboBox x:Name="ModifiedBox" Header="Modified" AccessKey="M" HorizontalAlignment="Stretch">
+                    <x:String>Any time</x:String>
+                    <x:String>Today</x:String>
+                    <x:String>Yesterday</x:String>
+                    <x:String>Last 7 days</x:String>
+                    <x:String>Last 30 days</x:String>
+                    <x:String>Last 365 days</x:String>
+                    <x:String>Custom</x:String>
+                </ComboBox>
+                <CalendarDatePicker x:Name="ModifiedFromBox" Header="From" AccessKey="R" HorizontalAlignment="Stretch"
+                                    Visibility="Collapsed" />
+                <CalendarDatePicker x:Name="ModifiedToBox" Header="To" AccessKey="O" HorizontalAlignment="Stretch"
+                                    Visibility="Collapsed" />
+                <ComboBox x:Name="SizeBox" Header="Size" AccessKey="S" HorizontalAlignment="Stretch">
+                    <x:String>Any size</x:String>
+                    <x:String>Empty</x:String>
+                    <x:String>Tiny (up to 10 KB)</x:String>
+                    <x:String>Small (10–100 KB)</x:String>
+                    <x:String>Medium (100 KB–1 MB)</x:String>
+                    <x:String>Large (1–16 MB)</x:String>
+                    <x:String>Huge (16–128 MB)</x:String>
+                    <x:String>Gigantic (over 128 MB)</x:String>
+                    <x:String>Custom</x:String>
+                </ComboBox>
+                <Grid x:Name="SizeRange" ColumnSpacing="8" RowSpacing="12" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <NumberBox x:Name="MinimumSizeBox" Header="Minimum" AccessKey="N" Minimum="0" Maximum="999999999"
+                               ValidationMode="InvalidInputOverwritten" />
+                    <NumberBox x:Name="MaximumSizeBox" Grid.Column="1" Header="Maximum" AccessKey="X" Minimum="0" Maximum="999999999"
+                               ValidationMode="InvalidInputOverwritten" />
+                    <ComboBox x:Name="SizeUnitBox" Grid.Row="1" Grid.ColumnSpan="2" Header="Unit" AccessKey="U"
+                              HorizontalAlignment="Stretch">
+                        <x:String>KB</x:String>
+                        <x:String>MB</x:String>
+                        <x:String>GB</x:String>
+                    </ComboBox>
+                </Grid>
+                <ComboBox x:Name="AttributeBox" Header="Attributes" AccessKey="T" HorizontalAlignment="Stretch">
+                    <x:String>Any</x:String>
+                    <x:String>Hidden</x:String>
+                    <x:String>Not hidden</x:String>
+                    <x:String>System</x:String>
+                    <x:String>Not system</x:String>
+                    <x:String>Read-only</x:String>
+                    <x:String>Not read-only</x:String>
+                    <x:String>Link</x:String>
+                    <x:String>Not a link</x:String>
+                    <x:String>Compressed</x:String>
+                    <x:String>Not compressed</x:String>
+                    <x:String>Encrypted</x:String>
+                    <x:String>Not encrypted</x:String>
+                </ComboBox>
+            </StackPanel>
+        </ScrollViewer>
+        <Border Grid.Row="2" Grid.Column="1" Margin="0,8,0,0" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
@@ -186,15 +293,18 @@
                 <table:Table.EmptyContent>
                     <controls:EmptyState Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
                                          Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}">
+                        <StackPanel Spacing="12">
+                        <local:IndexRepairView x:Name="IndexRepair" Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
                         <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
-                                               ToolTipService.ToolTip="Search again"
+                                               ToolTipService.ToolTip="Search again" HorizontalAlignment="Center"
                                                Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
+                        </StackPanel>
                     </controls:EmptyState>
                 </table:Table.EmptyContent>
             </table:Table>
         </Border>
         <!-- As tall as the export's Cancel, so the line does not move when an export starts. -->
-        <Grid Grid.Row="2" MinHeight="32" ColumnSpacing="12">
+        <Grid Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0" MinHeight="32" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />

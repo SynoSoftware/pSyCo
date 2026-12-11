@@ -67,8 +67,8 @@ internal sealed record CommandActions
     /// <summary>Asks for the mask of Select (true) or Unselect; null when the person cancels.</summary>
     internal Func<bool, Task<NameMask?>>? RequestMask { get; init; }
 
-    /// <summary>Opens the file at this path in a Viewer window.</summary>
-    internal Action<string>? View { get; init; }
+    /// <summary>Opens a Viewer window on the file at the index in the files, which N and P move through.</summary>
+    internal Action<ImmutableArray<string>, int>? View { get; init; }
     internal Func<Tab, Task>? MultiRename { get; init; }
     internal Action? SynchronizeFolders { get; init; }
 
@@ -101,6 +101,9 @@ internal sealed record CommandActions
 
     /// <summary>Asks for the new archive's name and format, then starts the Pack of the marked entries.</summary>
     internal Func<Tab, Task>? Pack { get; init; }
+
+    /// <summary>Starts one Test for each marked archive: every file is read and checked, and nothing is written.</summary>
+    internal Func<Tab, Task>? TestArchives { get; init; }
 }
 
 public sealed class CommandTable
@@ -247,6 +250,10 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.B, VirtualKeyModifiers.Control)],
             },
+            new(CommandId.QuickView, commander.ToggleQuickView, IsCommander)
+            {
+                DefaultShortcuts = [new(VirtualKey.Q, VirtualKeyModifiers.Control)],
+            },
             showOnlyMarked,
             hideEqual,
             showAll,
@@ -263,6 +270,7 @@ public sealed class CommandTable
             {
                 var source = commander.ActiveTab;
                 var other = ReferenceEquals(source, commander.Left) ? commander.Right : commander.Left;
+                commander.CloseQuickView();
                 _ = Work.ObserveAsync(other.NavigateAsync(source.Path));
             }, HasFolder),
         ];
@@ -397,14 +405,29 @@ public sealed class CommandTable
                 [new(CommandId.About, () => _ = Work.ObserveAsync(showAbout()))]),
         ];
 
+        // With files marked, the Viewer gets them in the panel's order, and N and P move between them, as Total
+        // Commander's Lister does; it opens at the cursor's file when that is one of them.
         var view = actions.View is not { } showViewer ? null : new Command(CommandId.View, () =>
         {
-            if (commander.ActiveTab.Current is not { Entry.IsDirectory: false } row)
+            var tab = commander.ActiveTab;
+            if (tab.Current is not { Entry.IsDirectory: false } row)
                 return;
-            if (commander.ActiveTab.Archive is { } archive)
+            if (tab.Archive is { } archive)
+            {
                 actions.ViewArchiveFile?.Invoke(archive, Path.Join(FolderRows.InnerPath(archive.Path, row.Folder), row.Name));
+                return;
+            }
+            var cursor = Path.Join(row.Folder, row.Name);
+            var marked = tab.HasMarks && tab.CaptureSelection() is { } snapshot
+                ? snapshot.Marks.OfType<EntryRow>().ToHashSet() : null;
+            ImmutableArray<string> files = marked is null ? [] : tab.Rows
+                .Where(shown => !shown.Entry.IsDirectory && marked.Contains(shown))
+                .Select(shown => Path.Join(shown.Folder, shown.Name))
+                .ToImmutableArray();
+            if (files.IsEmpty)
+                showViewer([cursor], 0);
             else
-                showViewer(Path.Join(row.Folder, row.Name));
+                showViewer(files, Math.Max(0, files.IndexOf(cursor)));
         }, HasAnyFile)
         {
             DefaultShortcuts = [new(VirtualKey.F3)], RunsInEditor = true,
@@ -438,6 +461,13 @@ public sealed class CommandTable
                 new(CommandId.Unpack, () => _ = Work.ObserveAsync(unpack(commander.ActiveTab)), HasFolderTargets)
                 {
                     DefaultShortcuts = [new(VirtualKey.F9, VirtualKeyModifiers.Menu)],
+                },
+            ]),
+            .. (actions.TestArchives is not { } test ? Array.Empty<Command>() :
+            [
+                new(CommandId.TestArchive, () => _ = Work.ObserveAsync(test(commander.ActiveTab)), HasFolderTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.F9, VirtualKeyModifiers.Menu | VirtualKeyModifiers.Shift)],
                 },
             ]),
         ];

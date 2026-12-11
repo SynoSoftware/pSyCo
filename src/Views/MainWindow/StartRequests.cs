@@ -1,4 +1,3 @@
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
@@ -9,16 +8,20 @@ public sealed partial class MainWindow
 {
     private int _startRequest;
 
-    /// <summary>Comes forward and does what a start of pSyCo asked, this process's own start or a later one.</summary>
+    /// <summary>
+    /// Comes forward, unless Windows started pSyCo at sign-in, and does what a start of pSyCo asked, this process's own
+    /// start or a later one.
+    /// </summary>
     /// <returns>False when the window is ending, so a later start waits for the data folder instead.</returns>
     internal bool Accept(StartRequest request)
     {
         if (_isClosing)
             return false;
 
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
-            presenter.Restore();
-        Activate();
+        if (request.IsSignIn)
+            StartSignedIn();
+        else
+            BringForward();
         if (Root.IsLoaded)
             Apply(request);
         else
@@ -42,7 +45,7 @@ public sealed partial class MainWindow
         {
             case StartAction.Search search:
                 _model.Show(PageId.Search);
-                _ = Work.ObserveAsync(_search!.FindNowAsync(search.Text));
+                _ = Work.ObserveAsync(_search!.TakeRequestAsync(search));
                 break;
             case StartAction.Reveal reveal:
                 _ = Work.ObserveAsync(request.InNewTab ? ShowInNewTabAsync(reveal.Path) : ShowInCommanderAsync(reveal.Path));

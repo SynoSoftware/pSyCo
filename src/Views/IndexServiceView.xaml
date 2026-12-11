@@ -1,0 +1,105 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.IndexServiceView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:table="using:Syno.TableView"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels"
+    xmlns:views="using:Syno.SyCo.Views">
+    <!-- The service's state with its fix and the report, then each drive's index. -->
+    <StackPanel Spacing="12">
+        <Grid ColumnSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <controls:StatusIcon Grid.RowSpan="2" VerticalAlignment="Center"
+                                 Glyph="{x:Bind views:IndexServiceView.HealthGlyph(Model.Health), Mode=OneWay}"
+                                 Tone="{x:Bind views:IndexServiceView.HealthTone(Model.Health), Mode=OneWay}"
+                                 Text="{x:Bind Model.Headline, Mode=OneWay}" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.Headline, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="IndexServiceState" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Model.Detail, Mode=OneWay}"
+                       Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                       Visibility="{x:Bind views:IndexServiceView.HasText(Model.Detail), Mode=OneWay}" />
+            <controls:ButtonRow Grid.RowSpan="2" Grid.Column="2" VerticalAlignment="Center">
+                <controls:ActionButton Text="{x:Bind Model.FixCaption, Mode=OneWay}" Glyph="{x:Bind views:IndexServiceView.FixGlyph(Model.Fix), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Model.FixTooltip, Mode=OneWay}"
+                                       Visibility="{x:Bind Model.HasFix, Mode=OneWay}" IsEnabled="{x:Bind Model.CanFix, Mode=OneWay}"
+                                       Click="OnFix" AutomationProperties.AutomationId="IndexServiceFix" />
+                <controls:ActionButton Text="Copy" Glyph="{x:Bind icons:Segoe.Copy, Mode=OneTime}" Click="OnCopy"
+                                       AutomationProperties.AutomationId="IndexServiceReport"
+                                       ToolTipService.ToolTip="Copy a report of the index service, its drives and its last errors, to paste into a bug report" />
+            </controls:ButtonRow>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Spacing="8"
+                    Visibility="{x:Bind views:IndexServiceView.HasText(Model.FixMessage), Mode=OneWay}">
+            <ProgressRing Width="16" Height="16" IsActive="{x:Bind Model.IsFixing, Mode=OneWay}"
+                          Visibility="{x:Bind Model.IsFixing, Mode=OneWay}" />
+            <TextBlock Text="{x:Bind Model.FixMessage, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap"
+                       IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="IndexServiceFixMessage" />
+        </StackPanel>
+        <TextBlock x:Name="CopyMessage" Style="{StaticResource BodyTextStyle}" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite" />
+
+        <Border Height="220" BorderThickness="1"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+            <table:Table IsTabStop="True" SelectionMode="Single" ItemsSource="{x:Bind Model.Drives, Mode=OneWay}"
+                         AutomationProperties.Name="Drives" AutomationProperties.AutomationId="IndexDrivesTable">
+                <table:Table.Columns>
+                    <table:Column DisplayName="Drive" Width="140" CanHide="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:IndexDriveRow">
+                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
+                                           controls:Trimming.ShowsToolTip="True" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column DisplayName="State" Width="340" CanHide="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:IndexDriveRow">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <controls:StatusIcon Glyph="{x:Bind views:IndexServiceView.DriveGlyph(State), Mode=OneTime}"
+                                                         Tone="{x:Bind views:IndexServiceView.DriveTone(State), Mode=OneTime}"
+                                                         Text="{x:Bind StateText, Mode=OneTime}" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                               controls:Trimming.ShowsToolTip="True" />
+                                </Grid>
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column DisplayName="Entries" Width="140" CellAlignment="Right">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:IndexDriveRow">
+                                <TextBlock Text="{x:Bind Entries, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" controls:Trimming.ShowsToolTip="True" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                </table:Table.Columns>
+                <table:Table.EmptyContent>
+                    <TextBlock Text="{x:Bind Model.DriveSummary, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                               TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" />
+                </table:Table.EmptyContent>
+            </table:Table>
+        </Border>
+        <TextBlock Text="{x:Bind Model.DriveSummary, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap"
+                   Visibility="{x:Bind views:IndexServiceView.HasRows(Model.Drives), Mode=OneWay}"
+                   AutomationProperties.AutomationId="IndexDrivesSummary" />
+    </StackPanel>
+</UserControl>

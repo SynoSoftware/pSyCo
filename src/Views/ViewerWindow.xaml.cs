@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Kit.Controls;
@@ -33,6 +34,11 @@ public sealed partial class ViewerWindow : Window
     private const double ScrollRange = 1_000_000;
     // Windows scrolls 3 rows for each 120 units of the wheel.
     private const int WheelPerRow = 40;
+    private const double MinFontSize = 8;
+    private const double MaxFontSize = 40;
+    // The plus and minus keys of the main keyboard, which VirtualKey does not name.
+    private const VirtualKey PlusKey = (VirtualKey)187;
+    private const VirtualKey MinusKey = (VirtualKey)189;
 
     private static readonly List<ViewerWindow> s_open = [];
 
@@ -40,16 +46,18 @@ public sealed partial class ViewerWindow : Window
     private readonly List<(RadioMenuFlyoutItem Item, ViewerEncoding Encoding)> _encodingItems = [];
     private double _cellWidth;
     private double _lineHeight;
+    private double _defaultFontSize;
     private int _wheel;
+    private int _zoomWheel;
     private (int Row, int Column)? _dragCell;
     private bool _activatesMain = true;
     private bool _sawF3Released;
     private bool _isClosed;
 
-    private ViewerWindow(string path, Window main, ArchiveFile? archiveFile)
+    private ViewerWindow(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
     {
         _main = main;
-        Model = new ViewerDocument(path, PutOnClipboardAsync, archiveFile);
+        Model = new ViewerDocument(files, index, PutOnClipboardAsync, archiveFile);
         InitializeComponent();
         Title = Model.Title;
         BuildEncodingMenu();
@@ -68,6 +76,9 @@ public sealed partial class ViewerWindow : Window
         Scroller.Scroll += OnScroll;
 
         CloseItem.Click += (_, _) => Close();
+        ZoomInItem.Click += (_, _) => Zoom(1);
+        ZoomOutItem.Click += (_, _) => Zoom(-1);
+        ZoomResetItem.Click += (_, _) => Zoom(0);
         FindItem.Click += (_, _) => ShowFind();
         FindNextItem.Click += (_, _) => Find(forward: true);
         FindPreviousItem.Click += (_, _) => Find(forward: false);
@@ -83,9 +94,15 @@ public sealed partial class ViewerWindow : Window
     /// cover each other exactly.</summary>
     /// <param name="main">The window that activates when this Viewer closes.</param>
     /// <param name="archiveFile">For a file inside an archive: the Viewer writes it out first and shows the progress.</param>
-    internal static ViewerWindow Open(string path, Window main, ArchiveFile? archiveFile = null)
+    internal static ViewerWindow Open(string path, Window main, ArchiveFile? archiveFile = null) =>
+        Open([path], 0, main, archiveFile);
+
+    /// <summary>Opens a new Viewer of the file at the index in the files; Next file and Previous file show the others.</summary>
+    internal static ViewerWindow Open(ImmutableArray<string> files, int index, Window main) => Open(files, index, main, null);
+
+    private static ViewerWindow Open(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
     {
-        var window = new ViewerWindow(path, main, archiveFile);
+        var window = new ViewerWindow(files, index, main, archiveFile);
         ToolWindow.FollowTheme(window, main);
         if (s_open.Count == 0)
             ToolWindow.Place(window, main, 1000, 700);
@@ -132,6 +149,7 @@ public sealed partial class ViewerWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
         Root.Loaded -= OnLoaded;
+        _defaultFontSize = Page.FontSize;
         MeasureCell();
         ResizeDocument();
         UpdateScrolling();
@@ -145,7 +163,7 @@ public sealed partial class ViewerWindow : Window
     private void MeasureCell()
     {
         const int sample = 64;
-        var probe = new TextBlock { Style = Page.Style, Text = new string('0', sample) };
+        var probe = new TextBlock { Style = Page.Style, FontSize = Page.FontSize, Text = new string('0', sample) };
         probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         _cellWidth = probe.DesiredSize.Width / sample;
         _lineHeight = Math.Ceiling(probe.DesiredSize.Height);
@@ -162,6 +180,19 @@ public sealed partial class ViewerWindow : Window
         Model.Resize((int)(height / _lineHeight), (int)(width / _cellWidth));
     }
 
+    /// <summary>Makes the page's font one point larger or smaller, or the default size for 0, as Lister's Ctrl+0.</summary>
+    private void Zoom(int step)
+    {
+        if (_defaultFontSize <= 0)
+            return;
+        var size = step == 0 ? _defaultFontSize : Math.Clamp(Page.FontSize + step, MinFontSize, MaxFontSize);
+        if (size == Page.FontSize)
+            return;
+        Page.FontSize = size;
+        MeasureCell();
+        ResizeDocument();
+    }
+
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (_isClosed)
@@ -170,6 +201,9 @@ public sealed partial class ViewerWindow : Window
         {
             case nameof(ViewerDocument.PageText):
                 RenderPage();
+                break;
+            case nameof(ViewerDocument.Title):
+                Title = Model.Title;
                 break;
             case nameof(ViewerDocument.Wrap):
             case nameof(ViewerDocument.IsHex):
@@ -252,7 +286,7 @@ public sealed partial class ViewerWindow : Window
         _encodingItems.Add((item, encoding));
     }
 
-    private static string ScriptOf(ViewerEncoding encoding) => encoding switch
+    internal static string ScriptOf(ViewerEncoding encoding) => encoding switch
     {
         ViewerEncoding.Windows1250 => "Central European",
         ViewerEncoding.Windows1251 or ViewerEncoding.Koi8R or ViewerEncoding.Koi8U => "Cyrillic",
@@ -353,6 +387,15 @@ public sealed partial class ViewerWindow : Window
             case VirtualKey.End when control && !shift && onPage:
                 Model.GoToEnd();
                 return;
+            case VirtualKey.Add or PlusKey when control && !shift:
+                Zoom(1);
+                return;
+            case VirtualKey.Subtract or MinusKey when control && !shift:
+                Zoom(-1);
+                return;
+            case VirtualKey.Number0 or VirtualKey.NumberPad0 when control && !shift:
+                Zoom(0);
+                return;
         }
         args.Handled = onPage && !control && !shift && PageKey(args.Key);
     }
@@ -386,6 +429,19 @@ public sealed partial class ViewerWindow : Window
                 return true;
             case VirtualKey.Q:
                 Close();
+                return true;
+            case VirtualKey.N:
+                Model.NextFile.Execute(null);
+                return true;
+            case VirtualKey.P:
+                Model.PreviousFile.Execute(null);
+                return true;
+            // The keypad's plus and minus change the font size, as in Lister.
+            case VirtualKey.Add:
+                Zoom(1);
+                return true;
+            case VirtualKey.Subtract:
+                Zoom(-1);
                 return true;
             case VirtualKey.W:
                 Model.ToggleWrap.Execute(null);
@@ -447,9 +503,19 @@ public sealed partial class ViewerWindow : Window
     private void OnWheel(object sender, PointerRoutedEventArgs args)
     {
         var properties = args.GetCurrentPoint(Document).Properties;
-        if (properties.IsHorizontalMouseWheel || IsDown(VirtualKey.Control))
+        if (properties.IsHorizontalMouseWheel)
             return;
         args.Handled = true;
+        if (IsDown(VirtualKey.Control))
+        {
+            // One notch of a wheel is 120 units; a precision touchpad sends smaller steps that add up.
+            _zoomWheel += properties.MouseWheelDelta;
+            var steps = _zoomWheel / 120;
+            _zoomWheel -= steps * 120;
+            if (steps != 0)
+                Zoom(steps);
+            return;
+        }
         // A precision touchpad sends small steps, so they add up to whole rows.
         _wheel += properties.MouseWheelDelta;
         var rows = _wheel / WheelPerRow;

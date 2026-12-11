@@ -67,6 +67,8 @@ CheckSortKeys(window);
 Console.WriteLine("PASS: sort keys reverse on the second press, as the column header does.");
 await CheckViewStateAsync();
 Console.WriteLine("PASS: view state, save ordering, and partial recovery.");
+await RenameRulesChecks.CheckAsync();
+Console.WriteLine("PASS: Multi-Rename's saved renames from an earlier file, a damaged saved rename alone, and histories after a restart.");
 var tabScheduler = new ConcurrentExclusiveSchedulerPair();
 await Task.Factory.StartNew(CheckLiveFoldersAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
@@ -95,6 +97,9 @@ Console.WriteLine("PASS: Synchronize folders compares, filters, drops late repli
 await Task.Factory.StartNew(ViewerWindowChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and release.");
+await Task.Factory.StartNew(InspectorChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Quick View reads nothing while hidden, drops the read of an entry the cursor left, and explains an unreadable file.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");
@@ -103,7 +108,7 @@ await Task.Factory.StartNew(CheckCompareSessionAsync, CancellationToken.None,
 Console.WriteLine("PASS: Compare accepts saves and edits in order and preserves literal external arguments.");
 await Task.Factory.StartNew(CompareDocumentChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: Compare window opens on the first difference and moves with Next and Previous.");
+Console.WriteLine("PASS: Compare window opens on the first difference, moves with Next and Previous, merges, undoes, and saves without writing over a changed file.");
 await Task.Factory.StartNew(CheckRenameCaptureAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Multi-Rename captures marked rows and known names without waiting for operations startup.");
@@ -134,10 +139,14 @@ CheckTaskbarProgress();
 Console.WriteLine("PASS: weighted taskbar progress, mixed units, and unknown totals.");
 StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
+await PresenceChecks.CheckAsync();
+Console.WriteLine("PASS: notification tooltip, keys for shortcuts from any program, the sign-in entry, and keep-running across a restart.");
 FileDropChecks.Check();
 Console.WriteLine("PASS: drop effect by volume and keys, own-folder and into-itself refusals, and items without paths.");
 ChecksumResultsChecks.Check();
 Console.WriteLine("PASS: Verify checksums lists each outcome as it arrives, filters problems and keeps partial results.");
+await IndexHealthChecks.CheckAsync();
+Console.WriteLine("PASS: each index service state shows its words and its fix, a fix runs only on a click, and a partial drive list names the drives it lacks.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: on-demand folder sizes, captured marks, indexed totals, and Stop.");

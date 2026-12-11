@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Syno.Index;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Syno.TableView;
@@ -62,6 +63,7 @@ public sealed partial class SearchPage : UserControl
         _shownList = model.ListVersion;
         Results.ItemsSource = model.Rows;
         MatchMode.SelectedIndex = Array.IndexOf(MatchModes, model.Match);
+        ShowFilters();
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
 
         AddMenuItem("Open", Segoe.ExternalLink, "Enter", () => model.CanAct, () => Act(Results.Selection.Current as ResultRow, locate: false));
@@ -110,6 +112,33 @@ public sealed partial class SearchPage : UserControl
         ExportButton.Click += (_, _) => _ = Work.ObserveAsync(ExportAsync());
         CancelExportButton.Click += (_, _) => model.CancelExport();
         RetryButton.Click += (_, _) => _ = Work.ObserveAsync(model.RetryAsync());
+
+        // Each control changes only its own filter, so showing the model's filters in them changes nothing.
+        FiltersToggle.Click += (_, _) => ShowFilterPane(FiltersToggle.IsChecked == true);
+        ClearFiltersButton.Click += (_, _) => _ = Work.ObserveAsync(model.ClearFiltersAsync());
+        LocationBox.LostFocus += (_, _) => CommitLocation();
+        LocationBox.KeyDown += (_, args) =>
+        {
+            if (args.Key == VirtualKey.Enter)
+            {
+                args.Handled = true;
+                CommitLocation();
+            }
+        };
+        BrowseButton.Click += (_, _) => _ = Work.ObserveAsync(BrowseAsync());
+        DirectChildrenBox.Click += (_, _) => SetFilters(model.Filters with { DirectChildren = DirectChildrenBox.IsChecked == true });
+        KindBox.SelectionChanged += (_, _) => SetFilters(model.Filters with { Kind = (KindFilter)Math.Max(0, KindBox.SelectedIndex) });
+        ModifiedBox.SelectionChanged += (_, _) =>
+            SetFilters(model.Filters with { Modified = (ModifiedFilter)Math.Max(0, ModifiedBox.SelectedIndex) });
+        ModifiedFromBox.DateChanged += (_, args) => SetFilters(model.Filters with { ModifiedFrom = DayOf(args.NewDate) });
+        ModifiedToBox.DateChanged += (_, args) => SetFilters(model.Filters with { ModifiedTo = DayOf(args.NewDate) });
+        SizeBox.SelectionChanged += (_, _) => SetFilters(model.Filters with { Size = (SizeFilter)Math.Max(0, SizeBox.SelectedIndex) });
+        MinimumSizeBox.ValueChanged += (_, args) => SetFilters(model.Filters with { MinimumSize = AmountOf(args.NewValue) });
+        MaximumSizeBox.ValueChanged += (_, args) => SetFilters(model.Filters with { MaximumSize = AmountOf(args.NewValue) });
+        SizeUnitBox.SelectionChanged += (_, _) =>
+            SetFilters(model.Filters with { SizeUnit = (SizeUnit)Math.Max(0, SizeUnitBox.SelectedIndex) });
+        AttributeBox.SelectionChanged += (_, _) =>
+            SetFilters(model.Filters with { Attribute = (AttributeFilter)Math.Max(0, AttributeBox.SelectedIndex) });
     }
 
     internal Search Model { get; }
@@ -123,12 +152,13 @@ public sealed partial class SearchPage : UserControl
         return true;
     }
 
-    /// <summary>Shows <paramref name="text"/> in the search box and searches for it at once, as Enter does.</summary>
-    internal async Task FindNowAsync(string text)
+    /// <summary>Shows a start request's text in the search box and searches at once, as Enter does. The model
+    /// takes the request's filters, match options and order, and the page shows them as it shows any change.</summary>
+    internal Task TakeRequestAsync(StartAction.Search request)
     {
-        Query.Text = text;
-        _ = Work.ObserveAsync(Model.FindAsync(text));
-        await Model.SubmitAsync();
+        if (request.Text is { } text)
+            Query.Text = text;
+        return Model.TakeRequestAsync(request);
     }
 
     internal void SetShown(bool shown)
@@ -136,7 +166,11 @@ public sealed partial class SearchPage : UserControl
         if (!shown)
             _rowMenu.Hide();
         Model.SetShown(shown);
+        IndexRepair.SetShown(shown);
     }
+
+    /// <summary>Shows why the index service can't search, and its fix, when a search fails.</summary>
+    internal void ShowRepairs(IndexHealth health) => IndexRepair.Attach(health, Model.RetryAsync);
 
     public static string NoticeGlyph(string notice, bool isError) =>
         notice.Length == 0 ? string.Empty : isError ? Segoe.CircleX : Segoe.TriangleAlert;
@@ -160,8 +194,25 @@ public sealed partial class SearchPage : UserControl
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName != nameof(Search.Rows))
-            return;
+        switch (args.PropertyName)
+        {
+            case nameof(Search.Filters):
+                ShowFilters();
+                return;
+            case nameof(Search.Match) or nameof(Search.MatchCase) or nameof(Search.MatchPath):
+                // The toggles first, so the list's change reads the new options.
+                MatchCaseToggle.IsChecked = Model.MatchCase;
+                MatchPathToggle.IsChecked = Model.MatchPath;
+                MatchMode.SelectedIndex = Array.IndexOf(MatchModes, Model.Match);
+                return;
+            case nameof(Search.Order):
+                var order = Model.Order;
+                Results.Sort = new Sort(_columns.First(column => column.Key == order.Key).Column,
+                    order.Descending ? SortDirection.Descending : SortDirection.Ascending);
+                return;
+            case not nameof(Search.Rows):
+                return;
+        }
         // Another answer is the person's choice: it replaces the rows whole, from the top.
         if (_shownList != Model.ListVersion)
         {
@@ -201,6 +252,89 @@ public sealed partial class SearchPage : UserControl
     {
         var match = MatchModes[Math.Max(0, MatchMode.SelectedIndex)];
         _ = Work.ObserveAsync(Model.SetMatchAsync(match, MatchCaseToggle.IsChecked == true, MatchPathToggle.IsChecked == true));
+    }
+
+    private void SetFilters(SearchFilters filters) => _ = Work.ObserveAsync(Model.SetFiltersAsync(filters));
+
+    /// <summary>Shows the model's filters in the pane; a custom range shows its fields only while chosen.</summary>
+    private void ShowFilters()
+    {
+        var filters = Model.Filters;
+        LocationBox.Text = filters.Location ?? string.Empty;
+        DirectChildrenBox.IsChecked = filters.DirectChildren;
+        DirectChildrenBox.IsEnabled = filters.Location is not null;
+        KindBox.SelectedIndex = (int)filters.Kind;
+        ModifiedBox.SelectedIndex = (int)filters.Modified;
+        var customDates = filters.Modified == ModifiedFilter.Custom ? Visibility.Visible : Visibility.Collapsed;
+        ModifiedFromBox.Visibility = customDates;
+        ModifiedToBox.Visibility = customDates;
+        ModifiedFromBox.Date = DateOf(filters.ModifiedFrom);
+        ModifiedToBox.Date = DateOf(filters.ModifiedTo);
+        SizeBox.SelectedIndex = (int)filters.Size;
+        SizeRange.Visibility = filters.Size == SizeFilter.Custom ? Visibility.Visible : Visibility.Collapsed;
+        MinimumSizeBox.Value = filters.MinimumSize ?? double.NaN;
+        MaximumSizeBox.Value = filters.MaximumSize ?? double.NaN;
+        SizeUnitBox.SelectedIndex = (int)filters.SizeUnit;
+        AttributeBox.SelectedIndex = (int)filters.Attribute;
+    }
+
+    private static DateTimeOffset? DateOf(DateOnly? day) =>
+        day is { } date ? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue)) : null;
+
+    private static DateOnly? DayOf(DateTimeOffset? date) => date is { } chosen ? DateOnly.FromDateTime(chosen.DateTime) : null;
+
+    private static ulong? AmountOf(double value) => double.IsNaN(value) || value < 0 ? null : (ulong)Math.Round(value);
+
+    /// <summary>Takes the typed folder when the person leaves the box or presses Enter, not on each key,
+    /// so a half-typed path never runs a search.</summary>
+    private void CommitLocation()
+    {
+        var folder = LocationBox.Text.Trim();
+        SetFilters(Model.Filters with { Location = folder.Length == 0 ? null : folder });
+    }
+
+    private async Task BrowseAsync()
+    {
+        if (_isPicking)
+            return;
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _window);
+        _isPicking = true;
+        string? folder;
+        try
+        {
+            folder = (await picker.PickSingleFolderAsync())?.Path;
+        }
+        finally
+        {
+            _isPicking = false;
+        }
+        // A library or another shell folder has no path to search in.
+        if (!string.IsNullOrEmpty(folder))
+            await Model.SetFiltersAsync(Model.Filters with { Location = folder });
+    }
+
+    /// <summary>Shows or hides the filter pane. Hidden with the focus in it, the focus goes to the search box.</summary>
+    private void ShowFilterPane(bool show)
+    {
+        var focusInPane = FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInside(focused, FilterPane);
+        FilterPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        FiltersToggle.IsChecked = show;
+        if (show)
+            LocationBox.Focus(FocusState.Keyboard);
+        else if (focusInPane)
+            Query.Focus(FocusState.Keyboard);
+    }
+
+    private static bool IsInside(DependencyObject element, DependencyObject container)
+    {
+        for (var current = element; current is not null; current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current))
+        {
+            if (current == container)
+                return true;
+        }
+        return false;
     }
 
     private void Act(ResultRow? row, bool locate)
@@ -264,11 +398,17 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    // The page's own keys, which work in the search box too: Refresh, Export, and Total Commander's
+    // The page's own keys, which work in the search box too: Filters, Refresh, Export, and Total Commander's
     // F5 Copy, F6 Move and F8 Delete of the selected results, as on the Commander page.
     private void OnPageKeyDown(object sender, KeyRoutedEventArgs args)
     {
         var control = IsDown(VirtualKey.Control);
+        if (args.Key == VirtualKey.F && control && IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu))
+        {
+            args.Handled = true;
+            ShowFilterPane(FilterPane.Visibility != Visibility.Visible);
+            return;
+        }
         if (IsDown(VirtualKey.Menu) || IsDown(VirtualKey.Shift))
             return;
         switch (args.Key)

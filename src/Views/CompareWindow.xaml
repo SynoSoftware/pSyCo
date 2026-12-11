@@ -11,20 +11,131 @@
     <Grid x:Name="Root" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <controls:ButtonRow HorizontalAlignment="Left">
-            <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
-                                   Command="{x:Bind Model.Previous, Mode=OneTime}"
-                                   AutomationProperties.Name="Previous difference"
-                                   ToolTipService.ToolTip="Previous difference (Alt+Up)" />
-            <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
-                                   Command="{x:Bind Model.Next, Mode=OneTime}"
-                                   AutomationProperties.Name="Next difference"
-                                   ToolTipService.ToolTip="Next difference (Alt+Down)" />
-        </controls:ButtonRow>
-        <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="4">
+        <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <controls:ButtonRow HorizontalAlignment="Left">
+                <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                                       Command="{x:Bind Model.Previous, Mode=OneTime}"
+                                       AutomationProperties.Name="Previous difference"
+                                       ToolTipService.ToolTip="Previous difference (Alt+Up)" />
+                <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                       Command="{x:Bind Model.Next, Mode=OneTime}"
+                                       AutomationProperties.Name="Next difference"
+                                       ToolTipService.ToolTip="Next difference (Alt+Down)" />
+            </controls:ButtonRow>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <CheckBox Content="Only differences" AccessKey="O" VerticalAlignment="Center"
+                          IsChecked="{x:Bind Model.OnlyDifferences, Mode=TwoWay}"
+                          ToolTipService.ToolTip="Show only the rows that differ and the context rows around them" />
+                <TextBlock Text="Context" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+                <NumberBox Width="72" Minimum="0" Maximum="999" SmallChange="1" SpinButtonPlacementMode="Hidden"
+                           Value="{x:Bind Model.Context, Mode=TwoWay}"
+                           IsEnabled="{x:Bind Model.OnlyDifferences, Mode=OneWay}"
+                           AutomationProperties.Name="Context rows"
+                           ToolTipService.ToolTip="The rows that show above and below each difference" />
+            </StackPanel>
+            <CheckBox x:Name="EditBox" Grid.Column="2" Content="Edit" AccessKey="E" VerticalAlignment="Center"
+                      IsChecked="{x:Bind Model.IsEditing, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Model.CanEdit, Mode=OneWay}"
+                      ToolTipService.ToolTip="Type in either file and copy differences between them (F6)" />
+            <controls:ButtonRow Grid.Column="3" HorizontalAlignment="Left">
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.ArrowLeft, Mode=OneTime}" Text="Copy left"
+                                       Command="{x:Bind Model.CopyToLeft, Mode=OneTime}"
+                                       AutomationProperties.Name="Copy difference to left"
+                                       ToolTipService.ToolTip="Copy difference to left (Alt+Left)" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}" Text="Copy right"
+                                       Command="{x:Bind Model.CopyToRight, Mode=OneTime}"
+                                       AutomationProperties.Name="Copy difference to right"
+                                       ToolTipService.ToolTip="Copy difference to right (Alt+Right)" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}" Text="Undo"
+                                       Command="{x:Bind Model.Undo, Mode=OneTime}"
+                                       ToolTipService.ToolTip="Undo the last change (Ctrl+Z)" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.Save, Mode=OneTime}" Text="Save"
+                                       IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}"
+                                       ToolTipService.ToolTip="Save the changed files">
+                    <controls:ActionButton.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem x:Name="SaveChangesItem" Text="Save changes" KeyboardAcceleratorTextOverride="Ctrl+S"
+                                            IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="SaveLeftItem" Text="Save left"
+                                            IsEnabled="{x:Bind Model.CanSaveLeft, Mode=OneWay}" />
+                            <MenuFlyoutItem x:Name="SaveLeftAsItem" Text="Save left as…"
+                                            IsEnabled="{x:Bind Model.CanSaveLeft, Mode=OneWay}" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="SaveRightItem" Text="Save right"
+                                            IsEnabled="{x:Bind Model.CanSaveRight, Mode=OneWay}" />
+                            <MenuFlyoutItem x:Name="SaveRightAsItem" Text="Save right as…"
+                                            IsEnabled="{x:Bind Model.CanSaveRight, Mode=OneWay}" />
+                        </MenuFlyout>
+                    </controls:ActionButton.Flyout>
+                </controls:ActionButton>
+                <controls:ActionButton x:Name="FindButton" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}" Text="Find"
+                                       ToolTipService.ToolTip="Find text in either file (Ctrl+F)" />
+                <controls:ActionButton Glyph="{x:Bind icons:Segoe.SlidersHorizontal, Mode=OneTime}" Text="Options"
+                                       ToolTipService.ToolTip="How the files compare, their encodings, and Swap sides">
+                    <controls:ActionButton.Flyout>
+                        <MenuFlyout x:Name="OptionsMenu" Placement="BottomEdgeAlignedRight">
+                            <ToggleMenuFlyoutItem Text="Case sensitive" IsChecked="{x:Bind Model.CaseSensitive, Mode=TwoWay}"
+                                                  IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
+                            <ToggleMenuFlyoutItem Text="Ignore repeated spaces"
+                                                  IsChecked="{x:Bind Model.IgnoreRepeatedSpaces, Mode=TwoWay}"
+                                                  IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
+                            <ToggleMenuFlyoutItem Text="Compare as Hex" IsChecked="{x:Bind Model.CompareAsHex, Mode=TwoWay}"
+                                                  IsEnabled="{x:Bind Model.CanChooseHex, Mode=OneWay}" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutSubItem x:Name="LeftEncodingMenu" Text="Left encoding"
+                                               IsEnabled="{x:Bind Model.CanChooseEncoding, Mode=OneWay}" />
+                            <MenuFlyoutSubItem x:Name="RightEncodingMenu" Text="Right encoding"
+                                               IsEnabled="{x:Bind Model.CanChooseEncoding, Mode=OneWay}" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Text="Swap sides" Command="{x:Bind Model.Swap, Mode=OneTime}"
+                                            KeyboardAcceleratorTextOverride="Ctrl+U" />
+                        </MenuFlyout>
+                    </controls:ActionButton.Flyout>
+                </controls:ActionButton>
+            </controls:ButtonRow>
+        </Grid>
+        <Grid x:Name="FindBar" Grid.Row="1" ColumnSpacing="8" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="FindBox" PlaceholderText="Find" IsSpellCheckEnabled="False"
+                     Text="{x:Bind Model.FindText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                     AutomationProperties.Name="Find" />
+            <controls:ActionButton x:Name="FindPreviousButton" Grid.Column="1" IconOnly="True"
+                                   Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                                   AutomationProperties.Name="Find previous"
+                                   ToolTipService.ToolTip="Find previous (Shift+F3)" />
+            <controls:ActionButton x:Name="FindNextButton" Grid.Column="2" IconOnly="True"
+                                   Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                   AutomationProperties.Name="Find next"
+                                   ToolTipService.ToolTip="Find next (F3 or Enter)" />
+            <CheckBox Grid.Column="3" Content="Match case" AccessKey="C" VerticalAlignment="Center"
+                      IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}" />
+            <CheckBox Grid.Column="4" Content="Whole words" AccessKey="W" VerticalAlignment="Center"
+                      IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}" />
+            <controls:ActionButton x:Name="CloseFindButton" Grid.Column="5" IconOnly="True"
+                                   Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Text="Close"
+                                   AutomationProperties.Name="Close Find"
+                                   ToolTipService.ToolTip="Close Find (Esc)" />
+        </Grid>
+        <Grid Grid.Row="2" ColumnSpacing="8" RowSpacing="4">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -34,21 +145,43 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="{x:Bind Model.LeftPath, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
-                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Left file" />
-            <TextBlock Grid.Column="1" Text="{x:Bind Model.RightPath, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
-                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Right file" />
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{x:Bind Model.LeftPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
+                           controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Left file" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                            Visibility="{x:Bind Model.IsLeftChanged, Mode=OneWay}">
+                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution" Text="Unsaved" />
+                    <TextBlock Text="Unsaved" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+            <Grid Grid.Column="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{x:Bind Model.RightPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
+                           controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Right file" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                            Visibility="{x:Bind Model.IsRightChanged, Mode=OneWay}">
+                    <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution" Text="Unsaved" />
+                    <TextBlock Text="Unsaved" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
             <Border Grid.Row="1" BorderThickness="1"
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"
                     CornerRadius="{ThemeResource ControlCornerRadius}">
-                <Grid>
+                <Grid x:Name="LeftSide">
                     <Grid x:Name="LeftRows" />
                     <ScrollViewer x:Name="LeftDocument" IsTabStop="True" UseSystemFocusVisuals="True"
                                   VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                   ZoomMode="Disabled" Padding="10,8" Background="Transparent"
-                                  AutomationProperties.Name="{x:Bind Model.LeftPath, Mode=OneTime}">
+                                  AutomationProperties.Name="{x:Bind Model.LeftPath, Mode=OneWay}">
                         <TextBlock x:Name="LeftPage" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                    TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
@@ -60,13 +193,13 @@
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"
                     CornerRadius="{ThemeResource ControlCornerRadius}">
-                <Grid>
+                <Grid x:Name="RightSide">
                     <Grid x:Name="RightRows" />
                     <ScrollViewer x:Name="RightDocument" IsTabStop="True" UseSystemFocusVisuals="True"
                                   VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                   ZoomMode="Disabled" Padding="10,8" Background="Transparent"
-                                  AutomationProperties.Name="{x:Bind Model.RightPath, Mode=OneTime}">
+                                  AutomationProperties.Name="{x:Bind Model.RightPath, Mode=OneWay}">
                         <TextBlock x:Name="RightPage" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                    TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
@@ -86,15 +219,24 @@
                                        Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
             </controls:EmptyState>
         </Grid>
-        <Grid Grid.Row="2" MinHeight="20" ColumnSpacing="12">
+        <Grid Grid.Row="3" MinHeight="20" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                        AutomationProperties.LiveSetting="Polite" />
-            <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
-                       controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+            <Grid Grid.Column="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <controls:StatusIcon Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
+                                     Tone="{x:Bind local:ViewerWindow.NoticeTone(Model.NoticeKind), Mode=OneWay}"
+                                     Text="{x:Bind local:ViewerWindow.NoticeName(Model.NoticeKind), Mode=OneWay}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                           controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+            </Grid>
         </Grid>
     </Grid>
 </Window>

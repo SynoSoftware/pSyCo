@@ -71,6 +71,48 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
     }
 }
 
+/// <summary>A Test: every file of one archive read and checked against what the archive stores. Nothing is written.</summary>
+/// <remarks>The archive is read in one forward pass, so no total is known before the end.</remarks>
+internal sealed class ArchiveTestActivity(Operation<ArchiveProgress, ArchiveTestReport> operation)
+    : OperationActivity(FileOperationKind.Test, operation.Id, operation.StopAsync)
+{
+    internal ArchiveProgress Progress { get; private set; }
+    internal ArchiveTestReport? Report { get; private set; }
+    protected override OperationAmount? Amount => null;
+    protected override string Running => "Testing";
+    protected override string? ProgressText =>
+        Progress.Files == 0 && Progress.Bytes == 0 ? null : $"{Progress.Files:N0} files · {ByteSize.Format(Progress.Bytes)}";
+    protected override bool HasDetails => Report is { } report && (report.Failure is not null || !report.Problems.IsEmpty);
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    private void Publish(ArchiveProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        Progress = progress;
+        PublishMessage();
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(ArchiveTestReport report)
+    {
+        Report = report;
+        var files = $"{report.Files:N0} {(report.Files == 1 ? "file" : "files")}";
+        var message = report.Failure is not null ? $"Test could not finish · {files} read"
+            : report.Stopped ? $"Test stopped · {files} read"
+            : report.Problems.IsEmpty ? $"No damage found in {files}"
+            : $"Tested {files}";
+        if (!report.Problems.IsEmpty)
+            message += $" · {report.Problems.Length:N0} damaged";
+        // TAR stores no checksums, so a file there is only known to read to its end.
+        if (report.Unchecked != 0)
+            message += $" · {report.Unchecked:N0} without a checksum to compare";
+        End(message);
+    }
+}
+
 /// <summary>A Pack: the marked entries written into one new archive.</summary>
 /// <remarks>The selection is read while it is written, so no total is known before the end.</remarks>
 internal sealed class PackActivity(Operation<ArchiveProgress, ArchiveCreateReport> operation, string target)

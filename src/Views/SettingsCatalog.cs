@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Syno.Files;
 using Syno.Settings;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 
@@ -14,8 +15,11 @@ namespace Syno.SyCo.Views;
 internal sealed class SettingsCatalog
 {
     private const string KeyboardTask = "shortcuts";
+    private const string GlobalShortcutsTask = "globalShortcuts";
+    private const string IndexServiceTask = "indexService";
 
-    internal SettingsCatalog(PreferencesFile file, ShortcutEditor shortcuts)
+    internal SettingsCatalog(PreferencesFile file, ShortcutEditor shortcuts, SignInStart signIn,
+        GlobalShortcutEditor globalShortcuts, IndexHealth index)
     {
         Value<T> Bind<T>(string key, Func<Preferences, T> read, Func<Preferences, T, Preferences> replace,
             Func<T, string?>? validate = null) =>
@@ -38,6 +42,10 @@ internal sealed class SettingsCatalog
             static (current, count) => current with { TransfersPerDevice = count }, PerDevice);
         var deletes = Bind("deletesPerDevice", static current => current.DeletesPerDevice,
             static (current, count) => current with { DeletesPerDevice = count }, PerDevice);
+        var keepRunning = Bind("keepRunning", static current => current.KeepRunning,
+            static (current, keep) => current with { KeepRunning = keep });
+        // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
+        var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync) { Disabled = () => signIn.ReadError };
 
         var comparisonForm = new Form<ComparisonProgram>("Comparison tool", draft =>
         [
@@ -53,6 +61,18 @@ internal sealed class SettingsCatalog
             [
                 new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, "Theme",
                     [new("Windows default", SyCo.Theme.System), new("Light", SyCo.Theme.Light), new("Dark", SyCo.Theme.Dark)])),
+                new Group("general.startAndClose", "Starting and closing",
+                [
+                    new Toggle(keepRunning, "Keep running in the notification area")
+                    {
+                        Description = "Closing the window hides it, and operations go on. Exit in the File menu ends pSyCo."
+                    },
+                    new Toggle(startAtSignIn, "Start at sign-in")
+                    {
+                        Description = "With Keep running on, pSyCo starts in the notification area without a window."
+                    },
+                ]),
+                new Workflow("general.globalShortcuts", "Shortcuts from any program", Segoe.KeyRound, GlobalShortcutsTask),
             ]),
             new Category("contextMenu", "Context menu", Segoe.AppWindow, "ms-appx:///Assets/Settings/appearance.png", [],
             [
@@ -76,8 +96,17 @@ internal sealed class SettingsCatalog
                     new Number(deletes, "Deletes per device"),
                 ]),
             ]),
+            new Category("drivesAndService", "Drives and service", Segoe.HardDrive, "ms-appx:///Assets/Settings/general.png", [],
+            [
+                new Workflow("drivesAndService.service", "Index service", Segoe.Database, IndexServiceTask),
+            ]),
         ]);
-        Tasks = new Dictionary<string, Func<FrameworkElement>> { [KeyboardTask] = () => new ShortcutEditorView(shortcuts) };
+        Tasks = new Dictionary<string, Func<FrameworkElement>>
+        {
+            [KeyboardTask] = () => new ShortcutEditorView(shortcuts),
+            [GlobalShortcutsTask] = () => new GlobalShortcutsView(globalShortcuts),
+            [IndexServiceTask] = () => new IndexServiceView(index),
+        };
     }
 
     /// <summary>The theme, which the title bar's theme button also changes.</summary>

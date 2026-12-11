@@ -4,6 +4,7 @@ using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Storage;
+using Syno.SyCo.ViewModels;
 using SettingsView = Syno.Settings.View;
 
 namespace Syno.SyCo.Views;
@@ -15,7 +16,7 @@ public sealed partial class MainWindow
     private readonly SettingsCatalog _settings;
     private SettingsView? _settingsView;
 
-    /// <summary>Gives the saved settings to their owners: the window's theme, the commands' keys and the engine's limits.</summary>
+    /// <summary>Gives the saved settings to their owners: the window's theme, the commands' keys, the engine's limits and the window's presence in Windows.</summary>
     private void ApplyPreferences()
     {
         var preferences = _preferences.Current;
@@ -28,6 +29,7 @@ public sealed partial class MainWindow
         if (!ReferenceEquals(_model.Commands.Changes, preferences.Shortcuts))
             _model.Commands.SetShortcuts(preferences.Shortcuts);
         _ = Work.ObserveAsync(ApplyLimitsAsync(preferences));
+        ApplyPresence(preferences);
     }
 
     private async Task ApplyLimitsAsync(Preferences preferences)
@@ -46,6 +48,7 @@ public sealed partial class MainWindow
             _settingsView.Configure(_settings.Catalog, _settings.Tasks);
             PageHost.Children.Add(_settingsView);
         }
+        _indexHealth.SetViewing(IndexViewer.SettingsPage, shown);
         if (_settingsView is not { } view)
             return;
         view.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;

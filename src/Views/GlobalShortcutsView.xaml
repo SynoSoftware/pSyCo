@@ -1,0 +1,59 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.GlobalShortcutsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:views="using:Syno.SyCo.Views">
+    <!-- One line per shortcut: what it shows, its key, Clear, and why Windows did not give pSyCo the key. -->
+    <Grid ColumnSpacing="8" RowSpacing="8">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="200" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="{x:Bind Model.Commander.Label, Mode=OneTime}" VerticalAlignment="Center"
+                   Style="{StaticResource BodyTextStyle}" />
+        <views:ShortcutKeyBox x:Name="CommanderBox" Grid.Column="1" PlaceholderText="Press the keys together"
+                              Text="{x:Bind Model.Commander.KeyText, Mode=OneWay}"
+                              AutomationProperties.Name="Show Commander shortcut"
+                              AutomationProperties.AutomationId="ShowCommanderShortcut"
+                              ToolTipService.ToolTip="After the window closes, the shortcut works only while pSyCo keeps running in the notification area" />
+        <controls:ActionButton Grid.Column="2" Text="Clear" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                               IsEnabled="{x:Bind Model.Commander.CanClear, Mode=OneWay}" Click="OnClearCommander"
+                               AutomationProperties.AutomationId="ShowCommanderShortcutClear"
+                               ToolTipService.ToolTip="Remove the shortcut that shows Commander" />
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <controls:StatusIcon Glyph="{x:Bind views:GlobalShortcutsView.WarningGlyph(Model.Commander.Message), Mode=OneWay}"
+                                 Tone="Caution" />
+            <TextBlock Text="{x:Bind Model.Commander.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="ShowCommanderShortcutMessage" />
+        </StackPanel>
+
+        <TextBlock Grid.Row="1" Text="{x:Bind Model.Search.Label, Mode=OneTime}" VerticalAlignment="Center"
+                   Style="{StaticResource BodyTextStyle}" />
+        <views:ShortcutKeyBox x:Name="SearchBox" Grid.Row="1" Grid.Column="1" PlaceholderText="Press the keys together"
+                              Text="{x:Bind Model.Search.KeyText, Mode=OneWay}"
+                              AutomationProperties.Name="Show Search shortcut"
+                              AutomationProperties.AutomationId="ShowSearchShortcut"
+                              ToolTipService.ToolTip="After the window closes, the shortcut works only while pSyCo keeps running in the notification area" />
+        <controls:ActionButton Grid.Row="1" Grid.Column="2" Text="Clear" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                               IsEnabled="{x:Bind Model.Search.CanClear, Mode=OneWay}" Click="OnClearSearch"
+                               AutomationProperties.AutomationId="ShowSearchShortcutClear"
+                               ToolTipService.ToolTip="Remove the shortcut that shows Search" />
+        <StackPanel Grid.Row="1" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <controls:StatusIcon Glyph="{x:Bind views:GlobalShortcutsView.WarningGlyph(Model.Search.Message), Mode=OneWay}"
+                                 Tone="Caution" />
+            <TextBlock Text="{x:Bind Model.Search.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="ShowSearchShortcutMessage" />
+        </StackPanel>
+    </Grid>
+</UserControl>

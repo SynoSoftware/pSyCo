@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     private OverlappedPresenterState _placementState = OverlappedPresenterState.Restored;
     private bool _isClosing;
     private bool _isAskingExit;
+    private bool _isMaximizedAtFirstShow;
 
     private void RestorePlacement(WindowPlacement? saved)
     {
@@ -33,8 +34,13 @@ public sealed partial class MainWindow
         }
 
         RememberPlacement();
-        if (saved?.Maximized == true && AppWindow.Presenter is OverlappedPresenter presenter)
-            presenter.Maximize();
+        // Maximizing shows the window, and a start at sign-in can stay in the notification area, so the window
+        // maximizes when it first shows.
+        if (saved?.Maximized == true)
+        {
+            _isMaximizedAtFirstShow = true;
+            _placementState = OverlappedPresenterState.Maximized;
+        }
     }
 
     private void OnWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
@@ -63,12 +69,6 @@ public sealed partial class MainWindow
         _restoredBounds = new RectInt32(position.X, position.Y, size.Width, size.Height);
     }
 
-    private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        args.Cancel = true;
-        RequestExit();
-    }
-
     private void RequestExit()
     {
         if (!_isClosing && !_isAskingExit)
@@ -81,9 +81,14 @@ public sealed partial class MainWindow
         _isAskingExit = true;
         try
         {
+            // A Compare window with unsaved text asks first; Cancel there keeps pSyCo running.
+            if (!await CompareWindow.SettleAllChangesAsync())
+                return;
             var unfinished = await _operations.ReadExitAsync();
             if (!unfinished.IsEmpty)
             {
+                // Exit from the notification icon's menu asks in a window that may be hidden.
+                BringForward();
                 // The Exit question takes the place of an open dialog, whose draft is dropped as Cancel drops it.
                 _dialogs.Dismiss();
                 if (!await _dialogs.ConfirmExitAsync(unfinished))
@@ -164,7 +169,7 @@ public sealed partial class MainWindow
         var stopping = _operations.CloseAsync();
         try
         {
-            await Task.WhenAll(_store.SaveAsync(state), CloseSettingsAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.WhenAll(_store.SaveAsync(state), CloseSettingsAsync(), ClosePresenceAsync()).WaitAsync(TimeSpan.FromSeconds(10));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)
         {

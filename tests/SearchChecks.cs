@@ -86,6 +86,7 @@ static class SearchChecks
         await search.CloseAsync();
 
         await CheckSelectionAsync(token);
+        await CheckFiltersAsync(token);
         await CheckRefreshAsync(token);
         await CheckDeleteAsync(token);
     }
@@ -167,6 +168,53 @@ static class SearchChecks
         await search.CloseAsync();
     }
 
+    /// <summary>A filter narrows the query that is sent, shows as search text while it is set, and Clear
+    /// filters sends the plain typed query again.</summary>
+    private static async Task CheckFiltersAsync(CancellationToken token)
+    {
+        var index = new FakeIndex(total: 10);
+        var search = new Search(index, _ => Task.CompletedTask);
+        await search.FindAsync("report").WaitAsync(token);
+        await search.SetFiltersAsync(search.Filters with { Location = @"C:\Work", DirectChildren = true, Kind = KindFilter.Folders })
+            .WaitAsync(token);
+        Check(index.LastQuery is { Scope: @"C:\Work", DirectChildren: true },
+            "A Location filter did not limit the query that was sent.");
+        Check(search.HasFilters && search.FilterText == @"parent:C:\Work folder:", "A set filter was not shown as search text.");
+
+        var opened = index.Opened;
+        await search.ClearFiltersAsync().WaitAsync(token);
+        Check(index.Opened == opened + 1 && index.LastQuery is { Scope: null, DirectChildren: false } && !search.HasFilters &&
+              search.FilterText.Length == 0 && search.State == SearchState.Found,
+            "Clear filters did not search again for the plain typed text.");
+
+        await search.SetFiltersAsync(search.Filters with
+        {
+            Modified = ModifiedFilter.Custom, ModifiedFrom = new DateOnly(2026, 2, 1), ModifiedTo = new DateOnly(2026, 1, 1)
+        }).WaitAsync(token);
+        Check(search.IsNoticeError && !search.Notice.StartsWith("Column ", StringComparison.Ordinal),
+            "A filter that does not parse named a column of text the person did not type.");
+        await search.CloseAsync();
+
+        // Without the index, the Location folder is walked on disk with the same clauses.
+        var root = Directory.CreateTempSubdirectory("pSyCo-SearchFilters-");
+        Directory.CreateDirectory(Path.Join(root.FullName, "sub"));
+        File.WriteAllText(Path.Join(root.FullName, "a.txt"), "a");
+        var disk = new Search(new FileSearch(index: null), _ => Task.CompletedTask);
+        try
+        {
+            await disk.SetFiltersAsync(SearchFilters.None with { Location = root.FullName }).WaitAsync(token);
+            Check(disk.State == SearchState.Found && disk.Rows.Any(row => row.Name == "sub") && disk.Rows.Any(row => row.Name == "a.txt"),
+                "A Location filter with no typed text did not list the folder's entries.");
+            await disk.SetFiltersAsync(disk.Filters with { Kind = KindFilter.Folders }).WaitAsync(token);
+            Check(disk.Rows is [{ Name: "sub" }], "The Folders filter did not narrow the results to folders.");
+        }
+        finally
+        {
+            await disk.CloseAsync();
+            root.Delete(recursive: true);
+        }
+    }
+
     private static async Task CheckRefreshAsync(CancellationToken token)
     {
         var index = new FakeIndex(total: 1_000);
@@ -210,6 +258,7 @@ static class SearchChecks
         internal List<SearchRange> Reads { get; } = [];
         internal int Opened { get; private set; }
         internal int Sorts { get; private set; }
+        internal SearchQuery? LastQuery { get; private set; }
 
         /// <summary>The folder that holds the folders named by request.</summary>
         internal string Root { get; init; } = @"C:\";
@@ -223,6 +272,7 @@ static class SearchChecks
             CancellationToken cancellationToken)
         {
             Opened++;
+            LastQuery = query;
             if (_held is { } held)
             {
                 _held = null;

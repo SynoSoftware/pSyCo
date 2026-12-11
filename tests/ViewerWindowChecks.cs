@@ -91,6 +91,27 @@ static class ViewerWindowChecks
                   missing.EmptyTitle == "Windows couldn’t open missing.txt" && missing.EmptyDetail.Length > 0,
                 "A file that does not open did not say why, with Retry.");
             await missing.CloseAsync().WaitAsync(token);
+
+            // Marked files: N shows the next one from its start, and stops at the last one.
+            var first = Path.Combine(folder.FullName, "a.txt");
+            var second = Path.Combine(folder.FullName, "b.txt");
+            await File.WriteAllTextAsync(first, "first file\r\n", token);
+            await File.WriteAllTextAsync(second, "second file\r\n", token);
+            var marked = new ViewerDocument([first, second], 0, _ => Task.FromResult(true));
+            marked.Resize(10, 80);
+            await marked.OpenAsync().WaitAsync(token);
+            Check(marked.Title == "a.txt (1 of 2) – View" && !marked.PreviousFile.CanExecute(null) && marked.NextFile.CanExecute(null),
+                "The first of two marked files did not offer only Next file.");
+            marked.NextFile.Execute(null);
+            await WaitUntilAsync(() => marked.PageText.StartsWith("second file", StringComparison.Ordinal), token);
+            Check(marked.Title == "b.txt (2 of 2) – View" && marked.PositionText == "Top" &&
+                  !marked.NextFile.CanExecute(null) && marked.PreviousFile.CanExecute(null),
+                "Next file did not show the last marked file from its start, or offered a file after it.");
+            marked.NextFile.Execute(null);
+            Check(marked.Title == "b.txt (2 of 2) – View", "Next file moved past the last marked file.");
+            marked.PreviousFile.Execute(null);
+            await WaitUntilAsync(() => marked.PageText.StartsWith("first file", StringComparison.Ordinal), token);
+            await marked.CloseAsync().WaitAsync(token);
         }
         finally
         {

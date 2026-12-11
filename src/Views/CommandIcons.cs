@@ -38,7 +38,7 @@ internal static class CommandIcons
         FileOperationKind.Attributes => Segoe.Tag,
         FileOperationKind.Checksums => Segoe.Hash,
         FileOperationKind.Extract => Segoe.FolderDown,
-        FileOperationKind.Pack => Segoe.FileArchive,
+        FileOperationKind.Pack or FileOperationKind.Test => Segoe.FileArchive,
         FileOperationKind.Sync or FileOperationKind.Mirror => Sync,
         _ => Segoe.Files
     };

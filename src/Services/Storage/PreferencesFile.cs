@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Syno.Files;
 using Syno.SyCo.Commands;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services.Desktop;
 using Windows.System;
 
 namespace Syno.SyCo.Services.Storage;
@@ -131,8 +132,17 @@ internal sealed class PreferencesFile
                 case "shortcuts" when value is JsonObject commands:
                     preferences = preferences with { Shortcuts = ReadShortcuts(commands, unknownShortcuts) };
                     break;
+                case "keepRunning" when value is JsonValue flag && flag.TryGetValue(out bool keepRunning):
+                    preferences = preferences with { KeepRunning = keepRunning };
+                    break;
+                case "showCommanderShortcut":
+                    preferences = preferences with { ShowCommanderShortcut = ReadGlobalShortcut(value) };
+                    break;
+                case "showSearchShortcut":
+                    preferences = preferences with { ShowSearchShortcut = ReadGlobalShortcut(value) };
+                    break;
                 case "theme" or "editor" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
-                    or "deletesPerDevice" or "shortcuts":
+                    or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
                 default:
                     unknown[name] = value?.DeepClone();
@@ -149,6 +159,9 @@ internal sealed class PreferencesFile
 
     private static string? ReadText(JsonNode? value) =>
         value is JsonValue text && text.TryGetValue(out string? read) && read.Length <= MaxTextChars ? read : null;
+
+    private static Shortcut? ReadGlobalShortcut(JsonNode? value) =>
+        ReadText(value) is { } text && ParseShortcut(text) is { } key && GlobalShortcuts.Accepts(key) ? key : null;
 
     private static int? ReadPerDevice(JsonNode? value) =>
         value is JsonValue number && number.TryGetValue(out int count) && count is >= 1 and <= FileOperations.MaximumPerDevice
@@ -237,6 +250,11 @@ internal sealed class PreferencesFile
             }
             WriteMembers(writer, _unknownShortcuts);
             writer.WriteEndObject();
+            writer.WriteBoolean("keepRunning", preferences.KeepRunning);
+            if (preferences.ShowCommanderShortcut is { } commanderKey)
+                writer.WriteString("showCommanderShortcut", FormatShortcut(commanderKey));
+            if (preferences.ShowSearchShortcut is { } searchKey)
+                writer.WriteString("showSearchShortcut", FormatShortcut(searchKey));
             WriteMembers(writer, _unknown);
             writer.WriteEndObject();
         }

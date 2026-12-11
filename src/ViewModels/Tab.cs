@@ -70,6 +70,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
     internal bool HasSelection => (_search is not null || _visit is { IsAvailable: true }) && (_marks.Count != 0 || Current is not null);
     internal bool HasMarks => _marks.Count != 0;
+
+    /// <summary>The marked rows as the listing last published them.</summary>
+    internal IReadOnlyList<object> Marks => _marks;
     internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
@@ -390,6 +393,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         var hadSelection = HasSelection;
         var hadMarks = HasMarks;
+        var marksChanged = !ReferenceEquals(_marks, marks);
         _marks = marks;
         if (hadMarks != HasMarks)
             PropertyChanged?.Invoke(this, new(nameof(HasMarks)));
@@ -398,6 +402,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             _current = row;
             PropertyChanged?.Invoke(this, new(nameof(Current)));
         }
+        if (marksChanged)
+            PropertyChanged?.Invoke(this, new(nameof(Marks)));
         if (hadSelection != HasSelection)
             PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
     }

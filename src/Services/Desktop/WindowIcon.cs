@@ -11,8 +11,11 @@ internal sealed class WindowIcon : SafeHandleZeroOrMinusOneIsInvalid
 
     public WindowIcon() : base(ownsHandle: true) { }
 
-    internal static WindowIcon Load() => LoadImageW(0,
-        Path.Combine(AppContext.BaseDirectory, "Assets", "pSyCo.ico"), ImageIcon, Size, Size, LoadFromFile);
+    internal static WindowIcon Load() => Load(Size);
+
+    /// <param name="size">The width and height in pixels; reads the file, so call it off the UI thread.</param>
+    internal static WindowIcon Load(int size) => LoadImageW(0,
+        Path.Combine(AppContext.BaseDirectory, "Assets", "pSyCo.ico"), ImageIcon, size, size, LoadFromFile);
 
     protected override bool ReleaseHandle() => DestroyIcon(handle);
 

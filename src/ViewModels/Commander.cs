@@ -45,6 +45,15 @@ public sealed class Commander : INotifyPropertyChanged
     /// <summary>Whether the Commander page shows. Only then is the tab each side shows active.</summary>
     internal bool IsShown { get; private set; } = true;
 
+    /// <summary>
+    /// Whether Quick View replaces the panel of the side that is not active, as Total Commander's Ctrl+Q does. The
+    /// covered side follows the active side, so Swap or a switch of sides never covers the active panel.
+    /// </summary>
+    internal bool IsQuickViewOpen { get; private set; }
+
+    /// <summary>The side whose panel Quick View replaces; null while Quick View is closed.</summary>
+    internal Side? QuickViewSide => IsQuickViewOpen ? Opposite(ActiveSide) : null;
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>A side's tabs, their order or the tab it shows changed, or Swap exchanged the sides' tabs.</summary>
@@ -71,16 +80,18 @@ public sealed class Commander : INotifyPropertyChanged
             return;
 
         ActiveSide = side;
+        ApplyActivity();
         PropertyChanged?.Invoke(this, new(nameof(ActiveSide)));
     }
 
-    public void SwitchSide() => Activate(ActiveSide == Side.Left ? Side.Right : Side.Left);
+    public void SwitchSide() => Activate(Opposite(ActiveSide));
 
     /// <summary>Exchanges the sides' complete tab lists; the active side follows its tab.</summary>
     internal void SwapPanels()
     {
         (_left, _right) = (_right, _left);
-        ActiveSide = ActiveSide == Side.Left ? Side.Right : Side.Left;
+        ActiveSide = Opposite(ActiveSide);
+        ApplyActivity();
         TabsChanged?.Invoke(this, EventArgs.Empty);
         PropertyChanged?.Invoke(this, new(nameof(ActiveSide)));
     }
@@ -92,9 +103,35 @@ public sealed class Commander : INotifyPropertyChanged
         if (IsShown == shown)
             return;
         IsShown = shown;
-        Left.SetActive(shown);
-        Right.SetActive(shown);
+        ApplyActivity();
     }
+
+    internal void ToggleQuickView() => SetQuickView(!IsQuickViewOpen);
+
+    internal void CloseQuickView() => SetQuickView(false);
+
+    private void SetQuickView(bool open)
+    {
+        if (IsQuickViewOpen == open)
+            return;
+        IsQuickViewOpen = open;
+        if (open)
+            CancelComparison();
+        ApplyActivity();
+        PropertyChanged?.Invoke(this, new(nameof(IsQuickViewOpen)));
+    }
+
+    /// <summary>
+    /// The one rule for the shown tabs: a tab is active while the page shows and Quick View does not cover its side.
+    /// A tab that a side does not show is made inactive where it stops showing.
+    /// </summary>
+    private void ApplyActivity()
+    {
+        Left.SetActive(IsShown && QuickViewSide != Side.Left);
+        Right.SetActive(IsShown && QuickViewSide != Side.Right);
+    }
+
+    private static Side Opposite(Side side) => side == Side.Left ? Side.Right : Side.Left;
 
     /// <summary>
     /// Opens a tab after the side's last tab, with the sort and columns of the tab the side shows, as Total
@@ -220,7 +257,7 @@ public sealed class Commander : INotifyPropertyChanged
         {
             CancelComparison();
             shown.SetActive(false);
-            tabs.Active.SetActive(IsShown);
+            ApplyActivity();
         }
         TabsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -234,33 +271,6 @@ public sealed class Commander : INotifyPropertyChanged
             : Task.FromResult<CompareTargets>(new CompareTargets.None());
     }
 
-    internal async Task<CompareOpening> OpenCompareAsync(ComparisonTool? tool, bool forceBuiltIn, CancellationToken cancellationToken)
-    {
-        var targets = await CaptureCompareTargetsAsync(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (targets is not CompareTargets.Pair pair)
-            return new CompareOpening.ChooseFiles(targets);
-        try
-        {
-            if (tool is null || forceBuiltIn)
-            {
-                var session = await CompareSession.OpenAsync(pair, cancellationToken: cancellationToken);
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    await session.DisposeAsync();
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-                return new CompareOpening.BuiltIn(session);
-            }
-            await tool.LaunchAsync(pair, cancellationToken);
-            return new CompareOpening.External();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
-        {
-            return new CompareOpening.Failed(pair, error);
-        }
-    }
-
     /// <summary>
     /// Shows in the panel at <paramref name="side"/> the folder under the active panel's cursor, or the folder that
     /// holds the file under it with the file focused, as Total Commander's Ctrl+Left and Ctrl+Right do. The active
@@ -268,6 +278,9 @@ public sealed class Commander : INotifyPropertyChanged
     /// </summary>
     internal Task ShowInPanelAsync(Side side)
     {
+        // The person asks to see a folder in the panel Quick View covers, so the panel returns.
+        if (side == QuickViewSide)
+            CloseQuickView();
         var source = ActiveTab;
         var target = Tab(side);
         if (!source.HasFolder)

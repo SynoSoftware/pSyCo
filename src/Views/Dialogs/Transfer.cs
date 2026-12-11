@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.ViewModels;
 using Windows.System;
 
@@ -15,7 +16,7 @@ internal sealed partial class Dialogs
     private string _transferFilter = string.Empty;
 
     /// <summary>Reads the choice for existing files that the question first shows.</summary>
-    internal required Func<ExistingFiles> DefaultPolicy { get; init; }
+    internal Func<ExistingFiles> DefaultPolicy { get; init; } = () => new Preferences().ExistingFiles;
 
     internal static readonly (ExistingFiles Policy, string Name, string Effect)[] Policies =
     [
@@ -91,6 +92,23 @@ internal sealed partial class Dialogs
         AutomationProperties.SetAutomationId(filter, "TransferFilter");
         lines.Children.Add(filter);
 
+        // Off by default, as in Total Commander: entries from several folders otherwise land side by side.
+        var keepFolders = new CheckBox
+        {
+            Content = "Keep folders",
+            AccessKey = "K",
+            Visibility = prompt.OffersKeepFolders ? Visibility.Visible : Visibility.Collapsed,
+        };
+        ToolTipService.SetToolTip(keepFolders, $"Rebuild each item’s folders below {prompt.RelativeBase} at the destination, " +
+            "instead of putting every item in one folder.");
+        AutomationProperties.SetAutomationId(keepFolders, "TransferKeepFolders");
+        lines.Children.Add(keepFolders);
+        var verify = new CheckBox { Content = "Verify", AccessKey = "V" };
+        ToolTipService.SetToolTip(verify,
+            "Read each copy back from the disk and compare it with the source. The work takes about twice as long.");
+        AutomationProperties.SetAutomationId(verify, "TransferVerify");
+        lines.Children.Add(verify);
+
         var dialog = new Dialog
         {
             Title = single is { } one ? $"{verb} “{one.Name}”" : $"{verb} {prompt.Entries.Length:N0} items",
@@ -149,7 +167,12 @@ internal sealed partial class Dialogs
         {
             TransferMethod.Sync => new TransferOptions.Sync(destination.Text),
             TransferMethod.Mirror => new TransferOptions.Mirror(destination.Text),
-            _ => new TransferOptions.Items(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy) { Filter = mask }
+            _ => new TransferOptions.Items(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy)
+            {
+                Filter = mask,
+                KeepFolders = prompt.OffersKeepFolders && keepFolders.IsChecked == true,
+                Verify = verify.IsChecked == true
+            }
         };
 
         // Sync and Mirror keep their whole-tree meaning, so they take no filter.
@@ -177,6 +200,7 @@ internal sealed partial class Dialogs
             var method = Method();
             policy.IsEnabled = method == TransferMethod.Items;
             filter.IsEnabled = method == TransferMethod.Items;
+            verify.IsEnabled = method == TransferMethod.Items;
             effect.Text = method switch
             {
                 TransferMethod.Sync => "Copies new and changed files. Keeps the destination’s other files.",

@@ -425,10 +425,11 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
                 return $"{cleanup.Processed:N0} of {cleanup.Planned:N0} checked · {cleanup.Removed:N0} removed";
 
             var count = Progress.Counts.Completed == 0 ? null : $"{Progress.Counts.Completed:N0} completed";
-            var work = (CurrentFile?.Name, count) switch
+            var file = CurrentFile is { BytesVerified: not null } verifying ? $"Verifying {verifying.Name}" : CurrentFile?.Name;
+            var work = (file, count) switch
             {
-                ({ } file, { } completed) => $"{file} · {completed}",
-                ({ } file, null) => file,
+                ({ } name, { } completed) => $"{name} · {completed}",
+                ({ } name, null) => name,
                 _ => count
             };
             if (_rate.PerSecond is not { } rate)
@@ -493,7 +494,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         var fileChanged = previous.CurrentFile != progress.CurrentFile;
         if (previous.MirrorCleanup != progress.MirrorCleanup ||
             previous.Counts.Completed != progress.Counts.Completed || previousRate != _rate.PerSecond ||
-            previous.CurrentFile?.Name != progress.CurrentFile?.Name)
+            previous.CurrentFile?.Name != progress.CurrentFile?.Name ||
+            (previous.CurrentFile?.BytesVerified is null) != (progress.CurrentFile?.BytesVerified is null))
             PublishMessage();
         if (fileChanged)
             Notify(nameof(CurrentFile));
@@ -522,6 +524,9 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             return OperationAmount.Read(ProgressUnit.Items, settled, estimate.Items);
 
         var bytes = (UInt128)progress.BytesSettled + progress.BytesInFlight;
+        // The read-back is as much work as the copy, so the amount is the mean of the copied and the verified bytes.
+        if (progress.Verifies)
+            bytes = (bytes + progress.BytesVerified) / 2u;
         return OperationAmount.Read(ProgressUnit.Bytes, bytes, estimate.Bytes);
     }
 

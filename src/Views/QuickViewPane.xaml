@@ -1,0 +1,79 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.QuickViewPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
+    <Grid RowSpacing="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Border MinHeight="32" Padding="10,0" BorderThickness="1"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource ControlFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="Heading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           controls:Trimming.ShowsToolTip="True" />
+                <TextBlock Grid.Column="1" Text="Quick View" VerticalAlignment="Center"
+                           Style="{StaticResource SecondaryTextStyle}"
+                           ToolTipService.ToolTip="Ctrl+Q or Esc closes Quick View" />
+            </Grid>
+        </Border>
+        <Border Grid.Row="1" BorderThickness="1"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid x:Name="Stage">
+                    <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
+                                  HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                                  AutomationProperties.Name="First page of the file">
+                        <TextBlock x:Name="PageText" Style="{StaticResource IdentifierTextStyle}"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                   TextWrapping="NoWrap" TextTrimming="None" VerticalAlignment="Top" />
+                    </ScrollViewer>
+                    <Image x:Name="Picture" Visibility="Collapsed" Margin="12" Stretch="Uniform" />
+                    <StackPanel x:Name="Message" Visibility="Collapsed" MaxWidth="360" Margin="16" Spacing="12"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock x:Name="MessageText" TextWrapping="Wrap" TextAlignment="Center"
+                                   IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
+                        <controls:ActionButton x:Name="OpenButton" HorizontalAlignment="Center"
+                                               Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
+                                               ToolTipService.ToolTip="Open in the app that opens this kind of file" />
+                    </StackPanel>
+                </Grid>
+                <ItemsControl x:Name="Details" Grid.Row="1" Padding="10,8" IsTabStop="False"
+                              BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                              AutomationProperties.Name="Details">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="viewmodels:InspectorFact">
+                            <Grid ColumnSpacing="12" Padding="0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="80" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{x:Bind Label}" Style="{StaticResource SecondaryTextStyle}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Value}" TextWrapping="Wrap"
+                                           IsTextSelectionEnabled="True" AutomationProperties.Name="{x:Bind Label}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+        </Border>
+        <TextBlock x:Name="Status" Grid.Row="2" MinHeight="20" Style="{StaticResource SecondaryTextStyle}"
+                   TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+    </Grid>
+</UserControl>

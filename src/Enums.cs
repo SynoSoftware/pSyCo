@@ -95,7 +95,9 @@ public enum CommandId
     ShowSettings,
     Pack,
     Unpack,
-    BranchView
+    BranchView,
+    QuickView,
+    TestArchive
 }
 
 /// <summary>The window's colours. The names are the values in the settings file.</summary>
@@ -191,6 +193,72 @@ internal enum SearchState
     Unavailable
 }
 
+/// <summary>The Search filter's kinds of entries, in the order its list shows them.</summary>
+internal enum KindFilter
+{
+    All,
+    Folders,
+    Files,
+    Audio,
+    Archives,
+    Documents,
+    Executables,
+    Pictures,
+    Videos
+}
+
+/// <summary>The Search filter's modified dates, in the order its list shows them.</summary>
+internal enum ModifiedFilter
+{
+    AnyTime,
+    Today,
+    Yesterday,
+    Last7Days,
+    Last30Days,
+    Last365Days,
+    Custom
+}
+
+/// <summary>The Search filter's sizes, gozler's size words, in the order its list shows them.</summary>
+internal enum SizeFilter
+{
+    AnySize,
+    Empty,
+    Tiny,
+    Small,
+    Medium,
+    Large,
+    Huge,
+    Gigantic,
+    Custom
+}
+
+/// <summary>The unit of a custom size range, in the order the Search filter's list shows them.</summary>
+internal enum SizeUnit
+{
+    Kilobytes,
+    Megabytes,
+    Gigabytes
+}
+
+/// <summary>The Search filter's attribute choices, in the order its list shows them.</summary>
+internal enum AttributeFilter
+{
+    Any,
+    Hidden,
+    NotHidden,
+    System,
+    NotSystem,
+    ReadOnly,
+    NotReadOnly,
+    Link,
+    NotLink,
+    Compressed,
+    NotCompressed,
+    Encrypted,
+    NotEncrypted
+}
+
 /// <summary>What Multi-Rename does with one entry of its list.</summary>
 public enum RenameItemState
 {
@@ -230,6 +298,9 @@ internal enum CompareState
     Failed
 }
 
+/// <summary>The answer to "Save changes?" when a window with unsaved text closes.</summary>
+internal enum SaveChoice { Cancel, Save, DontSave }
+
 /// <summary>What Verify checksums found for one listed file. The problems come first, so sorting by it lists them first.</summary>
 public enum ChecksumState
 {
@@ -255,4 +326,23 @@ public enum ViewerNoticeKind
     Progress,
     Warning,
     Error
+}
+
+/// <summary>A shortcut that works from any program, named by the page it shows.</summary>
+internal enum GlobalShortcut
+{
+    ShowCommander,
+    ShowSearch
+}
+
+/// <summary>Whether Windows gave pSyCo the key of a shortcut that works from any program.</summary>
+internal enum GlobalShortcutState
+{
+    /// <summary>The person chose no key.</summary>
+    None,
+    Registered,
+    /// <summary>Windows or another program holds the key.</summary>
+    InUse,
+    /// <summary>Windows refused the key for another reason.</summary>
+    Refused
 }

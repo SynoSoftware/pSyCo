@@ -3,31 +3,10 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Globalization;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
-
-/// <summary>The fields of a Multi-Rename rule. <see cref="Default"/> holds gozler-ui's defaults.</summary>
-internal sealed record RenameFields(string Name, string Extension, string Search, string Replacement,
-    bool MatchCase, bool FirstOnly, bool IncludeExtension, bool RegularExpression, bool WholeName,
-    RenameCase Case, long Start, long Step, int? Digits)
-{
-    internal static RenameFields Default { get; } = new("[N]", "[E]", string.Empty, string.Empty,
-        MatchCase: false, FirstOnly: false, IncludeExtension: true, RegularExpression: false, WholeName: false,
-        RenameCase.Unchanged, Start: 1, Step: 1, Digits: 1);
-
-    internal RenameMasks Masks => new(Name, Extension);
-    internal RenameCounter Counter => new(Start, Step, Digits);
-
-    internal RenameTransform Transform => new(Search.Length == 0 ? null : new RenameReplace(Search, Replacement)
-    {
-        MatchCase = MatchCase,
-        FirstOnly = FirstOnly,
-        IncludeExtension = IncludeExtension,
-        RegularExpression = RegularExpression,
-        WholeName = WholeName && RegularExpression,
-    }, Case);
-}
 
 internal readonly record struct RenameSort(RenameSortKey Key, bool Descending);
 
@@ -144,8 +123,9 @@ internal sealed class RenamePlan
 
 /// <summary>
 /// The Multi-Rename page's state: the captured entries in the list's order, the rule fields, the new name
-/// each entry gets, and the last batch that Undo reverses. Names are computed off the UI thread; a change
-/// cancels the older computation, and the names shown stay until the new ones replace them.
+/// each entry gets, the last batch that Undo reverses, and the saved renames and box histories. Names are
+/// computed off the UI thread; a change cancels the older computation, and the names shown stay until the
+/// new ones replace them.
 /// </summary>
 public sealed class RenameBatch : INotifyPropertyChanged
 {
@@ -159,6 +139,11 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private readonly Func<RenameReport, string, Task<RenameReport?>> _undo;
     private readonly Func<string, Task<bool>> _confirmUndo;
     private readonly Func<Task<string?>> _readClipboard;
+    private readonly Func<RenameRules, Task> _saveRules;
+    // Completes once _rules holds what the file held; every change of the rules waits for it.
+    private readonly Task _rulesRead;
+    private RenameRules _rules = new();
+    private string? _chosenSaved;
 
     private RenameFields _fields = RenameFields.Default;
     private ImmutableArray<RenameItem> _items = [];
@@ -189,12 +174,16 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private bool _closed;
 
     internal RenameBatch(Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> rename,
-        Func<RenameReport, string, Task<RenameReport?>> undo, Func<string, Task<bool>> confirmUndo, Func<Task<string?>> readClipboard)
+        Func<RenameReport, string, Task<RenameReport?>> undo, Func<string, Task<bool>> confirmUndo, Func<Task<string?>> readClipboard,
+        Task<RenameRules> loadingRules, Func<RenameRules, Task> saveRules)
     {
         _rename = rename;
         _undo = undo;
         _confirmUndo = confirmUndo;
         _readClipboard = readClipboard;
+        _saveRules = saveRules;
+        _rulesRead = ReadRulesAsync(loadingRules);
+        _ = Work.ObserveAsync(_rulesRead);
         Rename = new(() => _ = Work.ObserveAsync(RenameAsync()),
             () => !_busy && _ruleError is null && _plan.Changed != 0);
         Undo = new(() => _ = Work.ObserveAsync(UndoAsync()), () => !_busy && _lastBatch is not null);
@@ -209,6 +198,19 @@ public sealed class RenameBatch : INotifyPropertyChanged
     public OperationCommand Rename { get; }
     public OperationCommand Undo { get; }
     public OperationCommand Reset { get; }
+
+    /// <summary>The saved renames' names, in the order the Saved renames box lists them.</summary>
+    internal ImmutableArray<string> SavedNames => _rules.Saved.Select(static saved => saved.Name).ToImmutableArray();
+
+    /// <summary>The saved rename chosen last, which Delete removes; null after (Default) or Reset.</summary>
+    internal string? ChosenSaved => _chosenSaved;
+
+    public bool CanDeleteSaved => _chosenSaved is not null;
+
+    internal ImmutableArray<string> NameHistory => _rules.NameMasks;
+    internal ImmutableArray<string> ExtensionHistory => _rules.ExtensionMasks;
+    internal ImmutableArray<string> SearchHistory => _rules.Searches;
+    internal ImmutableArray<string> ReplaceHistory => _rules.Replacements;
 
     /// <summary>The entries in the list's order, which is the counter's order.</summary>
     public IReadOnlyList<RenameItem> Rows => _items;
@@ -425,14 +427,120 @@ public sealed class RenameBatch : INotifyPropertyChanged
     {
         if (_running)
             return;
-        _fields = RenameFields.Default;
         _edits = ImmutableDictionary<RenameItem, string>.Empty;
+        SetChosenSaved(null);
+        SetFields(RenameFields.Default);
+    }
+
+    /// <summary>
+    /// Fills the fields from a saved rename, or with the defaults for null, as Total Commander's list does. Names
+    /// typed in the list stay.
+    /// </summary>
+    internal void ApplySaved(string? name)
+    {
+        if (_closed || _running)
+            return;
+        if (name is null)
+        {
+            SetChosenSaved(null);
+            SetFields(RenameFields.Default);
+        }
+        else if (_rules.Find(name) is { } saved)
+        {
+            SetChosenSaved(saved.Name);
+            SetFields(saved.Fields);
+        }
+    }
+
+    internal bool IsSaved(string name) => _rules.Find(name) is not null;
+
+    /// <summary>Saves the fields under the name, in place of a saved rename of that name, and keeps the file.</summary>
+    internal async Task SaveRulesAsync(string name)
+    {
+        await _rulesRead;
+        if (_closed)
+            return;
+        _rules = _rules.Save(name, _fields);
+        SetChosenSaved(_rules.Find(name)?.Name);
+        Raise(nameof(SavedNames));
+        await StoreRulesAsync();
+    }
+
+    /// <summary>Deletes the saved rename chosen last.</summary>
+    internal async Task DeleteSavedAsync()
+    {
+        await _rulesRead;
+        if (_closed || _chosenSaved is not { } name)
+            return;
+        _rules = _rules.Delete(name);
+        SetChosenSaved(null);
+        Raise(nameof(SavedNames));
+        await StoreRulesAsync();
+    }
+
+    private async Task ReadRulesAsync(Task<RenameRules> loading)
+    {
+        var loaded = await loading;
+        if (_closed)
+            return;
+        _rules = loaded;
+        Raise(nameof(SavedNames));
+        RaiseHistories();
+    }
+
+    private async Task RememberAsync(RenameFields fields)
+    {
+        await _rulesRead;
+        var remembered = _rules.Remember(fields);
+        if (_closed || remembered.HoldsSameHistories(_rules))
+            return;
+        _rules = remembered;
+        RaiseHistories();
+        await StoreRulesAsync();
+    }
+
+    /// <summary>The rules apply in this session even when the file can't hold them; the status line says so.</summary>
+    private async Task StoreRulesAsync()
+    {
+        try
+        {
+            await _saveRules(_rules);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (_closed)
+                return;
+            _message = $"Couldn't save the saved renames: {error.Message}";
+            RaiseStatus();
+        }
+    }
+
+    private void SetFields(RenameFields fields)
+    {
+        _fields = fields;
         _changed = DateTimeOffset.Now;
         foreach (var property in new[] { nameof(NameMask), nameof(ExtensionMask), nameof(SearchFor), nameof(ReplaceWith),
             nameof(MatchCase), nameof(FirstOnly), nameof(IncludeExtension), nameof(RegularExpression), nameof(WholeName),
             nameof(CaseIndex), nameof(CounterStart), nameof(CounterStep), nameof(DigitsIndex) })
             Raise(property);
         Refresh();
+    }
+
+    private void SetChosenSaved(string? name)
+    {
+        if (name == _chosenSaved)
+            return;
+        _chosenSaved = name;
+        Raise(nameof(ChosenSaved));
+        Raise(nameof(CanDeleteSaved));
+    }
+
+    private void RaiseHistories()
+    {
+        Raise(nameof(NameHistory));
+        Raise(nameof(ExtensionHistory));
+        Raise(nameof(SearchHistory));
+        Raise(nameof(ReplaceHistory));
     }
 
     /// <summary>Marks the names shown as out of date and computes them again, unless a batch runs.</summary>
@@ -564,6 +672,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
 
         var plan = _plan;
         var generation = _generation;
+        _ = Work.ObserveAsync(RememberAsync(_fields));
         var report = await RunAsync("Renaming…",
             () => _rename(ImmutableArray.CreateRange(plan.Items, static item => item.Row), plan.Names));
         if (_closed || report is null)

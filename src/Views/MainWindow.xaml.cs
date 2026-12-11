@@ -33,17 +33,20 @@ public sealed partial class MainWindow : Window
     private readonly TaskbarButton _taskbar;
     private readonly ActionButton[] _commanderKeys;
     private readonly IndexClient _index;
+    private readonly IndexHealth _indexHealth;
     private SearchPage? _search;
     private Search? _searchModel;
     private OperationsPage? _operationsPage;
     private RenamePage? _renamePage;
+    private readonly RenameRulesFile _renameRules;
     private SynchronizeWindow? _synchronize;
     private Control? _commanderFocus;
 
     internal MainWindow(ViewStateFile store, ViewState state, PreferencesFile preferences, IndexClient index,
-        Task<OpenedFileOperations> opening, string viewFolder)
+        Task<OpenedFileOperations> opening, string viewFolder, SignInStart signIn, RenameRulesFile renameRules)
     {
         _store = store;
+        _renameRules = renameRules;
         _index = index;
         _preferences = preferences;
         _opening = opening;
@@ -69,7 +72,7 @@ public sealed partial class MainWindow : Window
                 Clipboard = clipboard,
                 Shell = new PanelShell(commander, ShowNoticeAsync, () => preferences.Current.Editor),
                 RequestMask = _dialogs.EditMaskAsync,
-                View = path => ViewerWindow.Open(path, this),
+                View = (files, index) => ViewerWindow.Open(files, index, this),
                 MultiRename = OpenMultiRenameAsync,
                 SynchronizeFolders = ShowSynchronize,
                 CompareByContent = CompareByContentAsync,
@@ -89,6 +92,7 @@ public sealed partial class MainWindow : Window
                     ViewerWindow.Open(Path.Join(archive.Path, entry), this, new ArchiveFile(archive, entry, viewFolder)),
                 Unpack = _operations.UnpackAsync,
                 Pack = _operations.PackAsync,
+                TestArchives = _operations.TestArchivesAsync,
             });
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
@@ -103,8 +107,14 @@ public sealed partial class MainWindow : Window
         _operations.PropertyChanged += OnOperationsChanged;
         _operations.RecoveryRequired += ShowInterruptedOperations;
         ConfigureCommands();
+        _indexHealth = new IndexHealth(index);
+        _globalShortcuts = new GlobalShortcuts(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
+        _notificationIcon = new NotificationIcon(Win32Interop.GetWindowFromWindowId(AppWindow.Id), NotificationTip.For(0, null),
+            NotificationMenu);
+        ObservePresence();
         _settings = new SettingsCatalog(preferences,
-            new ShortcutEditor(_model.Commands, preferences, CaptionFor, key => ShortcutText(key)));
+            new ShortcutEditor(_model.Commands, preferences, CaptionFor, key => ShortcutText(key)), signIn,
+            new GlobalShortcutEditor(preferences, _globalShortcuts, key => ShortcutText(key)), index: _indexHealth);
         preferences.Changed += ApplyPreferences;
         ApplyPreferences();
         _model.Commands.ShortcutsChanged += RefreshShortcuts;
@@ -167,7 +177,7 @@ public sealed partial class MainWindow : Window
         if (await _operations.CaptureRenameAsync(tab) is not { } draft || _isClosing)
             return;
         if (_renamePage is null)
-            PageHost.Children.Add(_renamePage = new RenamePage(_operations, _dialogs));
+            PageHost.Children.Add(_renamePage = new RenamePage(_operations, _dialogs, _renameRules));
         _renamePage.Open(draft);
         _model.Show(PageId.MultiRename);
     }
@@ -256,6 +266,7 @@ public sealed partial class MainWindow : Window
                 case CommandId.CopyToSameFolder:
                 case CommandId.Pack:
                 case CommandId.Unpack:
+                case CommandId.TestArchive:
                     FileMenu.Items.Add(MenuItem(command));
                     break;
                 case CommandId.SortByName:
@@ -288,6 +299,7 @@ public sealed partial class MainWindow : Window
                 case CommandId.QuickFilter:
                 case CommandId.FindInPanel:
                 case CommandId.BranchView:
+                case CommandId.QuickView:
                 case CommandId.ShowOnlyMarked:
                 case CommandId.HideEqualEntries:
                 case CommandId.ShowAllEntries:
@@ -488,6 +500,7 @@ public sealed partial class MainWindow : Window
         {
             _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations);
             PageHost.Children.Add(_search = new SearchPage(_searchModel, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
+            _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)
             PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _dialogs.ConfirmContinueDeleteAsync));
@@ -619,11 +632,13 @@ public sealed partial class MainWindow : Window
         CommandId.ChangeAttributes => "Attributes",
         CommandId.Pack => "Pack",
         CommandId.Unpack => "Unpack",
+        CommandId.TestArchive => "Test archive",
         CommandId.CreateChecksums => "Create checksums",
         CommandId.VerifyChecksums => "Verify checksums",
         CommandId.QuickFilter => "Quick filter",
         CommandId.FindInPanel => "Find in folder",
         CommandId.BranchView => "Branch view",
+        CommandId.QuickView => "Quick View",
         CommandId.ShowOnlyMarked => "Show only selected",
         CommandId.HideEqualEntries => "Hide equal entries",
         CommandId.ShowAllEntries => "Show all entries",

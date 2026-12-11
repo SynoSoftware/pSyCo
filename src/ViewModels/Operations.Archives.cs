@@ -100,6 +100,41 @@ internal sealed partial class Operations
         });
     }
 
+    /// <summary>Tests each marked archive of the panel's folder, as Alt+Shift+F9 does: one operation for each archive, which
+    /// reads every file and reports the damaged ones. An archive that cannot open is left out, and the others are tested.</summary>
+    internal Task TestArchivesAsync(Tab tab)
+    {
+        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
+            return Task.CompletedTask;
+        ImmutableArray<string> archives = [.. snapshot.SelectedRows(_closing.Token)
+            .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
+            .Select(static row => Path.Join(row.Folder, row.Name))];
+        if (archives.IsEmpty)
+            return showFailure("Select archives to test: ZIP, 7z, RAR, TAR or TGZ files.");
+
+        return AskAndStartAsync(token => Task.FromResult<Func<FileOperations, Action<OperationActivity>, Task>?>(
+            async (session, observe) =>
+            {
+                List<string> problems = [];
+                foreach (var path in archives)
+                {
+                    if (token.IsCancellationRequested)
+                        return;
+                    var opened = await OpenArchiveAsync(path, questions.RequestPassword, token);
+                    if (opened.Archive is not { } archive)
+                    {
+                        problems.Add(opened.Problem);
+                        continue;
+                    }
+                    observe(await Task.Run(() => new ArchiveTestActivity(session.StartTestArchive(archive, token)) { Source = path },
+                        token));
+                }
+                if (problems.Count != 0 && !token.IsCancellationRequested)
+                    await showFailure(problems.Count == 1 ? problems[0]
+                        : $"{problems.Count:N0} of {archives.Length:N0} archives were not tested. {problems[0]}");
+            }));
+    }
+
     /// <summary>Copies the marked entries of the open archive out, as F5 in an archive folder does: the Unpack question,
     /// then one operation. The engine keeps every stored name inside the destination.</summary>
     private Task CopyOutAsync(Tab tab)
