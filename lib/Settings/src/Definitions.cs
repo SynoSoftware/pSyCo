@@ -164,6 +164,12 @@ public sealed record Folder(Value<string> Value, string Label,
     public override Value Source => Value;
 }
 
+public sealed record FilePath(Value<string> Value, string Label,
+    Func<System.Threading.Tasks.Task<string?>> Browse) : Row(Value.Key, Label)
+{
+    public override Value Source => Value;
+}
+
 public sealed record Command(string Key, string Label, string Caption, string Icon,
     Func<System.Threading.Tasks.Task> Run) : Row(Key, Label)
 {

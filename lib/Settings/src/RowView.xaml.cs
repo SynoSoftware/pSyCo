@@ -91,18 +91,10 @@ internal sealed partial class RowView : UserControl
                 Input(() => text.Value.Current, input => { _ = text.Value.Submit(input); return text.Value.Error; }, 240);
                 break;
             case Folder folder:
-                Input(() => folder.Value.Current, input => { _ = folder.Value.Submit(input); return folder.Value.Error; }, 240);
-                var browse = Button("Browse", Segoe.FolderOpen, "Choose a folder.");
-                browse.Click += async (_, _) =>
-                {
-                    try
-                    {
-                        if (await folder.Browse() is { } path)
-                            await folder.Value.Submit(path);
-                    }
-                    catch (Exception error) { ShowError(error.Message); }
-                };
-                Editors.Children.Add(browse);
+                PathInput(folder.Value, folder.Browse, "Choose a folder.");
+                break;
+            case FilePath file:
+                PathInput(file.Value, file.Browse, "Choose a file.");
                 break;
             case Command command:
                 var button = Button(command.Caption, command.Icon, command.Tooltip!);
@@ -171,6 +163,27 @@ internal sealed partial class RowView : UserControl
             }
         };
         box.LostFocus += (_, _) => Commit();
+    }
+
+    /// <summary>A path the person types or chooses with Browse; a chosen path replaces any unfinished input.</summary>
+    private void PathInput(Value<string> value, Func<System.Threading.Tasks.Task<string?>> browse, string tooltip)
+    {
+        Input(() => value.Current, input => { _ = value.Submit(input); return value.Error; }, 240);
+        var button = Button("Browse", Segoe.FolderOpen, tooltip);
+        button.Click += async (_, _) =>
+        {
+            try
+            {
+                if (await browse() is not { } path)
+                    return;
+                _dirty = false;
+                _invalid = null;
+                await value.Submit(path);
+                Refresh();
+            }
+            catch (Exception error) { ShowError(error.Message); }
+        };
+        Editors.Children.Add(button);
     }
 
     internal bool Commit() => !_editor.IsEnabled || (_commit?.Invoke() ?? true);

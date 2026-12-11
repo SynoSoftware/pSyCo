@@ -204,6 +204,7 @@ the same disclosure owner; changing the footer state updates its existing icon.
 | Text | Labeled TextBox |
 | Integer/limit | TextBox with native clear button; parsing/range/unit come from its owner |
 | Folder | Labeled path field and Browse using the host's native picker |
+| File, such as a program | The same path field and Browse, using the host's native file picker |
 | Read-only fact | Copyable value, with explicit unavailable state |
 | Command | Familiar icon-led button invoking the host's command owner |
 
