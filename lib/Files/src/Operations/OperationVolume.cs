@@ -9,24 +9,53 @@ namespace Syno.Files;
 
 internal readonly record struct VolumeId(string Value);
 
+/// <summary>What decides how many files a copy moves at once, ordered from fastest to slowest,
+/// so the slower end of a volume pair decides (goz DESIGN, D8).</summary>
+internal enum StorageClass
+{
+    Ssd,
+    /// <summary>A USB bulk-only device without a seek penalty, which serves one file at a time.</summary>
+    Usb,
+    /// <summary>A seek penalty, or storage that does not say.</summary>
+    HardDisk,
+    Share
+}
+
 internal sealed partial class OperationVolume
 {
     private const uint GetVolumeDiskExtents = 0x00560000;
+    private const uint QueryStorageProperty = 0x002D1400;
+    private const int DeviceProperty = 0;
+    private const int SeekPenaltyProperty = 7;
+    private const int UsbBus = 7;
     private const int MoreData = 234;
     private const int ExtentsOffset = 8;
     private const int ExtentSize = 24;
     private const int MaxExtents = 1024;
 
-    private OperationVolume(VolumeId id, ImmutableArray<DeviceId> devices, Guid? volumeGuid = null)
+    private OperationVolume(VolumeId id, ImmutableArray<DeviceId> devices, Guid? volumeGuid = null,
+        StorageClass storage = StorageClass.HardDisk)
     {
         Id = id;
         VolumeGuid = volumeGuid;
+        Storage = storage;
         Devices = devices.IsEmpty ? [new DeviceId("volume:" + id.Value)] : devices;
     }
 
     internal VolumeId Id { get; }
     internal Guid? VolumeGuid { get; }
     internal ImmutableArray<DeviceId> Devices { get; }
+    internal StorageClass Storage { get; }
+
+    /// <summary>How many files a copy between the two volumes moves at once: goz's Automatic values, except
+    /// that a share copies one file at a time, so the transfer's stall watch can set a hung share aside.</summary>
+    internal static int CopyWorkers(OperationVolume from, OperationVolume to) =>
+        (StorageClass)Math.Max((int)from.Storage, (int)to.Storage) switch
+        {
+            StorageClass.Ssd => 16,
+            StorageClass.Usb => 2,
+            _ => 1
+        };
 
     /// <summary>Identifies the held location on an operation's preparation worker.</summary>
     [SupportedOSPlatform("windows")]
@@ -40,7 +69,8 @@ internal sealed partial class OperationVolume
         if (local is { } location)
         {
             var root = location.Path[..location.RootLength].ToUpperInvariant();
-            return new OperationVolume(new(root), QueryDisks(root), location.Volume);
+            using var volume = EntryHandle.OpenVolume(root);
+            return new OperationVolume(new(root), QueryDisks(volume), location.Volume, QueryStorage(volume));
         }
 
         if (entry.ReadFinalPath(VolumePath.Dos) is { } dosPath)
@@ -88,7 +118,7 @@ internal sealed partial class OperationVolume
 
         var server = path[..serverEnd].ToString().ToUpperInvariant();
         var root = WindowsPath.ExtendedUnc + server + "\\" + share.ToString().ToUpperInvariant();
-        return new OperationVolume(new(root), [new DeviceId("server:" + server)]);
+        return new OperationVolume(new(root), [new DeviceId("server:" + server)], storage: StorageClass.Share);
     }
 
     private static unsafe OperationVolume? MappedShare(string drive)
@@ -114,9 +144,36 @@ internal sealed partial class OperationVolume
     }
 
     [SupportedOSPlatform("windows")]
-    private static unsafe ImmutableArray<DeviceId> QueryDisks(string volume)
+    private static unsafe StorageClass QueryStorage(SafeFileHandle volume)
     {
-        using var handle = EntryHandle.OpenVolume(volume);
+        if (volume.IsInvalid)
+            return StorageClass.HardDisk;
+
+        // STORAGE_PROPERTY_QUERY, DEVICE_SEEK_PENALTY_DESCRIPTOR and the fixed part of STORAGE_DEVICE_DESCRIPTOR.
+        Span<int> query = [SeekPenaltyProperty, 0, 0];
+        Span<byte> penalty = stackalloc byte[12];
+        if (!Query(query, penalty) || penalty[8] != 0)
+            return StorageClass.HardDisk;
+
+        query[0] = DeviceProperty;
+        Span<byte> device = stackalloc byte[40];
+        var usbBulkOnly = Query(query, device) && BinaryPrimitives.ReadInt32LittleEndian(device[28..]) == UsbBus &&
+            device[11] == 0;
+        return usbBulkOnly ? StorageClass.Usb : StorageClass.Ssd;
+
+        bool Query(Span<int> property, Span<byte> output)
+        {
+            uint returned = 0;
+            fixed (int* input = property)
+            fixed (byte* answer = output)
+                return DeviceIoControl(volume, QueryStorageProperty, input, (uint)(property.Length * sizeof(int)),
+                    answer, (uint)output.Length, &returned, 0) != 0 && returned >= output.Length;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static unsafe ImmutableArray<DeviceId> QueryDisks(SafeFileHandle handle)
+    {
         if (handle.IsInvalid)
             return [];
 

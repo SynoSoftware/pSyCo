@@ -167,12 +167,14 @@ internal sealed class OperationQueue
         }
     }
 
+    /// <remarks>Every worker inside the turn's work has stopped making progress; each one leaves when its call
+    /// returns, and the last one to leave yields the turn.</remarks>
     internal bool SetAside(OperationId id, TransferLocations locations)
     {
         lock (_gate)
         {
             var turn = _turns[id];
-            if (turn.Lane != OperationLane.Transfers || turn.Workers != 1 ||
+            if (turn.Lane != OperationLane.Transfers || turn.Workers == 0 ||
                 turn.Grant is null || turn.Mode is not (TurnMode.Running or TurnMode.Yielding or TurnMode.Stopping))
                 return false;
 

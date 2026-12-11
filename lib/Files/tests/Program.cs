@@ -16,6 +16,7 @@ if (OperatingSystem.IsWindows())
     await CheckMoveSelectionAsync();
     await CheckMoveMergeAsync();
     await CheckCopySelectionAsync();
+    await CheckParallelCopyAsync();
     await CheckMissingDestinationAsync();
     await CheckNamedTransferAsync();
     await CheckQueuedCopySelectionAsync();
@@ -1704,6 +1705,73 @@ static async Task CheckCopySelectionAsync()
     }
 }
 
+// Copies between SSDs run on several workers; on a disk with a seek penalty the same contract holds one file at a time.
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static async Task CheckParallelCopyAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-ParallelCopy-");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+    try
+    {
+        var from = root.CreateSubdirectory("from").FullName;
+        var content = new byte[64 * 1024];
+        Random.Shared.NextBytes(content);
+        var names = Enumerable.Range(0, 40).Select(index => index == 20 ? "tree" : $"file{index:D2}.bin").ToArray();
+        foreach (var (name, index) in names.Select((name, index) => (name, index)))
+        {
+            if (name == "tree")
+            {
+                var tree = Directory.CreateDirectory(Path.Join(from, name)).FullName;
+                for (var file = 0; file < 10; file++)
+                    await File.WriteAllBytesAsync(Path.Join(tree, $"inner{file}.bin"), content, deadline.Token);
+            }
+            else if (index % 4 != 3)
+                await File.WriteAllBytesAsync(Path.Join(from, name), content, deadline.Token);
+        }
+
+        var operations = new FileOperations();
+        var to = root.CreateSubdirectory("ordered").FullName;
+        var orderedRun = operations.StartCopy(new(from, to, TransferEntries(names), ExistingFiles.Skip), deadline.Token);
+        var orderedAmount = ReadsSteadyAmountAsync(orderedRun, deadline.Token);
+        var ordered = await orderedRun.Completion.WaitAsync(deadline.Token);
+        Check(await orderedAmount && orderedRun.ReadProgress().Progress is { BytesInFlight: 0, CurrentFile: null },
+            "Parallel copies let the amount copied decrease, or left bytes or a file in flight after the run.");
+        var expected = names.Select((name, index) => (Path.Join(from, name), Missing: name != "tree" && index % 4 == 3));
+        Check(ordered is { Stopped: false, Details.Length: 40 } &&
+              ordered.Details.Zip(expected).All(pair => pair.First.Source == pair.Second.Item1 && (pair.Second.Missing
+                  ? pair.First is TransferItem.Edit { Outcome: EntryEditOutcome.SourceChanged }
+                  : pair.First is TransferItem.Edit { Outcome: EntryEditOutcome.Applied } or TransferItem.Folder { Completed: true })) &&
+              Directory.GetFiles(Path.Join(to, "tree")).Length == 10,
+            "Parallel copies reported the selected entries out of order or lost one.");
+
+        var many = Enumerable.Range(0, 400).Select(index => $"many{index:D3}.bin").ToArray();
+        var large = new byte[256 * 1024];
+        foreach (var name in many)
+            await File.WriteAllBytesAsync(Path.Join(from, name), large, deadline.Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var stopped = root.CreateSubdirectory("stopped").FullName;
+        var copy = operations.StartCopy(new(from, stopped, TransferEntries(many), ExistingFiles.Skip), stop.Token);
+        var stoppedAmount = ReadsSteadyAmountAsync(copy, deadline.Token);
+        await WaitForTransferAsync(copy, static progress => progress.Counts.Completed >= 20, deadline.Token);
+        stop.Cancel();
+        var report = await copy.Completion.WaitAsync(deadline.Token);
+        Check(await stoppedAmount && copy.ReadProgress().Progress.BytesInFlight == 0,
+            "Stop during parallel copies let the amount copied decrease or left bytes in flight.");
+        var outputs = Directory.GetFiles(stopped);
+        var applied = report.Details.Where(item => item is TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
+            .Select(item => Path.GetFileName(item.Source)).ToHashSet();
+        Check(report.Stopped && outputs.Length < many.Length && applied.Count == outputs.Length &&
+              report.Counts.Completed == outputs.Length &&
+              outputs.All(output => applied.Contains(Path.GetFileName(output)) && new FileInfo(output).Length == large.Length),
+            "Stop during parallel copies left an unreported, uncounted or partial output.");
+        Console.WriteLine("PASS: parallel copies keep the selection's report order, and Stop counts every finished output.");
+    }
+    finally
+    {
+        root.Delete(recursive: true);
+    }
+}
+
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckQueuedCopySelectionAsync()
 {
@@ -1891,6 +1959,23 @@ static async Task CheckDeferredTransferAsync()
     {
         deadline.Cancel();
         root.Delete(recursive: true);
+    }
+}
+
+// Observes a run to its end; false when settled plus in-flight bytes ever decreased.
+static async Task<bool> ReadsSteadyAmountAsync(TransferRun operation, CancellationToken token)
+{
+    ulong previous = 0;
+    var steady = true;
+    while (true)
+    {
+        var observed = operation.ReadProgress();
+        var amount = observed.Progress.BytesSettled + observed.Progress.BytesInFlight;
+        steady &= amount >= previous;
+        previous = amount;
+        if (observed.Ended)
+            return steady;
+        await operation.WaitForProgressAsync(observed, token);
     }
 }
 

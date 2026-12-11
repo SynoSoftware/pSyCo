@@ -16,6 +16,7 @@ internal static class QueueChecks
         await CheckDispatchAsync();
         await CheckDeleteWaitingForTransferAsync();
         await CheckStalledTransferAsync();
+        await CheckStalledCopyWorkersAsync();
         CheckVolumeDevices();
         if (OperatingSystem.IsWindows())
             CheckLocalVolume();
@@ -38,18 +39,18 @@ internal static class QueueChecks
         var initialGrant = Grant(queue, blocked);
         using (watch.Begin(location))
         {
-            watch.BeginCopy("first.bin");
+            var first = watch.BeginCopy("first.bin");
             Check(operation.ReadProgress().Progress is
                 { CurrentFile: { Name: "first.bin", BytesReady: 0, TotalBytes: null }, BytesTransferred: 0 },
                 "A copy waiting for its first byte did not publish its source name.");
-            watch.Transferred(new(0, Total: 12));
+            first.Transferred(new(0, Total: 12));
             Check(operation.ReadProgress().Progress is { CurrentFile: { BytesReady: 0, TotalBytes: 12 }, BytesTransferred: 0 },
                 "Learning the file size did not establish a meter at zero bytes.");
             clock.Advance(TimeSpan.FromSeconds(2));
-            watch.Transferred(new(4, Total: 12));
+            first.Transferred(new(4, Total: 12));
             clock.Advance(TimeSpan.FromSeconds(1));
             Check(State(queue, next).Mode == TurnMode.Waiting, "A transfer making progress released its slot.");
-            watch.Transferred(new(4, Total: 12));
+            first.Transferred(new(4, Total: 12));
             clock.Advance(TimeSpan.FromSeconds(2));
             Check(State(queue, blocked) is { Mode: TurnMode.SetAside, Grant: null, StalledTransfer: var waitingFor } &&
                   waitingFor == location && State(queue, next).Mode == TurnMode.Running &&
@@ -57,9 +58,10 @@ internal static class QueueChecks
                       { CurrentFile: { Name: "first.bin", BytesReady: 4, TotalBytes: 12 }, BytesTransferred: 4 },
                 "A stalled call kept a device or lost its current file, locations, or bytes.");
             Check(queue.SetPaused(blocked, true), "A stalled transfer rejected a manual pause.");
+            first.End();
         }
-        Check(operation.ReadProgress().Progress is { CurrentFile: null, BytesTransferred: 4 },
-            "The returned call left its previous file visible or cleared its bytes.");
+        Check(operation.ReadProgress().Progress is { CurrentFile: null, BytesTransferred: 4, BytesInFlight: 4 },
+            "The returned call left its previous file visible or dropped its unsettled bytes.");
 
         queue.LeaveWork(blocked);
         Finish(queue, next);
@@ -71,12 +73,12 @@ internal static class QueueChecks
         var later = queue.Enqueue(OperationLane.Transfers, [B]);
         using (watch.Begin(location))
         {
-            watch.BeginCopy("second.bin");
-            watch.Transferred(new(0, Total: 30, Reused: 7));
+            var second = watch.BeginCopy("second.bin");
+            second.Transferred(new(0, Total: 30, Reused: 7));
             Check(operation.ReadProgress().Progress is
                 { CurrentFile: { Name: "second.bin", BytesReady: 7, TotalBytes: 30 }, BytesTransferred: 4 },
                 "A continued copy did not display its verified prefix independently of its new writes.");
-            watch.Transferred(new(2, Total: 30, Reused: 7));
+            second.Transferred(new(2, Total: 30, Reused: 7));
             Check(operation.ReadProgress().Progress is { CurrentFile.BytesReady: 9, BytesTransferred: 6 },
                 "The continued copy did not add its new writes to both counters.");
             Check(queue.Stop(blocked) && State(queue, later).Mode == TurnMode.Waiting,
@@ -85,6 +87,7 @@ internal static class QueueChecks
             Check(State(queue, blocked) is { Mode: TurnMode.Stopping, Grant: null } &&
                   State(queue, later).Mode == TurnMode.Running && !await queue.EnterWorkAsync(blocked, deadline.Token),
                 "A stopped, stalled transfer held the queue or accepted another worker.");
+            second.End();
         }
         queue.LeaveWork(blocked);
         queue.CompleteWork(blocked);
@@ -93,6 +96,84 @@ internal static class QueueChecks
         await operation.Completion.WaitAsync(deadline.Token);
         Check(operation.ReadProgress() is { Ended: true, Progress: { CurrentFile: null, BytesTransferred: 6 } },
             "The ended operation still named an active file.");
+    }
+
+    // Several copy workers hold the turn's work while the walk waits outside it, as a Copy to a USB stick does.
+    private static async Task CheckStalledCopyWorkersAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var finish = new TaskCompletionSource<TransferReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var operation = new Operation<TransferProgress, TransferReport>((_, token) => finish.Task.WaitAsync(token), deadline.Token);
+        var queue = new OperationQueue();
+        var copying = queue.Enqueue(OperationLane.Transfers, [A, B], operation.Id);
+        var next = queue.Enqueue(OperationLane.Transfers, [B]);
+        var walkFolder = new TransferLocations(@"C:\from", @"E:\to");
+        var copyFolder = new TransferLocations(@"C:\from\sub", @"E:\to\sub");
+        var clock = new TestClock();
+        using var watch = new TransferStallWatch(new(queue, copying), clock, operation);
+        var amounts = new List<ulong>();
+        void ReadAmount()
+        {
+            var progress = operation.ReadProgress().Progress;
+            amounts.Add(progress.BytesSettled + progress.BytesInFlight);
+        }
+
+        Check(await queue.EnterWorkAsync(copying, deadline.Token) && await queue.EnterWorkAsync(copying, deadline.Token) &&
+              await queue.EnterWorkAsync(copying, deadline.Token), "The copy workers did not start.");
+        var firstGrant = Grant(queue, copying);
+        var walking = watch.Begin(walkFolder);
+        var large = watch.BeginCopy("large.bin");
+        var firstWorker = watch.Begin(copyFolder);
+        var small = watch.BeginCopy("small.bin");
+        var secondWorker = watch.Begin(copyFolder);
+        large.Transferred(new(1500, Total: 2000));
+        ReadAmount();
+        small.Transferred(new(10, Total: 100));
+        ReadAmount();
+        large.Transferred(new(1600, Total: 2000));
+        ReadAmount();
+        Check(operation.ReadProgress().Progress is
+                { CurrentFile: { Name: "small.bin", BytesReady: 10 }, BytesInFlight: 1610, BytesTransferred: 1610 },
+            "Another copy's bytes replaced the current file, or the bytes in flight lost a copy.");
+        walking.Dispose();
+        queue.LeaveWork(copying);
+        ReadAmount();
+        Check(operation.ReadProgress().Progress is { CurrentFile.Name: "small.bin", BytesInFlight: 1610 },
+            "The end of a walk step cleared the current file or the bytes of the running copies.");
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        large.Transferred(new(1700, Total: 2000));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Check(State(queue, copying).Mode == TurnMode.Running && State(queue, next).Mode == TurnMode.Waiting,
+            "Copy workers that made progress released the turn's devices.");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Check(State(queue, copying) is { Mode: TurnMode.SetAside, Grant: null, StalledTransfer: var waitingFor } &&
+              waitingFor == copyFolder && State(queue, next).Mode == TurnMode.Running,
+            "Two stalled copy workers kept the turn's devices while the walk waited outside the turn's work.");
+
+        large.End();
+        firstWorker.Dispose();
+        queue.LeaveWork(copying);
+        ReadAmount();
+        Check(State(queue, copying).Mode == TurnMode.SetAside && operation.ReadProgress().Progress.CurrentFile?.Name == "small.bin",
+            "The turn yielded while a copy worker was still inside it, or a finished copy cleared another copy's name.");
+        small.End();
+        secondWorker.Dispose();
+        queue.LeaveWork(copying);
+        ReadAmount();
+        Check(State(queue, copying).Mode == TurnMode.Yielded &&
+              operation.ReadProgress().Progress is { CurrentFile: null, BytesInFlight: 1710 },
+            "The last returning copy did not yield the turn, or its end dropped unsettled bytes.");
+        Check(amounts.Zip(amounts.Skip(1)).All(pair => pair.First <= pair.Second),
+            "The bytes ready decreased while copies ran: " + string.Join(", ", amounts));
+
+        Finish(queue, next);
+        Check(State(queue, copying).Mode == TurnMode.Running && Grant(queue, copying) != firstGrant,
+            "The returned turn did not get a fresh grant.");
+        Check(queue.Stop(copying), "The returned turn could not stop.");
+        queue.CompleteWork(copying);
+        finish.SetResult(new TransferReport([], Stopped: true));
+        await operation.Completion.WaitAsync(deadline.Token);
     }
 
     private static async Task CheckDispatchAsync()

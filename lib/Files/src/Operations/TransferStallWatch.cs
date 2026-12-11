@@ -1,6 +1,8 @@
 namespace Syno.Files;
 
 /// <summary>Tracks progress during each admitted dispatch of a transfer turn.</summary>
+/// <remarks>The walk's steps and each worker's copy open their own scope. The watch stays armed while
+/// any scope is open, and sets the turn aside when none of them has made progress for the inactivity time.</remarks>
 internal sealed class TransferStallWatch : IDisposable
 {
     private static readonly TimeSpan Inactivity = TimeSpan.FromSeconds(3);
@@ -10,10 +12,10 @@ internal sealed class TransferStallWatch : IDisposable
     private readonly ITimer _timer;
     private readonly Operation<TransferProgress, TransferReport>? _progress;
     private readonly Action<TransferLocations>? _onStalled;
+    // The locations of the scope that began last; null when no scope is open.
     private TransferLocations? _locations;
+    private int _scopes;
     private long _lastProgress;
-    private ulong _written;
-    private TransferFileProgress? _file;
     private bool _armed;
 
     internal TransferStallWatch(OperationWork work, TimeProvider clock,
@@ -25,24 +27,16 @@ internal sealed class TransferStallWatch : IDisposable
         _onStalled = onStalled;
         _timer = clock.CreateTimer(static state => ((TransferStallWatch)state!).Check(), this,
             Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-        Transferred = Report;
         Progressed = MarkProgress;
     }
 
-    internal Action<CopyBytes> Transferred { get; }
     internal Action Progressed { get; }
 
-    internal void BeginCopy(string source)
+    /// <summary>Publishes the file as the current file. Its ready bytes count as in flight until the walk settles it.</summary>
+    internal CopyFile BeginCopy(string source)
     {
-        _written = 0;
-        PublishFile(new TransferFileProgress(source));
-    }
-
-    // The caller publishes the outcome and clears CurrentFile in one update.
-    internal TransferFileProgress? TakeFile()
-    {
-        var file = _file;
-        _file = null;
+        var file = new CopyFile(this, new TransferFileProgress(source));
+        _progress?.Update(file, static (progress, file) => progress with { CurrentCopy = file, CurrentFile = file.Progress });
         return file;
     }
 
@@ -50,24 +44,13 @@ internal sealed class TransferStallWatch : IDisposable
     {
         lock (_gate)
         {
+            _scopes++;
             _locations = locations;
             Volatile.Write(ref _lastProgress, _clock.GetTimestamp());
             if (!_armed)
                 Arm(Inactivity);
         }
         return new Scope(this);
-    }
-
-    private void Report(CopyBytes bytes)
-    {
-        // The copy reports cumulative writes on the worker that owns this scope.
-        if (_file is not { } file || bytes.Written < _written)
-            return;
-        var added = bytes.Written - _written;
-        _written = bytes.Written;
-        if (added != 0)
-            MarkProgress();
-        PublishFile(file with { BytesReady = bytes.Reused + bytes.Written, TotalBytes = bytes.Total }, added);
     }
 
     private void MarkProgress() => Volatile.Write(ref _lastProgress, _clock.GetTimestamp());
@@ -98,30 +81,64 @@ internal sealed class TransferStallWatch : IDisposable
     private void End()
     {
         lock (_gate)
-            _locations = null;
-        PublishFile(null);
-    }
-
-    private void PublishFile(TransferFileProgress? file, ulong written = 0)
-    {
-        if (_file == file && written == 0)
-            return;
-        _file = file;
-        _progress?.Update(new CopyChange(file, written), static (progress, change) => progress with
         {
-            CurrentFile = change.File,
-            BytesTransferred = progress.BytesTransferred + change.Written
-        });
+            if (--_scopes == 0)
+                _locations = null;
+        }
     }
 
     public void Dispose()
     {
-        End();
         lock (_gate)
             _timer.Dispose();
     }
 
-    private readonly record struct CopyChange(TransferFileProgress? File, ulong Written);
+    private readonly record struct CopyChange(CopyFile File, ulong Ready, ulong Written);
+
+    /// <summary>The progress of one file's copy; several copies can run at once.</summary>
+    internal sealed class CopyFile
+    {
+        private readonly TransferStallWatch _watch;
+        private ulong _written;
+
+        internal CopyFile(TransferStallWatch watch, TransferFileProgress progress)
+        {
+            _watch = watch;
+            Progress = progress;
+            Transferred = Report;
+        }
+
+        /// <remarks>Written by the thread that runs the copy; read by the walk once the copy has returned.</remarks>
+        internal TransferFileProgress Progress { get; private set; }
+        internal Action<CopyBytes> Transferred { get; }
+
+        /// <summary>Clears the current file if it is this one. The walk settles its bytes later, in walk order.</summary>
+        internal void End() => _watch._progress?.Update(this, static (progress, file) =>
+            ReferenceEquals(progress.CurrentCopy, file) ? progress with { CurrentCopy = null, CurrentFile = null } : progress);
+
+        private void Report(CopyBytes bytes)
+        {
+            // The copy reports cumulative writes on the thread that runs it.
+            if (bytes.Written < _written)
+                return;
+            var added = bytes.Written - _written;
+            _written = bytes.Written;
+            if (added != 0)
+                _watch.MarkProgress();
+            var previous = Progress;
+            var ready = Math.Max(bytes.Reused + bytes.Written, previous.BytesReady);
+            Progress = previous with { BytesReady = ready, TotalBytes = bytes.Total };
+            if (Progress == previous && added == 0)
+                return;
+            _watch._progress?.Update(new CopyChange(this, ready - previous.BytesReady, added), static (progress, change) =>
+                progress with
+                {
+                    BytesTransferred = progress.BytesTransferred + change.Written,
+                    BytesInFlight = progress.BytesInFlight + change.Ready,
+                    CurrentFile = ReferenceEquals(progress.CurrentCopy, change.File) ? change.File.Progress : progress.CurrentFile
+                });
+        }
+    }
 
     internal readonly struct Scope(TransferStallWatch watch) : IDisposable
     {

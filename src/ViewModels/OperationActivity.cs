@@ -393,7 +393,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         if (Kind == FileOperationKind.Sync || estimate.Bytes == 0)
             return OperationAmount.Read(ProgressUnit.Items, settled, estimate.Items);
 
-        var bytes = (UInt128)progress.BytesSettled + (progress.CurrentFile?.BytesReady ?? 0);
+        var bytes = (UInt128)progress.BytesSettled + progress.BytesInFlight;
         return OperationAmount.Read(ProgressUnit.Bytes, bytes, estimate.Bytes);
     }
 

@@ -53,10 +53,16 @@ public readonly record struct TransferFileProgress(string Name, ulong BytesReady
 public readonly record struct TransferProgress(TransferCounts Counts, ulong BytesTransferred, TransferEstimate? Estimate = null)
     : IQuestionProgress<TransferProgress>
 {
+    /// <summary>The copy that started last, while it runs.</summary>
     public TransferFileProgress? CurrentFile { get; internal init; }
+    internal TransferStallWatch.CopyFile? CurrentCopy { get; init; }
     /// <summary>Known bytes from settled outcomes, including files kept or skipped.</summary>
-    /// <remarks>CurrentFile carries in-flight bytes separately until the outcome is counted.</remarks>
+    /// <remarks>A settled copy adds at least the bytes it made ready, so BytesSettled plus BytesInFlight never
+    /// decreases; a failed copy adds only those.</remarks>
     public ulong BytesSettled { get; internal init; }
+    /// <summary>The ready bytes of every copy that has started and is not settled yet,
+    /// including the verified prefix of a continued file.</summary>
+    public ulong BytesInFlight { get; internal init; }
     internal ImmutableDictionary<TransferQuestionId, TransferQuestion>? PendingQuestions { get; init; }
     public ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         PendingQuestions ?? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
@@ -390,7 +396,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 });
                 if (recording is not null && recovery!.CheckLocation(source, destination) is { } storageFailure)
                     return new TransferReport([], false, storageFailure);
-                prepared = prepared with { Recovery = recording, SourceVolume = fromVolume.VolumeGuid };
+                prepared = prepared with
+                {
+                    Recovery = recording,
+                    SourceVolume = fromVolume.VolumeGuid,
+                    CopyWorkers = action == TransferAction.Copy ? OperationVolume.CopyWorkers(fromVolume, to) : 1
+                };
                 stop.ThrowIfCancellationRequested();
 
                 TransferReport report;
@@ -457,7 +468,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         using var readAhead = request.Action == TransferAction.Copy ? new DirectoryReadAhead() : null;
         using var hints = readAhead is not null && !continues && transfer.SourceVolume.HasValue && index is { } client
             ? new FileHints(client, token) : null;
-        var walk = new Walk(request.Policy, new Dispatch(request.Action, work, stall, progress, transfer.Reservations),
+        var walk = new Walk(request.Policy,
+            new Dispatch(request.Action, work, stall, progress, transfer.Reservations, work.HasValue ? transfer.CopyWorkers : 1),
             answers, token, outputs, recoveryRecord, continues, closing) { Hints = hints };
         try
         {
@@ -547,10 +559,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal DestinationReservations? Reservations { get; init; }
         internal Guid? SourceVolume { get; init; }
         internal string? DestinationName { get; init; }
+        internal int CopyWorkers { get; init; } = 1;
     }
 
+    /// <param name="CopyWorkers">How many files a copy moves at once; above 1, the walk hands new files to workers.</param>
     private readonly record struct Dispatch(TransferAction Action, OperationWork? Work, TransferStallWatch? Stall,
-        Operation<TransferProgress, TransferReport> Progress, DestinationReservations? Reservations)
+        Operation<TransferProgress, TransferReport> Progress, DestinationReservations? Reservations, int CopyWorkers)
     {
         internal bool ReportSelectedRoots => Reservations is not null;
     }
@@ -612,8 +626,17 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private readonly HashSet<DeferredFolder> _deferredFolders = new();
         private readonly EntryDelete _delete = new();
         private Dictionary<TransferReport.ReplacedName, TransferReport.Replacement?>? _replacements;
-        private FileTransfer? _files;
+        // Copies handed to workers and the results after them, in walk order: a result is recorded only after
+        // every copy dispatched before it, so the report keeps the order of a copy that moves one file at a time.
+        private readonly Queue<Pending> _pending = new();
+        private bool _settling;
+        private SemaphoreSlim? _copySlots;
+        private TransferStallWatch.CopyFile? _copied;
         internal FileHints? Hints { get; init; }
+
+        // Dispatched copies and ended folders hold their folders' handles and listing buffers open until
+        // they settle, so the window bounds every entry behind the first unsettled copy.
+        private int CopyWindow => dispatch.CopyWorkers * 16;
         internal TransferReport Report(bool stopped)
         {
             foreach (var file in _deferred.Values)
@@ -651,6 +674,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
             finally
             {
+                await SettleCopiesAsync().ConfigureAwait(false);
                 while (_folders.TryPop(out var folder))
                 {
                     if (folder.Deferred is null)
@@ -665,11 +689,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             using var listing = roots.OpenListing();
             var source = roots.Source.Path;
             roots.Hints = Hints?.Start(source);
-            while (await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
+            while (await WaitForCopiesAsync(all: false).ConfigureAwait(false) &&
+                await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
             {
                 try
                 {
                     using var watching = dispatch.Stall?.Begin(new(source, roots.Target.Parent.Path));
+                    Settle();
                     if (PlaceHint(roots, parent: null))
                     {
                         if (recoveryRecord?.WriteFailed == true)
@@ -712,6 +738,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             while (_folders.TryPeek(out var folder))
             {
                 token.ThrowIfCancellationRequested();
+                await WaitForCopiesAsync(all: false).ConfigureAwait(false);
                 if (!await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
                     return false;
                 var path = folder.Folders.Source.Path;
@@ -719,6 +746,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 try
                 {
                     using var watching = dispatch.Stall?.Begin(new(path, folder.Folders.Target.Parent.Path));
+                    Settle();
                     if (PlaceHint(folder.Folders, folder))
                     {
                         if (recoveryRecord?.WriteFailed == true)
@@ -733,7 +761,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                             return true;
                         continue;
                     }
-                    result = folder.Deferred is null ? Finish(folder) : null;
+                    result = folder.Deferred is null && _pending.Count == 0 ? Finish(folder) : null;
                 }
                 catch (Win32Exception failure)
                 {
@@ -747,13 +775,116 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     Leave(dispatch.Work);
                 }
-                _folders.Pop().Dispose();
-                if (folder.Deferred is { } pending)
-                    pending.Keep = folder.Keep || result is not null;
-                if (result is not null)
-                    Record(result, _folders.TryPeek(out var parent) ? parent : null);
+                _folders.Pop();
+                if (_pending.Count != 0)
+                    _pending.Enqueue(new Pending.FolderEnd(folder, result));
+                else
+                    EndFolder(folder, result);
             }
             return true;
+        }
+
+        private void EndFolder(FolderTransfer folder, TransferItem? result)
+        {
+            folder.Dispose();
+            if (folder.Deferred is { } pending)
+                pending.Keep = folder.Keep || result is not null;
+            if (result is not null)
+                Record(result, folder.Parent);
+        }
+
+        /// <summary>Waits outside the queue's work, so a paused turn can become quiet while copies finish.</summary>
+        /// <param name="all">Waits for every dispatched copy; otherwise only until the window has room.</param>
+        /// <returns>True, so a loop condition can wait before it enters work.</returns>
+        private async ValueTask<bool> WaitForCopiesAsync(bool all)
+        {
+            while (_pending.TryPeek(out var next) && next is Pending.Copy { Result.IsCompleted: false } copy &&
+                (all || _pending.Count >= CopyWindow))
+                await ((Task)copy.Result).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return true;
+        }
+
+        /// <summary>Records finished copies, and the results queued behind them, in walk order. Runs inside the queue's work.</summary>
+        private void Settle()
+        {
+            _settling = true;
+            try
+            {
+                while (_pending.TryPeek(out var next) && next is not Pending.Copy { Result.IsCompleted: false })
+                    Apply(_pending.Dequeue(), stopping: false);
+            }
+            finally
+            {
+                _settling = false;
+            }
+        }
+
+        // Settles every dispatched copy before the walk releases its folders. On Stop, copies that
+        // finished are still counted, and an unfinished one leaves its folder incomplete.
+        private async Task SettleCopiesAsync()
+        {
+            try
+            {
+                while (_pending.Count != 0 && !token.IsCancellationRequested)
+                {
+                    await WaitForCopiesAsync(all: true).ConfigureAwait(false);
+                    if (!await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
+                        break;
+                    try
+                    {
+                        Settle();
+                    }
+                    finally
+                    {
+                        Leave(dispatch.Work);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                _settling = true;
+                try
+                {
+                    while (_pending.TryDequeue(out var next))
+                    {
+                        if (next is Pending.Copy copy)
+                            await ((Task)copy.Result).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                        Apply(next, stopping: true);
+                    }
+                }
+                finally
+                {
+                    _settling = false;
+                    _copySlots?.Dispose();
+                }
+            }
+        }
+
+        // A copy can place its file again and a folder end writes the folder, so both are watched for a stall.
+        private void Apply(Pending next, bool stopping)
+        {
+            switch (next)
+            {
+                case Pending.Copy copy:
+                {
+                    using var watching = dispatch.Stall?.Begin(new(copy.Folders.Source.Path, copy.Folders.Target.Parent.Path));
+                    FinishCopy(copy, stopping);
+                    break;
+                }
+                case Pending.Outcome result:
+                    RecordSettled(result.Item, result.Folder, result.Bytes, result.Copied);
+                    break;
+                case Pending.FolderEnd end:
+                {
+                    var folders = end.Folder.Folders;
+                    using var watching = dispatch.Stall?.Begin(new(folders.Source.Path, folders.Target.Parent.Path));
+                    EndFolder(end.Folder, end.Failure ?? (end.Folder.Deferred is null ? Finish(end.Folder) : null));
+                    break;
+                }
+            }
         }
 
         internal async Task<bool> ApplyAnswersAsync(Task? comparison)
@@ -824,7 +955,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (parent.Deferred is null)
             {
                 DeferredFolder? child = null;
-                foreach (var folder in _folders)
+                for (var folder = parent; folder is not null; folder = folder.Parent)
                 {
                     var pending = folder.Deferred;
                     var alreadyDeferred = pending is not null;
@@ -947,11 +1078,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private async ValueTask<bool> PlaceRootAsync(Folders folders, FolderEntry entry, int index, string? destinationName)
         {
+            await WaitForCopiesAsync(all: false).ConfigureAwait(false);
             if (!await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
                 return false;
             try
             {
                 using var watching = dispatch.Stall?.Begin(new(folders.Source.Path, folders.Target.Parent.Path));
+                Settle();
                 EntryIdentity? captured = null;
                 if (continues && entry.Identity is null)
                 {
@@ -1125,7 +1258,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     var claim = names.ReservesNames ? names.TryClaim(destinationName, entry.Kind) : null;
                     if (claim.HasValue || !names.ReservesNames)
                     {
-                        var attempt = Create(folders, new(folders.Source, capture, entry), tag, new(folders.Target.Parent, destinationName));
+                        var file = new TransferFileSource(folders.Source, capture, entry);
+                        var target = new TransferFileDestination(folders.Target.Parent, destinationName);
+                        if (dispatch.CopyWorkers > 1 && recoveryRecord?.BeforeChange(token) is null)
+                        {
+                            StartCopy(new Pending.Copy(folders, file, tag, target, parent, claim, capturedMetadata));
+                            retained = true;
+                            return;
+                        }
+                        var attempt = Create(folders, file, tag, target);
                         if (!MayBeCollision(attempt, folders.Target, destinationName))
                         {
                             RecordOutput(attempt, capture.Identity, tag, entry);
@@ -1136,80 +1277,193 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                             names.ReleaseClaim(reserved);
                     }
                 }
-                if (copying && !tag.IsDirectory && !capturedMetadata && (error = capture.ReadTransferEntry(out entry, out tag)) != 0)
-                {
-                    Record(new TransferItem.Edit(source, new EntryEditOutcome.Refused(source, error)), parent);
-                    return;
-                }
-                var placement = names.Reserve(entry, destinationName, isSelfCopy: samePath, read: folders.Read, continues: continues);
-                var createsFolder = placement is Placement.Create && entry.Kind == TransferKind.Folder &&
-                    (dispatch.Action == TransferAction.Copy || capture.Identity.Volume != folders.Target.Identity.Volume);
-                if (placement is Placement.Merge || createsFolder)
-                {
-                    var failure = placement is Placement.Numbered numbered
-                        ? CreateNumberedFolder(folders, new(folders.Source, capture, entry), numbered)
-                        : StartFolder(folders, capture, name, placement);
-                    if (failure is not null)
-                        Record(failure, parent);
-                    else
-                        retained = true;
-                    return;
-                }
-
-                var destination = folders.Target.Parent.Path;
-                UInt128? reportFolder = dispatch.ReportSelectedRoots && parent is null
-                    ? folders.Target.Identity.FileId : null;
-                var replacement = placement switch
-                {
-                    Placement.Replace existing => new FileReplacement(existing.Existing, folders.IgnoresCase, reportFolder),
-                    Placement.Current { Existing: { } existing } when continues =>
-                        new FileReplacement(existing, folders.IgnoresCase, reportFolder),
-                    _ => (FileReplacement?)null
-                };
-                var protectedAttributes = replacement?.ProtectedAttributes ?? 0;
-                var needsAnswer = policy == ExistingFiles.Ask || protectedAttributes != 0;
-                TransferItem item = placement switch
-                {
-                    Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered),
-                    Placement.Create create => Create(folders, new(folders.Source, capture, entry), tag, new(folders.Target.Parent, create.Name)),
-                    Placement.Current current when continues => FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
-                        new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, token, dispatch.Stall?.Progressed),
-                    Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
-                    Placement.Skip => new TransferItem.Kept(source, AlreadyCurrent: false),
-                    Placement.Replace when replacement is { } update && !needsAnswer =>
-                        Replace(folders, new(folders.Source, capture, entry), tag, update),
-                    Placement.Replace replace => new TransferItem.Conflict(source, Path.Join(destination, replace.Existing.Name),
-                        TransferConflict.Replacement),
-                    Placement.TypeMismatch mismatch => new TransferItem.Conflict(source, Path.Join(destination, mismatch.Name),
-                        TransferConflict.DifferentKind),
-                    _ => throw new InvalidOperationException("Unknown placement decision.")
-                };
-                RecordOutput(item, capture.Identity, tag, entry);
-                if (needsAnswer && item is TransferItem.Conflict conflict && FileTransfer.IsOrdinaryFile(tag))
-                {
-                    var folder = DeferFolder(source, parent);
-                    FileReplacement? allowed = null;
-                    if (replacement is { } checkedTarget && checkedTarget.CanApprove(capture.Identity))
-                    {
-                        allowed = names.ReservesNames ? checkedTarget with { ReportFolder = folders.Target.Identity.FileId } : checkedTarget;
-                        if (folder is not null && names.ReservesNames)
-                            names.TrackReplacement(checkedTarget.Observed);
-                    }
-                    var id = answers.Ask(dispatch.Progress, conflict, allowed.HasValue, protectedAttributes);
-                    var original = new DeferredSource(source, folders.Source.Path, folders.Target.SourceParent, capture.Identity);
-                    _deferred.Add(id, new(conflict, original, folders.Target.Parent.Path, folders.Target.Identity, destinationName,
-                        entry, tag, folder, allowed, names));
-                }
-                else
-                    Record(item, parent, entry.Size);
+                retained = PlaceExisting(folders, capture, parent, destinationName, samePath, entry, tag, capturedMetadata);
             }
             catch (Win32Exception failure)
             {
-                var path = Path.Join(folders.Target.Parent.Path, destinationName);
-                Record(new TransferItem.Edit(source, new EntryEditOutcome.Refused(path, failure.NativeErrorCode)), parent);
+                RecordRefusal(folders, source, destinationName, failure, parent);
             }
             finally
             {
+                if (!retained)
+                    capture.Close();
+            }
+        }
+
+        private void RecordRefusal(Folders folders, string source, string destinationName, Win32Exception failure,
+            FolderTransfer? parent)
+        {
+            var path = Path.Join(folders.Target.Parent.Path, destinationName);
+            Record(new TransferItem.Edit(source, new EntryEditOutcome.Refused(path, failure.NativeErrorCode)), parent);
+        }
+
+        /// <summary>Places an entry by the existing-files policy when the direct attempt did not run or found the name in use.</summary>
+        /// <returns>True when a started folder keeps the capture open.</returns>
+        private bool PlaceExisting(Folders folders, PreparedRename capture, FolderTransfer? parent, string destinationName,
+            bool samePath, TransferEntry entry, EntryTag tag, bool capturedMetadata)
+        {
+            var name = capture.Name;
+            var source = Path.Join(folders.Source.Path, name);
+            var names = folders.Names!;
+            int error;
+            if (dispatch.Action == TransferAction.Copy && !tag.IsDirectory && !capturedMetadata &&
+                (error = capture.ReadTransferEntry(out entry, out tag)) != 0)
+            {
+                Record(new TransferItem.Edit(source, new EntryEditOutcome.Refused(source, error)), parent);
+                return false;
+            }
+            var placement = names.Reserve(entry, destinationName, isSelfCopy: samePath, read: folders.Read, continues: continues);
+            var createsFolder = placement is Placement.Create && entry.Kind == TransferKind.Folder &&
+                (dispatch.Action == TransferAction.Copy || capture.Identity.Volume != folders.Target.Identity.Volume);
+            if (placement is Placement.Merge || createsFolder)
+            {
+                var failure = placement is Placement.Numbered numbered
+                    ? CreateNumberedFolder(folders, new(folders.Source, capture, entry), numbered)
+                    : StartFolder(folders, capture, name, placement);
+                if (failure is null)
+                    return true;
+                Record(failure, parent);
+                return false;
+            }
+
+            var destination = folders.Target.Parent.Path;
+            UInt128? reportFolder = dispatch.ReportSelectedRoots && parent is null
+                ? folders.Target.Identity.FileId : null;
+            var replacement = placement switch
+            {
+                Placement.Replace existing => new FileReplacement(existing.Existing, folders.IgnoresCase, reportFolder),
+                Placement.Current { Existing: { } existing } when continues =>
+                    new FileReplacement(existing, folders.IgnoresCase, reportFolder),
+                _ => (FileReplacement?)null
+            };
+            var protectedAttributes = replacement?.ProtectedAttributes ?? 0;
+            var needsAnswer = policy == ExistingFiles.Ask || protectedAttributes != 0;
+            TransferItem item = placement switch
+            {
+                Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered),
+                Placement.Create create => Create(folders, new(folders.Source, capture, entry), tag, new(folders.Target.Parent, create.Name)),
+                Placement.Current current when continues => FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
+                    new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, token, dispatch.Stall?.Progressed),
+                Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
+                Placement.Skip => new TransferItem.Kept(source, AlreadyCurrent: false),
+                Placement.Replace when replacement is { } update && !needsAnswer =>
+                    Replace(folders, new(folders.Source, capture, entry), tag, update),
+                Placement.Replace replace => new TransferItem.Conflict(source, Path.Join(destination, replace.Existing.Name),
+                    TransferConflict.Replacement),
+                Placement.TypeMismatch mismatch => new TransferItem.Conflict(source, Path.Join(destination, mismatch.Name),
+                    TransferConflict.DifferentKind),
+                _ => throw new InvalidOperationException("Unknown placement decision.")
+            };
+            RecordOutput(item, capture.Identity, tag, entry);
+            if (needsAnswer && item is TransferItem.Conflict conflict && FileTransfer.IsOrdinaryFile(tag))
+            {
+                var folder = DeferFolder(source, parent);
+                FileReplacement? allowed = null;
+                if (replacement is { } checkedTarget && checkedTarget.CanApprove(capture.Identity))
+                {
+                    allowed = names.ReservesNames ? checkedTarget with { ReportFolder = folders.Target.Identity.FileId } : checkedTarget;
+                    if (folder is not null && names.ReservesNames)
+                        names.TrackReplacement(checkedTarget.Observed);
+                }
+                var id = answers.Ask(dispatch.Progress, conflict, allowed.HasValue, protectedAttributes);
+                var original = new DeferredSource(source, folders.Source.Path, folders.Target.SourceParent, capture.Identity);
+                _deferred.Add(id, new(conflict, original, folders.Target.Parent.Path, folders.Target.Identity, destinationName,
+                    entry, tag, folder, allowed, names));
+            }
+            else
+                Record(item, parent, entry.Size);
+            return false;
+        }
+
+        private void StartCopy(Pending.Copy copy)
+        {
+            var slots = _copySlots ??= new SemaphoreSlim(dispatch.CopyWorkers);
+            var (work, stall, source, target) = (dispatch.Work, dispatch.Stall, copy.Source, copy.Target);
+            var locations = new TransferLocations(copy.Folders.Source.Path, copy.Folders.Target.Parent.Path);
+            copy.Folders.Listing?.ReadAhead();
+            copy.Result = Task.Run(async () =>
+            {
+                await slots.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    // Each worker enters the queue's work, so Pause releases the disks only once the copies are quiet.
+                    if (!await EnterAsync(work, token).ConfigureAwait(false))
+                        return null;
+                    try
+                    {
+                        using var watching = stall?.Begin(locations);
+                        copy.File = stall?.BeginCopy(source.Entry.Name);
+                        try
+                        {
+                            return FilesFor(copy.File).Apply(source, target);
+                        }
+                        finally
+                        {
+                            copy.File?.End();
+                        }
+                    }
+                    finally
+                    {
+                        Leave(work);
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            });
+            _pending.Enqueue(copy);
+        }
+
+        /// <param name="stopping">Records only copies that finished; the others leave their folder incomplete.</param>
+        private void FinishCopy(Pending.Copy copy, bool stopping)
+        {
+            var (source, capture, result) = (copy.Source, copy.Source.Capture, copy.Result);
+            var names = copy.Folders.Names!;
+            var placed = false;
+            var retained = false;
+            var file = copy.File;
+            try
+            {
+                if (!stopping && !result.IsCompletedSuccessfully)
+                    result.GetAwaiter().GetResult();
+                if (result is not { IsCompletedSuccessfully: true, Result: { } done })
+                    return;
+                var item = CompleteCopy(copy.Folders, source, copy.Target, null, done);
+                if (MayBeCollision(item, copy.Folders.Target, copy.Target.Name))
+                {
+                    if (stopping)
+                        return;
+                    if (copy.Claim is { } claim)
+                        names.ReleaseClaim(claim);
+                    placed = true;
+                    try
+                    {
+                        retained = PlaceExisting(copy.Folders, capture, copy.Parent, copy.Target.Name, samePath: false,
+                            source.Entry, copy.Tag, copy.CapturedMetadata);
+                    }
+                    catch (Win32Exception failure)
+                    {
+                        RecordRefusal(copy.Folders, source.Path, copy.Target.Name, failure, copy.Parent);
+                    }
+                    return;
+                }
+                placed = true;
+                RecordOutput(item, capture.Identity, copy.Tag, source.Entry);
+                RecordSettled(item, copy.Parent, source.Entry.Size, file);
+                file = null;
+            }
+            finally
+            {
+                // A copy that is not recorded still settles the bytes it made ready.
+                if (file is not null)
+                    Count(default, 0, file);
+                if (!placed)
+                {
+                    if (copy.Claim is { } claim)
+                        names.ReleaseClaim(claim);
+                    copy.Parent?.Retain(source.Path, skipOnRestart: false);
+                }
                 if (!retained)
                     capture.Close();
             }
@@ -1274,9 +1528,23 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             if (recoveryRecord?.BeforeChange(token) is { } failure)
                 return new TransferItem.Edit(source.Path, failure);
-            dispatch.Stall?.BeginCopy(source.Entry.Name);
+            var file = BeginCopy(source.Entry.Name);
             folders.Listing?.ReadAhead();
-            var copied = Files.Apply(source, target, replacement);
+            return CompleteCopy(folders, source, target, replacement, FilesFor(file).Apply(source, target, replacement));
+        }
+
+        /// <summary>Begins a copy on the walk's thread; the next recorded outcome settles it.</summary>
+        private TransferStallWatch.CopyFile? BeginCopy(string name)
+        {
+            // An attempt that found its name in use is followed by another attempt before any outcome.
+            if (_copied is { } unrecorded)
+                Count(default, 0, unrecorded);
+            return _copied = dispatch.Stall?.BeginCopy(name);
+        }
+
+        private TransferItem CompleteCopy(Folders folders, TransferFileSource source, TransferFileDestination target,
+            FileReplacement? replacement, TransferItem copied)
+        {
             if (copied is not TransferItem.InterruptedOutput partial)
                 return copied;
 
@@ -1286,8 +1554,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 ? new EntryEditOutcome.ReplacementIncomplete(target.Path, outcome) : outcome);
         }
 
-        private FileTransfer Files => _files ??= new FileTransfer(dispatch.Action, _delete,
-            new CopyActivity(token, dispatch.Stall?.Transferred, dispatch.Stall?.Progressed, closing), continues)
+        private FileTransfer FilesFor(TransferStallWatch.CopyFile? file) => new(dispatch.Action, _delete,
+            new CopyActivity(token, file?.Transferred, dispatch.Stall?.Progressed, closing), continues)
         {
             RecordReplacement = dispatch.ReportSelectedRoots ? RecordReplacement : null
         };
@@ -1301,11 +1569,17 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (names.TryClaim(fragment.Name, source.Entry.Kind) is not { } claim)
                 return new TransferItem.Conflict(source.Path, target.Path, TransferConflict.AmbiguousName);
 
-            dispatch.Stall?.BeginCopy(source.Entry.Name);
+            var file = BeginCopy(source.Entry.Name);
             folders.Listing?.ReadAhead();
-            var result = Files.ResumeFragment(source, target, fragment.Identity, folders.IgnoresCase);
+            var result = FilesFor(file).ResumeFragment(source, target, fragment.Identity, folders.IgnoresCase);
             if (result is null)
+            {
                 names.ReleaseClaim(claim);
+                // The next attempt may run on a worker, so this attempt settles now instead of with the next outcome.
+                _copied = null;
+                if (file is not null)
+                    Count(default, 0, file);
+            }
             return result;
         }
 
@@ -1336,7 +1610,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
             var sourceFolder = new EditParent(sourcePath, source);
             var root = _folders.TryPeek(out var containing) ? containing.Root : sourceFolder;
-            if (placement is Placement.Create && CheckFolderDestination(root, folders.Target.Parent) is { } inside)
+            // A nested folder's destination parent passed the check against this root when the walk entered it.
+            if (placement is Placement.Create && containing is null &&
+                CheckFolderDestination(root, folders.Target.Parent) is { } inside)
                 return new TransferItem.Edit(sourcePath, inside);
 
             var parent = folders.Target.Parent.Handle;
@@ -1362,10 +1638,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return new TransferItem.Edit(sourcePath, new EntryEditOutcome.DifferentVolume(destinationPath));
             if (identity == capture.Identity)
                 return new TransferItem.Edit(sourcePath, new EntryEditOutcome.DestinationInsideSource(destinationPath));
-            var destinationFolder = new EditParent(destinationPath, destination);
-            if (CheckFolderDestination(root, destinationFolder) is { } refused)
+            if (destination.ReadResolvedPath() is not { } resolved)
+                return new TransferItem.Edit(sourcePath, new EntryEditOutcome.UnresolvedPath(destinationPath));
+            if (CheckFolderDestination(root, destinationPath, resolved) is { } refused)
                 return new TransferItem.Edit(sourcePath, refused);
-            if (root != sourceFolder && CheckFolderDestination(sourceFolder, destinationFolder) is { } overlapping)
+            if (root != sourceFolder && CheckFolderDestination(sourceFolder, destinationPath, resolved) is { } overlapping)
                 return new TransferItem.Edit(sourcePath, overlapping);
 
             var listing = source.OpenDirectoryView(folders.Source.Handle, sourceName, sourceTag, new(DirectoryAccess));
@@ -1391,7 +1668,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 outputs?.Record(sourcePath, capture.Identity, sourceTag, size: null, modified: null);
                 if (placement is Placement.Numbered numbered)
                     folders.Names?.RecordNumbered(numbered, identity);
-                _folders.Push(new FolderTransfer(nested, capture, root, sourceEntry));
+                _folders.Push(new FolderTransfer(nested, capture, root, sourceEntry, containing));
                 retained = true;
                 return null;
             }
@@ -1467,6 +1744,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private void Record(TransferItem item, FolderTransfer? folder, long? bytes = null)
         {
+            var copied = _copied;
+            _copied = null;
+            if (_pending.Count != 0 && !_settling)
+                _pending.Enqueue(new Pending.Outcome(item, folder, bytes, copied));
+            else
+                RecordSettled(item, folder, bytes, copied);
+        }
+
+        private void RecordSettled(TransferItem item, FolderTransfer? folder, long? bytes, TransferStallWatch.CopyFile? copied)
+        {
             var reportRoot = dispatch.ReportSelectedRoots && folder is null;
             if (reportRoot)
                 _details.Add(item);
@@ -1476,41 +1763,67 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 case TransferItem.Edit { Outcome: EntryEditOutcome.Applied }:
                 case TransferItem.Folder { Completed: true }:
-                    Count(new(Completed: 1), bytes);
+                    Count(new(Completed: 1), bytes, copied);
                     if (moving)
                         folder?.RecordRemoval();
                     return;
                 case TransferItem.Kept { AlreadyCurrent: true }:
-                    Count(new(AlreadyCurrent: 1), bytes);
+                    Count(new(AlreadyCurrent: 1), bytes, copied);
                     if (moving)
                         folder?.Retain(item.Source, skipOnRestart: true);
                     return;
                 case TransferItem.Kept:
                 case TransferItem.Edit { Outcome: EntryEditOutcome.Unchanged }:
-                    Count(new(Skipped: 1), bytes);
+                    Count(new(Skipped: 1), bytes, copied);
                     break;
                 default:
                     if (!reportRoot)
                         _details.Add(item);
+                    if (copied is not null)
+                        Count(default, 0, copied);
                     break;
             }
 
             folder?.Retain(item.Source, skipOnRestart: moving);
         }
 
-        private void Count(TransferCounts counts, long? bytes)
+        /// <summary>Counts an outcome and moves its copy's ready bytes from in flight to settled, in one update.</summary>
+        private void Count(TransferCounts counts, long? bytes, TransferStallWatch.CopyFile? copied)
         {
-            var copied = dispatch.Stall?.TakeFile();
-            var settled = bytes is { } size && size >= 0 ? (ulong)size : copied?.TotalBytes ?? 0;
-            dispatch.Progress.Update(new Settled(counts, settled), static (progress, change) => progress with
+            var ready = copied?.Progress.BytesReady ?? 0;
+            var known = bytes is { } size && size >= 0 ? (ulong)size : copied?.Progress.TotalBytes ?? 0;
+            dispatch.Progress.Update(new Settled(counts, Math.Max(known, ready), ready, copied), static (progress, change) =>
             {
-                Counts = progress.Counts.Add(change.Counts),
-                BytesSettled = progress.BytesSettled + Math.Min(ulong.MaxValue - progress.BytesSettled, change.Bytes),
-                CurrentFile = null
+                var settled = progress with
+                {
+                    Counts = progress.Counts.Add(change.Counts),
+                    BytesSettled = progress.BytesSettled + Math.Min(ulong.MaxValue - progress.BytesSettled, change.Bytes),
+                    BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, change.Ready)
+                };
+                return change.Copied is not null && ReferenceEquals(progress.CurrentCopy, change.Copied)
+                    ? settled with { CurrentCopy = null, CurrentFile = null } : settled;
             });
         }
 
-        private readonly record struct Settled(TransferCounts Counts, ulong Bytes);
+        private readonly record struct Settled(TransferCounts Counts, ulong Bytes, ulong Ready, TransferStallWatch.CopyFile? Copied);
+
+        private abstract record Pending
+        {
+            private Pending() { }
+
+            internal sealed record Outcome(TransferItem Item, FolderTransfer? Folder, long? Bytes,
+                TransferStallWatch.CopyFile? Copied) : Pending;
+            /// <param name="Failure">The folder's own failure; null computes its result once its copies are recorded.</param>
+            internal sealed record FolderEnd(FolderTransfer Folder, TransferItem? Failure) : Pending;
+            internal sealed record Copy(Folders Folders, TransferFileSource Source, EntryTag Tag, TransferFileDestination Target,
+                FolderTransfer? Parent, NameClaim? Claim, bool CapturedMetadata) : Pending
+            {
+                /// <summary>Completes with null when the queue refused the worker because the operation is stopping.</summary>
+                internal Task<TransferItem?> Result { get; set; } = null!;
+                /// <summary>Set by the worker when its copy begins; the walk reads it once Result completes.</summary>
+                internal TransferStallWatch.CopyFile? File { get; set; }
+            }
+        }
         private readonly record struct SelectedRoot(int Index, FileIdentity? Listed, EntryIdentity? Captured, string? DestinationName);
 
         private sealed record DeferredFile(TransferItem.Conflict Conflict, DeferredSource Source, string DestinationParent,
@@ -1532,7 +1845,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal TransferItem.Folder Report(bool completed) => new(Source, Destination, completed, SourceRemoved: false);
     }
 
-    private sealed class FolderTransfer(Folders folders, PreparedRename capture, EditParent root, DeferredSource source) : IDisposable
+    private sealed class FolderTransfer(Folders folders, PreparedRename capture, EditParent root, DeferredSource source,
+        FolderTransfer? parent) : IDisposable
     {
         private EntryHandle? _sourceView = folders.Source.Handle;
         private readonly DirectoryScan _scan = folders.OpenListing();
@@ -1543,6 +1857,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal PreparedRename Capture { get; } = capture;
         internal EditParent Root { get; } = root;
         internal DeferredSource Source { get; } = source;
+        internal FolderTransfer? Parent { get; } = parent;
         internal DeferredFolder? Deferred { get; set; }
         internal bool Keep { get; private set; }
 

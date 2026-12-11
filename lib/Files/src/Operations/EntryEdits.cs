@@ -210,6 +210,17 @@ public static class EntryEdits
             ? new EntryEditOutcome.DestinationInsideSource(destination.Path) : null;
     }
 
+    /// <param name="resolvedDestination">The destination's path from <see cref="EntryHandle.ReadResolvedPath"/>,
+    /// read once for several checks.</param>
+    internal static EntryEditOutcome? CheckFolderDestination(EditParent source, string destination, string resolvedDestination)
+    {
+        if (source.Handle.ReadResolvedPath() is not { } from)
+            return new EntryEditOutcome.UnresolvedPath(source.Path);
+
+        return IsAtOrBelow(from.AsSpan().TrimEnd('\\'), resolvedDestination.AsSpan())
+            ? new EntryEditOutcome.DestinationInsideSource(destination) : null;
+    }
+
     internal static bool IsAtOrBelow(ReadOnlySpan<char> folder, ReadOnlySpan<char> path) =>
         path.StartsWith(folder, StringComparison.Ordinal) && (path.Length == folder.Length || path[folder.Length] == '\\');
 
