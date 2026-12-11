@@ -1,4 +1,4 @@
-namespace Syno.SynapseCommander;
+namespace Syno.SyCo;
 
 public enum Side
 {
@@ -37,7 +37,8 @@ public enum CommandId
     Favorites,
     Delete,
     Copy,
-    Move
+    Move,
+    EditPath
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }

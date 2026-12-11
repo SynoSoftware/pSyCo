@@ -10,7 +10,8 @@ public enum ListingCompleteness
 public enum ListingSource
 {
     Filesystem,
-    Index
+    Index,
+    Archive
 }
 
 public readonly record struct FolderPage(
@@ -75,6 +76,41 @@ public sealed class FolderListing : IAsyncDisposable
 
         var page = _watch.ReadRows(entries, offset, length);
         return new FolderPage(offset, entries.Count, page, Completeness);
+    }
+
+    /// <summary>Captures a case-insensitive name lookup over this listing's sorted entries.</summary>
+    /// <remarks>The lookup uses no filesystem calls and remains valid after the listing is released.</remarks>
+    public Func<string, bool> CaptureNames()
+    {
+        var entries = Volatile.Read(ref _entries) ?? throw new ObjectDisposedException(nameof(FolderListing));
+        var low = 0;
+        var high = entries.Count;
+        while (low < high)
+        {
+            var at = low + (high - low) / 2;
+            if (entries[at].IsDirectory)
+                low = at + 1;
+            else
+                high = at;
+        }
+        var files = low;
+        return name => ContainsName(entries, name, 0, files) || ContainsName(entries, name, files, entries.Count);
+    }
+
+    private static bool ContainsName(List<FolderEntry> entries, string name, int low, int high)
+    {
+        while (low < high)
+        {
+            var at = low + (high - low) / 2;
+            var comparison = StringComparer.OrdinalIgnoreCase.Compare(entries[at].Name, name);
+            if (comparison == 0)
+                return true;
+            if (comparison < 0)
+                low = at + 1;
+            else
+                high = at;
+        }
+        return false;
     }
 
     public ValueTask DisposeAsync()

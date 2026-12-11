@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace Syno.SynapseCommander.Services.Desktop;
+namespace Syno.SyCo.Services.Desktop;
 
 internal sealed class WindowIcon : SafeHandleZeroOrMinusOneIsInvalid
 {

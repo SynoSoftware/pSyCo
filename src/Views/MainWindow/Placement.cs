@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using Microsoft.UI.Windowing;
-using Syno.SynapseCommander.Models;
+using Syno.SyCo.Models;
 using Windows.Graphics;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class MainWindow
 {

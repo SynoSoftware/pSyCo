@@ -2,7 +2,7 @@
 
 <img src="src/Assets/pSyCo%20Logo.png" alt="pSyCo logo" width="128">
 
-Parallel Synapse Commander
+Synapse Commander
 
 **Insanely fast. Sometimes smart.**
 
@@ -17,9 +17,9 @@ responsible for indexing and search.
 
 ## Visual Studio
 
-Open [SynapseCommander.sln](SynapseCommander.sln) and select **Debug | x64**.
+Open [pSyCo.sln](pSyCo.sln) and select **Debug | x64**.
 Set up the [shared dependencies](lib/Settings/README.md#visual-studio) and
-choose **SynapseCommander** as the startup project for the Commander shell or
+choose **pSyCo** as the startup project for the Commander shell or
 **SettingsSample** for the component sample. The approved Commander shell is
 also available as a standalone [prototype](prototypes/commander.html).
 
@@ -41,9 +41,9 @@ to build the solution, run its checks and start the Commander shell. Add
   and application lifetime.
 - [Glossary](CONTEXT.md) and [decision records](docs/adr): the product's words
   and the decisions that are hard to reverse.
-- [Implementation plan](docs/plans/synapsecommander.md): ordered stages,
+- [Implementation plan](docs/plans/psyco.md): ordered stages,
   dependencies and completion criteria. Start with the
-  [first implementation task](docs/plans/synapsecommander.md#first-implementation-task).
+  [first implementation task](docs/plans/psyco.md#first-implementation-task).
 - [Contributor guidance](AGENTS.md): coding, naming and verification.
 - [Settings component](lib/Settings/README.md): the current WinUI library trial,
   its shared presentation language, sample and TableView integration.

@@ -6,14 +6,14 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Syno.Files;
 using Syno.Index;
-using Syno.SynapseCommander.Commands;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.Services.Storage;
-using Syno.SynapseCommander.ViewModels;
+using Syno.SyCo.Commands;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Storage;
+using Syno.SyCo.ViewModels;
 using Windows.System;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class MainWindow : Window
 {
@@ -31,7 +31,7 @@ public sealed partial class MainWindow : Window
 
         var commander = new Commander(state, new Engine(new Folders(new IndexClient())));
         _dialogs = new Dialogs(Root);
-        _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync);
+        _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync, editPath: EditPath);
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
         PageHost.Children.Add(_commander);
@@ -129,6 +129,12 @@ public sealed partial class MainWindow : Window
             _commander.ShowFolderMenu(side, menu);
     });
 
+    private void EditPath(Side side)
+    {
+        if (!_isClosing && _model.Page == PageId.Commander)
+            _commander.EditPath(side);
+    }
+
     private static MenuFlyoutItem MenuItem(Command command) => new()
     {
         Command = command,
@@ -222,7 +228,8 @@ public sealed partial class MainWindow : Window
         GoMenu.Visibility = Visibility.Visible;
         NewFolderKey.Visibility = Visibility.Visible;
         _commander.SetShown(true);
-        if (_commanderFocus?.Focus(FocusState.Programmatic) != true)
+        // Keyboard state, so a restored row shows its focus visual, which is the panel's cursor.
+        if (_commanderFocus?.Focus(FocusState.Keyboard) != true)
             _commander.FocusActivePanel();
         if (_search is not null)
             _search.Visibility = Visibility.Collapsed;
@@ -268,6 +275,7 @@ public sealed partial class MainWindow : Window
         CommandId.RightDrives => "Right drives and recent folders",
         CommandId.FolderHistory => "Folder history",
         CommandId.Favorites => "Favorites",
+        CommandId.EditPath => "Edit path",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
@@ -278,7 +286,13 @@ public sealed partial class MainWindow : Window
             key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? "Alt+" : "",
             key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? "Shift+" : "",
             key.Modifiers.HasFlag(VirtualKeyModifiers.Windows) ? "Win+" : "",
-            key.Key.ToString()),
+            key.Key switch
+            {
+                VirtualKey.Back => "Backspace",
+                VirtualKey.PageUp => "PgUp",
+                VirtualKey.PageDown => "PgDn",
+                _ => key.Key.ToString()
+            }),
         null => string.Empty
     };
 }

@@ -3,7 +3,7 @@
 Status: agreed direction, 2026-10-30; changed to an all-C# product on
 2026-11-01. No engine or application code exists yet.
 [Product scope](../PRODUCT.md) and the
-[implementation plan](plans/synapsecommander.md) are separate authorities.
+[implementation plan](plans/psyco.md) are separate authorities.
 
 ## Process and source ownership
 
@@ -101,10 +101,8 @@ allows, creates archives:
   `GZipStream`.
 - 7z and RAR reading uses SharpCompress (MIT license). RAR is read only in
   every library.
-- 7z creation uses SharpCompress if its current release writes 7z, which its
-  repository notes suggest but which is not verified; otherwise 7-Zip's
-  `7z.dll` (C++, LGPL, loaded as a separate DLL) as one native module. Stage
-  6 checks and records the choice.
+- 7z creation uses SharpCompress. Its current release writes non-solid 7z
+  with LZMA or LZMA2; stage 6 recorded the check, so no `7z.dll` is needed.
 
 The engine lists an archive the same way it lists a folder, so a panel shows
 an archive folder with the same kind of result set. An encrypted archive's
@@ -358,7 +356,7 @@ snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 
 | Project | Location | Role | Depends on |
 | --- | --- | --- | --- |
-| SynapseCommander | `src/SynapseCommander.csproj` | The WinUI app with feature views, presentation owners and Windows integration (`Services.Desktop`) | Files, Index, Settings, TableView, Glyphs, WinUI, .NET |
+| pSyCo | `src/pSyCo.csproj` | The WinUI app with feature views, presentation owners and Windows integration (`Services.Desktop`) | Files, Index, Settings, TableView, Glyphs, WinUI, .NET |
 | PresentationChecks | `tests/PresentationChecks.csproj` | Console checks of the app's presentation owners, without a window | pSyCo |
 | Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs |
 | SettingsSample, SettingsChecks | `lib/Settings/sample`, `lib/Settings/tests` | Settings development host and model checks | Settings |
@@ -386,7 +384,7 @@ evidence records the TinyTorrent2 commit it built against and whether
 `lib/TableView` and `lib/Glyphs` were clean. A TableView change that this
 product needs counts as done when it is committed in TinyTorrent2.
 
-`SynapseCommander.sln` gains the product project. `Build.ps1` stays the one
+`pSyCo.sln` gains the product project. `Build.ps1` stays the one
 build entry point and gains the product build and launch.
 
 The application and its libraries use the latest released Windows App SDK
@@ -481,9 +479,12 @@ label and preserve its accessible name.
 | Panel summary | Text: marked count and size, totals, free space. |
 | Between panels | A vertical splitter. Its position is saved. |
 | Quick View | `Ctrl+Q` replaces the other panel's listing with the inspector and the A18 preview. Closing it shows the other panel again. |
-| Search inspector | A pane below the results behind a horizontal splitter, with remembered visibility and height. |
+| Folder tabs | Each Commander panel owns its own tab strip above its path row (A07). The other pages have no tabs. |
+| Left pane | A copy of TinyTorrent2's Filters pane (`app/src/Shell/MainWindow.xaml` `FiltersPane`: a `controls:Pane` docked left, 196 px, with a header, a full-width first action and a close button). A page puts its own controls in it, so the left side looks and behaves the same on every page (owner direction, 2026-12-05). Search shows its filters there, as TinyTorrent2 does: Clear filters, then one row per filter with its count. Multi-Rename shows its rename rules there, with Reset as the first action, in a 320 px pane, because a mask field and its Insert button do not fit in 196 px. The Commander page has no left pane: its two panels use the width. |
+| Inspector | A copy of TinyTorrent2's `InspectorPane`: below a page's table behind a horizontal splitter, with remembered visibility and height. Search shows it below the results; on the Commander page, Quick View shows it in place of the other panel. |
 | Command line | An editor with the working folder as its visible label (PRODUCT.md, Command line behavior). |
-| Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. |
+| Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. A22 shows it on the Commander page and the Search page. |
+| Multi-Rename page | The left pane holds the rename rules: name and extension masks, search and replace, case and counter. The table of old and new names fills the rest of the page, and its command row is below it. |
 | Status bar | One item per operation and per `Services.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
 | Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point, as TinyTorrent2's `Shared.Dialog` and `Interact` do. |
 | Viewer and comparison windows | One `Window` per viewer or comparison, with its own state, commands and placement (B17, B23). |
@@ -525,8 +526,9 @@ Every list uses `Syno.TableView.Table`. At the checked revision it gives this
 product:
 
 - Columns declared in XAML, with typed row keys and sort keys through
-  `Schema<TRow>`. A folder row's key is its name, so marks and focus survive a
-  re-read.
+  `Schema<TRow>`. A folder row's key is its folder and name, so marks and focus
+  survive a re-read, and another folder is a different list that starts at the
+  top even where both folders hold an entry of the same name.
 - `Selection(items, current)`, in which `Current` is separate from the
   selected items. The table owns interactive selection; the tab accepts or
   refuses it, as TinyTorrent2's `MainViewModel.Select` does.
@@ -724,7 +726,9 @@ Microsoft's [keyboard interactions](https://learn.microsoft.com/en-us/windows/ap
 guidance). It closes the open dialog, menu or popup, and a dialog waiting
 behind it then shows. A text editor keeps its own Esc; on the Search page Esc
 clears the search box, and in the command line Esc clears it and returns
-focus to the panel, as in Total Commander. Esc never navigates back, never stops an operation and
+focus to the panel, as in Total Commander. In the path box Esc puts back the
+current folder's path and returns focus to the listing; a path that opens
+returns focus there too. Esc never navigates back, never stops an operation and
 never asks whether to stop one.
 
 One key map serves every page (owner decision, 2026-11-01). Total Commander's
@@ -1210,9 +1214,8 @@ Windows App Runtime versions and obtains missing prerequisites. Installer
 generation and publication are separate actions.
 
 Build shared C# libraries through project references to their original source
-owners. The application release includes their assemblies, any native library
-such as `7z.dll`, XAML resources, fonts, assets and the required license
-notices. Separate NuGet/native package publication and a package feed are not
+owners. The application release includes their assemblies, any native library,
+XAML resources, fonts, assets and the required license notices. Separate NuGet/native package publication and a package feed are not
 prerequisites for reuse or release. Third-party NuGet dependencies, such as
 SharpCompress, keep their normal restore workflow.
 

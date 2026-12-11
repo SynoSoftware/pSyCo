@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Syno.SynapseCommander.Services;
+namespace Syno.SyCo.Services;
 
 internal sealed class Work
 {

@@ -31,6 +31,9 @@ public sealed class FileOperations
     private readonly OperationQueue _queue;
     private readonly TransferOperation _transfers;
     private readonly DeleteOperation _deletes;
+    private readonly RenameOperation _renames;
+    private readonly ChecksumOperation _checksums;
+    private readonly ArchiveOperation _archives;
     private readonly OperationRecovery? _recovery;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
@@ -48,6 +51,9 @@ public sealed class FileOperations
         _transfers = new TransferOperation(queue, index, recovery, recovery is null ? default : _closing.Token);
         _transfers.ScopeCaptured += PublishScope;
         _deletes = new DeleteOperation(queue, deleteWorkers, recovery, index);
+        _renames = new RenameOperation(recovery, _closing.Token);
+        _checksums = new ChecksumOperation(queue);
+        _archives = new ArchiveOperation(queue, recovery, recovery is null ? default : _closing.Token);
         _recovery = recovery;
     }
 
@@ -65,8 +71,12 @@ public sealed class FileOperations
     public Task<OperationRecoverySnapshot> ReadInterruptedOperationsAsync(CancellationToken cancellationToken = default) =>
         RequestAsync(stop => Task.Run(() => Recovery.Read(stop), stop), cancellationToken);
 
+    /// <remarks>A Multi-Rename first returns each entry at a temporary name to its old name. A copy out first removes the
+    /// files it left under a temporary name.</remarks>
     public Task<InterruptedDismissal> DismissOperationAsync(Guid id, CancellationToken cancellationToken = default) =>
-        RequestAsync(stop => Task.Run(() => Recovery.Dismiss(id), stop), cancellationToken);
+        RequestAsync(stop => Task.Run(() => Recovery.Dismiss(id,
+            static lease => lease.Intent is OperationRecovery.Saved.Extract ? ArchiveOperation.Restore(lease) : RenameOperation.Restore(lease),
+            stop), stop), cancellationToken);
 
     /// <summary>Claims the saved transfer and continues it on the existing transfer lane.</summary>
     /// <remarks>A resumed Mirror also accepts the cleanup decision through <see cref="MirrorOperation"/>.</remarks>
@@ -89,6 +99,41 @@ public sealed class FileOperations
         return Submit(() => _deletes.Continue(interrupted.Id, cancellationToken, _deleteStop.Token),
             static operation => operation.Completion,
             operation => Describe(operation, FileOperationKind.Delete, interrupted.Source, null));
+    }
+
+    /// <summary>Copies out the saved selection again. A file with the entry's size and time is kept as already current.</summary>
+    /// <param name="password">The archive's password, asked again because the record never holds it.</param>
+    public ExtractRun ContinueExtract(InterruptedOperation interrupted, string? password = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (interrupted.Kind != FileOperationKind.Extract)
+            throw new ArgumentException("The interrupted operation is not a copy out.", nameof(interrupted));
+        var recovery = Recovery;
+        return Submit(() => _archives.Continue(recovery, interrupted.Id, password, cancellationToken, _transferStop.Token),
+            static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Extract, interrupted.Source, interrupted.Destination));
+    }
+
+    /// <summary>Moves each entry that the interrupted Multi-Rename left at a temporary name to its new name.</summary>
+    public Operation<RenameProgress, RenameReport> ContinueRename(InterruptedOperation interrupted,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _renames.Continue(interrupted, cancellationToken), static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Rename, interrupted.Source, null));
+
+    /// <summary>Renames the captured rows to their accepted preview names. It takes no disk and starts at once.</summary>
+    /// <remarks>Pass the rows and the names that the preview gave them, in the same order.</remarks>
+    public Operation<RenameProgress, RenameReport> StartRename(ImmutableArray<RenameRow> rows, ImmutableArray<RenameName> names,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _renames.Start(rows, names, cancellationToken), static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Rename, rows.IsDefaultOrEmpty ? string.Empty : rows[0].Parent, null));
+
+    /// <summary>Reverses the renames of a batch from this engine session, newest first.</summary>
+    public Operation<RenameProgress, RenameReport> UndoRename(RenameReport report, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return Submit(() => _renames.Undo(report, cancellationToken), static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Rename,
+                report.Moves.IsEmpty ? string.Empty : Path.GetDirectoryName(report.Moves[0].From)!, null));
     }
 
     private OperationRecovery Recovery => _recovery ??
@@ -147,6 +192,24 @@ public sealed class FileOperations
     public Task<MirrorReviewOutcome> ReviewMirrorAsync(string source, string destination,
         CancellationToken cancellationToken = default) =>
         RequestAsync(stop => MirrorReview.ReadAsync(source, destination, _queue, stop), cancellationToken);
+
+    /// <remarks>Call after the person confirms replacing any checksum files that exist.</remarks>
+    public Operation<ChecksumProgress, ChecksumCreateReport> StartCreateChecksums(ChecksumCreation request,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _checksums.Create(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+
+    public Operation<ChecksumProgress, ChecksumVerifyReport> StartVerifyChecksums(ImmutableArray<ChecksumSource> sources,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _checksums.Verify(sources, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+
+    public Operation<ArchiveProgress, ArchiveCreateReport> StartCreateArchive(ArchiveCreation request,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _archives.Create(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+
+    public ExtractRun StartExtract(ExtractSelection selection,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _archives.Extract(selection, cancellationToken, _transferStop.Token), static operation => operation.Completion,
+            operation => Describe(operation, FileOperationKind.Extract, selection.Archive.Path, selection.Destination));
 
     /// <remarks>Call after confirming permanent Delete with the selected rows from the captured folder.</remarks>
     public Operation<DeleteProgress, DeleteReport> StartDelete(string folder, ImmutableArray<FolderEntry> entries,

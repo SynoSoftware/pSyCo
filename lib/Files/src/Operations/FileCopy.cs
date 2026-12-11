@@ -55,7 +55,8 @@ internal static partial class FileCopy
     private const int RequestAborted = unchecked((int)0x800704D3);
     private const int ContinueCopy = 0;
     private const int CancelCopy = 1;
-    private const int KeepPartialCopy = 2;
+    // COPYFILE2_PROGRESS_PAUSE. COPYFILE2_PROGRESS_STOP deletes the partial output of a copy that is not restartable.
+    private const int KeepPartialCopy = 3;
     private static readonly FileCopyOutcome Created = new FileCopyOutcome.Created();
     private static readonly FileCopyOutcome NameInUse = new FileCopyOutcome.NameInUse();
 

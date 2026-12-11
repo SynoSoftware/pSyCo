@@ -1,9 +1,9 @@
 <UserControl
-    x:Class="Syno.SynapseCommander.Views.FolderPanel"
+    x:Class="Syno.SyCo.Views.FolderPanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:icons="using:Syno"
-    xmlns:models="using:Syno.SynapseCommander.Models"
+    xmlns:models="using:Syno.SyCo.Models"
     xmlns:table="using:Syno.TableView">
     <Grid RowSpacing="6">
         <Grid.RowDefinitions>
@@ -62,10 +62,6 @@
                 </table:Table.Columns>
             </table:Table>
         </Border>
-        <Border x:Name="ActiveOutline" Grid.Row="1" BorderThickness="1"
-                BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
-                CornerRadius="{ThemeResource ControlCornerRadius}" IsHitTestVisible="False"
-                Visibility="Collapsed" />
         <StackPanel Grid.Row="2" Spacing="4">
             <Grid x:Name="Sizing" Visibility="Collapsed" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>

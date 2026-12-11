@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Syno.Files;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 internal sealed record DeletePrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes)
 {
@@ -36,6 +36,8 @@ internal abstract record TransferOptions(string Destination)
     internal sealed record Sync(string Destination) : TransferOptions(Destination);
     internal sealed record Mirror(string Destination) : TransferOptions(Destination);
 }
+
+internal sealed record RenameDraft(ImmutableArray<RenameRow> Rows, RenameNameLookup Known);
 
 internal sealed record OperationFolders(OperationActivity Activity, FolderReference Source, IEnumerable<FolderEntry>? Taken = null)
 {
@@ -123,6 +125,36 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     });
 
     internal Task DeleteAsync(Tab tab) => RequestAsync(tab, PrepareDeleteAsync);
+
+    internal Task<RenameDraft?> CaptureRenameAsync(Tab tab)
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested || tab.CaptureSelection() is not { } snapshot)
+            return Task.FromResult<RenameDraft?>(null);
+        var source = snapshot.Folder.Listing;
+        var opposite = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
+        var other = opposite.CaptureSelection()?.Folder.Listing;
+        var known = CaptureKnownNames(source, other);
+        var folder = source.Folder;
+        return Task.Run<RenameDraft?>(() =>
+        {
+            var rows = ImmutableArray.CreateBuilder<RenameRow>();
+            foreach (var entry in snapshot.SelectedEntries(token))
+                rows.Add(new(folder, entry));
+            return rows.Count == 0 ? null : new RenameDraft(rows.ToImmutable(), known);
+        }, token);
+    }
+
+    private static RenameNameLookup CaptureKnownNames(FolderListing source, FolderListing? other)
+    {
+        var path = source.Folder;
+        var names = source.CaptureNames();
+        var otherPath = other?.Folder;
+        var otherNames = other?.CaptureNames();
+        return (directory, name) =>
+            (StringComparer.OrdinalIgnoreCase.Equals(directory, path) && names(name)) ||
+            (otherNames is not null && StringComparer.OrdinalIgnoreCase.Equals(directory, otherPath) && otherNames(name));
+    }
 
     internal Task TransferAsync(Tab tab, FileOperationKind kind)
     {
@@ -370,6 +402,8 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
                     return;
                 if (result is InterruptedDismissal.InUse)
                     await showFailure("This interrupted operation is in use.");
+                else if (result is InterruptedDismissal.Incomplete)
+                    await showFailure("Some renamed items could not get their old names back. They keep their temporary names.");
                 else
                     RemoveInterrupted(record);
                 return;
@@ -382,6 +416,8 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             {
                 if (record.Kind == FileOperationKind.Delete)
                     return new DeleteActivity(session.ContinueDelete(record, token));
+                if (record.Kind == FileOperationKind.Rename)
+                    return new RenameActivity(session.ContinueRename(record, token));
                 var destination = record.Destination ?? throw new InvalidDataException("The transfer has no destination.");
                 return new TransferActivity(session.ContinueTransfer(record, token), record.Kind, new TransferDestination.Typed(destination));
             }, token);
@@ -510,14 +546,8 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     {
         var entries = ImmutableArray.CreateBuilder<FolderEntry>();
         FileAttributes attributes = 0;
-        IReadOnlyList<object> targets = snapshot.Marks.Count != 0 ? snapshot.Marks
-            : snapshot.Focus is { } focus ? [focus] : [];
-        foreach (var target in targets)
+        foreach (var entry in snapshot.SelectedEntries(token))
         {
-            token.ThrowIfCancellationRequested();
-            if (target is not EntryRow row || !snapshot.Contains(row))
-                continue;
-            var entry = row.Entry;
             entries.Add(entry);
             attributes |= entry.Attributes;
         }

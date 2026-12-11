@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
@@ -7,7 +8,7 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete }
+public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract }
 
 public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination);
 
@@ -16,7 +17,8 @@ public sealed record OperationRecoveryIssue(Guid Id, int HResult);
 public sealed record OperationRecoverySnapshot(ImmutableArray<InterruptedOperation> Operations,
     ImmutableArray<OperationRecoveryIssue> Issues);
 
-public enum InterruptedDismissal { Dismissed, Missing, InUse }
+/// <remarks><see cref="Incomplete"/>: a Multi-Rename entry kept its temporary name, so its record stays.</remarks>
+public enum InterruptedDismissal { Dismissed, Missing, InUse, Incomplete }
 
 /// <summary>Stores the intent and verified roots of a started operation.</summary>
 [SupportedOSPlatform("windows")]
@@ -27,6 +29,8 @@ internal sealed class OperationRecovery(string directory)
     private const int HeldDeleteFormat = 3;
     private const int HeldChildrenFormat = 4;
     private const int NamedTransferFormat = 5;
+    private const int RenameFormat = 6;
+    private const int ExtractFormat = 7;
     private const int MaxPathLength = 32_767;
     private const int SharingViolation = unchecked((int)0x80070020);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<CompletedTransfer?>> _transfers = new();
@@ -43,6 +47,11 @@ internal sealed class OperationRecovery(string directory)
     }
 
     internal Lease PrepareDelete(Saved.Delete intent, CancellationToken token) => new(this, Guid.NewGuid(), intent, token);
+
+    /// <remarks>A batch retires its record when no entry holds a temporary name, also while the engine closes.</remarks>
+    internal Lease PrepareRename(Saved.Rename intent) => new(this, Guid.NewGuid(), intent, CancellationToken.None);
+
+    internal Lease PrepareExtract(Saved.Extract intent, CancellationToken token) => new(this, Guid.NewGuid(), intent, token);
 
     internal EntryEditOutcome? Claim(Guid id, FileOperationKind kind, CancellationToken token, out Lease? lease)
     {
@@ -85,6 +94,10 @@ internal sealed class OperationRecovery(string directory)
 
     internal EntryEditOutcome? CheckLocation(EditParent source, IReadOnlyList<DeleteRoot> roots) =>
         CheckStorage(storage => CheckOverlap(source, storage, roots));
+
+    /// <summary>Refuses a copy out whose files could land among the records.</summary>
+    internal EntryEditOutcome? CheckLocation(string resolvedDestination) =>
+        CheckStorage(storage => CheckOverlap(resolvedDestination, storage));
 
     private EntryEditOutcome? CheckStorage(Func<EditParent, EntryEditOutcome?> check)
     {
@@ -154,8 +167,12 @@ internal sealed class OperationRecovery(string directory)
             {
                 using var stream = Open(path);
                 var saved = Read(stream, includeSelection: false, token);
-                operations.Add(new(id, saved.Kind, saved.Source.Path,
-                    saved is Saved.Transfer transfer ? transfer.DestinationPath : null));
+                operations.Add(new(id, saved.Kind, saved.Source.Path, saved switch
+                {
+                    Saved.Transfer transfer => transfer.DestinationPath,
+                    Saved.Extract extract => extract.Destination.Path,
+                    _ => null
+                }));
             }
             catch (FileNotFoundException)
             {
@@ -171,13 +188,22 @@ internal sealed class OperationRecovery(string directory)
         return new(operations.ToImmutable(), issues.ToImmutable());
     }
 
-    internal InterruptedDismissal Dismiss(Guid id)
+    /// <param name="restore">
+    /// Returns the entries of a Multi-Rename record to their old names, or removes the temporary files of a copy out.
+    /// True if nothing is left to restore.
+    /// </param>
+    internal InterruptedDismissal Dismiss(Guid id, Func<Lease, bool> restore, CancellationToken token)
     {
         var path = PathFor(id);
         var outcome = InterruptedDismissal.Dismissed;
         try
         {
             using var claim = Open(path);
+            if (ReadRestorable(claim, token) is { } saved)
+            {
+                using var lease = new Lease(this, id, saved, CancellationToken.None, claim);
+                return restore(lease) ? InterruptedDismissal.Dismissed : InterruptedDismissal.Incomplete;
+            }
             File.Delete(path);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -219,6 +245,28 @@ internal sealed class OperationRecovery(string directory)
         return decision.Task;
     }
 
+    /// <returns>A Multi-Rename or copy out record, whose temporary names Dismiss restores; null for another kind or a
+    /// record that cannot be read.</returns>
+    private static Saved? ReadRestorable(FileStream stream, CancellationToken token)
+    {
+        Span<byte> format = stackalloc byte[sizeof(int)];
+        if (stream.Read(format) != format.Length || BinaryPrimitives.ReadInt32LittleEndian(format) is not (RenameFormat or ExtractFormat))
+            return null;
+        stream.Position = 0;
+        try
+        {
+            var saved = Read(stream, includeSelection: true, token);
+            if (stream.Position < stream.Length)
+                stream.SetLength(stream.Position);
+            return saved;
+        }
+        catch (Exception error) when (error is InvalidDataException or EndOfStreamException)
+        {
+            // Nothing can be restored from an unreadable record, so Dismiss removes it.
+            return null;
+        }
+    }
+
     private string PathFor(Guid id) => Path.Join(directory, id.ToString("N") + ".transfer");
 
     private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete);
@@ -227,14 +275,24 @@ internal sealed class OperationRecovery(string directory)
     {
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         var format = reader.ReadInt32();
-        if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat))
+        if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat or RenameFormat
+            or ExtractFormat))
             throw new InvalidDataException("Unknown operation recovery format.");
         var kind = (FileOperationKind)reader.ReadByte();
         if (!Enum.IsDefined(kind) || (format is HeldDeleteFormat or HeldChildrenFormat) && kind != FileOperationKind.Delete ||
-            format == NamedTransferFormat && kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            format == NamedTransferFormat && kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
+            (format == RenameFormat) != (kind == FileOperationKind.Rename) ||
+            (format == ExtractFormat) != (kind == FileOperationKind.Extract))
             throw new InvalidDataException("Unknown operation kind.");
         var source = ReadRoot(reader, stream);
         var volume = new VolumeId(ReadText(reader, stream));
+        if (kind == FileOperationKind.Extract)
+            return ReadExtract(reader, stream, source, volume, token);
+        if (kind == FileOperationKind.Rename)
+        {
+            var rename = new Saved.Rename(source, volume);
+            return includeSelection ? ReadStaged(reader, stream, rename, token) : rename;
+        }
         if (kind == FileOperationKind.Delete)
         {
             var count = ReadCount(reader, stream, MinimumRowBytes + 3 * sizeof(ulong));
@@ -292,6 +350,12 @@ internal sealed class OperationRecovery(string directory)
     private const int FragmentEntryBytes = 6 * sizeof(ulong) + sizeof(int);
     private const int MinFragmentBytes = 2 * (FragmentEntryBytes + sizeof(char));
     private const int MaxFragmentBytes = 2 * (FragmentEntryBytes + MaxPathLength * sizeof(char));
+    private const int StagedMarker = -2;
+    private const int SettledMarker = -3;
+    private const byte StagedDirectory = 1;
+    private const byte StagedNumbers = 2;
+    private const int MinStagedBytes = sizeof(int) + 3 * sizeof(ulong) + 3 * (sizeof(int) + sizeof(char)) + sizeof(byte);
+    private const int MaxStagedBytes = sizeof(int) + 3 * sizeof(ulong) + 3 * (sizeof(int) + MaxPathLength * sizeof(char)) + sizeof(byte);
     private const int HoldBytes = 16 + sizeof(byte);
     private const int MinimumHeldChildBytes = MinimumRowBytes + 3 * sizeof(ulong) + sizeof(int) + HoldBytes;
 
@@ -410,6 +474,80 @@ internal sealed class OperationRecovery(string directory)
         return saved with { Captures = captures, Fragments = fragments };
     }
 
+    private static Saved.Rename ReadStaged(BinaryReader reader, FileStream stream, Saved.Rename saved, CancellationToken token)
+    {
+        var staged = new Dictionary<int, StagedRename>();
+        var recordEnd = stream.Length;
+        // A torn last append is dropped. A staged append is flushed before its rename, so only a settled one can be lost,
+        // and recovery then finds that entry by its identity.
+        while (recordEnd - stream.Position >= 2 * sizeof(int))
+        {
+            token.ThrowIfCancellationRequested();
+            var start = stream.Position;
+            var marker = reader.ReadInt32();
+            // No append starts with zero: a power loss can leave the unflushed end of the file as zeros.
+            if (marker == 0)
+            {
+                stream.Position = start;
+                break;
+            }
+            if (marker == SettledMarker)
+            {
+                staged.Remove(reader.ReadInt32());
+                continue;
+            }
+            var length = reader.ReadInt32();
+            if (marker != StagedMarker || length is < MinStagedBytes or > MaxStagedBytes)
+                throw new InvalidDataException("Invalid entry in the Multi-Rename recovery record.");
+            if (length > recordEnd - stream.Position)
+            {
+                stream.Position = start;
+                break;
+            }
+
+            var end = stream.Position + length;
+            var row = reader.ReadInt32();
+            var identity = ReadIdentity(reader);
+            var origin = ReadText(reader, stream);
+            var temporary = ReadText(reader, stream);
+            var destination = ReadText(reader, stream);
+            var flags = reader.ReadByte();
+            if (stream.Position != end || row < 0 || flags > (StagedDirectory | StagedNumbers) || !WindowsPath.IsLeaf(temporary) ||
+                !IsEntryPath(origin) || !IsEntryPath(destination))
+                throw new InvalidDataException("Invalid entry in the Multi-Rename recovery record.");
+            staged[row] = new(row, identity, origin, temporary, destination,
+                (flags & StagedDirectory) != 0, (flags & StagedNumbers) != 0);
+        }
+        return saved with { Staged = [.. staged.Values.OrderBy(static entry => entry.Row)] };
+
+        static bool IsEntryPath(string path) =>
+            WindowsPath.Extend(path) is not null && Path.GetDirectoryName(path) is not null && WindowsPath.IsLeaf(Path.GetFileName(path));
+    }
+
+    /// <remarks>The record lists no temporary files: their names carry the record's id, so recovery finds them.</remarks>
+    private static Saved.Extract ReadExtract(BinaryReader reader, FileStream stream, TransferRoot archive, VolumeId volume,
+        CancellationToken token)
+    {
+        var destination = ReadRoot(reader, stream);
+        var destinationVolume = new VolumeId(ReadText(reader, stream));
+        var folder = ReadText(reader, stream, allowEmpty: true);
+        var policy = (ExistingFiles)reader.ReadByte();
+        if (!Enum.IsDefined(policy) || folder.Length > 0 && ArchiveCatalog.MapPath(folder, out _) != folder)
+            throw new InvalidDataException("Invalid archive folder or policy in the copy out record.");
+        var count = ReadCount(reader, stream, sizeof(int) + sizeof(char));
+        var names = ImmutableArray.CreateBuilder<string>(count);
+        for (var index = 0; index < count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var name = ReadText(reader, stream);
+            if (!WindowsPath.IsLeaf(name))
+                throw new InvalidDataException("Invalid selected name in the copy out record.");
+            names.Add(name);
+        }
+        RequireEnd(stream);
+        return new Saved.Extract(archive, volume, destination, destinationVolume, folder, names.MoveToImmutable(), policy);
+    }
+
     private static FragmentEntry ReadFragmentEntry(BinaryReader reader, FileStream stream)
     {
         var parent = ReadIdentity(reader);
@@ -503,17 +641,17 @@ internal sealed class OperationRecovery(string directory)
         writer.Write(identity.High);
     }
 
-    private static string ReadText(BinaryReader reader, FileStream stream)
+    private static string ReadText(BinaryReader reader, FileStream stream, bool allowEmpty = false)
     {
         var length = reader.ReadInt32();
-        if (length is <= 0 or > MaxPathLength)
+        if (length is < 0 or > MaxPathLength || length == 0 && !allowEmpty)
             throw new InvalidDataException("Invalid text length in the folder transfer recovery record.");
         return string.Create(length, stream, static (chars, file) => file.ReadExactly(MemoryMarshal.AsBytes(chars)));
     }
 
-    private static void WriteText(BinaryWriter writer, string text)
+    private static void WriteText(BinaryWriter writer, string text, bool allowEmpty = false)
     {
-        if (text.Length is <= 0 or > MaxPathLength)
+        if (text.Length is < 0 or > MaxPathLength || text.Length == 0 && !allowEmpty)
             throw new InvalidDataException("Text in the folder transfer recovery record is too long.");
         writer.Write(text.Length);
         writer.Write(MemoryMarshal.AsBytes(text.AsSpan()));
@@ -541,7 +679,25 @@ internal sealed class OperationRecovery(string directory)
             internal IReadOnlyDictionary<int, ImmutableArray<SavedChild>>? HeldChildren { get; init; }
             internal bool HasHolds => Holds is { Count: > 0 } || HeldChildren is { Count: > 0 };
         }
+
+        /// <summary>A copy out. <see cref="Saved.Source"/> is the archive file.</summary>
+        /// <param name="Folder">The archive folder the names were selected in; empty for the archive's root.</param>
+        internal sealed record Extract(TransferRoot Source, VolumeId SourceVolume, TransferRoot Destination, VolumeId DestinationVolume,
+            string Folder, ImmutableArray<string> Names, ExistingFiles Policy) : Saved(FileOperationKind.Extract, Source, SourceVolume);
+
+        /// <summary>A Multi-Rename batch. <see cref="Saved.Source"/> is the folder of its first temporary name.</summary>
+        internal sealed record Rename(TransferRoot Source, VolumeId SourceVolume) : Saved(FileOperationKind.Rename, Source, SourceVolume)
+        {
+            /// <summary>The entries that the record still lists at a temporary name.</summary>
+            internal ImmutableArray<StagedRename> Staged { get; init; } = [];
+        }
     }
+
+    /// <summary>An entry that a batch moves to <see cref="Temporary"/>, a name in the folder of <see cref="Origin"/>.</summary>
+    /// <param name="Row">Names the entry within the record.</param>
+    /// <param name="Numbers">A taken destination gets a number instead of failing.</param>
+    internal sealed record StagedRename(int Row, EntryIdentity Identity, string Origin, string Temporary, string Destination,
+        bool IsDirectory, bool Numbers);
 
     internal enum TransferAccess : byte { Read, Write }
     internal readonly record struct SavedDependency(Guid Transfer, TransferAccess Access);
@@ -560,6 +716,7 @@ internal sealed class OperationRecovery(string directory)
         private Action<bool>? _publish;
 
         internal bool WriteFailed => _failure is not null;
+        internal bool IsWritten => _claim is not null;
         internal Guid Id => id;
         internal Saved Intent => saved;
 
@@ -591,6 +748,56 @@ internal sealed class OperationRecovery(string directory)
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
                 return _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
+            }
+        }
+
+        /// <summary>Saves a temporary name before the rename that uses it.</summary>
+        internal EntryEditOutcome? SaveStaged(StagedRename entry)
+        {
+            if (_failure is not null)
+                return _failure;
+            var file = _claim ?? throw new InvalidOperationException("The Multi-Rename record has not been written.");
+            try
+            {
+                var length = sizeof(int) + 3 * sizeof(ulong) + 3 * sizeof(int) +
+                    (entry.Origin.Length + entry.Temporary.Length + entry.Destination.Length) * sizeof(char) + sizeof(byte);
+                using var writer = new BinaryWriter(file, Encoding.UTF8, leaveOpen: true);
+                writer.Write(StagedMarker);
+                writer.Write(length);
+                writer.Write(entry.Row);
+                WriteIdentity(writer, entry.Identity);
+                WriteText(writer, entry.Origin);
+                WriteText(writer, entry.Temporary);
+                WriteText(writer, entry.Destination);
+                writer.Write((byte)((entry.IsDirectory ? StagedDirectory : 0) | (entry.Numbers ? StagedNumbers : 0)));
+                file.Flush(flushToDisk: true);
+                return null;
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                return _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
+            }
+        }
+
+        /// <remarks>
+        /// Not flushed to disk: after a power loss, the entry is found by its identity at its destination or old name.
+        /// A failure here leaves a record that recovery settles the same way.
+        /// </remarks>
+        internal EntryEditOutcome? SaveSettled(int row)
+        {
+            if (_claim is not { } file || _failure is not null)
+                return null;
+            try
+            {
+                using var writer = new BinaryWriter(file, Encoding.UTF8, leaveOpen: true);
+                writer.Write(SettledMarker);
+                writer.Write(row);
+                file.Flush(flushToDisk: false);
+                return null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
             }
         }
 
@@ -629,6 +836,8 @@ internal sealed class OperationRecovery(string directory)
                             Saved.Delete { HeldChildren.Count: > 0 } => HeldChildrenFormat,
                             Saved.Delete { Holds.Count: > 0 } => HeldDeleteFormat,
                             Saved.Transfer { DestinationName: not null } => NamedTransferFormat,
+                            Saved.Rename => RenameFormat,
+                            Saved.Extract => ExtractFormat,
                             _ => Format
                         });
                         writer.Write((byte)saved.Kind);
@@ -684,6 +893,16 @@ internal sealed class OperationRecovery(string directory)
                     writer.Write(0);
                 if (delete.HeldChildren is { Count: > 0 } children)
                     WriteHeldChildren(writer, delete, children, stop);
+            }
+            else if (saved is Saved.Extract extract)
+            {
+                WriteRoot(writer, extract.Destination);
+                WriteText(writer, extract.DestinationVolume.Value);
+                WriteText(writer, extract.Folder, allowEmpty: true);
+                writer.Write((byte)extract.Policy);
+                writer.Write(extract.Names.Length);
+                foreach (var name in extract.Names)
+                    WriteText(writer, name);
             }
             else if (saved is Saved.Transfer transfer)
             {
@@ -776,6 +995,22 @@ internal sealed class OperationRecovery(string directory)
                 report.Issues.Any(static issue => issue.Outcome is not DeleteOutcome.KeptForTransfer))
                 return report;
             return Retire() is { } failure ? report with { Failure = failure } : report;
+        }
+
+        /// <summary>Retires the record when every selected entry reached its end state; otherwise Continue can finish it.</summary>
+        internal ExtractReport Finish(ExtractReport report)
+        {
+            if (report.Stopped || report.Failure is not null || report.Items.Any(static item =>
+                    item.Outcome is ExtractOutcome.Failed or ExtractOutcome.ReadFailed or ExtractOutcome.Damaged or ExtractOutcome.NameInUse))
+                return report;
+            return Retire() is { } failure ? report with { RecoveryFailure = failure } : report;
+        }
+
+        internal RenameReport Finish(RenameReport report)
+        {
+            if (report.HoldsTemporary)
+                return report;
+            return Retire() is { } failure ? report with { RecoveryFailure = failure } : report;
         }
 
         private EntryEditOutcome? Retire()

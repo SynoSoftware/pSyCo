@@ -1,10 +1,10 @@
 using System.Windows.Input;
 using Syno.Files;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.ViewModels;
+using Syno.SyCo.Services;
+using Syno.SyCo.ViewModels;
 using Windows.System;
 
-namespace Syno.SynapseCommander.Commands;
+namespace Syno.SyCo.Commands;
 
 public readonly record struct Shortcut(VirtualKey Key, VirtualKeyModifiers Modifiers = VirtualKeyModifiers.None)
 {
@@ -60,7 +60,7 @@ public sealed class CommandTable
 
     internal CommandTable(MainViewModel window, Action exit, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete,
-        Func<Tab, FileOperationKind, Task>? requestTransfer)
+        Func<Tab, FileOperationKind, Task>? requestTransfer, Action<Side>? editPath)
     {
         var commander = window.Commander;
         bool IsCommander() => window.Page == PageId.Commander;
@@ -151,7 +151,11 @@ public sealed class CommandTable
                 DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Menu)], RunsInEditor = true,
             },
             new(CommandId.ParentFolder, () => _ = Work.ObserveAsync(commander.ActiveTab.UpAsync()),
-                () => IsCommander() && commander.ActiveTab.Parent is { Length: > 0 }),
+                () => IsCommander() && commander.ActiveTab.Parent is { Length: > 0 })
+            {
+                DefaultShortcuts = [new(VirtualKey.PageUp, VirtualKeyModifiers.Control)],
+                RunsInEditor = true,
+            },
             new(CommandId.DriveRoot, () =>
             {
                 var tab = commander.ActiveTab;
@@ -174,6 +178,13 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.D, VirtualKeyModifiers.Control)],
             },
+            .. (editPath is null ? Array.Empty<Command>() :
+            [
+                new(CommandId.EditPath, () => editPath(commander.ActiveSide), IsCommander)
+                {
+                    DefaultShortcuts = [new(VirtualKey.L, VirtualKeyModifiers.Control)], RunsInEditor = true,
+                },
+            ]),
         ]);
         _defaults = All.SelectMany(command => command.DefaultShortcuts.Select(shortcut => (shortcut, command)))
             .GroupBy(binding => binding.shortcut, binding => binding.command)

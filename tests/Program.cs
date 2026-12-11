@@ -1,13 +1,13 @@
 using System.Text.Json.Nodes;
 using Syno.Files;
 using Syno.Index;
-using Syno.SynapseCommander;
-using Syno.SynapseCommander.Commands;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.Services.Desktop;
-using Syno.SynapseCommander.Services.Storage;
-using Syno.SynapseCommander.ViewModels;
+using Syno.SyCo;
+using Syno.SyCo.Commands;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
+using Syno.SyCo.Services.Storage;
+using Syno.SyCo.ViewModels;
 using Windows.System;
 
 var exits = 0;
@@ -70,6 +70,15 @@ Console.WriteLine("PASS: independent folder sizes, live refresh, stale replies, 
 await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
+await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");
+await Task.Factory.StartNew(CheckCompareSessionAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Compare accepts saves and edits in order and preserves literal external arguments.");
+await Task.Factory.StartNew(CheckRenameCaptureAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Multi-Rename captures marked rows and known names without waiting for operations startup.");
 await Task.Factory.StartNew(CheckNewFolderAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: New folder command, captured parent, and reveal after refresh.");
@@ -663,7 +672,7 @@ static async Task CheckOperationQueuePresentationAsync()
 
 static async Task CheckNewFolderAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-NewFolder-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-NewFolder-");
     var leftPath = root.CreateSubdirectory("left").FullName;
     var rightPath = root.CreateSubdirectory("right").FullName;
     var commander = new Commander(new ViewState { LeftFolder = leftPath, RightFolder = rightPath },
@@ -713,7 +722,7 @@ static async Task CheckNewFolderAsync()
 
 static async Task CheckRenameAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Rename-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Rename-");
     var leftPath = root.CreateSubdirectory("left").FullName;
     var rightPath = root.CreateSubdirectory("right").FullName;
     var commander = new Commander(new ViewState { LeftFolder = leftPath, RightFolder = rightPath },
@@ -764,7 +773,7 @@ static async Task CheckRenameAsync()
 
 static async Task CheckFolderMeasurementAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Measure-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Measure-");
     root.CreateSubdirectory("focused");
     root.CreateSubdirectory("indexed");
     var marked = root.CreateSubdirectory("marked").CreateSubdirectory("nested");
@@ -847,7 +856,7 @@ static async Task CheckFolderMeasurementAsync()
 
 static async Task CheckLiveFoldersAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Panels-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Panels-");
     var first = root.CreateSubdirectory("first");
     var second = root.CreateSubdirectory("second");
     first.CreateSubdirectory("documents");
@@ -981,9 +990,12 @@ static async Task CheckLiveFoldersAsync()
         await left.NavigateAsync(Path.Combine(first.FullName, "missing")).WaitAsync(deadline.Token);
         Check(left.Path == first.FullName && left.CanGoForward && !left.CanGoBack && left.Message is not null,
             "An unavailable folder changed the accepted location or cleared Forward.");
+        EntryRow? revealedAfterUp = null;
+        left.RevealRequested += (_, row) => revealedAfterUp = row;
         await left.UpAsync().WaitAsync(deadline.Token);
         Check(left.Path == root.FullName && !left.CanGoForward && left.CanGoBack && right.Path == second.FullName &&
             left.Recent.Contains(second.FullName), "Branching from Back lost the other panel or its recent visit.");
+        Check(revealedAfterUp?.Name == first.Name, "Going up did not put the cursor on the folder that was left.");
         commander.ToggleFavorite(first.FullName);
         Check(commander.Favorites.SequenceEqual([first.FullName]), "The accepted folder was not added to Favorites.");
         commander.ToggleFavorite(first.FullName);
@@ -999,7 +1011,7 @@ static async Task CheckLiveFoldersAsync()
 
 static async Task CheckFolderCommandsAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-FolderCommands-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-FolderCommands-");
     var first = root.CreateSubdirectory("left");
     var second = root.CreateSubdirectory("right");
     first.CreateSubdirectory("visible");
@@ -1104,9 +1116,177 @@ static async Task CheckFolderCommandsAsync()
     }
 }
 
+static async Task CheckCompareTargetsAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-CompareTargets-");
+    var first = root.CreateSubdirectory("left");
+    var second = root.CreateSubdirectory("right");
+    first.CreateSubdirectory("folder");
+    var common = Path.Join(first.FullName, "same.txt");
+    var marked = Path.Join(first.FullName, "marked.txt");
+    var counterpart = Path.Join(second.FullName, "same.txt");
+    var other = Path.Join(second.FullName, "other.txt");
+    await Task.WhenAll(File.WriteAllTextAsync(common, "a"), File.WriteAllTextAsync(marked, "b"),
+        File.WriteAllTextAsync(counterpart, "c"), File.WriteAllTextAsync(other, "d"));
+    var commander = new Commander(new ViewState { ActiveSide = Side.Left }, new Engine(new Folders(index: null)));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    try
+    {
+        await Task.WhenAll(commander.Left.NavigateAsync(first.FullName), commander.Right.NavigateAsync(second.FullName))
+            .WaitAsync(deadline.Token);
+        var left = commander.Left;
+        var right = commander.Right;
+        var focus = left.Rows.Single(row => row.Name == "same.txt");
+        var mark = left.Rows.Single(row => row.Name == "marked.txt");
+        var directory = left.Rows.Single(row => row.Name == "folder");
+        var opposite = right.Rows.Single(row => row.Name == "other.txt");
+        right.SetMarksAndFocus([opposite], opposite);
+
+        left.SetMarksAndFocus([directory, mark, focus], focus);
+        var pending = commander.CaptureCompareTargetsAsync(deadline.Token);
+        commander.Activate(Side.Right);
+        left.SetMarksAndFocus([], focus);
+        Check(await pending is CompareTargets.Pair active && active.Left == marked && active.Right == common,
+            "Compare must keep the first two marked files captured before the active panel or marks change.");
+
+        commander.Activate(Side.Left);
+        left.SetMarksAndFocus([mark], focus);
+        Check(await commander.CaptureCompareTargetsAsync(deadline.Token) is CompareTargets.Pair panels &&
+            panels.Left == marked && panels.Right == other, "With one marked file, Compare must use the opposite panel's first marked file.");
+        left.SetMarksAndFocus([], focus);
+        Check(await commander.CaptureCompareTargetsAsync(deadline.Token) is CompareTargets.Pair names &&
+            names.Left == common && names.Right == counterpart, "With focus only, Compare must prefer the same name over an opposite mark.");
+
+        File.Delete(counterpart);
+        Check(await commander.CaptureCompareTargetsAsync(deadline.Token) is CompareTargets.First missing && missing.Path == common,
+            "A stale same-name row must leave the first file ready for the user to choose a counterpart.");
+        left.SetMarksAndFocus([directory], focus);
+        Check(await commander.CaptureCompareTargetsAsync(deadline.Token) is CompareTargets.None,
+            "Compare must not replace a deliberate folder-only selection with the focused file.");
+    }
+    finally
+    {
+        commander.Left.Close();
+        commander.Right.Close();
+        root.Delete(recursive: true);
+    }
+}
+
+static async Task CheckCompareSessionAsync()
+{
+    var tool = new ComparisonTool(@"C:\Program Files\Compare\Compare.exe", ["--left=%1", "%2", "%%1"]);
+    var leftArg = @"C:\Work & source\%2 plan.txt";
+    var rightArg = @"D:\Backups\latest & old.txt";
+    var command = tool.Prepare(new(leftArg, rightArg));
+    Check(!command.UseShellExecute && command.ArgumentList.SequenceEqual([$"--left={leftArg}", rightArg, "%1"]),
+        "Comparison arguments must remain literal after one placeholder expansion.");
+    Check(new ComparisonTool(tool.Program, ["--wait"]).Prepare(new(leftArg, rightArg)).ArgumentList.SequenceEqual(["--wait", leftArg, rightArg]),
+        "Comparison settings with no placeholders must still pass the captured pair.");
+    try
+    {
+        _ = (tool with { Program = @"C:\Program Files\Compare\bad""name.exe" }).Prepare(new(leftArg, rightArg));
+        throw new InvalidOperationException("A comparison program containing a quote must be refused.");
+    }
+    catch (ArgumentException error) when (error.ParamName == nameof(ComparisonTool.Program))
+    {
+    }
+
+    var root = Directory.CreateTempSubdirectory("pSyCo-CompareSession-");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var left = Path.Join(root.FullName, "left.txt");
+    var right = Path.Join(root.FullName, "right.txt");
+    var copy = Path.Join(root.FullName, "copy.txt");
+    try
+    {
+        await Task.WhenAll(File.WriteAllTextAsync(left, "left"), File.WriteAllTextAsync(right, "right"));
+        await using var session = await CompareSession.OpenAsync(new(left, right), cancellationToken: deadline.Token);
+        var edit = session.EditAsync(CompareSide.Left, "captured");
+        var saving = session.SaveAsync(new ComparisonSaveTarget.NewFile(copy), null);
+        var later = session.EditAsync(CompareSide.Left, "later");
+        await Task.WhenAll(edit, saving, later).WaitAsync(deadline.Token);
+        Check(!session.IsSaving && session.HasChanges &&
+            session.Result is ContentComparison.Text { Result.Left: { Text: "later", Path: var savedPath } } && savedPath == copy &&
+            await File.ReadAllTextAsync(copy, deadline.Token) == "captured" && await File.ReadAllTextAsync(left, deadline.Token) == "left",
+            "Save As must use the earlier edit, keep the later edit, and advance the document to the new path.");
+
+        await session.UndoAsync().WaitAsync(deadline.Token);
+        Check(!session.HasChanges && session.Result is ContentComparison.Text { Result.Left.Text: "captured" },
+            "Undo must reach the saved revision after accepting a later edit.");
+        var displayed = ((ContentComparison.Text)session.Result).Result;
+        var changed = session.EditAsync(CompareSide.Right, "more lines\r\nadded");
+        var staleMerge = session.MergeAsync(displayed, CompareSide.Left, new TextRowRange(0, 1));
+        var closeCheck = session.CheckUnsavedChangesAsync();
+        await changed.WaitAsync(deadline.Token);
+        Check(!await staleMerge.WaitAsync(deadline.Token) &&
+            session.Result is ContentComparison.Text { Result.Right.Text: "more lines\r\nadded" },
+            "A merge queued against rows changed by an earlier edit must leave the new alignment and text intact.");
+        var current = ((ContentComparison.Text)session.Result).Result;
+        var caret = new ComparisonCaret(CompareSide.Right, 0, 0);
+        var query = new TextFindQuery("added");
+        Check(await session.FindAsync(current, query, caret, ViewerFindDirection.Forward).WaitAsync(deadline.Token) ==
+            new ComparisonTextMatch(CompareSide.Right, 1, new(0, 5)), "Compare Find must use the current revision.");
+        var staleFind = session.FindAsync(displayed, query, caret, ViewerFindDirection.Forward);
+        await ((Task)staleFind).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        Check(staleFind.IsCanceled, "Compare Find must discard a request based on the old alignment.");
+        Check(await closeCheck.WaitAsync(deadline.Token), "A close check must see an edit accepted before it was requested.");
+    }
+    finally
+    {
+        root.Delete(recursive: true);
+    }
+}
+
+static async Task CheckRenameCaptureAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-RenameCapture-");
+    var left = root.CreateSubdirectory("left");
+    var right = root.CreateSubdirectory("right");
+    left.CreateSubdirectory("marked");
+    await Task.WhenAll(File.WriteAllTextAsync(Path.Join(left.FullName, "input.txt"), "source"),
+        File.WriteAllTextAsync(Path.Join(right.FullName, "RESULT.TXT"), "occupied"));
+    var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+    var startup = new TaskCompletionSource<OpenedFileOperations>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var operations = new Operations(commander, startup.Task, _ => Task.FromResult(DeleteChoice.Cancel),
+        message => throw new InvalidOperationException(message));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    try
+    {
+        await Task.WhenAll(commander.Left.NavigateAsync(left.FullName), commander.Right.NavigateAsync(right.FullName))
+            .WaitAsync(deadline.Token);
+        var directory = commander.Left.Rows.Single(row => row.Name == "marked");
+        var input = commander.Left.Rows.Single(row => row.Name == "input.txt");
+        commander.Left.SetMarksAndFocus([directory, input], input);
+        var pending = operations.CaptureRenameAsync(commander.Left);
+        commander.Left.SetMarksAndFocus([], input);
+        var draft = await pending.WaitAsync(deadline.Token) ?? throw new InvalidOperationException("Rename draft was not captured.");
+        Check(!startup.Task.IsCompleted && draft.Rows is [{ Entry.Name: "marked" }, { Entry.Name: "input.txt" }],
+            "Multi-Rename must keep the marked order and open before operations recovery finishes.");
+
+        commander.Left.Close();
+        commander.Right.Close();
+        Check(draft.Known(left.FullName, "MARKED") && draft.Known(left.FullName, "INPUT.txt") &&
+            !draft.Known(left.FullName, "RESULT.txt"), "The captured lookup must distinguish folders and find either entry kind.");
+        var rule = (RenameRuleParse.Ready)await RenameRule.ParseAsync(new(@"..\right\result", "[E]"), cancellationToken: deadline.Token);
+        var now = DateTimeOffset.Now;
+        var preview = await rule.Rule.PreviewAsync(draft.Rows, new(now, now, System.Globalization.CultureInfo.InvariantCulture),
+            draft.Known, deadline.Token);
+        Check(preview is [RenameName.Changed { RelativePath: @"..\right\result" },
+            RenameName.Numbered { RelativePath: @"..\right\result (2).txt" }],
+            "Multi-Rename must probe the captured opposite listing after the tab closes, without rereading the disk.");
+    }
+    finally
+    {
+        startup.TrySetCanceled();
+        await operations.CloseAsync();
+        commander.Left.Close();
+        commander.Right.Close();
+        root.Delete(recursive: true);
+    }
+}
+
 static async Task CheckCommandLineAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-CommandLine-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-CommandLine-");
     var leftFolder = root.CreateSubdirectory("left folder");
     var rightFolder = root.CreateSubdirectory("right folder");
     var child = leftFolder.CreateSubdirectory("child & documents");
@@ -1177,7 +1357,7 @@ static async Task CheckCommandLineAsync()
 
 static async Task CheckViewStateAsync()
 {
-    var directory = Directory.CreateTempSubdirectory("SynapseCommander-");
+    var directory = Directory.CreateTempSubdirectory("pSyCo-");
     try
     {
         var file = new ViewStateFile(directory.FullName);

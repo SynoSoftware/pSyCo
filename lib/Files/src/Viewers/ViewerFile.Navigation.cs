@@ -22,8 +22,8 @@ public sealed partial class ViewerFile
 
     private async Task<long> LocateTextAsync(long offset, ViewerEncoding? encoding, bool previous, CancellationToken token)
     {
-        var decoder = ViewerFormat.DecodeWith(encoding ?? Format.Encoding);
-        var unit = ViewerTextLine.UnitWidth(decoder);
+        var decoder = ViewerEncodings.Resolve(encoding ?? Format.Encoding);
+        var unit = decoder.UnitWidth;
         var reach = ViewerTextLine.Lookahead;
         var bytes = ArrayPool<byte>.Shared.Rent(previous ? reach : 2 * reach);
         try

@@ -1,10 +1,11 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Files;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 internal sealed record EntryNamePrompt(string Parent, FolderEntry? Source);
 
@@ -57,6 +58,37 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         ? NavigateAsync(new FolderLocation(History[index]), index) : Task.CompletedTask;
 
     internal Task UpAsync() => Parent is { Length: > 0 } parent ? NavigateAsync(parent) : Task.CompletedTask;
+
+    /// <summary>Opens a folder in this tab, or a file with its program, as Enter does in Total Commander.</summary>
+    internal async Task OpenAsync(EntryRow row)
+    {
+        if (ChildPath(row) is { } folder)
+        {
+            await NavigateAsync(folder);
+            return;
+        }
+        if (_visit is not { } visit || !CanAddress(row))
+            return;
+
+        SetStatus(ref _editMessage, null);
+        var error = await ShellOpen.OpenAsync(System.IO.Path.Combine(Path, row.Name), Path);
+        if (_visit != visit)
+            return;
+        SetStatus(ref _editMessage, error switch
+        {
+            0 or ErrorCancelled => null,
+            ErrorFileNotFound or ErrorPathNotFound => $"“{row.Name}” no longer exists.",
+            ErrorAccessDenied => $"Access to “{row.Name}” is denied.",
+            ErrorNoAssociation => $"No app is set to open “{row.Name}”.",
+            _ => $"Couldn’t open “{row.Name}” (Windows error {error})."
+        });
+    }
+
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
+    private const int ErrorAccessDenied = 5;
+    private const int ErrorNoAssociation = 1155;
+    private const int ErrorCancelled = 1223;
 
     internal void Refresh() => _visit?.RequestRefresh();
 
@@ -404,6 +436,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         previous?.Stop.Cancel();
 
         var location = view.Folder.Listing.Folder;
+        var left = Path;
         var pathChanged = !StringComparer.Ordinal.Equals(Path, location);
         Path = location;
         var historyChanged = RecordVisit(location, historyIndex);
@@ -413,6 +446,13 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             SetMarksAndFocus([], null);
         }
         PublishRows(visit);
+        // Going up puts the cursor on the folder that was left, as in Total Commander.
+        if (pathChanged && _visit == visit && FolderOnTheWay(location, left) is { } child)
+        {
+            visit.Reveal = new(child);
+            if (!TryReveal(visit))
+                visit.Reveal = null;
+        }
         if (_visit == visit)
         {
             SetStatus(ref _sizeMessage, null);
@@ -429,6 +469,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             item.Folders.Affects(listing.Reference)))
             visit.RequestRefresh();
         _ = Work.ObserveAsync(ObserveAsync(visit));
+    }
+
+    /// <returns>The name of the folder in <paramref name="folder"/> that leads to <paramref name="path"/>, such as
+    /// "b" for C:\a and C:\a\b\c; null when the path is not below the folder.</returns>
+    private static string? FolderOnTheWay(string folder, string path)
+    {
+        var prefix = folder.EndsWith('\\') ? folder : folder + '\\';
+        if (path.Length <= prefix.Length || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var rest = path.AsSpan(prefix.Length);
+        var end = rest.IndexOf('\\');
+        return (end < 0 ? rest : rest[..end]).ToString();
     }
 
     private void PublishRows(Visit visit)

@@ -13,9 +13,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $components 'lib\TableView\src\Table
     -not (Test-Path -LiteralPath (Join-Path $components 'lib\Glyphs\src\Glyphs.csproj'))) {
     throw 'ComponentsRoot must name the TinyTorrent2 checkout containing TableView and Glyphs.'
 }
-$solution = Join-Path $PSScriptRoot 'SynapseCommander.sln'
+$solution = Join-Path $PSScriptRoot 'pSyCo.sln'
 $settingsSample = Join-Path $PSScriptRoot 'lib\Settings\sample\SettingsSample.csproj'
-$commander = Join-Path $PSScriptRoot 'src\SynapseCommander.csproj'
+$commander = Join-Path $PSScriptRoot 'src\pSyCo.csproj'
 $checks = Join-Path $PSScriptRoot 'lib\Settings\tests\SettingsChecks.csproj'
 $presentationChecks = Join-Path $PSScriptRoot 'tests\PresentationChecks.csproj'
 $filesChecks = Join-Path $PSScriptRoot 'lib\Files\tests\FilesChecks.csproj'

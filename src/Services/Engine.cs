@@ -1,9 +1,9 @@
 using System.Runtime.CompilerServices;
 using Syno.Files;
 using Syno.Index;
-using Syno.SynapseCommander.Models;
+using Syno.SyCo.Models;
 
-namespace Syno.SynapseCommander.Services;
+namespace Syno.SyCo.Services;
 
 public sealed class Engine
 {
@@ -75,7 +75,7 @@ public sealed class Engine
                 var entry = row.Entry;
                 var old = previous?.Find(entry.Name);
                 var item = old is not null && old.Entry == entry ? old
-                    : new EntryRow(entry, entry.IsDirectory && old?.Totals is { Source: FolderSizeSource.Index } indexed
+                    : new EntryRow(entry, listing.Folder, entry.IsDirectory && old?.Totals is { Source: FolderSizeSource.Index } indexed
                         ? indexed : null);
                 rows.Add(item);
                 if (entry.IsDirectory)
@@ -112,6 +112,49 @@ public sealed class Engine
                 return rows.AsReadOnly();
             }
         }, cancellationToken);
+
+    internal static Task<CompareTargets> ResolveCompareTargetsAsync(PanelSnapshot active, PanelSnapshot? other,
+        CancellationToken cancellationToken) => Task.Run<CompareTargets>(() =>
+    {
+        using var marks = MarkedFiles(active, cancellationToken).GetEnumerator();
+        var hasMarks = active.Marks.Count != 0;
+        var first = active.Focus;
+        if (hasMarks)
+            first = marks.MoveNext() ? marks.Current : null;
+        if (first is null || first.Entry.IsDirectory)
+            return new CompareTargets.None();
+
+        var left = Path.Join(active.Folder.Listing.Folder, first.Name);
+        if (hasMarks && marks.MoveNext())
+            return new CompareTargets.Pair(left, Path.Join(active.Folder.Listing.Folder, marks.Current.Name));
+        if (other is null)
+            return new CompareTargets.First(left);
+
+        var folder = other.Folder.Listing.Folder;
+        if (hasMarks && MarkedFiles(other, cancellationToken).FirstOrDefault() is { } marked)
+            return new CompareTargets.Pair(left, Path.Join(folder, marked.Name));
+
+        var right = Path.Join(folder, first.Name);
+        var identity = active.Folder.Listing.Reference.Identity;
+        if (string.Equals(left, right, StringComparison.Ordinal) ||
+            identity is not null && identity == other.Folder.Listing.Reference.Identity)
+            return new CompareTargets.First(left);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var exists = File.Exists(right);
+        cancellationToken.ThrowIfCancellationRequested();
+        return exists ? new CompareTargets.Pair(left, right) : new CompareTargets.First(left);
+    }, cancellationToken);
+
+    private static IEnumerable<EntryRow> MarkedFiles(PanelSnapshot snapshot, CancellationToken token)
+    {
+        foreach (var mark in snapshot.Marks)
+        {
+            token.ThrowIfCancellationRequested();
+            if (mark is EntryRow { Entry.IsDirectory: false } row && snapshot.Contains(row))
+                yield return row;
+        }
+    }
 
     internal Task<List<SizeChange>> ReadSizesAsync(
         FolderRows rows, IReadOnlyList<string>? names, CancellationToken cancellationToken) =>

@@ -51,6 +51,7 @@ public readonly record struct TransferFileProgress(string Name, ulong BytesReady
 
 /// <remarks>BytesTransferred counts newly written bytes reported by the copy, including unfinished copies.</remarks>
 public readonly record struct TransferProgress(TransferCounts Counts, ulong BytesTransferred, TransferEstimate? Estimate = null)
+    : IQuestionProgress<TransferProgress>
 {
     public TransferFileProgress? CurrentFile { get; internal init; }
     /// <summary>Known bytes from settled outcomes, including files kept or skipped.</summary>
@@ -59,6 +60,8 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     internal ImmutableDictionary<TransferQuestionId, TransferQuestion>? PendingQuestions { get; init; }
     public ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         PendingQuestions ?? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
+    TransferProgress IQuestionProgress<TransferProgress>.WithQuestions(
+        ImmutableDictionary<TransferQuestionId, TransferQuestion>? pending) => this with { PendingQuestions = pending };
     public MirrorQuestion? MirrorQuestion { get; internal init; }
     /// <summary>The approved cleanup once the source transfer has finished.</summary>
     public MirrorCleanupProgress? MirrorCleanup { get; internal init; }
@@ -1115,7 +1118,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         return;
                     }
                 }
-                if (!samePath && FileTransfer.IsOrdinaryFile(tag))
+                // The attempt saves the recovery record first, so it waits until the record exists:
+                // a name in use would otherwise leave a record of an operation that changed nothing.
+                if (!samePath && FileTransfer.IsOrdinaryFile(tag) && recoveryRecord is null or { IsWritten: true })
                 {
                     var claim = names.ReservesNames ? names.TryClaim(destinationName, entry.Kind) : null;
                     if (claim.HasValue || !names.ReservesNames)

@@ -1,7 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class SearchPage : UserControl
 {

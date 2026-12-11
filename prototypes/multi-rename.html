@@ -1,0 +1,735 @@
+<!doctype html>
+<!-- Throwaway Multi-Rename page prototype. The rules sit in the page's left pane, beside the list (owner direction, 2026-12-05). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pSyCo Multi-Rename prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo.ico">
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --desk: #e8edf2; --chrome: #f2f5f8; --surface: #fff; --field: #fff; --ink: #202832;
+    --muted: #4a596a; --edge: #ccd6e0; --accent: #005fb8; --accent-ink: #fff; --hover: #e1edf9;
+    --selected: #d4e6f8; --warning: #8a5a00; --error: #a4262c; --success: #107c10;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --desk: #141b24; --chrome: #242e3a; --surface: #1d2632; --field: #18202a; --ink: #eaf0f6;
+    --muted: #b2c0cf; --edge: #465463; --accent: #92c9fc; --accent-ink: #0b2236; --hover: #34495e;
+    --selected: #2b4561; --warning: #f1c66b; --error: #ff9a91; --success: #8fd88f;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: dark;
+    --desk: #000; --chrome: #000; --surface: #000; --field: #000; --ink: #fff;
+    --muted: #fff; --edge: #fff; --accent: #ff0; --accent-ink: #000; --hover: #143f64;
+    --selected: #1aebff55; --warning: #ff0; --error: #ffb5de; --success: #3ff23f;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 12px; background: var(--desk); color: var(--ink); }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 20px; font-weight: 600; }
+  h2 { font-size: 14px; font-weight: 600; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  input, select, textarea { min-height: 32px; padding: 4px 8px; min-width: 0; border: 1px solid var(--edge); border-bottom-color: var(--muted); border-radius: 4px; background: var(--field); }
+  input:focus, select:focus, textarea:focus { outline: none; border-bottom: 2px solid var(--accent); }
+  input[type="checkbox"] { min-height: 0; accent-color: var(--accent); }
+  input[type="number"] { width: 72px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .mono { font-family: "Cascadia Mono", Consolas, monospace; }
+
+  /* Buttons: one word, one leading 20 px icon, neutral at rest, one accent per surface. */
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 4px 12px; white-space: nowrap; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); cursor: pointer; }
+  .button:hover:not(:disabled) { background: var(--hover); }
+  .button:disabled { opacity: .5; cursor: default; }
+  .button.accent { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .button.accent:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+  .button.danger:hover:not(:disabled), .button.danger:focus-visible { color: var(--error); }
+  .icon { width: 20px; height: 20px; flex: none; margin-block: min(0px, calc((1lh - 20px) / 2)); stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon-button { min-width: 32px; padding: 4px 6px; border-color: transparent; background: transparent; }
+  .busy .icon { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .preview-tools strong { margin-right: auto; }
+
+  /* The page places the same five parts in one grid. */
+  .page { display: grid; gap: 10px 12px; padding: 12px; min-height: 640px; border: 1px solid var(--edge); border-radius: 8px; background: var(--chrome); }
+  .pagebar { grid-area: header; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .pagebar .scope { color: var(--muted); }
+  .pagebar label { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .rules { grid-area: rules; display: grid; gap: 10px 16px; align-content: start; align-items: start; }
+  .listbox { grid-area: list; min-height: 280px; overflow: auto; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); }
+  .status { grid-area: status; display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--ink); }
+  .commands { grid-area: commands; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; align-items: center; }
+
+  fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; min-width: 0; }
+  legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+  .mask { display: flex; align-items: center; gap: 8px; }
+  .mask input { flex: 1 1 0; width: 0; }
+  .field-error { color: var(--error); font-size: 12px; min-height: 16px; }
+  .options { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .options label, .counter label { display: inline-flex; align-items: center; gap: 6px; }
+  .counter { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+  .pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 8px; align-items: center; }
+
+  .menu-host { position: relative; }
+  .menu { position: absolute; z-index: 5; top: 36px; right: 0; min-width: 300px; padding: 4px; display: grid; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px #0003; }
+  .menu button { display: grid; grid-template-columns: 76px 1fr; gap: 10px; text-align: left; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
+  .menu button:hover, .menu button:focus-visible { background: var(--hover); }
+  .menu .plain { grid-template-columns: 1fr; }
+  .menu span:last-child { color: var(--muted); }
+
+  table { border-collapse: collapse; width: 100%; }
+  th { position: sticky; top: 0; z-index: 1; padding: 6px 8px; text-align: left; font-weight: 400; color: var(--muted); background: var(--chrome); border-bottom: 1px solid var(--edge); cursor: pointer; white-space: nowrap; }
+  td { padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+  td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: default; }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr[aria-selected="true"] { background: var(--selected); }
+  tbody tr.focused td:first-child { box-shadow: inset 2px 0 var(--accent); }
+  .new { display: flex; align-items: center; gap: 8px; }
+  .new.kept { color: var(--muted); }
+  .new .icon.warning { color: var(--warning); }
+  .new .icon.error { color: var(--error); }
+  .new input { width: 100%; min-height: 26px; padding: 1px 6px; }
+  .status .icon.error { color: var(--error); }
+  .status .icon.success { color: var(--success); }
+  .status .icon.warning { color: var(--warning); }
+
+  .disk { margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--edge); border-radius: 8px; color: var(--muted); }
+  .disk ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 3 220px; }
+  .disk li.changed { color: var(--ink); font-weight: 600; }
+
+  dialog { width: min(520px, calc(100vw - 24px)); padding: 0; color: var(--ink); background: var(--surface); border: 1px solid var(--edge); border-radius: 8px; }
+  dialog::backdrop { background: #0006; }
+  dialog form { display: grid; gap: 12px; padding: 20px; }
+  dialog textarea { width: 100%; min-height: 220px; resize: vertical; }
+  dialog .commands { justify-content: end; grid-auto-columns: 120px; }
+  dialog .hint { color: var(--muted); }
+
+
+  /* The rules sit in the left pane, as every page's left pane does (TinyTorrent2's Filters pane). The list fills the rest;
+     the status and the commands share the row below it. */
+  .page { grid-template-columns: 320px minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "header header header" "rules list list" "rules status commands"; }
+  .rules { grid-template-columns: minmax(0, 1fr); align-content: start; padding: 12px; border-right: 1px solid var(--edge); overflow: auto; }
+  .rules[hidden] { display: none; }
+  .pane-header { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+  .page:has(.rules[hidden]) { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "header header" "list list" "status commands"; }
+  .more { display: contents; }
+
+  @media (max-width: 900px) {
+    .page { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(0, 1fr) auto;
+      grid-template-areas: "header header" "rules rules" "list list" "status commands"; }
+    .rules { border-right: 0; border-bottom: 1px solid var(--edge); }
+  }
+</style>
+</head>
+<body>
+<div class="preview-tools">
+  <strong>Multi-Rename prototype (throwaway, no files change)</strong>
+  <label>Sample <select id="sample">
+    <option value="photos">Photos from a camera</option>
+    <option value="shift">Shift numbers 1, 2, 3 to 2, 3, 4</option>
+    <option value="case">Change of case only</option>
+    <option value="problems">Collisions and names that can't be used</option>
+  </select></label>
+  <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+</div>
+
+<main class="page" aria-label="Multi-Rename">
+  <header class="pagebar">
+    <h1>Multi-Rename</h1>
+    <span class="scope" id="scope"></span>
+    <label>Saved
+      <select id="saved" title="Saved renames (F2)">
+        <option value="">(Default)</option>
+        <option value="photos">Photos by date</option>
+        <option value="lower">Lowercase names</option>
+      </select>
+    </label>
+    <button class="button" data-action="rules" aria-pressed="true" title="Show or hide the rules pane"><svg class="icon" data-icon="filter"></svg>Rules</button>
+  </header>
+
+  <section class="rules" id="rules" aria-labelledby="rules-title">
+    <div class="pane-header"><span id="rules-title">Rules</span>
+      <button class="icon-button" data-action="rules" aria-label="Close the rules pane" title="Close the rules pane"><svg class="icon" data-icon="close"></svg></button></div>
+    <button class="button" data-action="reset" title="Reset every rule to its default"><svg class="icon" data-icon="reset"></svg>Reset</button>
+    <fieldset>
+      <legend>Name</legend>
+      <div class="mask"><input id="name-mask" class="mono" aria-label="Name mask" autocomplete="off"><div class="menu-host"><button class="button" data-menu="name-insert" title="Insert a placeholder at the caret"><svg class="icon" data-icon="plus"></svg>Insert<svg class="icon" data-icon="chevron"></svg></button></div></div>
+      <div class="field-error" id="name-error"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Extension</legend>
+      <div class="mask"><input id="ext-mask" class="mono" aria-label="Extension mask" autocomplete="off"><div class="menu-host"><button class="button" data-menu="ext-insert" title="Insert a placeholder at the caret"><svg class="icon" data-icon="plus"></svg>Insert<svg class="icon" data-icon="chevron"></svg></button></div></div>
+      <div class="field-error" id="ext-error"></div>
+    </fieldset>
+    <div class="more" id="more">
+      <fieldset>
+        <legend>Search and replace</legend>
+        <div class="pair">
+          <label for="search">Search for</label><input id="search" class="mono" autocomplete="off">
+          <label for="replace">Replace with</label><input id="replace" class="mono" autocomplete="off">
+        </div>
+        <div class="options">
+          <label title="Match case"><input type="checkbox" id="match-case">Match case</label>
+          <label title="Replace only the first match of each pair"><input type="checkbox" id="first-only">First only</label>
+          <label title="Search the extension too"><input type="checkbox" id="ext-too" checked>Extension too</label>
+          <label title="Search for takes the syntax of Search's regex:"><input type="checkbox" id="regex">Regular expression</label>
+          <label title="With a regular expression, replace the whole name when it matches"><input type="checkbox" id="whole">Whole name</label>
+        </div>
+        <div class="field-error" id="search-error"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Case</legend>
+        <select id="case" aria-label="Upper and lower case">
+          <option value="">Unchanged</option><option value="lower">All lowercase</option><option value="upper">All UPPERCASE</option>
+          <option value="first">First letter uppercase</option><option value="words">First of each word uppercase</option>
+        </select>
+      </fieldset>
+      <fieldset>
+        <legend>Counter [C]</legend>
+        <div class="counter">
+          <label>Start <input type="number" id="start" value="1"></label>
+          <label>Step <input type="number" id="step" value="1"></label>
+          <label>Digits <input type="number" id="digits" value="1" min="1" max="10"></label>
+        </div>
+      </fieldset>
+    </div>
+  </section>
+
+  <div class="commands" id="commands">
+    <button class="button" data-action="step" title="Apply a second rule to these new names (F5)"><svg class="icon" data-icon="next"></svg>Next step</button>
+    <div class="menu-host"><button class="button" data-menu="names" style="width:100%" title="Load names from a file, or type them (F10)"><svg class="icon" data-icon="file"></svg>Names<svg class="icon" data-icon="chevron"></svg></button></div>
+    <button class="button" data-action="results" title="The renames of the last batch" disabled><svg class="icon" data-icon="list"></svg>Results</button>
+    <button class="button" data-action="undo" title="Undo the last Multi-Rename (Alt+U)" disabled><svg class="icon" data-icon="undo"></svg>Undo</button>
+    <button class="button accent" data-action="rename" id="rename" title="Rename the entries that get a new name (Enter)"><svg class="icon" data-icon="rename"></svg>Rename</button>
+  </div>
+
+  <div class="listbox" id="listbox" tabindex="0" aria-label="Entries and their new names">
+    <table>
+      <thead><tr><th data-sort="name">Old name</th><th data-sort="ext">Ext.</th><th>New name</th><th class="number" data-sort="size">Size</th><th data-sort="date">Date</th><th data-sort="folder">Location</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+</main>
+
+<section class="disk" aria-label="Prototype state">
+  <strong>Prototype state: the folder on disk</strong> <span id="disk-folder"></span>
+  <ul id="disk"></ul>
+</section>
+
+<div class="menu" id="menu" hidden role="menu"></div>
+
+<dialog id="undo-dialog">
+  <form method="dialog">
+    <h2>Undo</h2>
+    <p id="undo-question"></p>
+    <p class="hint">Entries that changed since then keep their names.</p>
+    <div class="commands">
+      <button class="button" value="cancel"><svg class="icon" data-icon="close"></svg>Cancel</button>
+      <button class="button accent" value="undo"><svg class="icon" data-icon="undo"></svg>Undo</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="names-dialog">
+  <form method="dialog">
+    <h2>Edit names</h2>
+    <label for="names-text">New names, one per line:</label>
+    <textarea id="names-text" class="mono" spellcheck="false"></textarea>
+    <p class="field-error" id="names-error"></p>
+    <div class="commands">
+      <button class="button" value="cancel"><svg class="icon" data-icon="close"></svg>Cancel</button>
+      <button class="button accent" value="ok" id="names-ok"><svg class="icon" data-icon="check"></svg>OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="results-dialog">
+  <form method="dialog">
+    <h2>Results</h2>
+    <textarea id="results-text" class="mono" readonly></textarea>
+    <div class="commands">
+      <button class="button" type="button" data-action="copy-results"><svg class="icon" data-icon="copy"></svg>Copy</button>
+      <button class="button" value="close"><svg class="icon" data-icon="close"></svg>Close</button>
+    </div>
+  </form>
+</dialog>
+
+
+<script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+
+// Lucide glyphs, inlined so the file runs offline.
+const glyphs = {
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  reset: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  filter: '<path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/>',
+  next: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  rename: '<path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  busy: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  hash: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+  done: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>'
+};
+const svg = (name, tone = "") => `<svg class="icon ${tone}" viewBox="0 0 24 24" aria-hidden="true">${glyphs[name]}</svg>`;
+function drawIcons(scope = document) {
+  for (const icon of scope.querySelectorAll("svg[data-icon]")) {
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = glyphs[icon.dataset.icon];
+  }
+}
+
+const samples = {
+  photos: {
+    folder: "D:\\Photos\\2026-12 Lisbon",
+    others: ["20261203_001.jpg", "notes.txt"],
+    locked: "DSC_0007.JPG",
+    saved: "photos",
+    rows: [
+      ["DSC_0001.JPG", 4812331, "2026-12-03 09:14:02"], ["DSC_0002.JPG", 5120044, "2026-12-03 09:15:40"],
+      ["DSC_0003.JPG", 4990201, "2026-12-03 10:02:11"], ["DSC_0004.JPG", 5233190, "2026-12-03 10:05:57"],
+      ["DSC_0005.JPG", 4710655, "2026-12-03 12:41:09"], ["DSC_0006.JPG", 5381022, "2026-12-03 12:44:30"],
+      ["DSC_0007.JPG", 5002918, "2026-12-04 08:20:15"], ["DSC_0008.JPG", 4877410, "2026-12-04 08:22:48"],
+      ["IMG_4410.HEIC", 2210933, "2026-12-04 18:15:02"], ["VID_0009.MP4", 81233001, "2026-12-04 18:16:44"],
+      ["Raw", null, "2026-12-04 20:01:00"]
+    ]
+  },
+  shift: {
+    folder: "C:\\Work\\Drafts",
+    others: [],
+    fields: { name: "[C]", ext: "[E]", start: 2 },
+    rows: [["1.txt", 1200, "2026-11-30 16:00:00"], ["2.txt", 1450, "2026-12-01 09:30:00"], ["3.txt", 980, "2026-12-01 11:12:00"]]
+  },
+  case: {
+    folder: "C:\\Work\\Mixed",
+    others: [],
+    saved: "lower",
+    rows: [["notes.TXT", 3100, "2026-12-02 14:44:00"], ["Photo.JPG", 2310044, "2026-12-02 14:50:00"], ["My.Folder", null, "2026-12-02 15:00:00"]]
+  },
+  problems: {
+    folder: "C:\\Work\\Reports",
+    others: ["report final.txt"],
+    fields: { name: "[N]", ext: "[E]", search: "draft|old", replace: "final|final" },
+    rows: [["report draft.txt", 2048, "2026-12-01 10:00:00"], ["notes draft.txt", 900, "2026-12-01 10:05:00"],
+      ["notes old.txt", 512, "2026-12-01 10:06:00"], ["con.draft", 77, "2026-12-01 10:07:00"], ["plan.txt", 640, "2026-12-01 10:09:00"]]
+  }
+};
+const savedRenames = {
+  photos: { name: "[YMD]_[C]", ext: "[E]", case: "lower", digits: 3 },
+  lower: { name: "[N]", ext: "[E]", case: "lower" }
+};
+const defaults = { name: "[N]", ext: "[E]", search: "", replace: "", matchCase: false, firstOnly: false, extToo: true, regex: false, whole: false, case: "", start: 1, step: 1, digits: 1 };
+
+// batches: the renames of the kept batches, newest first, for Undo.
+let sample, rows, disk, step, focused, batches, lastResults, edited;
+
+function splitName(name, isFolder) {
+  const dot = name.lastIndexOf(".");
+  return isFolder || dot <= 0 ? [name, ""] : [name.slice(0, dot), name.slice(dot + 1)];
+}
+function load(id) {
+  sample = samples[id];
+  disk = new Map([...sample.rows.map(([name]) => name), ...sample.others].map(name => [name.toLowerCase(), name]));
+  rows = sample.rows.map(([name, size, date], index) => ({ id: index, onDisk: name, isFolder: size === null, size, date, step: null, failed: null, pinned: null }));
+  step = 1; focused = 0; batches = []; lastResults = null; edited = null;
+  setFields({ ...defaults, ...(savedRenames[sample.saved] ?? {}), ...sample.fields });
+  $("saved").value = sample.saved ?? "";
+  $("disk-folder").textContent = sample.folder;
+  update();
+}
+function setFields(f) {
+  $("name-mask").value = f.name; $("ext-mask").value = f.ext; $("search").value = f.search ?? ""; $("replace").value = f.replace ?? "";
+  $("match-case").checked = !!f.matchCase; $("first-only").checked = !!f.firstOnly; $("ext-too").checked = f.extToo !== false;
+  $("regex").checked = !!f.regex; $("whole").checked = !!f.whole; $("case").value = f.case ?? "";
+  $("start").value = f.start ?? 1; $("step").value = f.step ?? 1; $("digits").value = f.digits ?? 1;
+}
+
+// The mask language: a small part of Total Commander's, enough to judge the page.
+function expand(mask, row, index, field) {
+  const source = row.step ?? row.onDisk;
+  const [name, ext] = splitName(source, row.isFolder);
+  const counter = Number($("start").value) + index * Number($("step").value);
+  const digits = Math.max(1, Number($("digits").value) || 1);
+  const date = row.date.replace(/[-: ]/g, "");
+  let out = "";
+  for (let at = 0; at < mask.length; at++) {
+    if (mask[at] !== "[") { out += mask[at]; continue; }
+    const end = mask.indexOf("]", at);
+    if (end < 0) throw { field, at, message: `The [ at column ${at + 1} is not closed.` };
+    const token = mask.slice(at + 1, end);
+    const range = /^([NEP])(\d+)?(?:-(\d+)?)?$/.exec(token);
+    if (range) {
+      const text = range[1] === "N" ? name : range[1] === "E" ? ext : sample.folder.split("\\").pop();
+      const first = range[2] ? Number(range[2]) - 1 : 0;
+      const last = range[3] ? Number(range[3]) : token.includes("-") || !range[2] ? text.length : first + 1;
+      out += [...text].slice(first, last).join("");
+    } else if (token === "C") out += String(counter).padStart(digits, "0");
+    else if (token === "YMD") out += date.slice(0, 8);
+    else if (token === "hms") out += date.slice(8, 14);
+    else if (token === "Y") out += date.slice(0, 4);
+    else if (token === "M") out += date.slice(4, 6);
+    else if (token === "D") out += date.slice(6, 8);
+    else throw { field, at, message: `[${token}] is not a placeholder.` };
+    at = end;
+  }
+  return out;
+}
+function replaceText(text) {
+  const search = $("search").value;
+  if (!search) return text;
+  const flags = ($("match-case").checked ? "" : "i") + ($("first-only").checked ? "" : "g") + "u";
+  const replacement = $("replace").value;
+  if ($("regex").checked) {
+    let pattern;
+    try { pattern = new RegExp(search, flags); } catch (error) { throw { field: "search", at: 0, message: error.message.replace(/^.*: /, "") }; }
+    const jsReplacement = replacement.replace(/\$\{(\w+)\}/g, "$<$1>");
+    if ($("whole").checked) {
+      // The whole name becomes Replace with, expanded with the first match's groups.
+      const once = new RegExp(search, flags.replace("g", ""));
+      const match = once.exec(text);
+      return match ? match[0].replace(once, jsReplacement) : text;
+    }
+    return text.replace(pattern, jsReplacement);
+  }
+  const replacements = replacement.split("|");
+  return search.split("|").reduce((current, part, index) => {
+    if (!part) return current;
+    const body = [...part].map((ch, at, all) => ch === "*" ? (at === all.length - 1 ? ".*" : ".*?") : ch === "?" ? "." : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
+    return current.replace(new RegExp(body, flags), () => replacements[index] ?? "");
+  }, text);
+}
+function changeCase(text, isFolder) {
+  const mode = $("case").value;
+  if (mode === "lower") return text.toLowerCase();
+  if (mode === "upper") return text.toUpperCase();
+  const [name, ext] = splitName(text, isFolder);
+  const join = value => ext ? `${value}.${ext}` : value;
+  if (mode === "first") return join(name.charAt(0).toUpperCase() + name.slice(1).toLowerCase());
+  if (mode === "words") return join(name.toLowerCase().replace(/(^|[\s_\-.(])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()));
+  return text;
+}
+const devices = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+function problem(path) {
+  if (path.length > 255) return "longer than 255 characters";
+  for (const part of path.split("\\")) {
+    const trimmed = part.replace(/[. ]+$/, "");
+    if (!trimmed) return "an empty folder or name";
+    if (/[<>:"/|?*\x00-\x1f]/.test(trimmed)) return `"${trimmed.match(/[<>:"/|?*\x00-\x1f]/)[0]}" can't be in a name`;
+    if (devices.test(trimmed)) return `${trimmed.split(".")[0].toUpperCase()} is a device name`;
+  }
+  return null;
+}
+
+// Computes every row's new name, then numbers the ones whose name is in use, as the engine's preview does.
+function compute() {
+  const errors = { name: "", ext: "", search: "" };
+  let computed;
+  try {
+    computed = rows.map((row, index) => {
+      if (edited) return { target: edited[index] };
+      // A row that failed keeps the new name it had, so the counter does not number it again.
+      if (row.pinned) return { target: row.pinned };
+      const name = expand($("name-mask").value, row, index, "name");
+      const ext = row.isFolder ? "" : expand($("ext-mask").value, row, index, "ext");
+      let target = ext ? `${name}.${ext}` : name;
+      if ($("ext-too").checked || row.isFolder) target = replaceText(target);
+      else { const [stem, e] = splitName(target, false); target = replaceText(stem) + (e ? `.${e}` : ""); }
+      return { target: changeCase(target, row.isFolder) };
+    });
+  } catch (error) {
+    errors[error.field] = error.message;
+    return { errors, results: rows.map(() => ({ kind: "blocked" })) };
+  }
+  const results = computed.map(({ target }, index) => {
+    const row = rows[index];
+    const path = target.replace(/\\+$/, "").split("\\").map(part => part.replace(/[. ]+$/, "")).join("\\");
+    const reason = problem(path);
+    if (reason) return { kind: "invalid", reason };
+    if (path === row.onDisk) return { kind: "unchanged" };
+    return { kind: "changed", target: path };
+  });
+  const kept = new Set(rows.filter((_, i) => results[i].kind !== "changed").map(row => row.onDisk.toLowerCase()));
+  const outside = [...disk.keys()].filter(key => !rows.some(row => row.onDisk.toLowerCase() === key));
+  const taken = new Set([...outside, ...kept]);
+  for (const result of results) {
+    if (result.kind !== "changed") continue;
+    let candidate = result.target;
+    if (taken.has(candidate.toLowerCase())) {
+      const [stem, ext] = splitName(candidate, false);
+      for (let n = 2; taken.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${ext ? "." + ext : ""}`;
+      result.numbered = result.target;
+      result.target = candidate;
+    }
+    taken.add(candidate.toLowerCase());
+  }
+  return { errors, results };
+}
+
+let current;
+function update() {
+  current = compute();
+  $("scope").textContent = `${rows.length} ${rows.length === 1 ? "entry" : "entries"} from ${sample.folder}`;
+  $("name-error").textContent = current.errors.name;
+  $("ext-error").textContent = current.errors.ext;
+  $("search-error").textContent = current.errors.search;
+  drawRows();
+  drawStatus();
+  drawDisk();
+  const changed = current.results.filter(r => r.kind === "changed").length;
+  $("rename").disabled = changed === 0;
+  document.querySelector('[data-action="step"]').disabled = changed === 0;
+  document.querySelector('[data-action="undo"]').disabled = batches.length === 0;
+  document.querySelector('[data-action="results"]').disabled = !lastResults;
+}
+const sizeText = size => size === null ? "<folder>" : size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
+function drawRows() {
+  // The spec decided that a new name can be typed in the list (multi-rename.md, row 107 decision).
+  const editable = true;
+  $("rows").innerHTML = rows.map((row, index) => {
+    const result = current.results[index];
+    const [, ext] = splitName(row.onDisk, row.isFolder);
+    let cell;
+    if (row.failed) cell = `<span class="new" title="Couldn't rename: ${row.failed}">${svg("alert", "error")}${escapeHtml(result.target ?? row.onDisk)}</span>`;
+    else if (result.kind === "changed" && editable) cell = `<span class="new">${result.numbered ? svg("hash", "warning") : ""}<input value="${escapeHtml(result.target)}" data-edit="${index}" aria-label="New name of ${escapeHtml(row.onDisk)}" title="${result.numbered ? `Numbered: ${escapeHtml(result.numbered)} is in use` : "Type a new name"}"></span>`;
+    else if (result.kind === "changed") cell = `<span class="new" ${result.numbered ? `title="Numbered: ${escapeHtml(result.numbered)} is in use"` : ""}>${result.numbered ? svg("hash", "warning") : ""}${escapeHtml(result.target)}</span>`;
+    else if (result.kind === "invalid") cell = `<span class="new">${svg("alert", "error")}Not valid: ${escapeHtml(result.reason)}</span>`;
+    else if (result.kind === "blocked") cell = `<span class="new kept">${escapeHtml(row.onDisk)}</span>`;
+    else cell = editable ? `<span class="new"><input value="${escapeHtml(row.step ?? row.onDisk)}" data-edit="${index}" aria-label="New name of ${escapeHtml(row.onDisk)}"></span>` : `<span class="new kept">No change</span>`;
+    return `<tr data-row="${index}" aria-selected="${row.selected ? "true" : "false"}" class="${index === focused ? "focused" : ""}"><td>${escapeHtml(row.onDisk)}</td><td>${escapeHtml(ext)}</td><td>${cell}</td><td class="number">${sizeText(row.size)}</td><td>${row.date.slice(0, 16)}</td><td>${escapeHtml(sample.folder)}</td></tr>`;
+  }).join("");
+}
+function drawStatus(override) {
+  if (override) { $("status").innerHTML = override; return; }
+  const results = current.results;
+  if (results.some(r => r.kind === "blocked")) {
+    const message = current.errors.name || current.errors.ext || current.errors.search;
+    $("status").innerHTML = `${svg("alert", "error")}No new names: ${escapeHtml(message)}`;
+    return;
+  }
+  const changed = results.filter(r => r.kind === "changed").length;
+  const numbered = results.filter(r => r.numbered).length;
+  const invalid = results.filter(r => r.kind === "invalid").length;
+  const parts = [`${step > 1 ? `Step ${step}. ` : ""}${changed} of ${rows.length} entries get a new name.`];
+  if (numbered) parts.push(`${numbered} ${numbered === 1 ? "is" : "are"} numbered.`);
+  if (invalid) parts.push(`${invalid} can't be renamed.`);
+  if (edited) parts.push("The names come from Edit names.");
+  $("status").innerHTML = `${invalid ? svg("alert", "warning") : ""}<span>${parts.join(" ")}</span>`;
+}
+function drawDisk() {
+  const listed = [...disk.values()].sort((a, b) => a.localeCompare(b));
+  const original = new Set([...sample.rows.map(([n]) => n), ...sample.others]);
+  $("disk").innerHTML = listed.map(name => `<li class="${original.has(name) ? "" : "changed"}">${escapeHtml(name)}</li>`).join("");
+}
+function escapeHtml(text) { return String(text).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]); }
+
+// Rename: one batch in the list's order. The locked photo fails and stays; the renamed rows leave the list.
+let running = false;
+async function rename() {
+  if (running || $("rename").disabled) return;
+  running = true;
+  const button = $("rename");
+  button.classList.add("busy");
+  button.querySelector("svg").innerHTML = glyphs.busy;
+  const batch = current.results.map((result, index) => ({ result, row: rows[index] })).filter(({ result }) => result.kind === "changed");
+  for (let i = 0; i < batch.length; i++) {
+    drawStatus(`${svg("busy")}<span>Renaming… ${i + 1} of ${batch.length}</span>`);
+    await new Promise(resolve => setTimeout(resolve, 90));
+  }
+  const done = [], failed = [];
+  for (const { result, row } of batch) {
+    // The locked photo fails the first time only, so Rename shows a retry that succeeds.
+    if (row.onDisk === sample.locked && !row.failed) {
+      row.failed = "The process cannot access the file because it is being used by another process.";
+      row.pinned = result.target;
+      failed.push({ row, result });
+      continue;
+    }
+    disk.delete(row.onDisk.toLowerCase());
+    disk.set(result.target.toLowerCase(), result.target);
+    done.push({ from: row.onDisk, to: result.target });
+  }
+  rows = rows.filter(row => !done.some(entry => entry.from === row.onDisk));
+  if (done.length) batches.unshift(done);
+  lastResults = [...done.map(e => `${sample.folder}\\${e.from} → ${sample.folder}\\${e.to}`), ...failed.map(f => `${sample.folder}\\${f.row.onDisk}: Couldn't rename: ${f.row.failed}`)];
+  step = 1; edited = null; focused = 0;
+  for (const row of rows) row.step = null;
+  button.classList.remove("busy");
+  button.querySelector("svg").innerHTML = glyphs.rename;
+  running = false;
+  update();
+  drawStatus(`${svg(failed.length ? "alert" : "done", failed.length ? "error" : "success")}<span>Renamed ${done.length} entries.${failed.length ? ` ${failed.length} couldn't be renamed. Rename tries ${failed.length === 1 ? "it" : "them"} again.` : ""}</span>`);
+}
+function nextStep() {
+  if ($("rename").disabled) return;
+  rows.forEach((row, index) => { const r = current.results[index]; if (r.kind === "changed") row.step = r.target; });
+  step++; edited = null;
+  setFields(defaults);
+  update();
+}
+function undo() {
+  const batch = batches[0];
+  $("undo-question").textContent = batch.length === 1 ? `Undo renaming "${batch[0].from}" to "${batch[0].to}"?` : `Undo the last Multi-Rename of ${batch.length} entries?`;
+  $("undo-dialog").showModal();
+}
+$("undo-dialog").addEventListener("close", () => {
+  if ($("undo-dialog").returnValue !== "undo") return;
+  const batch = batches.shift();
+  for (const entry of [...batch].reverse()) { disk.delete(entry.to.toLowerCase()); disk.set(entry.from.toLowerCase(), entry.from); }
+  lastResults = batch.map(e => `${sample.folder}\\${e.to} → ${sample.folder}\\${e.from}`);
+  update();
+  drawStatus(`${svg("done", "success")}<span>Undid the renames of ${batch.length} entries.</span>`);
+});
+function editNames() {
+  $("names-text").value = rows.map((row, index) => current.results[index].target ?? row.step ?? row.onDisk).join("\n");
+  $("names-error").textContent = "";
+  $("names-dialog").showModal();
+}
+$("names-ok").addEventListener("click", event => {
+  const lines = $("names-text").value.replace(/\n+$/, "").split("\n");
+  if (lines.length !== rows.length) { event.preventDefault(); $("names-error").textContent = `There are ${lines.length} names for ${rows.length} entries. Write one name on each line.`; return; }
+  edited = lines;
+});
+$("names-dialog").addEventListener("close", update);
+
+// Placeholder menus and the names menu.
+const placeholders = {
+  "name-insert": [["[N]", "The name without its extension"], ["[N2-5]", "Characters 2 to 5 of the name"], ["[C]", "The counter"], ["[YMD]", "The date modified, 20261203"], ["[hms]", "The time modified, 091402"], ["[P]", "The folder that holds the entry"], ["\\", "Put the entry in a subfolder"]],
+  "ext-insert": [["[E]", "The extension"], ["[E1-3]", "Characters 1 to 3 of the extension"], ["[C]", "The counter"]]
+};
+let menuFor = null;
+function openMenu(button) {
+  const id = button.dataset.menu;
+  const menu = $("menu");
+  if (menuFor === id) { closeMenu(); return; }
+  menuFor = id;
+  menu.innerHTML = id === "names"
+    ? `<button class="plain" data-name-action="edit" role="menuitem">Edit names…</button><button class="plain" data-name-action="load" role="menuitem">Load names from file…</button>`
+    : placeholders[id].map(([token, text]) => `<button data-token="${escapeHtml(token)}" role="menuitem"><span class="mono">${escapeHtml(token)}</span><span>${text}</span></button>`).join("");
+  const box = button.getBoundingClientRect();
+  menu.style.position = "fixed";
+  menu.style.top = `${box.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - 320))}px`;
+  menu.style.right = "auto";
+  menu.hidden = false;
+  menu.querySelector("button").focus();
+}
+function closeMenu() { $("menu").hidden = true; menuFor = null; }
+const caret = { "name-mask": [3, 3], "ext-mask": [3, 3] };
+for (const id of Object.keys(caret)) $(id).addEventListener("blur", () => { caret[id] = [$(id).selectionStart, $(id).selectionEnd]; });
+$("menu").addEventListener("click", event => {
+  const item = event.target.closest("button");
+  if (!item) return;
+  if (item.dataset.nameAction === "edit") { closeMenu(); editNames(); return; }
+  if (item.dataset.nameAction === "load") { closeMenu(); drawStatus(`${svg("alert", "error")}<span>Couldn't read names.txt: Access is denied. ${rows.length} entries.</span>`); return; }
+  const target = menuFor === "ext-insert" ? "ext-mask" : "name-mask";
+  const input = $(target);
+  const [from, to] = caret[target];
+  input.value = input.value.slice(0, from) + item.dataset.token + input.value.slice(to);
+  closeMenu();
+  input.focus();
+  input.setSelectionRange(from + item.dataset.token.length, from + item.dataset.token.length);
+  update();
+});
+
+
+document.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!event.target.closest("#menu") && !button?.dataset.menu) closeMenu();
+  if (!button) {
+    const row = event.target.closest("tr[data-row]");
+    if (row) {
+      const index = Number(row.dataset.row);
+      if (!event.ctrlKey) rows.forEach(r => r.selected = false);
+      rows[index].selected = !rows[index].selected || !event.ctrlKey;
+      focused = index;
+      drawRows();
+    }
+    return;
+  }
+  if (button.dataset.menu) { openMenu(button); return; }
+  const action = button.dataset.action;
+  if (action === "rename") rename();
+  else if (action === "step") nextStep();
+  else if (action === "undo") undo();
+  else if (action === "results") { $("results-text").value = lastResults.join("\n"); $("results-dialog").showModal(); }
+  else if (action === "copy-results") navigator.clipboard?.writeText($("results-text").value);
+  else if (action === "reset") { $("saved").value = ""; edited = null; setFields(defaults); update(); }
+  else if (action === "rules") {
+    $("rules").hidden = !$("rules").hidden;
+    document.querySelector('.pagebar [data-action="rules"]').setAttribute("aria-pressed", !$("rules").hidden);
+  }
+});
+document.querySelector("thead").addEventListener("click", event => {
+  const key = event.target.closest("th")?.dataset.sort;
+  if (!key) return;
+  const value = row => key === "name" ? row.onDisk.toLowerCase() : key === "ext" ? splitName(row.onDisk, row.isFolder)[1].toLowerCase() : key === "size" ? row.size ?? -1 : key === "date" ? row.date : sample.folder;
+  const sorted = [...rows].sort((a, b) => value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0);
+  rows = sorted.every((row, i) => row === rows[i]) ? sorted.reverse() : sorted;
+  edited = null;
+  update();
+});
+$("rows").addEventListener("change", event => {
+  const input = event.target.closest("[data-edit]");
+  if (!input) return;
+  const index = Number(input.dataset.edit);
+  edited = edited ?? rows.map((row, i) => current.results[i].target ?? row.step ?? row.onDisk);
+  edited[index] = input.value;
+  update();
+});
+for (const id of ["name-mask", "ext-mask", "search", "replace", "match-case", "first-only", "ext-too", "regex", "whole", "case", "start", "step", "digits"])
+  $(id).addEventListener("input", () => {
+    // A change to a field computes every name again, the failed rows' names too, and ends typed names.
+    $("saved").value = ""; edited = null;
+    for (const row of rows) row.pinned = null;
+    update();
+  });
+$("saved").addEventListener("change", () => { edited = null; setFields({ ...defaults, ...(savedRenames[$("saved").value] ?? {}) }); update(); });
+$("sample").addEventListener("change", () => load($("sample").value));
+$("theme").addEventListener("change", () => root.dataset.theme = $("theme").value);
+
+document.addEventListener("keydown", event => {
+  const key = event.key;
+  if (document.querySelector("dialog[open]")) return;
+  if (!$("menu").hidden && key === "Escape") { closeMenu(); return; }
+  const typing = event.target.matches("input, textarea, select");
+  if (key === "Enter" && event.target.matches("[data-edit]")) { event.preventDefault(); event.target.dispatchEvent(new Event("change", { bubbles: true })); return; }
+  if (key === "Enter" && !event.target.matches("button, select") && !event.target.closest("#menu")) { event.preventDefault(); rename(); return; }
+  if (key === "Escape") { event.preventDefault(); drawStatus(`<span>Esc: back to the Commander page.</span>`); return; }
+  if (key === "F5") { event.preventDefault(); nextStep(); return; }
+  if (key === "F2") { event.preventDefault(); $("saved").focus(); $("saved").showPicker?.(); return; }
+  if (key === "F10") { event.preventDefault(); openMenu(document.querySelector('[data-menu="names"]')); return; }
+  if (event.altKey && key.toLowerCase() === "u" && batches.length) { event.preventDefault(); undo(); return; }
+  if (typing) return;
+  if (key === "Delete") { rows = rows.filter(row => !row.selected); focused = Math.min(focused, rows.length - 1); edited = null; update(); return; }
+  if (event.altKey && (key === "ArrowUp" || key === "ArrowDown")) {
+    event.preventDefault();
+    const to = focused + (key === "ArrowUp" ? -1 : 1);
+    if (to < 0 || to >= rows.length) return;
+    [rows[focused], rows[to]] = [rows[to], rows[focused]];
+    focused = to; edited = null; update();
+    return;
+  }
+});
+
+drawIcons();
+load("photos");
+</script>
+</body>
+</html>

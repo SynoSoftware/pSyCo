@@ -3,12 +3,12 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.ViewModels;
+using Syno.SyCo.Services;
+using Syno.SyCo.ViewModels;
 using Windows.System;
 using Windows.UI.Core;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class CommanderPage : UserControl
 {
@@ -84,6 +84,8 @@ public sealed partial class CommanderPage : UserControl
         _commander.Activate(side);
         panel.ShowLocations(menu, _commander);
     }
+
+    internal void EditPath(Side side) => PanelAt(side).EditPath();
 
     private FolderPanel ActivePanel => PanelAt(_commander.ActiveSide);
 

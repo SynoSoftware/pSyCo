@@ -4,15 +4,17 @@ Status: planned. Scope and shared-library direction agreed with the owner on
 2026-10-30; feature ordering below is the proposed delivery sequence.
 This document owns product scope. [Architecture](docs/ARCHITECTURE.md) owns
 implementation responsibilities; the
-[implementation plan](docs/plans/synapsecommander.md) owns stage completion.
+[implementation plan](docs/plans/psyco.md) owns stage completion.
 
 ## Purpose and scope
 
-pSyCo stands for Parallel Synapse Commander.
-
 **Insanely fast. Sometimes smart.**
 
-Use the short name for the Windows title and the full name and tagline in About.
+pSyCo reads as Synapse Commander. The lowercase p belongs to the written
+name and stands for no word. Code names use `SyCo`, as in the namespace
+`Syno.SyCo`, because .NET names start with a capital letter.
+
+Use pSyCo for the Windows title. Show the product name and tagline in About.
 Keep the Commander's working area focused on files and commands.
 
 pSyCo is a responsive Windows file manager for finding, organizing,
@@ -159,7 +161,13 @@ criteria refine implementation scope without reducing the baseline.
 | A22 | Use the key bar | The function-key bar on the Commander page, below the command line, and on the Search page, with one key map for every page |
 
 A09 changes no existing archive: copying into an archive, or deleting or
-renaming inside one, is later work. A13 covers the external handoff for Compare
+renaming inside one, is later work. F3 on a file in an archive opens it at
+once, with no question (owner, 2026-12-06). The viewer shows the unpacking
+progress and can close at any time, also for a very large file or a slow
+share. A TAR link is copied out as Total Commander writes it (owner,
+2026-12-06): a link to a file that the same copy out already wrote gets a
+copy of that file; any other link becomes a text file that names its target.
+No Windows link is created. A13 covers the external handoff for Compare
 by content (B23). A18 does not require hosting arbitrary shell preview
 extensions. Search uses the gozler index only: it never looks inside files or
 archives. FTP is not planned. Archive formats are format modules built into

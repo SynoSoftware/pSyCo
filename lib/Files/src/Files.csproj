@@ -10,4 +10,8 @@
     <ProjectReference Include="..\..\Index\src\Index.csproj" />
     <InternalsVisibleTo Include="FilesChecks" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Reads ZIP, 7z and RAR and writes 7z (ADR 0004). MIT; the release carries its notice. -->
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+  </ItemGroup>
 </Project>

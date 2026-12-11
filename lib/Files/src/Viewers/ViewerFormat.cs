@@ -6,21 +6,10 @@ using System.Text.Unicode;
 namespace Syno.Files;
 
 public enum ViewerMode { Text, Hex }
-public enum ViewerEncoding { Utf8, Utf16LittleEndian, Utf16BigEndian, Ansi }
 
 /// <summary>The opening mode and encoding, and byte offset of the text after a matching BOM.</summary>
 public readonly record struct ViewerFormat(ViewerMode Mode, ViewerEncoding Encoding, int TextStart)
 {
-    internal static Encoding DecodeWith(ViewerEncoding encoding) => encoding switch
-    {
-        ViewerEncoding.Utf8 => System.Text.Encoding.UTF8,
-        ViewerEncoding.Utf16LittleEndian => System.Text.Encoding.Unicode,
-        ViewerEncoding.Utf16BigEndian => System.Text.Encoding.BigEndianUnicode,
-        ViewerEncoding.Ansi => CodePagesEncodingProvider.Instance.GetEncoding(0,
-            EncoderFallback.ReplacementFallback, new DecoderReplacementFallback("\uFFFD")) ?? System.Text.Encoding.UTF8,
-        _ => throw new ArgumentOutOfRangeException(nameof(encoding)),
-    };
-
     internal static Rune DecodeUtf16(ReadOnlySpan<byte> bytes, bool bigEndian, out int consumed)
     {
         if (bytes.Length == 1)

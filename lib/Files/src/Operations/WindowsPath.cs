@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Syno.Files;
 
 internal static class WindowsPath
@@ -8,6 +10,15 @@ internal static class WindowsPath
 
     internal static bool IsLeaf(string name) =>
         name.Length > 0 && name is not ("." or "..") && name.IndexOfAny(InvalidLeafCharacters) < 0;
+
+    internal static int ExtensionStart(ReadOnlySpan<char> name, bool isDirectory)
+    {
+        var dot = isDirectory ? -1 : name.LastIndexOf('.');
+        return dot > 0 ? dot : name.Length;
+    }
+
+    internal static string NumberedName(ReadOnlySpan<char> stem, ReadOnlySpan<char> extension, int number) =>
+        string.Create(CultureInfo.InvariantCulture, $"{stem} ({number}){extension}");
 
     // Use a fully qualified, normalized filesystem path, keeping its original UTF-16.
     internal static string? Extend(string path)

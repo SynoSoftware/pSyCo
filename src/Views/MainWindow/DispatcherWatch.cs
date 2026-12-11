@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Dispatching;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class MainWindow
 {

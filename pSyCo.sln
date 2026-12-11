@@ -19,7 +19,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Glyphs", "..\TinyTorrent2\l
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PresentationChecks", "tests\PresentationChecks.csproj", "{93405CED-263A-405B-8A39-1FC78A3B350B}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SynapseCommander", "src\SynapseCommander.csproj", "{D25CB67C-E5B7-436E-9FD5-C98478EF6236}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "pSyCo", "src\pSyCo.csproj", "{D25CB67C-E5B7-436E-9FD5-C98478EF6236}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Files", "lib\Files\src\Files.csproj", "{0D051516-922E-458A-836A-DB7104D09D62}"
 EndProject

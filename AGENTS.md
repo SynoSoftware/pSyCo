@@ -16,7 +16,7 @@ reading. One responsibility has one authority and one implementation.
   interop, background work, persistence, search, operation lifetime, shared
   dependency sourcing or release distribution.
 - Read the relevant stage of the
-  [implementation plan](docs/plans/synapsecommander.md) before implementation.
+  [implementation plan](docs/plans/psyco.md) before implementation.
 - Before changing settings, dialogs or their declarations, read the
   [Settings component contract](lib/Settings/docs/contract.md). Its
   [plan](docs/plans/settings-component.md) owns the current component trial.

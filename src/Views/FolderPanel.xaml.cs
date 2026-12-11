@@ -1,17 +1,20 @@
 using System.ComponentModel;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Syno.Files;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.ViewModels;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+using Syno.SyCo.ViewModels;
 using Windows.System;
+using Windows.UI.Core;
 using ItemInvokedEventArgs = Syno.TableView.ItemInvokedEventArgs;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class FolderPanel : UserControl
 {
@@ -25,7 +28,7 @@ public sealed partial class FolderPanel : UserControl
         _tab = tab;
         InitializeComponent();
         PathBox.Text = tab.Path;
-        Listing.Schema<EntryRow>().Key(row => row.Name)
+        Listing.Schema<EntryRow>().Key(row => (row.Folder, row.Name))
             .SortKey(Listing.Columns[0], row => row.Name, StringComparer.OrdinalIgnoreCase)
             .SortKey(Listing.Columns[1], row => row.Extension, StringComparer.OrdinalIgnoreCase)
             .SortKey(Listing.Columns[2], row => row.Size)
@@ -35,7 +38,8 @@ public sealed partial class FolderPanel : UserControl
         tab.SizesChanged += OnSizesChanged;
         tab.RevealRequested += OnRevealRequested;
         tab.MarksRequested += (_, marks) => Listing.Selection = new(marks, Listing.Selection.Current);
-        PathBox.QuerySubmitted += SubmitPath;
+        PathBox.QuerySubmitted += (_, args) => Work.ObserveAsync(SubmitPathAsync(args.QueryText));
+        PathBox.PreviewKeyDown += OnPathKeyDown;
         Listing.ItemInvoked += OpenEntry;
         Listing.SelectionChanged += (_, selection) => tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
         StopSizing.Click += (_, _) => tab.StopMeasuring();
@@ -62,6 +66,9 @@ public sealed partial class FolderPanel : UserControl
     {
         AutomationProperties.SetName(Locations, $"{side} drives and recent folders");
         AutomationProperties.SetName(PathBox, $"{side} folder path");
+        // The box copies its name to its inner text box once, so a swap of the panels renames that too.
+        if (Descendant<TextBox>(PathBox) is { } text)
+            AutomationProperties.SetName(text, $"{side} folder path");
         AutomationProperties.SetName(Listing, $"{side} folder listing");
         AutomationProperties.SetName(StopSizing,
             $"Stop calculating folder sizes in the {side.ToString().ToLowerInvariant()} panel");
@@ -69,7 +76,30 @@ public sealed partial class FolderPanel : UserControl
 
     internal Task LoadAsync() => _tab.NavigateAsync(_tab.Path);
 
-    internal bool FocusListing() => Listing.Focus(FocusState.Programmatic) || PathBox.Focus(FocusState.Programmatic);
+    /// <summary>
+    /// Focus the cursor row. The table draws no cursor of its own: the row's focus visual shows
+    /// it, and Windows draws that visual only for keyboard focus.
+    /// </summary>
+    internal bool FocusListing() => Listing.FocusRows(FocusState.Keyboard) || Listing.Focus(FocusState.Keyboard)
+        || PathBox.Focus(FocusState.Keyboard);
+
+    /// <summary>Puts the caret in the path box with the path selected, so typing replaces it.</summary>
+    internal void EditPath()
+    {
+        if (PathBox.Focus(FocusState.Keyboard) && Descendant<TextBox>(PathBox) is { } text)
+            text.SelectAll();
+    }
+
+    private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if ((child as T ?? Descendant<T>(child)) is { } found)
+                return found;
+        }
+        return null;
+    }
 
     internal void SetShown(bool shown)
     {
@@ -84,24 +114,53 @@ public sealed partial class FolderPanel : UserControl
         ObserveVisibleRows(Listing.RealizedItems);
     }
 
-    internal void ShowActive(bool isActive)
-    {
-        ActiveOutline.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+    internal void ShowActive(bool isActive) =>
         AutomationProperties.SetItemStatus(Listing, isActive ? "Active panel" : string.Empty);
+
+    /// <summary>When the typed folder opens, the cursor returns to its listing, as in Explorer.</summary>
+    private async Task SubmitPathAsync(string path)
+    {
+        if (await _tab.NavigateAsync(path) && IsFocusWithin(PathBox))
+        {
+            PathBox.Text = _tab.Path;
+            FocusListing();
+        }
     }
 
-    private void SubmitPath(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
-        _ = Work.ObserveAsync(_tab.NavigateAsync(args.QueryText));
+    /// <summary>Esc puts back the current folder's path and returns to the listing, as Esc in the command line does.</summary>
+    private void OnPathKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Escape)
+            return;
+
+        args.Handled = true;
+        PathBox.Text = _tab.Path;
+        FocusListing();
+    }
+
+    private bool IsFocusWithin(UIElement area)
+    {
+        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element is not null;
+             element = VisualTreeHelper.GetParent(element))
+        {
+            if (ReferenceEquals(element, area))
+                return true;
+        }
+        return false;
+    }
 
     private void OpenEntry(object? sender, ItemInvokedEventArgs args)
     {
-        if (args.Item is EntryRow row && _tab.ChildPath(row) is { } path)
-            _ = Work.ObserveAsync(_tab.NavigateAsync(path));
+        if (args.Item is EntryRow row)
+            _ = Work.ObserveAsync(_tab.OpenAsync(row));
     }
 
     private void OnListKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key == VirtualKey.Back && _tab.Parent is { Length: > 0 })
+        // Ctrl+PgUp goes up, as in Total Commander; the table would otherwise take it as a page move.
+        var goesUp = args.Key == VirtualKey.Back || args.Key == VirtualKey.PageUp && IsDown(VirtualKey.Control)
+            && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu);
+        if (goesUp && _tab.Parent is { Length: > 0 })
         {
             args.Handled = true;
             _ = Work.ObserveAsync(_tab.UpAsync());
@@ -109,6 +168,9 @@ public sealed partial class FolderPanel : UserControl
         }
         ListKeyDown?.Invoke(this, args);
     }
+
+    private static bool IsDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
     private void OnTabChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -139,6 +201,10 @@ public sealed partial class FolderPanel : UserControl
 
         Listing.ScrollIntoView(row);
         Listing.Selection = new(Listing.Selection.Items, row);
+        // Setting the cursor does not move keyboard focus, and a reveal can arrive after the
+        // table has placed focus on another row of the new listing.
+        if (IsFocusWithin(Listing))
+            FocusListing();
     }
 
     internal void ShowLocations(FolderMenu kind, Commander commander)

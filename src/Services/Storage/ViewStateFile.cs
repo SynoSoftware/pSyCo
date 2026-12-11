@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using Syno.SynapseCommander.Models;
+using Syno.SyCo.Models;
 
-namespace Syno.SynapseCommander.Services.Storage;
+namespace Syno.SyCo.Services.Storage;
 
 public sealed class ViewStateFile(string directory)
 {

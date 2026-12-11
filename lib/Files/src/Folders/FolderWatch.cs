@@ -9,17 +9,19 @@ internal sealed class FolderWatch : IAsyncDisposable
     private FileSystemWatcher? _watcher;
     private Task? _closing;
 
-    public bool Start(string folder)
+    /// <param name="file">Watches only this file in the folder, such as an open archive. Its rows are not the folder's,
+    /// so a change to it marks no row as gone.</param>
+    public bool Start(string folder, string? file = null)
     {
         try
         {
-            _watcher = new FileSystemWatcher(folder)
+            _watcher = new FileSystemWatcher(folder, file ?? "*")
             {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
                     NotifyFilters.Attributes | NotifyFilters.Size | NotifyFilters.LastWrite
             };
-            _watcher.Deleted += (_, args) => OnChange(args.Name);
-            _watcher.Renamed += (_, args) => OnChange(args.OldName);
+            _watcher.Deleted += (_, args) => OnChange(file is null ? args.Name : null);
+            _watcher.Renamed += (_, args) => OnChange(file is null ? args.OldName : null);
             _watcher.Created += (_, _) => OnChange();
             _watcher.Changed += (_, _) => OnChange();
             _watcher.Error += (_, args) => ReportFailure(args.GetException());

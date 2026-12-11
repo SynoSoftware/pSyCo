@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 
-namespace Syno.SynapseCommander.Services.Desktop;
+namespace Syno.SyCo.Services.Desktop;
 
 internal sealed record PromptRequest(string Folder, string? Command);
 

@@ -46,6 +46,7 @@ internal sealed partial class EntryHandle : IDisposable
     private const uint DontReparse = 0x00001000;
     private const uint CreateNew = 2;
     private const uint DirectoryFile = 0x00000001;
+    private const uint NonDirectoryFile = 0x00000040;
     private const uint WriteThrough = 0x00000002;
     private const uint Delete = 0x00000001;
     private const uint PosixSemantics = 0x00000002;
@@ -91,6 +92,9 @@ internal sealed partial class EntryHandle : IDisposable
         OpenNamed(name, EntryAccess.Traverse, new(IgnoreCase: ignoreCase),
             writeThrough ? OpenPurpose.CreateDirectoryWriteThrough : OpenPurpose.CreateDirectory);
 
+    internal EntryOpen CreateChildFile(string name) => OpenNamed(name, EntryAccess.GenericWrite | EntryAccess.Delete | EntryAccess.List,
+        new(Share: FileShare.None), OpenPurpose.CreateFile);
+
     private EntryOpen OpenNamed(string name, EntryAccess access, EntryOpenOptions options, OpenPurpose purpose)
     {
         if (!WindowsPath.IsLeaf(name))
@@ -107,7 +111,7 @@ internal sealed partial class EntryHandle : IDisposable
     private unsafe EntryOpen OpenRelative(string name, EntryAccess access, EntryOpenOptions open = default,
         OpenPurpose purpose = OpenPurpose.Existing)
     {
-        var createDirectory = purpose != OpenPurpose.Existing;
+        var create = purpose != OpenPurpose.Existing;
         var ownsHandle = false;
         try
         {
@@ -121,7 +125,7 @@ internal sealed partial class EntryHandle : IDisposable
                     Length = (uint)sizeof(OBJECT_ATTRIBUTES),
                     RootDirectory = _handle.DangerousGetHandle(),
                     ObjectName = &leaf,
-                    Attributes = (open.IgnoreCase ? CaseInsensitive : 0) | (createDirectory ? DontReparse : 0)
+                    Attributes = (open.IgnoreCase ? CaseInsensitive : 0) | (create ? DontReparse : 0)
                 };
                 IO_STATUS_BLOCK io = default;
                 nint child = 0;
@@ -129,9 +133,14 @@ internal sealed partial class EntryHandle : IDisposable
                 if ((access & EntryAccess.Synchronize) != 0)
                     options |= SynchronousIo;
                 var share = (uint)(open.Share ?? ShareAll);
-                var status = createDirectory
+                var status = create
                     ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)FileAttributes.Normal,
-                        share, CreateNew, DirectoryFile | (purpose == OpenPurpose.CreateDirectoryWriteThrough ? WriteThrough : 0), null, 0)
+                        share, CreateNew, purpose switch
+                        {
+                            OpenPurpose.CreateFile => NonDirectoryFile | SynchronousIo,
+                            OpenPurpose.CreateDirectoryWriteThrough => DirectoryFile | WriteThrough,
+                            _ => DirectoryFile,
+                        }, null, 0)
                     : NtOpenFile(&child, (uint)access, &attributes, &io, share, options);
                 return status < 0 ? new EntryOpen.Failed((int)RtlNtStatusToDosError(status))
                     : new EntryOpen.Opened(new EntryHandle(new SafeFileHandle(child, ownsHandle: true)));
@@ -144,9 +153,13 @@ internal sealed partial class EntryHandle : IDisposable
         }
     }
 
-    internal int ReadIdentity(out EntryIdentity identity)
+    internal int ReadIdentity(out EntryIdentity identity) => ReadIdentity(_handle, out identity);
+
+    internal static unsafe int ReadIdentity(SafeFileHandle handle, out EntryIdentity identity)
     {
-        var error = Read(InformationClass.FileIdInfo, out FILE_ID_INFO info);
+        FILE_ID_INFO info = default;
+        var read = GetFileInformationByHandleEx(handle, InformationClass.FileIdInfo, &info, (uint)sizeof(FILE_ID_INFO));
+        var error = read == 0 ? Marshal.GetLastPInvokeError() : 0;
         identity = new EntryIdentity(info.VolumeSerialNumber, info.FileIdLow, info.FileIdHigh);
         // A filesystem without 128-bit IDs can report success and return a zero ID.
         return error == 0 && info.FileIdLow == 0 && info.FileIdHigh == 0 ? NotSupported : error;
@@ -189,8 +202,8 @@ internal sealed partial class EntryHandle : IDisposable
 
     internal static int ReadBorrowedIdentity(nint handle, out EntryIdentity identity)
     {
-        using var entry = new EntryHandle(new SafeFileHandle(handle, ownsHandle: false));
-        return entry.ReadIdentity(out identity);
+        using var borrowed = new SafeFileHandle(handle, ownsHandle: false);
+        return ReadIdentity(borrowed, out identity);
     }
 
     internal static SafeFileHandle OpenVolume(string volume) =>
@@ -413,19 +426,26 @@ internal sealed partial class EntryHandle : IDisposable
     internal int WriteAttributes(FileAttributes attributes) =>
         Write(InformationClass.FileBasicInfo, new FILE_BASIC_INFO { FileAttributes = attributes });
 
+    internal int WriteLastWriteTime(DateTimeOffset time) =>
+        Write(InformationClass.FileBasicInfo, new FILE_BASIC_INFO { LastWriteTime = time.ToFileTime() });
+
     internal int SetPosixDisposition() =>
         Write(InformationClass.FileDispositionInfoEx, Delete | PosixSemantics | IgnoreReadOnly);
 
     internal int SetClassicDisposition() => Write(InformationClass.FileDispositionInfo, (byte)1);
 
-    internal unsafe int Rename(EntryHandle parent, string name)
+    /// <param name="replace">Replace a file that has the name. A folder or a read-only file is never replaced.</param>
+    internal unsafe int Rename(EntryHandle parent, string name, bool replace = false)
     {
         if (!WindowsPath.IsLeaf(name))
             return InvalidName;
         if (name.Length > ushort.MaxValue / sizeof(char))
             return NameTooLong;
 
-        var bytes = sizeof(FILE_RENAME_INFO) + name.Length * sizeof(char);
+        // kernel32's SetFileInformationByHandle turns a relative name into a full path even with a root directory,
+        // which the kernel refuses as an invalid parameter, so the rename goes to ntdll directly.
+        const int fileRenameInformation = 10;
+        var bytes = sizeof(FILE_RENAME_INFORMATION) + name.Length * sizeof(char);
         Span<byte> buffer = bytes <= 512 ? stackalloc byte[bytes] : new byte[bytes];
         buffer.Clear();
         var held = false;
@@ -434,13 +454,15 @@ internal sealed partial class EntryHandle : IDisposable
             parent._handle.DangerousAddRef(ref held);
             fixed (byte* data = buffer)
             {
-                var info = (FILE_RENAME_INFO*)data;
-                info->Flags = 0;
+                var info = (FILE_RENAME_INFORMATION*)data;
+                // FileRenameInformation reads the first byte as ReplaceIfExists.
+                info->Flags = replace ? 1u : 0u;
                 info->RootDirectory = parent._handle.DangerousGetHandle();
                 info->FileNameLength = (uint)(name.Length * sizeof(char));
                 name.AsSpan().CopyTo(new Span<char>(&info->FileName, name.Length));
-                return SetFileInformationByHandle(_handle, InformationClass.FileRenameInfo, data, (uint)buffer.Length) == 0
-                    ? Marshal.GetLastPInvokeError() : 0;
+                IO_STATUS_BLOCK io = default;
+                var status = NtSetInformationFile(_handle, &io, data, (uint)buffer.Length, fileRenameInformation);
+                return status < 0 ? (int)RtlNtStatusToDosError(status) : 0;
             }
         }
         finally
@@ -468,7 +490,6 @@ internal sealed partial class EntryHandle : IDisposable
     {
         FileBasicInfo = 0,
         FileStandardInfo = 1,
-        FileRenameInfo = 3,
         FileDispositionInfo = 4,
         FileStreamInfo = 7,
         FileAttributeTagInfo = 9,
@@ -480,10 +501,10 @@ internal sealed partial class EntryHandle : IDisposable
         FileDispositionInfoEx = 21
     }
 
-    private enum OpenPurpose { Existing, CreateDirectory, CreateDirectoryWriteThrough }
+    private enum OpenPurpose { Existing, CreateDirectory, CreateDirectoryWriteThrough, CreateFile }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FILE_RENAME_INFO
+    private struct FILE_RENAME_INFORMATION
     {
         internal uint Flags;
         internal nint RootDirectory;
@@ -567,6 +588,10 @@ internal sealed partial class EntryHandle : IDisposable
 
     [LibraryImport("ntdll.dll")]
     private static unsafe partial int NtQueryInformationFile(SafeFileHandle FileHandle, IO_STATUS_BLOCK* IoStatusBlock,
+        void* FileInformation, uint Length, int FileInformationClass);
+
+    [LibraryImport("ntdll.dll")]
+    private static unsafe partial int NtSetInformationFile(SafeFileHandle FileHandle, IO_STATUS_BLOCK* IoStatusBlock,
         void* FileInformation, uint Length, int FileInformationClass);
 
     [LibraryImport("ntdll.dll")]

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 
 namespace Syno.Files;
 
@@ -254,13 +253,12 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     private Placement FindNumber(TransferEntry source, Func<string, TransferEntry?>? read, bool verifyExisting, int firstNumber = 2)
     {
         var (name, kind, _, _) = source;
-        var dot = name.LastIndexOf('.');
-        var split = kind == TransferKind.File && dot > 0 ? dot : name.Length;
-        var stem = name[..split];
-        var extension = name[split..];
+        var split = WindowsPath.ExtensionStart(name, kind != TransferKind.File);
+        var stem = name.AsSpan(0, split);
+        var extension = name.AsSpan(split);
         for (var number = firstNumber; ; number++)
         {
-            var candidate = string.Create(CultureInfo.InvariantCulture, $"{stem} ({number}){extension}");
+            var candidate = WindowsPath.NumberedName(stem, extension, number);
             if (ReadUnreserved(candidate, read) is { } observed)
             {
                 if (verifyExisting && MetadataMatches(source, observed))

@@ -28,6 +28,13 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
 
 internal readonly record struct TransferAnswer(TransferQuestionId QuestionId, TransferDecision Decision);
 
+/// <summary>Progress that publishes file placement questions: Copy's and copy out's.</summary>
+internal interface IQuestionProgress<TSelf> where TSelf : struct
+{
+    ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions { get; }
+    TSelf WithQuestions(ImmutableDictionary<TransferQuestionId, TransferQuestion>? pending);
+}
+
 internal sealed class TransferAnswers
 {
     private readonly Lock _gate = new();
@@ -37,8 +44,8 @@ internal sealed class TransferAnswers
 
     internal ChannelReader<TransferAnswer> Ready => _answers.Reader;
 
-    internal TransferQuestionId Ask(Operation<TransferProgress, TransferReport> operation, TransferItem.Conflict conflict,
-        bool canReplace, FileAttributes protectedAttributes)
+    internal TransferQuestionId Ask<TProgress, TReport>(Operation<TProgress, TReport> operation, TransferItem.Conflict conflict,
+        bool canReplace, FileAttributes protectedAttributes) where TProgress : struct, IQuestionProgress<TProgress>
     {
         lock (_gate)
         {
@@ -53,7 +60,8 @@ internal sealed class TransferAnswers
         }
     }
 
-    internal bool Answer(Operation<TransferProgress, TransferReport> operation, TransferQuestionId id, TransferDecision decision)
+    internal bool Answer<TProgress, TReport>(Operation<TProgress, TReport> operation, TransferQuestionId id, TransferDecision decision)
+        where TProgress : struct, IQuestionProgress<TProgress>
     {
         lock (_gate)
         {
@@ -69,7 +77,7 @@ internal sealed class TransferAnswers
         }
     }
 
-    internal void Close(Operation<TransferProgress, TransferReport> operation)
+    internal void Close<TProgress, TReport>(Operation<TProgress, TReport> operation) where TProgress : struct, IQuestionProgress<TProgress>
     {
         lock (_gate)
         {
@@ -80,7 +88,7 @@ internal sealed class TransferAnswers
         }
     }
 
-    private static void Publish(Operation<TransferProgress, TransferReport> operation,
-        ImmutableDictionary<TransferQuestionId, TransferQuestion> questions) =>
-        operation.Update(questions, static (progress, pending) => progress with { PendingQuestions = pending.IsEmpty ? null : pending });
+    private static void Publish<TProgress, TReport>(Operation<TProgress, TReport> operation,
+        ImmutableDictionary<TransferQuestionId, TransferQuestion> questions) where TProgress : struct, IQuestionProgress<TProgress> =>
+        operation.Update(questions, static (progress, pending) => progress.WithQuestions(pending.IsEmpty ? null : pending));
 }

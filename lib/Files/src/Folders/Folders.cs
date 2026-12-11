@@ -165,7 +165,7 @@ public sealed class Folders(IndexClient? index)
         entry.FileName.ToString(), entry.Attributes, entry.IsDirectory ? null : entry.Length,
         entry.LastWriteTimeUtc);
 
-    private static int CompareEntries(FolderEntry left, FolderEntry right)
+    internal static int CompareEntries(FolderEntry left, FolderEntry right)
     {
         if (left.IsDirectory != right.IsDirectory)
             return left.IsDirectory ? -1 : 1;

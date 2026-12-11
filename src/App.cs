@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
-using Syno.SynapseCommander.Services;
-using Syno.SynapseCommander.Services.Storage;
-using Syno.SynapseCommander.Views;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Storage;
+using Syno.SyCo.Views;
 
-namespace Syno.SynapseCommander;
+namespace Syno.SyCo;
 
 public sealed partial class App : Application
 {
@@ -19,6 +19,7 @@ public sealed partial class App : Application
         var arguments = Environment.GetCommandLineArgs();
         var option = Array.IndexOf(arguments, "--data-dir");
         var configuredDirectory = option >= 0 && option + 1 < arguments.Length ? arguments[option + 1] : null;
+        // Keep the original data directory for saved tabs and window placement.
         var directories = await Task.Run(() => (
             Data: configuredDirectory ?? Path.Combine(KnownFolder(Environment.SpecialFolder.LocalApplicationData),
                 "SynapseCommander"),

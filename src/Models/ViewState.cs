@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Syno.SynapseCommander.Models;
+namespace Syno.SyCo.Models;
 
 public sealed record ViewState
 {

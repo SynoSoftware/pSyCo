@@ -3,17 +3,15 @@ using static Syno.Files.ViewerFormat;
 
 namespace Syno.Files;
 
-public readonly partial record struct ViewerTextLine
+public readonly partial struct ViewerTextLine
 {
-    internal static int UnitWidth(Encoding encoding) => encoding.CodePage is 1200 or 1201 ? 2 : 1;
-
-    internal static int Locate(ReadOnlySpan<byte> bytes, int position, bool atStart, bool atEnd, bool previous, Encoding encoding)
+    internal static int Locate(ReadOnlySpan<byte> bytes, int position, bool atStart, bool atEnd, bool previous, ViewerDecoder decoder)
     {
         if (position == 0 || (!previous && position == bytes.Length))
             return position;
 
-        var unit = UnitWidth(encoding);
-        var bigEndian = encoding.CodePage == 1201;
+        var unit = decoder.UnitWidth;
+        var bigEndian = decoder.BigEndian;
         var aligned = position - position % unit;
         if (previous)
         {
@@ -38,13 +36,13 @@ public readonly partial record struct ViewerTextLine
         // A run with no separator inside the window has no known global piece grid.
         if (anchor == 0 && !atStart)
         {
-            if (encoding.IsSingleByte)
+            if (decoder.IsSingleByte)
                 return previous ? Math.Max(0, position - MaxScalars) : position;
-            if (unit == 2 || encoding.CodePage == 65001)
+            if (unit == 2 || decoder.IsUtf8)
                 return previous ? BackOnePiece(bytes, unit, bigEndian) : AlignForward(bytes, position, unit, bigEndian);
         }
 
-        while (anchor < position && Measure(bytes[anchor..], atEnd, encoding) is { } line)
+        while (anchor < position && Measure(bytes[anchor..], atEnd, decoder) is { } line)
         {
             var end = anchor + line.End;
             if (previous && end >= position)

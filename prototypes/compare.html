@@ -1,0 +1,280 @@
+<!doctype html>
+<!-- Throwaway Compare prototype. Compare a compact toolbar, a difference list, and stacked files. -->
+<html lang="en" data-variant="toolbar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare by content prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo.ico">
+<style>
+  :root { color-scheme: light; font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    --desk: #e8edf2; --chrome: #f3f6f9; --paper: #fff; --ink: #202832; --muted: #526175;
+    --edge: #c8d3de; --accent: #005cae; --selected: #e2f0ff; --change: #fff0d9; --word: #ffda94; }
+  :root[data-theme="dark"] { color-scheme: dark; --desk: #172029; --chrome: #202b36; --paper: #18222c;
+    --ink: #eef4fa; --muted: #adbfce; --edge: #455769; --accent: #83c2ff; --selected: #253e57; --change: #493820; --word: #70532c; }
+  :root[data-theme="contrast"] { color-scheme: dark; --desk: #000; --chrome: #000; --paper: #000; --ink: #fff;
+    --muted: #fff; --edge: #fff; --accent: #ff0; --selected: #00365d; --change: #443300; --word: #784f00; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--ink); background: var(--desk); }
+  main { max-width: 1320px; margin: auto; padding: 18px 22px 74px; }
+  button, input, select { font: inherit; color: inherit; }
+  button, select, input:not([type="checkbox"]) { min-height: 31px; background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; padding: 3px 8px; }
+  button:hover:not(:disabled) { background: var(--selected); }
+  button { cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
+  input[type="number"] { width: 61px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  label { display: flex; align-items: center; gap: 6px; }
+  .preview, .paths, .toolbar, .status, .titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+  .preview { justify-content: space-between; margin-bottom: 10px; }
+  .window { height: min(78vh, 780px); min-height: 420px; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+    border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; background: var(--chrome); }
+  .titlebar, .paths, .toolbar, .status { padding: 7px 11px; }
+  .titlebar { min-height: 40px; }
+  .titlebar img { width: 17px; height: 17px; }
+  .paths, .toolbar { border-top: 1px solid var(--edge); }
+  .file { display: flex; flex: 1 1 300px; min-width: 0; align-items: center; gap: 5px; }
+  .file input { width: 100%; min-width: 60px; }
+  .primary { background: var(--accent); color: var(--paper); border-color: var(--accent); }
+  .primary:hover:not(:disabled) { filter: brightness(1.12); background: var(--accent); }
+  .toolbar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .toolbar .options { gap: 6px 12px; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; border-block: 1px solid var(--edge); }
+  .rail { display: none; min-width: 0; overflow: auto; padding: 10px; border-inline-end: 1px solid var(--edge); }
+  .rail button { display: block; width: 100%; text-align: start; margin: 6px 0; }
+  :root[data-variant="rail"] .workspace { grid-template-columns: 176px minmax(0, 1fr); }
+  :root[data-variant="rail"] .rail { display: block; }
+  .files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; background: var(--paper); }
+  .pane { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .pane + .pane { border-inline-start: 1px solid var(--edge); }
+  :root[data-variant="stacked"] .files { grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1fr); }
+  :root[data-variant="stacked"] .pane + .pane { border-inline-start: 0; border-block-start: 1px solid var(--edge); }
+  .pane h2 { font: inherit; font-weight: 600; margin: 0; padding: 6px 10px; background: var(--chrome); border-block-end: 1px solid var(--edge); }
+  .lines { min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+  .line, .detail { font: 13px/1.7 "Cascadia Mono", Consolas, monospace; }
+  .line { display: grid; grid-template-columns: 5ch minmax(max-content, 1fr); min-height: 24px; width: 100%; }
+  .line span { color: var(--muted); text-align: end; padding-inline-end: 1ch; border-inline-end: 1px solid var(--edge); }
+  .line code { color: inherit; font: inherit; white-space: pre; padding-inline: 1ch; }
+  .line.changed { background: var(--change); }
+  .line[aria-current="true"] { outline: 1px solid var(--accent); outline-offset: -1px; }
+  mark { color: inherit; background: var(--word); }
+  .details { padding: 5px 11px; background: var(--paper); border-block-end: 1px solid var(--edge); }
+  .detail { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+  .status { color: var(--muted); min-height: 32px; }
+  .status output { margin-inline-start: auto; color: var(--ink); }
+  .switcher { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; align-items: center;
+    gap: 10px; padding: 6px; border: 1px solid var(--edge); border-radius: 7px; background: var(--paper); }
+  .switcher output { min-width: 128px; text-align: center; }
+  dialog { border: 1px solid var(--edge); border-radius: 8px; background: var(--chrome); color: var(--ink); padding: 16px; max-width: min(510px, 94vw); }
+  dialog::backdrop { background: #12233966; }
+  dialog p { margin: 0 0 12px; }
+  dialog form { display: flex; flex-wrap: wrap; gap: 6px; }
+  @media (max-width: 660px) {
+    main { padding: 8px 8px 67px; }
+    .window { height: 82vh; }
+    :root[data-variant="rail"] .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    :root[data-variant="rail"] .rail { display: flex; align-items: center; gap: 5px; border-inline-end: 0; border-block-end: 1px solid var(--edge); padding: 3px 6px; }
+    .rail button { white-space: nowrap; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="preview">
+    <strong>Compare prototype</strong>
+    <label>Sample <select id="sample"><option value="pair">Two files</option><option value="single">Choose a second file</option><option value="partial">Partial save</option></select></label>
+    <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+  </div>
+  <section class="window" aria-label="Compare by content">
+    <header class="titlebar"><img src="../src/Assets/pSyCo.Mark.png" alt=""><strong>Compare by content</strong></header>
+    <div class="paths">
+      <div class="file"><label for="left-path">Left</label><input id="left-path" type="text" value="C:\Work\service.ini"><button type="button" data-browse="left" aria-label="Browse for left file">Browse…</button></div>
+      <div class="file"><label for="right-path">Right</label><input id="right-path" type="text" value="D:\Backup\service.ini"><button type="button" data-browse="right" aria-label="Browse for right file">Browse…</button></div>
+      <button id="compare" class="primary">Compare</button>
+    </div>
+    <div class="toolbar" aria-label="Compare commands">
+      <div><button id="previous" title="Previous difference (Alt+Up)">Previous</button><button id="next" title="Next difference (Alt+Down)">Next</button></div>
+      <div class="options"><label><input id="changes" type="checkbox">Only differences</label><label>Context <input id="context" type="number" value="2" min="0" max="999" disabled></label></div>
+      <div><button id="edit" aria-pressed="false">Edit</button><button id="copy-left" title="Copy difference to left (Alt+Left)">Copy left</button><button id="copy-right" title="Copy difference to right (Alt+Right)">Copy right</button><button id="undo">Undo</button><button id="save">Save…</button></div>
+    </div>
+    <div class="workspace">
+      <nav class="rail" id="rail" aria-label="Differences"></nav>
+      <div class="files">
+        <section class="pane" aria-labelledby="left-name"><h2 id="left-name">Left</h2><div id="left-lines" class="lines" tabindex="0"></div></section>
+        <section class="pane" aria-labelledby="right-name"><h2 id="right-name">Right</h2><div id="right-lines" class="lines" tabindex="0"></div></section>
+      </div>
+    </div>
+    <div id="details" class="details" aria-label="Focused lines"><div class="detail" id="left-detail"></div><div class="detail" id="right-detail"></div></div>
+    <footer class="status"><span id="summary"></span><output id="notice" aria-live="polite"></output></footer>
+  </section>
+  <div class="switcher" aria-label="Prototype layout"><button id="back-layout" aria-label="Previous layout">‹</button><output id="layout"></output><button id="next-layout" aria-label="Next layout">›</button></div>
+  <dialog id="save-dialog" aria-label="Save changes"><p>Save changes to the selected files?</p><form method="dialog" id="save-options"></form></dialog>
+  <input type="file" id="picker" hidden>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const layouts = ['toolbar', 'rail', 'stacked'];
+const labels = { toolbar: 'Compact toolbar', rail: 'Difference list', stacked: 'Stacked files' };
+const original = [
+  ['[Service]', '[Service]'], ['name = telemetry', 'name = telemetry'], ['port = 8040', 'port = 8041'],
+  ['interface = local', 'interface = local'], ['', ''], ['[Storage]', '[Storage]'],
+  ['directory = data', 'directory = data'], ['cache = true', 'cache = true'], ['retention = 14 days', 'retention = 14 days'],
+  ['', ''], ['[Logging]', '[Logging]'], ['level = info', 'level = debug'], [null, 'rotate = daily'],
+  ['format = plain', 'format = plain'], ['timestamp = utc', 'timestamp = utc'], ['', ''],
+  ['[Recovery]', '[Recovery]'], ['retries = 3', 'retries = 3'], ['restore = true', 'restore = true']
+];
+let rows, baseline, history, current, editing, browseSide;
+let variant = new URLSearchParams(location.protocol === 'file:' ? location.hash.slice(1) : location.search).get('variant');
+if (!layouts.includes(variant)) variant = 'toolbar';
+const panes = [byId('left-lines'), byId('right-lines')];
+const paths = [byId('left-path'), byId('right-path')];
+const sides = ['Left', 'Right'];
+const notice = text => { byId('notice').textContent = text; };
+const hasPair = () => paths.every(path => path.value.trim());
+const differs = row => row[0] !== row[1];
+const dirty = side => rows.some((row, i) => row[side] !== baseline[i][side]);
+function groupRows() {
+  const groups = [];
+  if (!hasPair()) return groups;
+  rows.forEach((row, i) => {
+    if (!differs(row)) return;
+    const last = groups.at(-1);
+    if (last && last.at(-1) === i - 1) last.push(i); else groups.push([i]);
+  });
+  return groups;
+}
+function fillText(element, text, other) {
+  if (text === null) return;
+  if (text === other) { element.textContent = text; return; }
+  let prefix = 0;
+  while (other && prefix < text.length && text[prefix] === other[prefix]) prefix++;
+  element.append(document.createTextNode(text.slice(0, prefix)));
+  const mark = document.createElement('mark'); mark.textContent = text.slice(prefix); element.append(mark);
+}
+function draw() {
+  const groups = groupRows();
+  const selected = groups.findIndex(group => group.includes(current));
+  const distance = Math.max(0, Number(byId('context').value));
+  const paired = hasPair();
+  sides.forEach((side, index) => {
+    byId(`${side.toLowerCase()}-name`).textContent = dirty(index) ? `${side} • Unsaved` : side;
+    byId(`${side.toLowerCase()}-detail`).textContent = `${side.padEnd(5)} ${rows[current]?.[index] ?? ''}`;
+    const scrollTop = panes[index].scrollTop;
+    panes[index].replaceChildren();
+    if (!paths[index].value.trim()) return;
+    let number = 0;
+    rows.forEach((row, i) => {
+      if (row[index] !== null) number++;
+      if (paired && byId('changes').checked && !groups.some(g => i >= g[0] - distance && i <= g.at(-1) + distance)) return;
+      const line = document.createElement('div');
+      line.className = `line${paired && differs(row) ? ' changed' : ''}`;
+      line.dataset.row = i;
+      if (i === current) line.setAttribute('aria-current', 'true');
+      const label = document.createElement('span'); label.textContent = row[index] === null ? '' : number;
+      const code = document.createElement('code');
+      if (paired) fillText(code, row[index], row[1 - index]); else code.textContent = row[index] ?? '';
+      line.append(label, code);
+      line.addEventListener('click', () => { current = i; draw(); });
+      panes[index].append(line);
+    });
+    panes[index].scrollTop = scrollTop;
+  });
+  const rail = byId('rail'); rail.replaceChildren();
+  groups.forEach((group, i) => {
+    const button = document.createElement('button'); button.textContent = `Difference ${i + 1}`;
+    button.addEventListener('click', () => select(group[0])); rail.append(button);
+  });
+  byId('summary').textContent = !paired ? 'Choose the other file' : !groups.length ? 'Files are identical'
+    : selected >= 0 ? `Difference ${selected + 1} of ${groups.length}` : `${groups.length} differences`;
+  byId('previous').disabled = byId('next').disabled = groups.length === 0;
+  byId('edit').disabled = !paired;
+  byId('edit').setAttribute('aria-pressed', String(editing));
+  byId('copy-left').disabled = byId('copy-right').disabled = !editing || selected < 0;
+  byId('save').disabled = !dirty(0) && !dirty(1);
+  byId('undo').disabled = !history.length;
+}
+function select(index) {
+  current = index; draw();
+  panes.forEach(pane => pane.querySelector(`[data-row="${index}"]`)?.scrollIntoView({ block: 'nearest' }));
+}
+function navigate(direction) {
+  const groups = groupRows();
+  const next = direction > 0 ? groups.find(g => g[0] > current) ?? groups[0] : groups.findLast(g => g.at(-1) < current) ?? groups.at(-1);
+  if (next) select(next[0]);
+}
+function copy(target) {
+  const group = groupRows().find(g => g.includes(current));
+  if (!editing || !group) return;
+  history.push({ target, before: rows.map(row => row[target]) });
+  group.forEach(index => { rows[index][target] = rows[index][1 - target]; });
+  notice(`Copied to ${sides[target].toLowerCase()}`); draw();
+}
+function reset() {
+  rows = original.map(row => [...row]); baseline = rows.map(row => [...row]); history = []; current = 2; editing = false;
+  paths[0].value = 'C:\\Work\\service.ini'; paths[1].value = byId('sample').value === 'single' ? '' : 'D:\\Backup\\service.ini';
+  if (byId('sample').value === 'partial') { rows[2][0] = 'port = 8080'; rows[11][1] = 'level = warn'; }
+  notice(''); draw();
+}
+function layout(direction = 0) {
+  variant = layouts[(layouts.indexOf(variant) + direction + layouts.length) % layouts.length];
+  document.documentElement.dataset.variant = variant;
+  byId('layout').textContent = labels[variant];
+  if (location.protocol === 'file:') location.hash = `variant=${variant}`;
+  else { const url = new URL(location.href); url.searchParams.set('variant', variant); window.history.replaceState(null, '', url); }
+}
+byId('back-layout').onclick = () => layout(-1); byId('next-layout').onclick = () => layout(1);
+byId('sample').onchange = reset;
+byId('theme').onchange = event => { document.documentElement.dataset.theme = event.target.value; };
+byId('compare').onclick = () => { current = groupRows()[0]?.[0] ?? 0; notice(''); select(current); };
+byId('previous').onclick = () => navigate(-1); byId('next').onclick = () => navigate(1);
+byId('changes').onchange = event => { byId('context').disabled = !event.target.checked; draw(); };
+byId('context').oninput = draw;
+byId('edit').onclick = () => { editing = !editing; draw(); };
+byId('copy-left').onclick = () => copy(0); byId('copy-right').onclick = () => copy(1);
+byId('undo').onclick = () => {
+  const last = history.pop(); if (!last) return;
+  rows.forEach((row, i) => { row[last.target] = last.before[i]; }); notice('Undid the last change'); draw();
+};
+byId('save').onclick = () => {
+  const form = byId('save-options'); form.replaceChildren();
+  const options = [];
+  if (dirty(0)) options.push(['Save left', 'left'], ['Save left as…', 'left-as']);
+  if (dirty(1)) options.push(['Save right', 'right'], ['Save right as…', 'right-as']);
+  if (dirty(0) && dirty(1)) options.push(['Save both', 'both'], ['Save both as…', 'both-as']);
+  options.push(["Don't save", 'discard'], ['Cancel', 'cancel']);
+  options.forEach(([title, value]) => { const button = document.createElement('button'); button.value = value; button.textContent = title; form.append(button); });
+  byId('save-dialog').returnValue = 'cancel'; byId('save-dialog').showModal();
+};
+byId('save-dialog').onclose = event => {
+  const value = event.target.returnValue;
+  if (value === 'cancel') return;
+  if (value === 'discard') { rows = baseline.map(row => [...row]); history = []; notice('Changes discarded'); draw(); return; }
+  const target = value.split('-')[0];
+  const partial = byId('sample').value === 'partial' && (target === 'both' || target === 'right') && !value.endsWith('-as');
+  const saved = target === 'both' ? (partial ? [0] : [0, 1]) : target === 'left' ? [0] : partial ? [] : [1];
+  saved.forEach(side => rows.forEach((row, i) => { baseline[i][side] = row[side]; }));
+  history = history.filter(change => !saved.includes(change.target));
+  notice(partial ? (saved.length ? 'Left saved. Right changed on disk; edits kept.' : 'Right changed on disk; edits kept.') : 'Changes saved in preview'); draw();
+};
+document.querySelectorAll('[data-browse]').forEach(button => { button.onclick = () => { browseSide = button.dataset.browse; byId('picker').click(); }; });
+byId('picker').onchange = event => { const file = event.target.files[0]; if (file) byId(`${browseSide}-path`).value = file.name; draw(); };
+paths.forEach(path => { path.oninput = draw; });
+panes.forEach((pane, side) => { pane.onscroll = () => { if (panes[1 - side].scrollTop !== pane.scrollTop) panes[1 - side].scrollTop = pane.scrollTop; }; });
+document.addEventListener('keydown', event => {
+  if (event.altKey && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') navigate(event.key === 'ArrowUp' ? -1 : 1);
+    else copy(event.key === 'ArrowLeft' ? 0 : 1);
+  } else if (event.key === 'F6') { event.preventDefault(); byId('edit').click(); }
+  else if (event.key === 'F9') { event.preventDefault(); byId('details').hidden = !byId('details').hidden; }
+  else if (event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); byId('save').click(); }
+  else if (!event.target.matches('input, select, textarea, [contenteditable]') && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault(); layout(event.key === 'ArrowLeft' ? -1 : 1);
+  }
+});
+reset(); layout();
+</script>
+</body>
+</html>

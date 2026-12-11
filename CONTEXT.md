@@ -1,4 +1,4 @@
-# pSyCo — Parallel Synapse Commander
+# pSyCo — Synapse Commander
 
 A two-panel Windows file manager in C#, built on gozler-ui's design and
 gozler's file index. These are the words its documents, code and interface
@@ -169,6 +169,17 @@ _Avoid_: Log, result
 **Recovery**:
 Continuing an interrupted operation after verifying what it already did.
 _Avoid_: Undo, resume
+
+**Batch**:
+The renames of one Multi-Rename request. Undo reverses the last batch,
+newest rename first.
+_Avoid_: Job, session
+
+**Temporary name**:
+A name in an entry's own folder that a **Batch** gives one entry of a cycle,
+such as a swap, so another entry can take its old name. The recovery record
+holds it until the entry has its new name or its old name back.
+_Avoid_: Scratch name, placeholder
 
 **Status bar item**:
 One operation's label, progress and Stop in the status bar.

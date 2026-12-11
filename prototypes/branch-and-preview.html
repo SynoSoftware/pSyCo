@@ -1,0 +1,259 @@
+<!doctype html>
+<!-- Throwaway prototype of the branch view (Ctrl+B) and the Quick View image and PDF states, on the Commander page.
+     Three layouts, switchable with ?variant= and the bar at the bottom:
+     column (a Folder column; the preview fills the panel), path (the subfolder in the name; details beside the preview),
+     grouped (rows grouped under their folder; details below the preview). No file is read. -->
+<html lang="en" data-variant="column">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pSyCo branch view and Quick View prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo.ico">
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --desk: #e8edf2; --chrome: #f2f5f8; --surface: #fff; --field: #fff; --ink: #202832;
+    --muted: #4a596a; --edge: #ccd6e0; --accent: #005fb8; --accent-ink: #fff; --hover: #e1edf9;
+    --marked: #d4e6f8; --warning: #8a5a00; --error: #a4262c; --success: #107c10; --group: #eef3f8;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --desk: #141b24; --chrome: #242e3a; --surface: #1d2632; --field: #18202a; --ink: #eaf0f6;
+    --muted: #b2c0cf; --edge: #465463; --accent: #92c9fc; --accent-ink: #0b2236; --hover: #34495e;
+    --marked: #2b4561; --warning: #f1c66b; --error: #ff9a91; --success: #8fd88f; --group: #222c38;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: dark;
+    --desk: #000; --chrome: #000; --surface: #000; --field: #000; --ink: #fff;
+    --muted: #fff; --edge: #fff; --accent: #ff0; --accent-ink: #000; --hover: #143f64;
+    --marked: #1aebff55; --warning: #ff0; --error: #ffb5de; --success: #3ff23f; --group: #000;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 12px; background: var(--desk); color: var(--ink); }
+  h2, p { margin: 0; }
+  button, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 4px 12px; white-space: nowrap; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); cursor: pointer; }
+  .button:hover { background: var(--hover); }
+  .icon-button { min-width: 32px; padding: 4px 6px; border-color: transparent; background: transparent; }
+  .icon { width: 20px; height: 20px; flex: none; margin-block: min(0px, calc((1lh - 20px) / 2)); stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon.success { color: var(--success); } .icon.warning { color: var(--warning); } .icon.error { color: var(--error); }
+  .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .preview-tools strong { margin-right: auto; }
+
+  .window { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 640px; border: 1px solid var(--edge); border-radius: 8px; background: var(--chrome); overflow: hidden; }
+  .caption { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--edge); }
+  .caption .muted { color: var(--muted); }
+  .body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px; min-height: 0; }
+  .panel { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; min-width: 0; min-height: 0; }
+  .path { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--edge); border-radius: 4px; background: var(--field); }
+  .path .mode { margin-left: auto; color: var(--muted); }
+  .panel.active .listing { border-color: var(--accent); }
+  .listing { overflow: auto; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); }
+  .panel-status { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; color: var(--ink); font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; }
+  th { position: sticky; top: 0; z-index: 1; padding: 6px 8px; text-align: left; font-weight: 400; color: var(--muted); background: var(--chrome); border-bottom: 1px solid var(--edge); white-space: nowrap; }
+  td { padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+  td.folder, span.folder { color: var(--muted); }
+  tr.focused td:first-child { box-shadow: inset 2px 0 var(--accent); }
+  tr.focused { background: var(--hover); }
+  tr.group td { padding-top: 8px; font-weight: 600; background: var(--group); }
+  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 12px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 13px; }
+  .keys kbd { font: inherit; color: var(--ink); }
+
+  /* Quick View in the other panel. */
+  .quick { display: grid; min-height: 0; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); overflow: hidden; }
+  .stage { display: grid; place-items: center; min-height: 0; padding: 12px; background: repeating-conic-gradient(var(--chrome) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; }
+  .photo { width: 100%; max-width: 520px; aspect-ratio: 3 / 2; border-radius: 2px; background: linear-gradient(160deg, #f6c177 0%, #eb6f92 35%, #31748f 70%, #232136 100%); box-shadow: 0 2px 10px #0004; }
+  .pdf-page { width: min(100%, 300px); aspect-ratio: 1 / 1.414; padding: 22px; display: grid; align-content: start; gap: 8px; color: #222; background: #fff; box-shadow: 0 2px 10px #0004; font-size: 9px; }
+  .pdf-page strong { font-size: 13px; }
+  .pdf-page i { display: block; height: 6px; background: #d6dbe0; border-radius: 2px; }
+  .message { display: grid; justify-items: center; gap: 12px; max-width: 360px; text-align: center; padding: 16px; background: var(--surface); border-radius: 6px; }
+  .details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; padding: 10px 12px; font-size: 13px; }
+  .details dt { color: var(--muted); }
+  .details dd { margin: 0; overflow-wrap: anywhere; }
+  .pager { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--edge); }
+  .pager .end { margin-left: auto; }
+
+  :root[data-variant="column"] .quick { grid-template-rows: minmax(0, 1fr) auto; }
+  :root[data-variant="column"] .details { display: none; }
+  :root[data-variant="path"] .quick { grid-template-columns: minmax(0, 1fr) 190px; grid-template-rows: minmax(0, 1fr) auto; }
+  :root[data-variant="path"] .details { grid-row: 1 / span 2; grid-column: 2; align-content: start; grid-template-columns: minmax(0, 1fr); border-left: 1px solid var(--edge); }
+  :root[data-variant="path"] .details dd { margin-bottom: 6px; }
+  :root[data-variant="path"] .pager { grid-column: 1; }
+  :root[data-variant="grouped"] .quick { grid-template-rows: minmax(0, 1fr) auto auto; }
+  :root[data-variant="grouped"] .details { border-top: 1px solid var(--edge); grid-template-columns: repeat(2, auto minmax(0, 1fr)); }
+
+  .switcher { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 10px; padding: 6px 10px; color: #fff; background: #111c; border-radius: 999px; box-shadow: 0 4px 16px #0006; }
+  .switcher button { border: 0; background: transparent; color: inherit; font-size: 16px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="preview-tools">
+  <strong>Branch view and Quick View prototype (throwaway, no files are read)</strong>
+  <label>Branch <select id="branch">
+    <option value="index">The index covers the branch</option>
+    <option value="disk">The index can't prove coverage: a disk walk</option>
+    <option value="reading">A disk walk still reading</option>
+  </select></label>
+  <label>Focused file <select id="focus"></select></label>
+  <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+</div>
+
+<main class="window" aria-label="pSyCo">
+  <header class="caption"><strong>pSyCo</strong><span class="muted">Commander</span></header>
+  <div class="body">
+    <section class="panel active" aria-label="Left panel: branch view">
+      <div class="path"><span>D:\Photos\2026-12 Lisbon</span><span class="mode" title="Ctrl+B leaves the branch view">Branch view</span></div>
+      <div class="listing" id="listing" tabindex="0"></div>
+      <div class="panel-status" id="panel-status" role="status"></div>
+    </section>
+    <section class="panel" aria-label="Right panel: Quick View">
+      <div class="path"><span id="quick-name"></span><span class="mode" title="Ctrl+Q closes Quick View">Quick View</span></div>
+      <div class="quick" id="quick"></div>
+      <div class="panel-status" id="quick-status"></div>
+    </section>
+  </div>
+  <footer class="keys"><span><kbd>Ctrl+B</kbd> Leave branch view</span><span><kbd>Ctrl+Q</kbd> Quick View</span><span><kbd>Enter</kbd> Open</span><span><kbd>F3</kbd> View</span><span><kbd>F5</kbd> Copy</span><span><kbd>Ctrl+M</kbd> Multi-Rename</span><span id="feedback" role="status" aria-live="polite"></span></footer>
+</main>
+
+<aside class="switcher" aria-label="Prototype variant">
+  <button data-variant-step="-1" aria-label="Previous layout">←</button><span id="variant-name"></span><button data-variant-step="1" aria-label="Next layout">→</button>
+</aside>
+
+<script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const glyphs = {
+  index: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+  disk: '<path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  busy: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  store: '<path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M2 7h20"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>'
+};
+const svg = (name, tone = "") => `<svg class="icon ${tone}" viewBox="0 0 24 24" aria-hidden="true">${glyphs[name]}</svg>`;
+const escapeHtml = text => String(text).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+
+// The files of the branch, as a branch view lists them: every file below the folder, no folder rows.
+const branch = [
+  ["", "DSC_0001.JPG", 4812331, "2026-12-03 09:14", "photo"], ["", "DSC_0002.JPG", 5120044, "2026-12-03 09:15", "photo"],
+  ["", "IMG_4410.HEIC", 2210933, "2026-12-04 18:15", "heic"], ["", "Itinerary.pdf", 412233, "2026-11-28 20:02", "pdf"],
+  ["", "VID_0009.MP4", 81233001, "2026-12-04 18:16", "other"],
+  ["Raw", "DSC_0010.NEF", 24331022, "2026-12-04 20:01", "photo"], ["Raw", "DSC_0011.NEF", 24112093, "2026-12-04 20:03", "photo"],
+  ["Raw\\Rejected", "DSC_0012.NEF", 23990122, "2026-12-04 20:04", "photo"],
+  ["Tickets", "Tram 28.pdf", 88001, "2026-12-03 08:40", "pdf-broken"], ["Tickets", "Belém tower.pdf", 120330, "2026-12-03 08:41", "pdf"]
+];
+const sizeText = size => size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
+let focused = 0;
+
+function drawBranch() {
+  const mode = $("branch").value;
+  const variant = root.dataset.variant;
+  const rows = mode === "reading" ? branch.slice(0, 6) : branch;
+  let body = "";
+  if (variant === "column") {
+    body = `<table><thead><tr><th>Name</th><th>Folder</th><th class="number">Size</th><th>Date</th></tr></thead><tbody>${rows.map(([folder, name, size, date], i) =>
+      `<tr data-row="${i}" class="${i === focused ? "focused" : ""}"><td>${escapeHtml(name)}</td><td class="folder">${escapeHtml(folder || ".")}</td><td class="number">${sizeText(size)}</td><td>${date}</td></tr>`).join("")}</tbody></table>`;
+  } else if (variant === "path") {
+    body = `<table><thead><tr><th>Name</th><th class="number">Size</th><th>Date</th></tr></thead><tbody>${rows.map(([folder, name, size, date], i) =>
+      `<tr data-row="${i}" class="${i === focused ? "focused" : ""}"><td>${folder ? `<span class="folder">${escapeHtml(folder)}\\</span>` : ""}${escapeHtml(name)}</td><td class="number">${sizeText(size)}</td><td>${date}</td></tr>`).join("")}</tbody></table>`;
+  } else {
+    let last = null;
+    body = `<table><thead><tr><th>Name</th><th class="number">Size</th><th>Date</th></tr></thead><tbody>${rows.map(([folder, name, size, date], i) => {
+      const header = folder !== last ? `<tr class="group"><td colspan="3">${escapeHtml(folder ? `${folder}\\` : "This folder")}</td></tr>` : "";
+      last = folder;
+      return `${header}<tr data-row="${i}" class="${i === focused ? "focused" : ""}"><td>${escapeHtml(name)}</td><td class="number">${sizeText(size)}</td><td>${date}</td></tr>`;
+    }).join("")}</tbody></table>`;
+  }
+  $("listing").innerHTML = body;
+  const total = rows.reduce((sum, row) => sum + row[2], 0);
+  $("panel-status").innerHTML = mode === "index"
+    ? `${svg("index", "success")}<span>${rows.length} files in 4 folders, ${sizeText(total)}. From the index, which covers the whole branch.</span>`
+    : mode === "disk"
+      ? `${svg("alert", "warning")}<span>${rows.length} files in 4 folders, ${sizeText(total)}. Read from the disk. 1 folder can't be read: Raw\\Private (Access is denied).</span>`
+      : `${svg("busy")}<span>Reading the disk… ${rows.length} files so far, in 2 of 4 folders. The index doesn't cover D:\\Photos.</span>`;
+}
+
+function drawQuick() {
+  const [folder, name, size, date, kind] = branch[focused];
+  const variant = root.dataset.variant;
+  $("quick-name").textContent = `${folder ? folder + "\\" : ""}${name}`;
+  let stage, pager = "", status = "";
+  if (kind === "photo") {
+    stage = `<div class="photo" role="img" aria-label="${escapeHtml(name)}"></div>`;
+    status = `6000 × 4000 pixels, shown at the panel's size.`;
+  } else if (kind === "heic") {
+    stage = `<div class="message">${svg("alert", "warning")}<p>Windows has no codec for HEIF images on this PC. The HEIF Image Extensions from the Microsoft Store add it.</p>
+      <div style="display:flex;gap:8px"><button class="button" data-action="open" title="Open in the app that opens .heic files">${svg("open")}Open</button><button class="button" data-action="store" title="Open the HEIF Image Extensions in the Microsoft Store">${svg("store")}Store</button></div></div>`;
+    status = "No preview: the HEIF codec is missing.";
+  } else if (kind === "pdf") {
+    stage = `<div class="pdf-page" role="img" aria-label="Page 1 of ${escapeHtml(name)}"><strong>${escapeHtml(name.replace(".pdf", ""))}</strong><i></i><i style="width:80%"></i><i style="width:90%"></i><i style="width:60%"></i><i></i><i style="width:70%"></i></div>`;
+    pager = `<div class="pager"><button class="button icon-button" aria-label="Previous page" title="Previous page (Page Up)">${svg("left")}</button><span>Page 1 of 4</span><button class="button icon-button" aria-label="Next page" title="Next page (Page Down)">${svg("right")}</button>
+      <button class="button end" data-action="open" title="Open in the app that opens .pdf files, to read, search and select text">${svg("open")}Open</button></div>`;
+    status = "Page 1, rendered by Windows.";
+  } else if (kind === "pdf-broken") {
+    stage = `<div class="message">${svg("alert", "error")}<p>This PDF can't be shown: Windows could not read it. It may be damaged or protected by a password.</p>
+      <button class="button" data-action="open" title="Open in the app that opens .pdf files">${svg("open")}Open</button></div>`;
+    status = "No preview.";
+  } else {
+    stage = `<div class="message"><p>Quick View shows images and PDF files. F3 views this file as text or hex.</p><button class="button" data-action="open" title="Open in the app that opens .mp4 files">${svg("open")}Open</button></div>`;
+    status = "No preview for this kind of file.";
+  }
+  const details = `<dl class="details"><dt>Name</dt><dd>${escapeHtml(name)}</dd><dt>Folder</dt><dd>${escapeHtml(folder || "This folder")}</dd><dt>Size</dt><dd>${sizeText(size)}</dd><dt>Modified</dt><dd>${date}</dd></dl>`;
+  $("quick").innerHTML = `<div class="stage">${stage}</div>${pager}${details}`;
+  $("quick-status").textContent = status;
+}
+
+function draw() { drawBranch(); drawQuick(); }
+
+$("focus").innerHTML = branch.map(([folder, name], i) => `<option value="${i}">${escapeHtml(folder ? `${folder}\\${name}` : name)}</option>`).join("");
+$("focus").addEventListener("change", () => { focused = Number($("focus").value); draw(); });
+$("branch").addEventListener("change", () => { focused = 0; $("focus").value = "0"; draw(); });
+$("theme").addEventListener("change", () => { root.dataset.theme = $("theme").value; });
+$("listing").addEventListener("click", event => {
+  const row = event.target.closest("tr[data-row]");
+  if (!row) return;
+  focused = Number(row.dataset.row); $("focus").value = String(focused); draw();
+});
+
+const variants = [["column", "A · Folder column; preview fills the panel"], ["path", "B · Subfolder in the name; details beside"], ["grouped", "C · Grouped by folder; details below"]];
+let variant = Math.max(0, variants.findIndex(([id]) => id === new URLSearchParams(location.search).get("variant")));
+function applyVariant() {
+  const [id, label] = variants[variant];
+  root.dataset.variant = id;
+  $("variant-name").textContent = label;
+  try { const url = new URL(location.href); url.searchParams.set("variant", id); window.history.replaceState(null, "", url); } catch { }
+  draw();
+}
+document.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.variantStep) { variant = (variant + Number(button.dataset.variantStep) + variants.length) % variants.length; applyVariant(); return; }
+  if (button.dataset.action === "open") $("feedback").textContent = "Opens the file in its default app.";
+  if (button.dataset.action === "store") $("feedback").textContent = "Opens the HEIF Image Extensions page in the Microsoft Store.";
+});
+document.addEventListener("keydown", event => {
+  if (event.target.matches("select")) return;
+  const rows = $("branch").value === "reading" ? 6 : branch.length;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    focused = Math.max(0, Math.min(rows - 1, focused + (event.key === "ArrowDown" ? 1 : -1)));
+    $("focus").value = String(focused); draw();
+  } else if (event.ctrlKey && event.key.toLowerCase() === "b") {
+    event.preventDefault();
+    const folder = branch[focused][0];
+    $("feedback").textContent = `Ctrl+B leaves the branch view and opens ${folder ? `D:\\Photos\\2026-12 Lisbon\\${folder}` : "D:\\Photos\\2026-12 Lisbon"}, with ${branch[focused][1]} focused.`;
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    variant = (variant + (event.key === "ArrowLeft" ? -1 : 1) + variants.length) % variants.length; applyVariant();
+  }
+});
+applyVariant();
+</script>
+</body>
+</html>

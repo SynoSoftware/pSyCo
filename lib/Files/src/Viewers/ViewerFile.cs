@@ -33,6 +33,8 @@ public sealed partial class ViewerFile : IAsyncDisposable
 
     public ViewerFormat Format { get; private set; }
 
+    internal EntryIdentity? ReadIdentity() => EntryHandle.ReadIdentity(_handle, out var identity) == 0 ? identity : null;
+
     /// <summary>Opens a file by its absolute Windows path and shares writes, renames, and deletion.</summary>
     /// <remarks>Returns after reading the first block. The caller owns the new file on success.</remarks>
     public static Task<ViewerFile> OpenAsync(string path, CancellationToken cancellationToken = default)
@@ -92,6 +94,23 @@ public sealed partial class ViewerFile : IAsyncDisposable
         return await ReadBlocksAsync(offset, destination, request.Token).ConfigureAwait(false);
     }
 
+    internal async Task<int> ReadScanAsync(long offset, Memory<byte> destination, CancellationToken token)
+    {
+        using var request = BeginRead(token);
+        await _reads.WaitAsync(request.Token).ConfigureAwait(false);
+        try
+        {
+            var count = (int)Math.Clamp(_length - offset, 0, destination.Length);
+            var read = await ReadHandleAsync(offset, destination[..count], request.Token).ConfigureAwait(false);
+            request.Token.ThrowIfCancellationRequested();
+            return read;
+        }
+        finally
+        {
+            _reads.Release();
+        }
+    }
+
     private async Task<int> ReadBlocksAsync(long offset, Memory<byte> destination, CancellationToken token)
     {
         await _reads.WaitAsync(token).ConfigureAwait(false);
@@ -137,10 +156,20 @@ public sealed partial class ViewerFile : IAsyncDisposable
             _cache.Remove(slot);
         if (bytes is null || bytes.Length < expected)
             bytes = new byte[expected];
+        var read = await ReadHandleAsync(offset, bytes.AsMemory(0, expected), token).ConfigureAwait(false);
+        var block = new Block(offset, bytes, read);
+        slot ??= new(block);
+        slot.Value = block;
+        _cache.AddFirst(slot);
+        return block;
+    }
+
+    private async ValueTask<int> ReadHandleAsync(long offset, Memory<byte> bytes, CancellationToken token)
+    {
         var read = 0;
-        while (read < expected)
+        while (read < bytes.Length)
         {
-            var count = await RandomAccess.ReadAsync(_handle, bytes.AsMemory(read, expected - read), offset + read, token)
+            var count = await RandomAccess.ReadAsync(_handle, bytes[read..], offset + read, token)
                 .ConfigureAwait(false);
             if (count == 0)
             {
@@ -151,11 +180,7 @@ public sealed partial class ViewerFile : IAsyncDisposable
             }
             read += count;
         }
-        var block = new Block(offset, bytes, read);
-        slot ??= new(block);
-        slot.Value = block;
-        _cache.AddFirst(slot);
-        return block;
+        return read;
     }
 
     /// <summary>Cancels all reads and completes when the file handle has closed.</summary>

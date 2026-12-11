@@ -1,9 +1,10 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
-using Syno.SynapseCommander.Models;
-using Syno.SynapseCommander.Services;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 public sealed class Commander : INotifyPropertyChanged
 {
@@ -56,6 +57,42 @@ public sealed class Commander : INotifyPropertyChanged
         ActiveSide = ActiveSide == Side.Left ? Side.Right : Side.Left;
         PanelsSwapped?.Invoke(this, EventArgs.Empty);
         PropertyChanged?.Invoke(this, new(nameof(ActiveSide)));
+    }
+
+    internal Task<CompareTargets> CaptureCompareTargetsAsync(CancellationToken cancellationToken = default)
+    {
+        var active = ActiveTab;
+        var other = ReferenceEquals(active, Left) ? Right : Left;
+        return active.CaptureSelection() is { } selection
+            ? Engine.ResolveCompareTargetsAsync(selection, other.CaptureSelection(), cancellationToken)
+            : Task.FromResult<CompareTargets>(new CompareTargets.None());
+    }
+
+    internal async Task<CompareOpening> OpenCompareAsync(ComparisonTool? tool, bool forceBuiltIn, CancellationToken cancellationToken)
+    {
+        var targets = await CaptureCompareTargetsAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (targets is not CompareTargets.Pair pair)
+            return new CompareOpening.ChooseFiles(targets);
+        try
+        {
+            if (tool is null || forceBuiltIn)
+            {
+                var session = await CompareSession.OpenAsync(pair, cancellationToken: cancellationToken);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    await session.DisposeAsync();
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                return new CompareOpening.BuiltIn(session);
+            }
+            await tool.LaunchAsync(pair, cancellationToken);
+            return new CompareOpening.External();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
+        {
+            return new CompareOpening.Failed(pair, error);
+        }
     }
 
     internal async Task MarkDifferencesAsync()

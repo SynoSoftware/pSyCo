@@ -30,7 +30,7 @@
     button:not(:disabled):hover { background: var(--marked); }
     button:disabled { opacity: .55; }
     :focus-visible { outline: 2px solid var(--active); outline-offset: 2px; }
-    .demo, .caption, .menurow, .keys, .status, .actions, .destination, .operation-actions { display: flex; align-items: center; gap: 8px; }
+    .demo, .caption, .menurow, .keys, .status, .actions, .operation-actions { display: flex; align-items: center; gap: 8px; }
     .demo { flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; }
     .demo h1 { font-size: 14px; }
     .window { border: 1px solid var(--line); border-radius: 8px; background: var(--chrome); }
@@ -46,7 +46,7 @@
     .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 8px; }
     .path { padding: 5px 10px; min-height: 32px; background: var(--field); border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; }
     .listing { margin-top: 6px; height: clamp(225px, 40vh, 400px); border: 1px solid var(--line); border-radius: 4px; background: var(--surface); overflow: auto; }
-    [data-active="true"] .listing { border-color: var(--active); }
+    [data-active="true"] .path { border-bottom: 2px solid var(--active); }
     table { border-collapse: collapse; width: 100%; }
     th { color: var(--muted); font-weight: 400; background: var(--chrome); }
     th, td { padding: 5px 8px; text-align: left; }
@@ -75,7 +75,6 @@
     .question { display: grid; gap: 6px; margin-top: 7px; }
     .question > h3 { color: var(--question); }
     .routes { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; }
-    .destination input { flex: 1; }
     dialog { max-width: min(550px, calc(100vw - 20px)); width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); }
     dialog::backdrop { background: #0008; }
     form { padding: 17px; display: grid; gap: 10px; }
@@ -141,13 +140,7 @@
       <h2 id="transfer-title"></h2>
       <dl class="routes"><dt>From</dt><dd id="transfer-source"></dd><dt>Items</dt><dd id="transfer-items"></dd></dl>
       <label for="destination">Destination</label>
-      <div class="destination">
-        <input type="text" id="destination" required spellcheck="false" autocomplete="off">
-        <button type="button" id="browse">Browse…</button>
-      </div>
-      <label id="browse-options" hidden>Sample folder<select id="folders">
-        <option value="">Choose a folder</option><option>C:\Work\</option><option>D:\Backup\</option>
-      </select></label>
+      <input type="text" id="destination" required spellcheck="false" autocomplete="off">
       <label>Existing files<select id="policy">
         <option>Update changed files</option><option>Update newer files</option><option>Keep both</option><option>Skip existing files</option>
       </select></label>
@@ -299,8 +292,6 @@
         const singleMove = kind === 'Move' && draft.names.length === 1;
         destination.value = `${draft.other}\\${singleMove ? draft.names[0] : ''}`;
         destination.setCustomValidity('');
-        byId('browse-options').hidden = true;
-        byId('folders').selectedIndex = 0;
         transfer.showModal();
         destination.focus();
         if (singleMove) selectStem(destination, draft.names[0], draft.folder);
@@ -671,18 +662,6 @@
     });
     policy.addEventListener('change', () => byId('policy-note').textContent = policies[policy.selectedIndex]);
     destination.addEventListener('input', () => destination.setCustomValidity(''));
-    byId('browse').addEventListener('click', () => {
-      byId('browse-options').hidden = !byId('browse-options').hidden;
-      if (!byId('browse-options').hidden) byId('folders').focus();
-    });
-    byId('folders').addEventListener('change', event => {
-      if (!event.target.value) return;
-      destination.value = event.target.value;
-      destination.setCustomValidity('');
-      byId('browse-options').hidden = true;
-      destination.focus();
-      destination.select();
-    });
     byId('theme').addEventListener('click', event => {
       const light = document.documentElement.dataset.theme !== 'light';
       document.documentElement.dataset.theme = light ? 'light' : 'dark';

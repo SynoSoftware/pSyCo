@@ -1,0 +1,539 @@
+<!doctype html>
+<!-- Throwaway Viewer prototype. Compare inline Find, a Find pane, and floating Find. -->
+<html lang="en" data-variant="inline">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pSyCo Viewer prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo.ico">
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --desk: #e8edf2; --chrome: #f2f5f8; --surface: #fff; --ink: #202832;
+    --muted: #4a596a; --edge: #ccd6e0; --accent: #005fb8; --hover: #e1edf9;
+    --matched: #f9e9b5; --selection: #b7dbff; --error: #842d22;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --desk: #141b24; --chrome: #242e3a; --surface: #1d2632; --ink: #eaf0f6;
+    --muted: #b2c0cf; --edge: #465463; --accent: #92c9fc; --hover: #34495e;
+    --matched: #695526; --selection: #385f85; --error: #ffb4a9;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: dark;
+    --desk: #000; --chrome: #000; --surface: #000; --ink: #fff;
+    --muted: #fff; --edge: #fff; --accent: #ff0; --hover: #143f64;
+    --matched: #655800; --selection: #135a7f; --error: #ffb5de;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--desk); color: var(--ink); }
+  button, select, input, summary { font: inherit; color: inherit; }
+  button, select, input[type="text"] { min-height: 32px; padding: 3px 9px; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); }
+  button, select, summary { cursor: pointer; }
+  button:hover:not(:disabled), summary:hover { background: var(--hover); }
+  button[aria-pressed="true"] { background: var(--hover); }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
+  label { display: flex; align-items: center; gap: 6px; }
+  .preview { max-width: 1140px; margin: auto; padding: 22px 26px 76px; }
+  .preview-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+  .preview-tools strong { margin-inline-end: auto; }
+  .window { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 350px; height: 76vh; overflow: hidden; background: var(--chrome); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 18px 40px #1a2b4028; }
+  .titlebar, .menus, .status { display: flex; align-items: center; padding-inline: 12px; min-width: 0; }
+  .titlebar { min-height: 43px; gap: 9px; }
+  .titlebar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .titlebar .file-count { margin-inline-start: auto; flex: none; color: var(--muted); }
+  .titlebar button { border: 0; background: transparent; width: 32px; padding: 0; font-size: 19px; }
+  .menus { min-height: 34px; gap: 3px; border-block: 1px solid var(--edge); position: relative; z-index: 6; }
+  .menus details { position: relative; }
+  summary { list-style: none; padding: 4px 8px; border-radius: 4px; }
+  summary::-webkit-details-marker { display: none; }
+  .menu { position: absolute; top: 32px; left: 0; min-width: 195px; max-height: min(60vh, 420px); overflow-y: auto; border: 1px solid var(--edge); border-radius: 5px; background: var(--surface); box-shadow: 0 7px 22px #17283f32; padding: 4px; }
+  .menu button { display: flex; width: 100%; border: 0; min-height: 27px; text-align: start; align-items: center; justify-content: space-between; gap: 12px; white-space: nowrap; }
+  kbd { font: inherit; color: var(--muted); font-size: 12px; }
+  .menu hr { margin: 4px 5px; border: 0; border-top: 1px solid var(--edge); }
+  .find-shortcut { margin-inline-start: auto; background: transparent; border-color: transparent; min-height: 28px; }
+  .work { display: grid; position: relative; min-height: 0; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "find" "document"; }
+  .document { grid-area: document; min-height: 0; min-width: 0; overflow: hidden; position: relative; background: var(--surface); }
+  .viewport { height: 100%; overflow: auto; scrollbar-gutter: stable; }
+  pre { font: var(--text-size, 14px)/1.65 "Cascadia Mono", Consolas, monospace; margin: 0; min-height: 100%; padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 8; caret-color: transparent; }
+  pre[data-wrap="false"] { white-space: pre; min-width: max-content; }
+  pre[data-caret="true"] { caret-color: var(--accent); }
+  pre:focus-visible { outline-offset: -2px; }
+  .line { display: block; min-height: 1lh; unicode-bidi: plaintext; }
+  .line .offset { color: var(--muted); }
+  mark { background: var(--matched); color: inherit; border-radius: 2px; }
+  mark[data-current="true"] { background: var(--selection); outline: 1px solid var(--accent); }
+  .find { grid-area: find; display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; min-width: 0; padding: 8px 12px; border-bottom: 1px solid var(--edge); background: var(--chrome); }
+  .find-fields { display: flex; flex: 1 1 240px; align-items: center; gap: 5px; min-width: 0; }
+  .find-query { flex: 1; min-width: 0; }
+  .find-query input { width: 100%; min-width: 0; }
+  .find-options { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .find-count { color: var(--muted); white-space: nowrap; }
+  .status { min-height: 32px; flex-wrap: wrap; gap: 3px 13px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .status output { margin-inline-start: auto; color: var(--ink); }
+  .notice { position: absolute; z-index: 2; left: 12px; right: 12px; top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 6px 9px 6px 12px; background: var(--chrome); border: 1px solid var(--edge); border-radius: 4px; }
+  .notice[data-error="true"] { color: var(--error); }
+  .switcher { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 5px; border: 1px solid var(--edge); border-radius: 7px; background: var(--surface); box-shadow: 0 4px 16px #17283f33; z-index: 8; }
+  .switcher span { min-width: 105px; text-align: center; }
+  :root[data-variant="pane"] .work:has(.find:not([hidden])) { grid-template-areas: "document find"; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) 236px; }
+  :root[data-variant="pane"] .find { align-content: start; align-items: start; flex-direction: column; border-bottom: 0; border-left: 1px solid var(--edge); padding: 12px; }
+  :root[data-variant="pane"] .find-fields { flex: none; flex-wrap: wrap; }
+  :root[data-variant="pane"] .find-query { flex-basis: 100%; }
+  :root[data-variant="pane"] .find-options { flex-direction: column; }
+  :root[data-variant="floating"] .find { position: absolute; top: 8px; right: 16px; z-index: 4; width: min(420px, calc(100% - 24px)); border: 1px solid var(--edge); border-radius: 5px; box-shadow: 0 5px 20px #17283f32; }
+  :root[data-variant="floating"] .work { grid-template-areas: "document"; grid-template-rows: minmax(0, 1fr); }
+  @media (max-width: 590px) {
+    .preview { padding: 10px 8px 72px; }
+    .window { height: 72vh; }
+    pre { padding-inline: 10px; }
+    :root[data-variant="pane"] .work:has(.find:not([hidden])) { grid-template-areas: "find" "document"; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    :root[data-variant="pane"] .find { flex-direction: row; border-left: 0; border-bottom: 1px solid var(--edge); }
+    :root[data-variant="pane"] .find-options { flex-direction: row; }
+  }
+</style>
+</head>
+<body>
+<main class="preview">
+  <div class="preview-tools">
+    <strong>Viewer prototype</strong>
+    <label>Sample <select id="sample">
+      <option value="ready">Marked files</option><option value="bidi">Hebrew and Arabic</option>
+      <option value="loading">Slow read</option><option value="error">Read error</option><option value="removed">Drive removed</option>
+    </select></label>
+    <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+  </div>
+  <section class="window" aria-label="File viewer">
+    <header class="titlebar">
+      <img src="../src/Assets/pSyCo.Mark.png" width="24" height="24" alt="">
+      <strong id="name"></strong>
+      <span id="file-count" class="file-count"></span>
+      <button data-action="close" aria-label="Close Viewer" title="Close (Esc, Q)">×</button>
+    </header>
+    <nav class="menus" aria-label="Viewer commands">
+      <details><summary>File</summary><div class="menu">
+        <button data-action="next-file">Next file <kbd>N</kbd></button><button data-action="previous-file">Previous file <kbd>P</kbd></button>
+        <hr><button data-action="reload">Reload <kbd>F2</kbd></button><button data-action="edit">Edit in external editor <kbd>F4</kbd></button>
+        <hr><button data-action="close">Close <kbd>Esc</kbd></button>
+      </div></details>
+      <details><summary>Edit</summary><div class="menu">
+        <button data-action="copy">Copy <kbd>Ctrl+C</kbd></button><button data-action="select-all">Select all <kbd>Ctrl+A</kbd></button>
+        <hr><button data-action="find">Find… <kbd>F7</kbd></button><button data-action="next-match">Find next <kbd>F3</kbd></button>
+        <button data-action="previous-match">Find previous <kbd>Shift+F3</kbd></button><hr><button data-action="caret" aria-pressed="false">Text cursor <kbd>F6</kbd></button>
+      </div></details>
+      <details><summary>View</summary><div class="menu">
+        <button data-action="text" aria-pressed="true">Text <kbd>1</kbd></button><button data-action="hex" aria-pressed="false">Hex <kbd>3</kbd></button>
+        <button data-action="wrap" aria-pressed="true">Wrap long lines <kbd>W</kbd></button><hr>
+        <button data-action="zoom-in">Zoom in <kbd>Ctrl++</kbd></button><button data-action="zoom-out">Zoom out <kbd>Ctrl+−</kbd></button>
+        <button data-action="zoom-reset">Restore default zoom <kbd>Ctrl+0</kbd></button>
+      </div></details>
+      <details><summary>Encoding</summary><div class="menu" id="encoding-menu"></div></details>
+      <button class="find-shortcut" data-action="find">Find…</button>
+    </nav>
+    <section class="work">
+      <form class="find" id="find" aria-label="Find in this file">
+        <div class="find-fields">
+          <label class="find-query">Find <input id="query" type="text" value="retry" autocomplete="off"></label>
+          <button type="button" data-action="previous-match" aria-label="Previous match" title="Previous match (Shift+F3)">↑</button>
+          <button type="submit" aria-label="Next match" title="Next match (F3)">↓</button>
+        </div>
+        <div class="find-options">
+          <label><input type="checkbox" id="match-case"> Match case</label>
+          <label><input type="checkbox" id="whole-words"> Whole words</label>
+          <label><input type="checkbox" id="hex-bytes"> Hex bytes</label>
+        </div>
+        <span class="find-count" id="find-count" role="status"></span>
+        <button type="button" data-action="hide-find" aria-label="Close Find" title="Close Find">×</button>
+      </form>
+      <section class="document" aria-label="File contents">
+        <div class="viewport" id="viewport"><pre id="contents" tabindex="0" contenteditable="plaintext-only" role="textbox" aria-label="File contents" aria-readonly="true" aria-multiline="true"></pre></div>
+        <div class="notice" id="notice" hidden><span id="notice-text" role="status"></span><button id="notice-action"></button></div>
+      </section>
+    </section>
+    <footer class="status"><span id="status-mode"></span><span id="status-encoding"></span><span id="status-size"></span><span id="position"></span><output id="feedback" aria-live="polite"></output></footer>
+  </section>
+</main>
+<aside class="switcher" aria-label="Prototype variant">
+  <button data-variant-step="-1" aria-label="Previous layout">←</button><span id="variant-name"></span><button data-variant-step="1" aria-label="Next layout">→</button>
+</aside>
+<script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const encoder = new TextEncoder();
+const files = [
+  { name: "transfer.log", bytes: encoder.encode([
+    "08:42:11.203  INFO  Copy started   E:\\Camera → D:\\Photo archive",
+    "08:42:11.207  INFO  Opened destination; enumerating folders as work proceeds",
+    "08:42:11.222  INFO  Copying 2026-12\\DSC_0218.NEF (36.4 MiB)",
+    "08:42:11.419  INFO  Copied 2026-12\\DSC_0218.NEF",
+    "08:42:11.425  WARN  2026-12\\DSC_0219.NEF: file in use; retry pending",
+    "08:42:11.428  INFO  Copying 2026-12\\DSC_0220.NEF (35.8 MiB)",
+    "08:42:11.674  INFO  Copied 2026-12\\DSC_0220.NEF",
+    "08:42:12.105  INFO  381 files copied; 1 item waiting on retry",
+    "08:42:12.412  INFO  Retrying 2026-12\\DSC_0219.NEF",
+    "08:42:12.631  INFO  Copied 2026-12\\DSC_0219.NEF",
+    "08:42:13.004  INFO  Restored directory timestamps",
+    "08:42:13.010  INFO  Complete: 412 files, 18 folders, 1.7 GiB",
+    "08:42:13.011  INFO  Verification complete; no retry items remain",
+    "", "Source\tE:\\Camera", "Destination\tD:\\Photo archive",
+    "Duration\t1.808 s", "Job ID\t7f83b34a-5bd1-4a5a-883b-e84bd8cc7dc5",
+  ].join("\r\n")) },
+  { name: "catalog.bin", hex: true, bytes: Uint8Array.from({ length: 352 }, (_, i) => i < 5 ? [0x4d, 0x5a, 0x90, 0x00, 0x03][i] : (i * 29 + 59) & 255) },
+  { name: "translations.txt", bytes: encoder.encode("# Localized status lines\r\n\r\nCopy complete.\r\nההעתקה הושלמה. 12 קבצים הועתקו.\r\nاكتمل النسخ. تم نسخ 12 ملفًا.\r\n\r\nC:\\Archive\\תיקייה\\report.txt\r\nملف report.txt موجود في المجلد.\r\n") },
+];
+const encodings = [
+  ["ansi", "ANSI", "A"], ["oem", "OEM", "S"], ["utf-8", "UTF-8", "7"], ["utf-16le", "UTF-16 LE", "6"], ["utf-16be", "UTF-16 BE"],
+  ["windows-1250", "Central European (Windows-1250)"], ["windows-1251", "Cyrillic (Windows-1251)"], ["koi8-r", "Cyrillic (KOI8-R)"],
+  ["koi8-u", "Cyrillic (KOI8-U)"], ["windows-1252", "Western European (Windows-1252)"], ["windows-1253", "Greek (Windows-1253)"],
+  ["windows-1254", "Turkish (Windows-1254)"], ["windows-1255", "Hebrew (Windows-1255)"], ["windows-1256", "Arabic (Windows-1256)"],
+  ["windows-1257", "Baltic (Windows-1257)"], ["windows-1258", "Vietnamese (Windows-1258)"], ["windows-874", "Thai (Windows-874)"],
+  ["shift_jis", "Japanese (Shift_JIS)"], ["gbk", "Simplified Chinese (GBK)"], ["big5", "Traditional Chinese (Big5)"], ["euc-kr", "Korean (EUC-KR)"],
+];
+const variants = [["inline", "Inline Find"], ["pane", "Find pane"], ["floating", "Floating Find"]];
+let variant = Math.max(0, variants.findIndex(([id]) => id === new URLSearchParams(location.search).get("variant")));
+let fileIndex = 0;
+let mode = "text";
+let encoding = "utf-8";
+let wrap = true;
+let caret = false;
+let zoom = 14;
+let sample = "ready";
+let active = 0;
+let matches = [];
+let closed = false;
+let copySelection = false;
+
+function setVariant() {
+  const [id, label] = variants[variant];
+  root.dataset.variant = id;
+  $("variant-name").textContent = label;
+  const url = new URL(location.href);
+  url.searchParams.set("variant", id);
+  if (location.protocol !== "file:") history.replaceState(null, "", url);
+}
+
+for (const [id, label, key] of encodings) {
+  if (id === "windows-1250") $("encoding-menu").append(document.createElement("hr"));
+  const item = document.createElement("button");
+  item.dataset.encoding = id;
+  item.textContent = label;
+  if (key) { const shortcut = document.createElement("kbd"); shortcut.textContent = key; item.append(shortcut); }
+  $("encoding-menu").append(item);
+}
+
+function decode(bytes) {
+  const browserEncoding = { ansi: "windows-1252", oem: "ibm866" }[encoding] ?? encoding;
+  return new TextDecoder(browserEncoding).decode(bytes);
+}
+
+function textByteOffset(source, at) {
+  if (encoding.startsWith("utf-16")) return at * 2;
+  return encoding === "utf-8" ? encoder.encode(source.slice(0, at)).length : at;
+}
+
+function locateMatches(bytes, source) {
+  const query = $("query").value;
+  if (!query) return [];
+  if ($("hex-bytes").checked) {
+    const digits = query.replace(/\s/g, "");
+    if (!/^(?:[\da-f]{2})+$/i.test(digits)) return [];
+    const needle = digits.match(/../g).map(pair => parseInt(pair, 16));
+    const found = [];
+    for (let at = 0; at <= bytes.length - needle.length; at++) {
+      if (!needle.every((value, i) => bytes[at + i] === value)) continue;
+      const end = at + needle.length;
+      found.push({ at: decode(bytes.subarray(0, at)).length, end: decode(bytes.subarray(0, end)).length, byte: at, byteEnd: end });
+    }
+    return found;
+  }
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wordAt = /[\p{L}\p{N}_]/u;
+  return Array.from(source.matchAll(new RegExp(literal, $("match-case").checked ? "gu" : "giu")), hit => {
+    const at = hit.index;
+    const end = at + hit[0].length;
+    return { at, end, byte: textByteOffset(source, at), byteEnd: textByteOffset(source, end) };
+  }).filter(hit => !$("whole-words").checked ||
+    (!wordAt.test(Array.from(source.slice(Math.max(0, hit.at - 2), hit.at)).at(-1) ?? "") &&
+     !wordAt.test(Array.from(source.slice(hit.end, hit.end + 2))[0] ?? "")));
+}
+
+function markFor(text, index) {
+  const mark = document.createElement("mark");
+  mark.dataset.current = String(index === active);
+  mark.textContent = text;
+  return mark;
+}
+
+function textRows(source) {
+  const rows = document.createDocumentFragment();
+  for (const line of source.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
+    if (!line[0]) continue;
+    const row = document.createElement("span");
+    row.className = "line";
+    const content = line[0].replace(/[\r\n]+$/, "");
+    const limit = line.index + content.length;
+    let at = line.index;
+    matches.forEach((match, index) => {
+      if (match.at >= limit || match.end <= at) return;
+      const start = Math.max(at, match.at);
+      const end = Math.min(limit, match.end);
+      if (start >= end) return;
+      row.append(source.slice(at, start), markFor(source.slice(start, end), index));
+      at = end;
+    });
+    row.append(source.slice(at, limit));
+    rows.append(row);
+  }
+  return rows;
+}
+
+const hexPair = value => value.toString(16).toUpperCase().padStart(2, "0");
+
+function position() {
+  const view = $("viewport");
+  const rest = view.scrollHeight - view.clientHeight;
+  const place = view.scrollTop < 1 ? "Top" : rest - view.scrollTop < 1 ? "End" : `${Math.round(100 * view.scrollTop / rest)}%`;
+  $("position").textContent = active < 0 ? place : `Byte ${matches[active].byte.toLocaleString()}`;
+}
+
+function hexRows(bytes) {
+  const rows = document.createDocumentFragment();
+  for (let offset = 0; offset < bytes.length; offset += 16) {
+    const row = document.createElement("span");
+    row.className = "line";
+    const address = document.createElement("span");
+    address.className = "offset";
+    address.textContent = offset.toString(16).toUpperCase().padStart(8, "0") + "  ";
+    row.append(address);
+    const ascii = document.createDocumentFragment();
+    for (let col = 0; col < 16; col++) {
+      if (col) row.append(col === 8 ? "  " : " ");
+      const value = bytes[offset + col];
+      if (value === undefined) { row.append("  "); continue; }
+      const index = matches.findIndex(hit => hit.byte <= offset + col && offset + col < hit.byteEnd);
+      const char = value >= 32 && value <= 126 ? String.fromCharCode(value) : ".";
+      row.append(index < 0 ? hexPair(value) : markFor(hexPair(value), index));
+      ascii.append(index < 0 ? char : markFor(char, index));
+    }
+    row.append("  ", ascii);
+    rows.append(row);
+  }
+  return rows;
+}
+
+function render(reveal = false) {
+  const file = files[fileIndex];
+  const source = decode(file.bytes);
+  const scroll = $("viewport").scrollTop;
+  matches = locateMatches(file.bytes, source);
+  if (active >= matches.length) active = -1;
+  $("name").textContent = file.name;
+  $("file-count").textContent = `${fileIndex + 1} of ${files.length}`;
+  $("status-mode").textContent = mode === "text" ? "Text" : "Hex";
+  $("status-encoding").textContent = mode === "text" ? encodings.find(([id]) => id === encoding)[1] : "";
+  $("status-size").textContent = `${file.bytes.length.toLocaleString()} bytes`;
+  $("find-count").textContent = $("query").value && !matches.length ? "No match" : "";
+  $("match-case").disabled = $("hex-bytes").checked;
+  $("whole-words").disabled = $("hex-bytes").checked;
+  $("find").querySelector("[type=submit]").disabled = !$("query").value;
+  const contents = $("contents");
+  contents.dataset.wrap = String(mode === "text" && wrap);
+  contents.dataset.caret = String(mode === "text" && caret);
+  contents.style.setProperty("--text-size", `${zoom}px`);
+  contents.replaceChildren(mode === "text" ? textRows(source) : hexRows(file.bytes));
+  $("viewport").scrollTop = scroll;
+  if (reveal) contents.querySelector('[data-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  position();
+  document.querySelector('[data-action="next-file"]').disabled = fileIndex === files.length - 1;
+  document.querySelector('[data-action="previous-file"]').disabled = fileIndex === 0;
+  document.querySelector('[data-action="wrap"]').disabled = mode === "hex";
+  document.querySelector('[data-action="caret"]').disabled = mode === "hex";
+  for (const [action, pressed] of [["text", mode === "text"], ["hex", mode === "hex"], ["wrap", wrap], ["caret", caret]]) {
+    document.querySelector(`[data-action="${action}"]`).setAttribute("aria-pressed", pressed);
+  }
+  document.querySelectorAll("[data-encoding]").forEach(item => item.setAttribute("aria-pressed", String(mode === "text" && item.dataset.encoding === encoding)));
+  document.querySelector('[data-action="copy"]').disabled = !copySelection && active < 0 && !window.getSelection().toString();
+  const messages = {
+    loading: [`Reading ${file.name}…`, "Cancel"],
+    error: [`Windows couldn’t read ${file.name}. The network name is no longer available.`, "Retry"],
+    removed: ["The drive was removed.", "Retry"],
+  };
+  const notice = closed ? ["Viewer closed.", "Reopen"] : messages[sample];
+  $("notice").hidden = !notice;
+  $("notice").dataset.error = String(sample === "error" || sample === "removed");
+  $("viewport").style.visibility = closed || sample === "loading" ? "hidden" : "visible";
+  if (notice) {
+    $("notice-text").textContent = notice[0];
+    $("notice-action").textContent = notice[1];
+  }
+}
+
+function fileAt(index) {
+  const next = Math.max(0, Math.min(files.length - 1, index));
+  if (next === fileIndex && !closed) return;
+  fileIndex = next;
+  mode = files[fileIndex].hex ? "hex" : "text";
+  encoding = "utf-8";
+  active = -1;
+  copySelection = false;
+  closed = false;
+  $("viewport").scrollTop = 0;
+  render();
+}
+
+function chooseEncoding(value) {
+  encoding = value;
+  mode = "text";
+  active = -1;
+  render();
+}
+
+function findStep(step) {
+  if (!$("query").value) { act("find"); return; }
+  if (!matches.length) { render(); return; }
+  const next = active < 0 && step < 0 ? matches.length - 1 : active + step;
+  if (next < 0 || next >= matches.length) {
+    $("feedback").textContent = `Couldn’t find another match for “${$("query").value}”.`;
+    return;
+  }
+  active = next;
+  copySelection = false;
+  $("feedback").textContent = "";
+  render(true);
+}
+
+function selectAll() {
+  const range = document.createRange();
+  range.selectNodeContents($("contents"));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  copySelection = true;
+  document.querySelector('[data-action="copy"]').disabled = false;
+}
+
+async function copy() {
+  const bytes = files[fileIndex].bytes;
+  let text = window.getSelection().toString();
+  const hit = matches[active];
+  if (copySelection) text = mode === "text" ? decode(bytes) : [...$("contents").children].map(row => row.textContent).join("\r\n");
+  else if (!text && hit) text = mode === "text" ? decode(bytes.subarray(hit.byte, hit.byteEnd)) : [...bytes.subarray(hit.byte, hit.byteEnd)].map(hexPair).join(" ");
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("feedback").textContent = "Copied.";
+  } catch {
+    $("feedback").textContent = "Clipboard unavailable in this preview.";
+  }
+}
+
+function act(action) {
+  $("feedback").textContent = "";
+  switch (action) {
+    case "next-file": return fileAt(fileIndex + 1);
+    case "previous-file": return fileAt(fileIndex - 1);
+    case "find": $("find").hidden = false; $("query").focus(); $("query").select(); return;
+    case "hide-find": $("find").hidden = true; $("contents").focus(); return;
+    case "next-match": return findStep(1);
+    case "previous-match": return findStep(-1);
+    case "copy": return copy();
+    case "select-all": return selectAll();
+    case "reload": sample = "ready"; $("sample").value = sample; $("feedback").textContent = "Reloaded."; break;
+    case "edit": $("feedback").textContent = `Would open ${files[fileIndex].name} in the external editor.`; return;
+    case "close": closed = true; break;
+    case "text": mode = "text"; break;
+    case "hex": mode = "hex"; break;
+    case "wrap": if (mode === "text") wrap = !wrap; break;
+    case "caret": if (mode === "text") { caret = !caret; $("contents").focus(); } break;
+    case "zoom-in": zoom = Math.min(30, zoom + 1); break;
+    case "zoom-out": zoom = Math.max(10, zoom - 1); break;
+    case "zoom-reset": zoom = 14; break;
+  }
+  render();
+}
+
+$("theme").addEventListener("change", () => root.dataset.theme = $("theme").value);
+$("sample").addEventListener("change", () => {
+  sample = $("sample").value;
+  closed = false;
+  if (sample === "bidi") fileAt(2);
+  if (sample === "ready") fileAt(0);
+  render();
+});
+$("notice-action").addEventListener("click", () => {
+  closed = false;
+  sample = "ready";
+  $("sample").value = sample;
+  render();
+});
+$("find").addEventListener("submit", event => { event.preventDefault(); findStep(1); });
+$("find").addEventListener("input", () => { active = -1; copySelection = false; render(); });
+$("contents").addEventListener("beforeinput", event => event.preventDefault());
+$("contents").addEventListener("pointerdown", () => { copySelection = false; });
+$("viewport").addEventListener("scroll", position);
+document.addEventListener("selectionchange", () => {
+  const selected = window.getSelection();
+  const inDocument = selected.anchorNode && $("contents").contains(selected.anchorNode);
+  document.querySelector('[data-action="copy"]').disabled = !copySelection && active < 0 && (!inDocument || selected.isCollapsed);
+});
+document.addEventListener("click", event => {
+  const menu = event.target.closest("details");
+  const button = event.target.closest("button");
+  if (button?.dataset.action) act(button.dataset.action);
+  if (button?.dataset.encoding) chooseEncoding(button.dataset.encoding);
+  if (button?.dataset.variantStep) {
+    variant = (variant + Number(button.dataset.variantStep) + variants.length) % variants.length;
+    setVariant();
+  }
+  document.querySelectorAll("details[open]").forEach(item => {
+    if (item !== menu || button?.dataset.action || button?.dataset.encoding) item.open = false;
+  });
+});
+$("viewport").addEventListener("wheel", event => {
+  if (!event.ctrlKey) return;
+  event.preventDefault();
+  act(event.deltaY < 0 ? "zoom-in" : "zoom-out");
+}, { passive: false });
+
+document.addEventListener("keydown", event => {
+  const target = event.target;
+  const field = target instanceof Element && target.matches("input, select");
+  const key = event.key.toLowerCase();
+  const ctrl = event.ctrlKey || event.metaKey;
+  let action;
+  if (key === "escape") {
+    const openMenu = document.querySelector("details[open]");
+    if (openMenu) { openMenu.open = false; return; }
+    if (sample === "loading") { $("notice-action").click(); return; }
+    action = $("find").hidden ? "close" : "hide-find";
+  } else if (key === "f7" || ctrl && key === "f") action = "find";
+  else if (key === "f3") action = event.shiftKey ? "previous-match" : "next-match";
+  else if (key === "f2") action = "reload";
+  else if (key === "f4") action = event.altKey ? "close" : "edit";
+  else if (key === "f6") action = "caret";
+  else if (key === "f10") action = "close";
+  else if (!field && ctrl && key === "a") action = "select-all";
+  else if (!field && ctrl && key === "c") action = "copy";
+  else if (ctrl && ["=", "+", "-", "0"].includes(key)) action = key === "0" ? "zoom-reset" : key === "-" ? "zoom-out" : "zoom-in";
+  else if (!field && !ctrl && !event.altKey) {
+    const choice = { a: "ansi", s: "oem", "6": "utf-16le", "7": "utf-8" }[key];
+    if (choice) { event.preventDefault(); chooseEncoding(choice); return; }
+    action = { n: "next-file", p: "previous-file", w: "wrap", "1": "text", "3": "hex", q: "close" }[key];
+    if (!action && target !== $("contents") && (key === "arrowleft" || key === "arrowright")) {
+      event.preventDefault();
+      variant = (variant + (key === "arrowleft" ? -1 : 1) + variants.length) % variants.length;
+      setVariant();
+      return;
+    }
+  }
+  if (action) { event.preventDefault(); act(action); }
+});
+
+setVariant();
+render();
+</script>
+</body>
+</html>

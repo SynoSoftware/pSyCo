@@ -27,12 +27,12 @@ they do not configure a real proxy or connect to a file engine.
 
 ## Visual Studio
 
-Open `SynapseCommander.sln` at the repository root. Select **Debug | x64**,
+Open `pSyCo.sln` at the repository root. Select **Debug | x64**,
 set **SettingsSample** as the startup project, and use its unpackaged launch
 profile. Debug/Release configurations also include ARM64; x64 is the verified
 development target.
 
-The solution expects TinyTorrent2 beside SynapseCommander and includes the
+The solution expects the TinyTorrent2 checkout beside this checkout and includes the
 original TableView and Glyphs projects under Shared components. Their source is
 not copied. Visual Studio builds those projects in TinyTorrent2's own ignored
 `artifacts/` directory; this solution's projects build into its own `artifacts/`.

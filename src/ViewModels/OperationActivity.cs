@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Files;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 internal readonly record struct OperationAmount(ProgressUnit Unit, UInt128 Done, UInt128 Total)
 {
@@ -219,6 +219,46 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
             : $"Deleted {report.Items:N0} {(report.Items == 1 ? "item" : "items")}";
         if (report.Issues.Count != 0)
             message += $" · {report.Issues.Count:N0} need attention";
+        End(message);
+    }
+}
+
+internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> operation)
+    : OperationActivity(FileOperationKind.Rename, operation.Id, operation.StopAsync)
+{
+    internal RenameProgress Progress { get; private set; }
+    internal RenameReport? Report { get; private set; }
+    protected override OperationAmount? Amount =>
+        OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Done, (UInt128)Progress.Total);
+    protected override string Running => "Renaming";
+    protected override string? ProgressText => Progress.Total == 0 ? null : $"{Progress.Done:N0} of {Progress.Total:N0}";
+    protected override bool HasDetails => Report is { } report && (report.RecoveryFailure is not null || NeedAttention(report) != 0);
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    private static int NeedAttention(RenameReport report) =>
+        report.Outcomes.Count(static result => result is RenameOutcome.Failed or RenameOutcome.Duplicate);
+
+    private void Publish(RenameProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        var amount = Overall;
+        Progress = progress;
+        PublishMessage();
+        NotifyProgress(amount);
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(RenameReport report)
+    {
+        Report = report;
+        var renamed = report.Outcomes.Count(static result => result is RenameOutcome.Renamed);
+        var message = report.Stopped ? $"Rename stopped · {renamed:N0} renamed"
+            : $"Renamed {renamed:N0} {(renamed == 1 ? "item" : "items")}";
+        if (NeedAttention(report) is var failed and not 0)
+            message += $" · {failed:N0} need attention";
         End(message);
     }
 }

@@ -4,11 +4,11 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Syno.SynapseCommander.Services.Desktop;
+using Syno.SyCo.Services.Desktop;
 using Windows.Foundation;
 using Windows.Graphics;
 
-namespace Syno.SynapseCommander.Views;
+namespace Syno.SyCo.Views;
 
 public sealed partial class MainWindow
 {

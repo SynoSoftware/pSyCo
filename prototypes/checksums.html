@@ -1,0 +1,341 @@
+<!doctype html>
+<!-- Throwaway checksum prototype. Create checksum files, verify them, and verify a hash from the clipboard, over the Commander page.
+     Three placements, switchable with ?variant= and the bar at the bottom: dialog (modal dialogs), sheet (a side sheet and a results page),
+     panel (a bar above the active panel, and the results in the panel). No file is read or written. -->
+<html lang="en" data-variant="dialog">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pSyCo checksums prototype</title>
+<link rel="icon" href="../src/Assets/pSyCo.ico">
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --desk: #e8edf2; --chrome: #f2f5f8; --surface: #fff; --field: #fff; --ink: #202832;
+    --muted: #4a596a; --edge: #ccd6e0; --accent: #005fb8; --accent-ink: #fff; --hover: #e1edf9;
+    --marked: #d4e6f8; --warning: #8a5a00; --error: #a4262c; --success: #107c10;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --desk: #141b24; --chrome: #242e3a; --surface: #1d2632; --field: #18202a; --ink: #eaf0f6;
+    --muted: #b2c0cf; --edge: #465463; --accent: #92c9fc; --accent-ink: #0b2236; --hover: #34495e;
+    --marked: #2b4561; --warning: #f1c66b; --error: #ff9a91; --success: #8fd88f;
+  }
+  :root[data-theme="contrast"] {
+    color-scheme: dark;
+    --desk: #000; --chrome: #000; --surface: #000; --field: #000; --ink: #fff;
+    --muted: #fff; --edge: #fff; --accent: #ff0; --accent-ink: #000; --hover: #143f64;
+    --marked: #1aebff55; --warning: #ff0; --error: #ffb5de; --success: #3ff23f;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 12px; background: var(--desk); color: var(--ink); }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 20px; font-weight: 600; }
+  h2 { font-size: 16px; font-weight: 600; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  input[type="text"], select { min-height: 32px; padding: 4px 8px; min-width: 0; border: 1px solid var(--edge); border-bottom-color: var(--muted); border-radius: 4px; background: var(--field); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); margin: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .mono { font-family: "Cascadia Mono", Consolas, monospace; }
+
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 4px 12px; white-space: nowrap; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); cursor: pointer; }
+  .button:hover:not(:disabled) { background: var(--hover); }
+  .button:disabled { opacity: .5; cursor: default; }
+  .button.accent { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .button.accent:hover:not(:disabled) { filter: brightness(1.08); }
+  .button.danger:hover:not(:disabled), .button.danger:focus-visible { color: var(--error); }
+  .button.accent.danger:hover:not(:disabled), .button.accent.danger:focus-visible { background: var(--error); border-color: var(--error); color: var(--surface); filter: none; }
+  .icon-button { min-width: 32px; padding: 4px 6px; border-color: transparent; background: transparent; }
+  .icon { width: 20px; height: 20px; flex: none; margin-block: min(0px, calc((1lh - 20px) / 2)); stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon.success { color: var(--success); } .icon.warning { color: var(--warning); } .icon.error { color: var(--error); }
+  /* Equal widths, as wide as the widest, at the end of the row. */
+  .row-buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; justify-self: end; width: max-content; }
+
+  .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .preview-tools strong { margin-right: auto; }
+
+  /* The Commander page behind the checksum surfaces. */
+  .window { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 620px; border: 1px solid var(--edge); border-radius: 8px; background: var(--chrome); overflow: hidden; }
+  .caption { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--edge); }
+  .caption .muted { color: var(--muted); }
+  .body { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px; min-height: 0; }
+  .panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 6px; min-width: 0; min-height: 0; }
+  .path { padding: 5px 10px; border: 1px solid var(--edge); border-radius: 4px; background: var(--field); overflow-wrap: anywhere; }
+  .panel.active .listing { border-color: var(--accent); }
+  .listing { overflow: auto; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; }
+  th { position: sticky; top: 0; padding: 6px 8px; text-align: left; font-weight: 400; color: var(--muted); background: var(--chrome); border-bottom: 1px solid var(--edge); white-space: nowrap; }
+  td { padding: 4px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px; }
+  td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.marked { background: var(--marked); }
+  tr.focused td:first-child { box-shadow: inset 2px 0 var(--accent); }
+  .outcome { display: inline-flex; align-items: center; gap: 8px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 6px 12px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 13px; }
+  .keys kbd { font: inherit; color: var(--ink); }
+
+  /* Shared parts of every surface. */
+  .form { display: grid; gap: 14px; }
+  .form fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; min-width: 0; }
+  .form legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+  .choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 14px; }
+  .choices label, .checks label { display: inline-flex; align-items: center; gap: 8px; }
+  .checks { display: grid; gap: 6px; }
+  .note { color: var(--muted); }
+  .notice { display: flex; align-items: flex-start; gap: 8px; }
+  .summary { display: flex; align-items: center; gap: 8px; }
+  .summary span { flex: 1; min-width: 0; }
+  progress { width: 100%; height: 6px; accent-color: var(--accent); }
+  .results { max-height: 300px; overflow: auto; border: 1px solid var(--edge); border-radius: 4px; background: var(--surface); }
+  .results tr.problem { font-weight: 600; }
+  .results-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .results-tools .row-buttons { margin-left: auto; }
+
+  /* Dialog: each surface is a modal dialog over the page. */
+  .dialog { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; background: #0005; }
+  .dialog > section { width: min(640px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; display: grid; gap: 16px; padding: 20px 24px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 32px #0005; }
+
+  /* Sheet: Create and the clipboard choice fold out from the right; the results replace the panels as a page. */
+  .sheet { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(420px, 100%); overflow: auto; display: grid; align-content: start; gap: 16px; padding: 16px 20px; border-left: 1px solid var(--edge); background: var(--surface); box-shadow: -8px 0 24px #0003; }
+  .sheet .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page { position: absolute; inset: 0; z-index: 4; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 12px; padding: 12px 16px; background: var(--chrome); }
+  .page .results { max-height: none; }
+
+  /* Panel: a bar above the active panel; the results take the panel's listing. */
+  .bar { display: grid; gap: 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 4px; background: var(--surface); }
+  .bar .form { gap: 10px; }
+  .bar .choices { grid-template-columns: repeat(5, max-content); }
+  .bar .compact { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+
+  .switcher { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 10px; padding: 6px 10px; color: #fff; background: #111c; border-radius: 999px; box-shadow: 0 4px 16px #0006; }
+  .switcher button { border: 0; background: transparent; color: inherit; font-size: 16px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="preview-tools">
+  <strong>Checksums prototype (throwaway, no files are read)</strong>
+  <label>Surface <select id="surface">
+    <option value="create">Create checksum files</option>
+    <option value="exists">Create: the checksum file exists</option>
+    <option value="running">Verify: running</option>
+    <option value="problems">Verify: some files fail</option>
+    <option value="match">Verify: every file matches</option>
+    <option value="clipboard">Verify a hash from the clipboard</option>
+  </select></label>
+  <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="contrast">High contrast</option></select></label>
+</div>
+
+<main class="window" id="window" aria-label="pSyCo">
+  <header class="caption"><img src="../src/Assets/pSyCo.Mark.png" width="24" height="24" alt=""><strong>pSyCo</strong><span class="muted">Commander</span></header>
+  <div class="body">
+    <section class="panel active" id="left" aria-label="Left panel">
+      <div id="left-bar"></div>
+      <div class="path">D:\Photos\2026-12 Lisbon</div>
+      <div class="listing" id="left-listing"></div>
+    </section>
+    <section class="panel" aria-label="Right panel">
+      <div></div>
+      <div class="path">E:\Backup\Photos\2026-12 Lisbon</div>
+      <div class="listing" id="right-listing"></div>
+    </section>
+    <div id="overlay"></div>
+  </div>
+  <footer class="keys"><span><kbd>F3</kbd> View</span><span><kbd>F4</kbd> Edit</span><span><kbd>F5</kbd> Copy</span><span><kbd>F6</kbd> Move</span><span><kbd>F7</kbd> New folder</span><span><kbd>F8</kbd> Delete</span><span id="feedback" role="status" aria-live="polite"></span></footer>
+</main>
+
+<aside class="switcher" aria-label="Prototype variant">
+  <button data-variant-step="-1" aria-label="Previous layout">←</button><span id="variant-name"></span><button data-variant-step="1" aria-label="Next layout">→</button>
+</aside>
+
+<script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const glyphs = {
+  create: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/>',
+  replace: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  up: '<path d="m18 15-6-6-6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  match: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  mismatch: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  missing: '<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  busy: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
+};
+const svg = (name, tone = "") => `<svg class="icon ${tone}" viewBox="0 0 24 24" aria-hidden="true">${glyphs[name]}</svg>`;
+const button = (icon, word, action, { accent = false, danger = false, title = "", disabled = false } = {}) =>
+  `<button class="button${accent ? " accent" : ""}${danger ? " danger" : ""}" data-action="${action}" title="${title}" ${disabled ? "disabled" : ""}>${svg(icon)}${word}</button>`;
+const escapeHtml = text => String(text).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+
+const files = [
+  ["DSC_0001.JPG", 4812331], ["DSC_0002.JPG", 5120044], ["DSC_0003.JPG", 4990201], ["DSC_0004.JPG", 5233190],
+  ["DSC_0005.JPG", 4710655], ["DSC_0006.JPG", 5381022], ["DSC_0007.JPG", 5002918], ["DSC_0008.JPG", 4877410],
+  ["IMG_4410.HEIC", 2210933], ["VID_0009.MP4", 81233001], ["Raw", null]
+];
+const sizeText = size => size === null ? "<folder>" : size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
+// Verify outcomes for the "some files fail" sample, one per line of 2026-12 Lisbon.sha256.
+const outcomes = [
+  ["DSC_0001.JPG", "match"], ["DSC_0002.JPG", "match"], ["DSC_0003.JPG", "mismatch"], ["DSC_0004.JPG", "match"],
+  ["DSC_0005.JPG", "match"], ["DSC_0006.JPG", "match"], ["DSC_0007.JPG", "failed"], ["DSC_0008.JPG", "match"],
+  ["IMG_4410.HEIC", "match"], ["VID_0009.MP4", "match"], ["Raw\\DSC_0010.NEF", "missing"], ["Raw\\DSC_0011.NEF", "match"],
+  ["notes.txt", "unsupported"]
+];
+const outcomeText = {
+  match: ["match", "success", "Matches"],
+  mismatch: ["mismatch", "error", "Changed: the checksum is different"],
+  failed: ["alert", "error", "Can't be read: the file is in use"],
+  missing: ["missing", "warning", "Missing"],
+  unsupported: ["alert", "warning", "Not checked: SHA224 isn't supported"]
+};
+const kinds = [["Crc32", "CRC32 (SFV)", ".sfv"], ["Md5", "MD5", ".md5"], ["Sha1", "SHA1", ".sha"], ["Sha256", "SHA256", ".sha256"], ["Sha384", "SHA384", ".sha384"],
+  ["Sha512", "SHA512", ".sha512"], ["Sha3_256", "SHA3-256", ".sha3_256"], ["Sha3_384", "SHA3-384", ".sha3_384"], ["Sha3_512", "SHA3-512", ".sha3_512"], ["Blake3", "BLAKE3", ".blake3"]];
+
+const state = { kind: "Sha256", layout: "single", append: false, unix: false, utf8: false, problemsOnly: false, focus: 2, running: 0 };
+
+function drawPanels(results) {
+  const left = results
+    ? `<table><thead><tr><th>Name</th><th>Checksum</th></tr></thead><tbody>${shown(results).map(([name, outcome], i) => row(name, outcome, i)).join("")}</tbody></table>`
+    : `<table><thead><tr><th>Name</th><th class="number">Size</th></tr></thead><tbody>${files.map(([name, size], i) => `<tr class="${i < 10 ? "marked" : ""} ${i === 0 ? "focused" : ""}"><td>${name}</td><td class="number">${sizeText(size)}</td></tr>`).join("")}<tr><td>2026-12 Lisbon.sha256</td><td class="number">1 KB</td></tr></tbody></table>`;
+  $("left-listing").innerHTML = left;
+  $("right-listing").innerHTML = `<table><thead><tr><th>Name</th><th class="number">Size</th></tr></thead><tbody>${files.slice(0, 6).map(([name, size]) => `<tr><td>${name}</td><td class="number">${sizeText(size)}</td></tr>`).join("")}</tbody></table>`;
+}
+function shown(results) { return state.problemsOnly ? results.filter(([, o]) => o !== "match") : results; }
+function row(name, outcome, index) {
+  const [icon, tone, text] = outcomeText[outcome];
+  const problem = outcome !== "match";
+  return `<tr class="${problem ? "problem marked" : ""} ${index === state.focus ? "focused" : ""}"><td>${escapeHtml(name)}</td><td><span class="outcome">${svg(icon, tone)}${text}</span></td></tr>`;
+}
+
+// The surfaces. Each returns its content; the variant decides where it shows.
+function createForm(exists) {
+  const ext = kinds.find(([id]) => id === state.kind)[2];
+  const target = state.layout === "single" ? `D:\\Photos\\2026-12 Lisbon\\2026-12 Lisbon${ext}` : state.layout === "file" ? `D:\\Photos\\2026-12 Lisbon\\*${state.append ? ".*" : ""}${ext}` : `One in each folder, named after it`;
+  return `
+    <div class="form">
+      <div><h2>Create checksum files</h2><p class="note">10 files and 1 folder, 132 MB, from D:\\Photos\\2026-12 Lisbon. The folder's files are read too.</p></div>
+      <fieldset><legend>Method</legend><div class="choices">${kinds.map(([id, label]) => `<label><input type="radio" name="kind" value="${id}" ${id === state.kind ? "checked" : ""}>${label}</label>`).join("")}</div></fieldset>
+      <fieldset><legend>Write</legend><div class="checks">
+        <label><input type="radio" name="layout" value="single" ${state.layout === "single" ? "checked" : ""}>One checksum file for all files</label>
+        <label><input type="radio" name="layout" value="file" ${state.layout === "file" ? "checked" : ""}>One checksum file for each file</label>
+        <label><input type="radio" name="layout" value="folder" ${state.layout === "folder" ? "checked" : ""}>One checksum file in each folder</label>
+      </div></fieldset>
+      <fieldset><legend>Save to</legend><input type="text" class="mono" value="${escapeHtml(target)}" ${state.layout === "folder" ? "disabled" : ""} aria-label="Checksum file">
+        <div class="checks">
+          ${state.layout === "file" ? `<label><input type="checkbox" data-option="append" ${state.append ? "checked" : ""}>Keep the file's extension (photo.jpg${ext})</label>` : ""}
+          <label><input type="checkbox" data-option="utf8" ${state.utf8 ? "checked" : ""}>Always UTF-8</label>
+          <label><input type="checkbox" data-option="unix" ${state.unix ? "checked" : ""}>Unix format: LF line ends and / in paths</label>
+        </div></fieldset>
+      ${exists ? `<p class="notice">${svg("alert", "warning")}<span>2026-12 Lisbon${ext} exists in this folder. Replace writes a new one in its place when the files are read.</span></p>` : ""}
+      <div class="row-buttons">${button("close", "Cancel", "cancel", { title: "Close without creating (Esc)" })}${exists
+        ? button("replace", "Replace", "start", { accent: true, danger: true, title: `Replace 2026-12 Lisbon${ext} with new checksums` })
+        : button("create", "Create", "start", { accent: true, title: "Read the files and write the checksums (Enter)" })}</div>
+    </div>`;
+}
+function verifyContent(sample) {
+  const results = sample === "match" ? outcomes.map(([n]) => [n, "match"]).filter(([n]) => n !== "notes.txt") : outcomes;
+  if (sample === "running") {
+    return `<div class="form"><div><h2>Verify checksums</h2><p class="note">2026-12 Lisbon.sha256, 13 lines</p></div>
+      <div class="summary">${svg("busy")}<span>Checking 5 of 13 files, 24.6 MB of 132 MB.</span></div><progress value="24.6" max="132"></progress>
+      <div class="results"><table><thead><tr><th>File</th><th>Checksum</th></tr></thead><tbody>${outcomes.slice(0, 4).map(([n, o], i) => row(n, o, -1)).join("")}</tbody></table></div>
+      <div class="row-buttons">${button("stop", "Stop", "stop", { title: "Stop after the file that is being read. The results so far stay." })}</div></div>`;
+  }
+  const count = kind => results.filter(([, o]) => o === kind).length;
+  const parts = [`${count("match")} of ${results.length} files match.`];
+  if (count("mismatch")) parts.push(`${count("mismatch")} changed.`);
+  if (count("missing")) parts.push(`${count("missing")} missing.`);
+  if (count("failed")) parts.push(`${count("failed")} can't be read.`);
+  if (count("unsupported")) parts.push(`${count("unsupported")} not checked.`);
+  const problems = results.length - count("match");
+  return `<div class="form"><div><h2>Verify checksums</h2><p class="note">2026-12 Lisbon.sha256, ${results.length} lines. ${problems ? "The files that fail are marked in the panel." : ""}</p></div>
+    <div class="summary">${svg(problems ? "alert" : "match", problems ? "error" : "success")}<span>${parts.join(" ")}</span></div>
+    <div class="results-tools">
+      <label><input type="checkbox" data-option="problemsOnly" ${state.problemsOnly ? "checked" : ""} ${problems ? "" : "disabled"}> Problems only</label>
+      <button class="button icon-button" data-action="previous" title="Previous problem (Ctrl+Up)" aria-label="Previous problem" ${problems ? "" : "disabled"}>${svg("up")}</button>
+      <button class="button icon-button" data-action="next" title="Next problem (Ctrl+Down)" aria-label="Next problem" ${problems ? "" : "disabled"}>${svg("down")}</button>
+      <div class="row-buttons">${button("copy", "Copy", "copy", { title: "Copy the shown lines (Ctrl+C)" })}${button("close", "Close", "cancel", { title: "Close (Esc)" })}</div>
+    </div>
+    <div class="results"><table><thead><tr><th>File</th><th>Checksum</th><th>Line</th></tr></thead><tbody>${shown(results).map(([n, o]) => {
+      const index = results.findIndex(([name]) => name === n);
+      return row(n, o, index).replace("</tr>", `<td class="number">${index + 1}</td></tr>`);
+    }).join("")}</tbody></table></div></div>`;
+}
+function clipboardForm() {
+  return `<div class="form"><div><h2>Verify checksum</h2><p class="note">VID_0009.MP4 against the checksum on the clipboard:</p><p class="mono">9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08</p></div>
+    <fieldset><legend>Method</legend><p class="note">64 digits fit three methods. Choose the one that made it.</p><div class="checks">
+      <label><input type="radio" name="clip" checked>SHA256</label><label><input type="radio" name="clip">SHA3-256</label><label><input type="radio" name="clip">BLAKE3</label>
+      <label><input type="radio" name="clip">Try all three (slower: the file is read once, with three checksums)</label></div></fieldset>
+    <div class="row-buttons">${button("close", "Cancel", "cancel", { title: "Close (Esc)" })}${button("check", "Verify", "start", { accent: true, title: "Read the file and compare (Enter)" })}</div></div>`;
+}
+
+function draw() {
+  const surface = $("surface").value;
+  const variant = root.dataset.variant;
+  const results = surface === "problems" ? outcomes : surface === "match" ? outcomes.filter(([n]) => n !== "notes.txt").map(([n]) => [n, "match"]) : null;
+  const content = surface === "create" ? createForm(false) : surface === "exists" ? createForm(true) : surface === "clipboard" ? clipboardForm() : verifyContent(surface);
+  const isResult = ["running", "problems", "match"].includes(surface);
+  $("overlay").innerHTML = ""; $("left-bar").innerHTML = "";
+  drawPanels(variant === "panel" && isResult && surface !== "running" ? results : null);
+  if (variant === "dialog") $("overlay").innerHTML = `<div class="dialog"><section role="dialog" aria-modal="true">${content}</section></div>`;
+  else if (variant === "sheet") $("overlay").innerHTML = isResult ? `<div class="page">${content}</div>` : `<aside class="sheet" role="dialog">${content}</aside>`;
+  else $("left-bar").innerHTML = `<div class="bar">${isResult && surface !== "running" ? content.replace(/<div class="results">[\s\S]*<\/div><\/div>$/, "</div>") : content}</div>`;
+  $("window").querySelector("[data-action='start'], [data-action='cancel'], input")?.focus();
+}
+
+const variants = [["dialog", "A · Dialogs"], ["sheet", "B · Side sheet and results page"], ["panel", "C · Bar above the panel"]];
+let variant = Math.max(0, variants.findIndex(([id]) => id === new URLSearchParams(location.search).get("variant")));
+function applyVariant() {
+  const [id, label] = variants[variant];
+  root.dataset.variant = id;
+  $("variant-name").textContent = label;
+  try { const url = new URL(location.href); url.searchParams.set("variant", id); window.history.replaceState(null, "", url); } catch { }
+  draw();
+}
+
+document.addEventListener("change", event => {
+  const input = event.target;
+  if (input.name === "kind") state.kind = input.value;
+  else if (input.name === "layout") state.layout = input.value;
+  else if (input.dataset.option) state[input.dataset.option] = input.checked;
+  else if (input.id === "theme") root.dataset.theme = input.value;
+  else if (input.id !== "surface") return;
+  draw();
+});
+document.addEventListener("click", event => {
+  const target = event.target.closest("button");
+  if (!target) return;
+  if (target.dataset.variantStep) { variant = (variant + Number(target.dataset.variantStep) + variants.length) % variants.length; applyVariant(); return; }
+  const action = target.dataset.action;
+  const say = text => $("feedback").textContent = text;
+  if (action === "cancel") { say("Closed. Nothing was written."); $("overlay").innerHTML = ""; $("left-bar").innerHTML = ""; drawPanels(null); }
+  else if (action === "start" && $("surface").value.startsWith("create") || action === "start" && $("surface").value === "exists") {
+    say("Creating checksums runs as an operation in the Transfers lane; its progress shows in the status bar.");
+    $("surface").value = "running"; draw();
+  } else if (action === "start") {
+    // A hash from the clipboard checks one file; its outcome is one line, so it needs no results list.
+    $("overlay").innerHTML = ""; $("left-bar").innerHTML = ""; drawPanels(null);
+    say("VID_0009.MP4 matches the SHA256 checksum from the clipboard.");
+  }
+  else if (action === "stop") { say("Stopped after DSC_0005.JPG. The results so far stay."); $("surface").value = "problems"; draw(); }
+  else if (action === "copy") say("Copied the shown lines.");
+  else if (action === "next" || action === "previous") {
+    const problems = outcomes.map(([, o], i) => o !== "match" ? i : -1).filter(i => i >= 0);
+    const at = problems.indexOf(state.focus);
+    state.focus = problems[(at + (action === "next" ? 1 : -1) + problems.length) % problems.length];
+    draw();
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.target.matches("input, select")) return;
+  if (event.ctrlKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) { event.preventDefault(); document.querySelector(`[data-action='${event.key === "ArrowDown" ? "next" : "previous"}']`)?.click(); return; }
+  if (event.key === "Escape") { document.querySelector("[data-action='cancel']")?.click(); return; }
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") { variant = (variant + (event.key === "ArrowLeft" ? -1 : 1) + variants.length) % variants.length; applyVariant(); }
+});
+$("surface").addEventListener("change", () => { state.problemsOnly = false; draw(); });
+applyVariant();
+</script>
+</body>
+</html>

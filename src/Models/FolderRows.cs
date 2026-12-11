@@ -2,7 +2,7 @@ using System.Collections;
 using System.ComponentModel;
 using Syno.Files;
 
-namespace Syno.SynapseCommander.Models;
+namespace Syno.SyCo.Models;
 
 internal readonly record struct FolderLocation(string Path, string? BasePath = null);
 internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus)
@@ -10,8 +10,28 @@ internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnly
     internal FolderRows Folder => View.Folder;
     internal IReadOnlyList<EntryRow> Visible => View.Rows(ShowHidden);
     internal bool Contains(EntryRow row) => View.Contains(row, ShowHidden);
+
+    internal IEnumerable<FolderEntry> SelectedEntries(CancellationToken token)
+    {
+        IReadOnlyList<object> targets = Marks.Count != 0 ? Marks : Focus is { } focus ? [focus] : [];
+        foreach (var target in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            if (target is EntryRow row && Contains(row))
+                yield return row.Entry;
+        }
+    }
 }
 internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right);
+
+internal abstract record CompareTargets
+{
+    private CompareTargets() { }
+
+    internal sealed record Pair(string Left, string Right) : CompareTargets;
+    internal sealed record First(string Path) : CompareTargets;
+    internal sealed record None : CompareTargets;
+}
 
 internal sealed class FolderView(FolderRows folder, HashSet<EntryRow>? taken = null,
     IReadOnlyList<EntryRow>? entries = null, IReadOnlyList<EntryRow>? ordinary = null)
@@ -147,13 +167,20 @@ public sealed class EntryRow : INotifyPropertyChanged
 {
     private FolderTotals? _totals;
 
-    internal EntryRow(FolderEntry entry, FolderTotals? totals = null)
+    internal EntryRow(FolderEntry entry, string folder, FolderTotals? totals = null)
     {
         Entry = entry;
+        Folder = folder;
         _totals = totals;
     }
 
     internal FolderEntry Entry { get; }
+
+    /// <summary>
+    /// The folder that lists the entry. With the name it identifies the row, so a panel's table
+    /// sees another folder as a different list even where both hold an entry of the same name.
+    /// </summary>
+    internal string Folder { get; }
     internal FolderTotals? Totals => Volatile.Read(ref _totals);
     internal bool HasIndexedSize => Totals is { Bytes: not null, Source: FolderSizeSource.Index };
     internal bool IsHiddenOrSystem => (Entry.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0;
@@ -169,6 +196,9 @@ public sealed class EntryRow : INotifyPropertyChanged
         _ => Entry.IsDirectory ? "Folder" : string.Empty
     };
     public string ModifiedText => Modified?.ToLocalTime().ToString("g") ?? string.Empty;
+
+    // A list row's accessible name is its item's text, so a screen reader reads the name.
+    public override string ToString() => Name;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

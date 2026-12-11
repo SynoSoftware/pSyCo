@@ -7,6 +7,7 @@ using Syno.Index;
 
 CheckQueries();
 CheckWholeNameRegex();
+CheckSearchRegexTranslation();
 CheckExportFormats();
 CheckExportFolderTable();
 await CheckFolderSizesAsync();
@@ -137,6 +138,36 @@ static void CheckWholeNameRegex()
         Require(query.Clauses is [[{ Test: QueryTest.Text regex }]] && regex == new QueryTest.Text(field, expected),
             $"Whole-name regex '{pattern}' must retain its target and leave both anchors active.");
     }
+}
+
+// Multi-Rename runs Search's regex: syntax on .NET, so a pattern must mean the same or be refused.
+static void CheckSearchRegexTranslation()
+{
+    (string Pattern, string Expected)[] translated =
+    [
+        (@"(\w+)-(?<day>\d+)", @"(\w+)-(?<day>\d+)"),
+        (@"(?P<year>\d{4})-(?P<m>\d\d)", @"(?<year>\d{4})-(?<m>\d\d)"),
+        (@"\x{e9}\u{1F600}\U0001F600", @"\u00E9(?:\uD83D\uDE00)(?:\uD83D\uDE00)"),
+        (@"\pL\PN\p{^Uppercase_Letter}\p{gc=Nd}\p{gc!=Nd}", @"\p{L}\P{N}\P{Lu}\p{Nd}\P{Nd}"),
+        (@"[[:alpha:][:digit:]_]", @"[A-Za-z0-9_]"),
+        (@"[^[:space:]]", @"[^\t\n\v\f\r\x20]"),
+        (@"[]a]", @"[\]a]"),
+        (@"(?iR)a(?R)b(?u)c(?-i:d)", @"(?i)abc(?-i:d)"),
+        ("(?x) [ a b ] # c", "(?x) [ab] # c"),
+        (@"(?x:[ a ])[ b]", @"(?x:[a])[ b]")
+    ];
+    foreach (var (pattern, expected) in translated)
+        Require(SearchRegex.Translate(pattern) is RegexTranslation.Ready { Pattern: var actual } && actual == expected,
+            $"Regex '{pattern}' must translate to '{expected}'.");
+
+    (string Pattern, int Offset)[] refused =
+    [
+        (@"\pL\p{Greek}", 3), (@"[[:^alpha:]]", 1), (@"[a-z&&[^aeiou]]", 4), (@"[a[bc]]", 2), (@"a\<b", 1),
+        (@"\b{start}", 0), (@"(?U)a+", 2), (@"(?-u:\w)", 3), (@"\x{110000}", 0), (@"[\x{1F600}]", 1)
+    ];
+    foreach (var (pattern, offset) in refused)
+        Require(SearchRegex.Translate(pattern) is RegexTranslation.Unsupported { Offset: var actual } && actual == offset,
+            $"Regex '{pattern}' must be refused at {offset}, because .NET would read it differently.");
 }
 
 static void CheckExportFormats()
@@ -359,7 +390,7 @@ static async Task CheckSearchFailuresAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckScopedSearchAsync()
 {
-    var root = Directory.CreateTempSubdirectory("psyco-search");
+    var root = Directory.CreateTempSubdirectory("syco-search");
     try
     {
         var scope = root.CreateSubdirectory("scope");
@@ -504,7 +535,7 @@ static async Task CheckSearchNavigationAsync()
 
 static async Task CheckSearchExportAsync()
 {
-    var folder = Directory.CreateTempSubdirectory("psyco-export");
+    var folder = Directory.CreateTempSubdirectory("syco-export");
     try
     {
         var destination = Path.Join(folder.FullName, "results.csv");

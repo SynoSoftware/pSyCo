@@ -13,7 +13,7 @@ public sealed partial class IndexClient
         t = "Hello",
         proto_min = ProtocolVersion,
         proto_max = ProtocolVersion,
-        client = "SynapseCommander"
+        client = "pSyCo"
     });
     private static readonly byte[] Status = """{"t":"Status","links_held":null}"""u8.ToArray();
     private static readonly byte[] StatusWithLinks = """{"t":"Status","links_held":0}"""u8.ToArray();

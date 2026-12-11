@@ -206,7 +206,7 @@ internal static class QueueChecks
     [SupportedOSPlatform("windows")]
     private static void CheckLocalVolume()
     {
-        var directory = Directory.CreateTempSubdirectory("SynapseCommander-Volume-");
+        var directory = Directory.CreateTempSubdirectory("pSyCo-Volume-");
         try
         {
             var child = directory.CreateSubdirectory("child");

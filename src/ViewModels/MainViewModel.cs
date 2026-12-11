@@ -1,9 +1,9 @@
 using System.ComponentModel;
 using Syno.Files;
-using Syno.SynapseCommander.Commands;
-using Syno.SynapseCommander.Services.Desktop;
+using Syno.SyCo.Commands;
+using Syno.SyCo.Services.Desktop;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 public sealed class MainViewModel : INotifyPropertyChanged
 {
@@ -11,11 +11,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     internal MainViewModel(Action exit, Commander commander, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete = null,
-        Func<Tab, FileOperationKind, Task>? requestTransfer = null)
+        Func<Tab, FileOperationKind, Task>? requestTransfer = null, Action<Side>? editPath = null)
     {
         Commander = commander;
         CommandLine = new(commander, CommandPrompt.LaunchAsync);
-        Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer);
+        Commands = new(this, exit, showMenu, requestName, requestDelete, requestTransfer, editPath);
     }
 
     public PageId Page => _history[^1];

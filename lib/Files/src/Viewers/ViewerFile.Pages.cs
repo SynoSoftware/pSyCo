@@ -18,7 +18,7 @@ public sealed partial class ViewerFile
         return Task.Run<IReadOnlyList<ViewerTextLine>>(async () =>
         {
             var start = Math.Max(offset, GetTextStart(encoding));
-            var decoder = ViewerFormat.DecodeWith(encoding ?? Format.Encoding);
+            var decoder = ViewerEncodings.Resolve(encoding ?? Format.Encoding);
             var remainingInBlock = BlockSize - (int)(start % BlockSize);
             var capacity = Math.Max(remainingInBlock, ViewerTextLine.Lookahead);
             var bytes = ArrayPool<byte>.Shared.Rent(capacity);

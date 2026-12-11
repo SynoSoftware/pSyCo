@@ -4,6 +4,12 @@ using Syno.Files;
 if (OperatingSystem.IsWindows())
 {
     await ViewerChecks.RunAsync();
+    await BinaryComparisonChecks.RunAsync();
+    await TextComparisonChecks.RunAsync();
+    await RenameRuleChecks.RunAsync();
+    await RenameBatchChecks.RunAsync();
+    await ChecksumChecks.RunAsync();
+    await ArchiveChecks.RunAsync();
     CheckTransferDestination();
     await CheckEntryEditsAsync();
     await CheckDirectMoveAsync();
@@ -48,7 +54,7 @@ await QueueChecks.RunAsync();
 await CheckTransferProgressAsync();
 CheckFolderComparison();
 
-var directory = Directory.CreateTempSubdirectory("SynapseCommander-Files-");
+var directory = Directory.CreateTempSubdirectory("pSyCo-Files-");
 try
 {
     var child = directory.CreateSubdirectory("child");
@@ -124,7 +130,7 @@ Console.WriteLine("PASS: folder listing pages, observed deletion, release, and e
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeleteAdmissionAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-DeleteAdmission-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-DeleteAdmission-");
     try
     {
         using var parent = ((EntryOpen.Opened)EntryHandle.OpenParent(root.FullName)).Entry;
@@ -251,7 +257,7 @@ static async Task CheckDeleteAdmissionAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeleteWalkAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-DeleteWalk-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-DeleteWalk-");
     try
     {
         var selected = root.CreateSubdirectory("selected");
@@ -550,8 +556,11 @@ static async Task CheckReviewedDeleteAsync()
             "Could not dismiss the completed Delete with an unrelated replacement.");
 
         var conflict = selected.Single(static entry => entry.Name == "conflict.bin");
-        var second = operations.StartCopy(new(from, to, [conflict], ExistingFiles.Ask), deadline.Token);
-        await WaitForTransferAsync(second, static progress => progress.Questions.Count == 1, deadline.Token);
+        // A Copy is saved at Exit only after it has changed a file, so this one creates fresh.bin before Exit.
+        File.WriteAllBytes(Path.Join(from, "fresh.bin"), [9]);
+        var fresh = new FolderEntry("fresh.bin", FileAttributes.Normal, null, null);
+        var second = operations.StartCopy(new(from, to, [fresh, conflict], ExistingFiles.Ask), deadline.Token);
+        await WaitForTransferAsync(second, static progress => progress is { Questions.Count: 1, Counts.Completed: 1 }, deadline.Token);
         var assigned = await operations.ReviewDeleteAsync(listing.Reference, [conflict], deadline.Token);
         var pending = operations.QueueDelete(assigned, deadline.Token);
         var existing = destination.ReadPage(0, FolderListing.PageLimit).Rows.ToArray()
@@ -601,8 +610,9 @@ static async Task CheckReviewedDeleteAsync()
         Check(await restored.Completion.WaitAsync(deadline.Token) is { Items: 1, Issues.Count: 0, Stopped: false } &&
               !File.Exists(Path.Join(from, conflict.Name)),
             "Continue did not release the verified source after the resumed Copy ran.");
-        Check(await resumed.Completion.WaitAsync(deadline.Token) is
-            { Details: [TransferItem.Edit { Outcome: EntryEditOutcome.Applied }], Replacements.Count: 1 },
+        Check(await resumed.Completion.WaitAsync(deadline.Token) is { Details: [_, _] details, Replacements.Count: 1 } &&
+              details.Count(static item => item is TransferItem.Edit { Outcome: EntryEditOutcome.Applied }) == 1 &&
+              details.Count(static item => item is TransferItem.Kept { AlreadyCurrent: true }) == 1,
             "The resumed Copy did not report the identity of its replacement.");
         Check(await restoredTarget.Completion.WaitAsync(deadline.Token) is { Items: 1, Issues.Count: 0, Stopped: false } &&
               !File.Exists(Path.Join(to, existing.Name)), "Continue did not release the held destination after Copy ran.");
@@ -698,15 +708,19 @@ static async Task CheckNestedReviewedDeleteAsync()
         var ready = Path.Join(from.FullName, "ready.bin");
         File.WriteAllBytes(held, [1, 2]);
         File.WriteAllBytes(ready, [3]);
+        // A Copy is saved at Exit only after it has changed a file, so the Copy creates fresh.bin before Exit.
+        File.WriteAllBytes(Path.Join(from.FullName, "fresh.bin"), [5]);
         File.WriteAllBytes(Path.Join(to, "held.bin"), [4]);
         var folders = new Folders(index: null);
         await using var source = await folders.RefreshAsync(from.FullName, deadline.Token);
         await using var ancestor = await folders.RefreshAsync(root.FullName, deadline.Token);
-        var file = source.ReadPage(0, FolderListing.PageLimit).Rows.ToArray().Single(row => row.Entry.Name == "held.bin").Entry;
+        var rows = source.ReadPage(0, FolderListing.PageLimit).Rows.ToArray();
+        var file = rows.Single(row => row.Entry.Name == "held.bin").Entry;
+        var fresh = rows.Single(row => row.Entry.Name == "fresh.bin").Entry;
         var folder = ancestor.ReadPage(0, FolderListing.PageLimit).Rows.ToArray().Single(row => row.Entry.Name == from.Name).Entry;
         operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
-        var copy = operations.StartCopy(new(from.FullName, to, [file], ExistingFiles.Ask), deadline.Token);
-        await WaitForTransferAsync(copy, static progress => progress.Questions.Count == 1, deadline.Token);
+        var copy = operations.StartCopy(new(from.FullName, to, [fresh, file], ExistingFiles.Ask), deadline.Token);
+        await WaitForTransferAsync(copy, static progress => progress is { Questions.Count: 1, Counts.Completed: 1 }, deadline.Token);
         var review = await operations.ReviewDeleteAsync(ancestor.Reference, [folder], deadline.Token);
         Check(review is { SelectedEntries: 1, Reviewed: not null }, "Queue did not accept the folder with a held child.");
         var remove = operations.QueueDelete(review, deadline.Token);
@@ -725,9 +739,12 @@ static async Task CheckNestedReviewedDeleteAsync()
         var resumed = operations.ContinueTransfer(savedCopy, deadline.Token);
         var waiting = await WaitForTransferAsync(resumed, static progress => progress.Questions.Count == 1, deadline.Token);
         Check(resumed.Answer(waiting.Questions.Keys.Single(), TransferDecision.KeepBoth), "Could not resolve the resumed conflict.");
-        Check(await continued.Completion.WaitAsync(deadline.Token) is { Stopped: false, Items: 2, Issues.Count: 0 } &&
-              !Directory.Exists(from.FullName) && File.ReadAllBytes(Path.Join(to, "held (2).bin")) is [1, 2],
-            "Continue did not remove the copied child and its empty folder.");
+        // The resumed Copy reports fresh.bin as already current, which does not prove a read, so the Delete keeps it.
+        Check(await continued.Completion.WaitAsync(deadline.Token) is
+                  { Stopped: false, Items: 1, Issues: [{ Outcome: DeleteOutcome.KeptForTransfer } kept] } &&
+              kept.Path == Path.Join(from.Name, "fresh.bin") && !File.Exists(held) &&
+              File.ReadAllBytes(Path.Join(to, "held (2).bin")) is [1, 2],
+            "Continue did not remove the copied child, or removed a source the resumed Copy did not read.");
     }
     finally
     {
@@ -860,7 +877,7 @@ static async Task CheckHeldDeleteAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckFlushedCopy()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-FlushedCopy-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-FlushedCopy-");
     try
     {
         var target = root.CreateSubdirectory("target");
@@ -971,7 +988,7 @@ static async Task CheckMoveAdmissionAsync()
     if (!Path.IsPathFullyQualified(second) || !Directory.Exists(second))
         throw new InvalidOperationException("The second test volume must name an existing absolute folder.");
 
-    var source = Directory.CreateTempSubdirectory("SynapseCommander-MoveAdmission-");
+    var source = Directory.CreateTempSubdirectory("pSyCo-MoveAdmission-");
     var destination = Path.Join(second, source.Name);
     try
     {
@@ -1031,7 +1048,7 @@ static async Task CheckMoveAdmissionAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckMoveCommit()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-MoveCommit-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-MoveCommit-");
     try
     {
         var from = root.CreateSubdirectory("from");
@@ -1092,7 +1109,7 @@ static void CheckMoveCommit()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckEntryDelete()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Delete-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Delete-");
     try
     {
         var selected = root.CreateSubdirectory("selected").FullName;
@@ -1170,7 +1187,7 @@ static void CheckEntryDelete()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckFileCopy()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Copy-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Copy-");
     try
     {
         var target = root.CreateSubdirectory("target");
@@ -1255,7 +1272,7 @@ static async Task CheckDestinationNamesAsync()
     var continuing = new DestinationNames(ExistingFiles.KeepBoth);
     var readInterrupted = Probe(other, existing with { Name = "REPORT.TAR (2).GZ" });
     Check(continuing.Reserve(source, source.Name, read: readInterrupted, continues: true) is
-        Placement.Current { Name: "report.tar (2).gz" }, "Continue did not find a numbered output for verification.");
+        Placement.Current { Name: "REPORT.TAR (2).GZ" }, "Continue did not find a numbered output, in its observed spelling, for verification.");
     var skip = new DestinationNames(ExistingFiles.Skip);
     var readFolder = Probe(existing, folder);
     Check(skip.Reserve(source, source.Name, read: readFolder) is Placement.Skip &&
@@ -1389,7 +1406,7 @@ static void CheckTransferDestination()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckEntryEditsAsync()
 {
-    var directory = Directory.CreateTempSubdirectory("SynapseCommander-Edits-");
+    var directory = Directory.CreateTempSubdirectory("pSyCo-Edits-");
     try
     {
         var parent = directory.FullName;
@@ -1484,7 +1501,7 @@ static async Task CheckEntryEditsAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDirectMoveAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Move-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Move-");
     try
     {
         var parent = root.FullName;
@@ -1556,7 +1573,7 @@ static async Task CheckDirectMoveAsync()
 static async Task CheckMoveSelectionAsync()
 {
     var operations = new FileOperations();
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-TransferSelection-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-TransferSelection-");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     try
     {
@@ -1626,7 +1643,7 @@ static async Task CheckMoveSelectionAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckCopySelectionAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-CopySelection-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-CopySelection-");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     try
     {
@@ -1690,7 +1707,7 @@ static async Task CheckCopySelectionAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckQueuedCopySelectionAsync()
 {
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-CopyIdentity-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-CopyIdentity-");
     try
     {
         var from = root.CreateSubdirectory("source");
@@ -3236,7 +3253,7 @@ static async Task CheckDirectoryReadAheadAsync()
 static async Task CheckMoveMergeAsync()
 {
     var operations = new FileOperations();
-    var root = Directory.CreateTempSubdirectory("SynapseCommander-Merge-");
+    var root = Directory.CreateTempSubdirectory("pSyCo-Merge-");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     try
     {

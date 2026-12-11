@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using Syno.SynapseCommander.Services.Desktop;
+using Syno.SyCo.Services.Desktop;
 
-namespace Syno.SynapseCommander.ViewModels;
+namespace Syno.SyCo.ViewModels;
 
 internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<PromptLaunch>> launch)
     : INotifyPropertyChanged
