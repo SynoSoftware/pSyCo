@@ -18,6 +18,10 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     internal FileOperationKind Kind { get; } = kind;
     internal OperationId Id { get; } = id;
+    /// <summary>The folder the operation reads, or null where its starter did not name it.</summary>
+    internal string? Source { get; init; }
+    internal virtual string? Destination => null;
+    internal bool HasProgress => ProgressText is not null;
     internal bool HasEnded { get; private set; }
     internal OperationTurn? Turn { get; private set; }
     internal bool IsRunning => Turn is { Mode: TurnMode.Running, IsPaused: false };
@@ -301,13 +305,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             if (_rate.PerSecond is not { } rate)
                 return work;
 
-            var speed = rate switch
-            {
-                >= 1 << 30 => $"{rate / (1 << 30):N1} GiB/s",
-                >= 1 << 20 => $"{rate / (1 << 20):N1} MiB/s",
-                >= 1 << 10 => $"{rate / (1 << 10):N1} KiB/s",
-                _ => $"{rate:N0} B/s"
-            };
+            var speed = $"{ByteSize.Format(rate)}/s";
             return work is null ? speed : $"{work} · {speed}";
         }
     }
@@ -317,11 +315,21 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
 
+    internal override string Destination => destination.Path;
+
     internal bool Affects(string folder) => StringComparer.OrdinalIgnoreCase.Equals(folder, destination.Path) ||
         destination is TransferDestination.Typed && StringComparer.OrdinalIgnoreCase.Equals(folder, Path.GetDirectoryName(destination.Path));
 
     internal Task<bool> AnswerAsync(TransferQuestionId question, TransferDecision decision) =>
         Task.Run(() => operation.Answer(question, decision));
+
+    /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
+    internal Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) =>
+        Task.Run(() =>
+        {
+            foreach (var question in questions)
+                operation.Answer(question, decision);
+        });
 
     internal Task<bool> AnswerAsync(MirrorDecision decision) =>
         operation is MirrorOperation mirror ? Task.Run(() => mirror.Answer(decision)) : Task.FromResult(false);
@@ -407,6 +415,18 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         }
         End(message);
     }
+}
+
+internal static class ByteSize
+{
+    /// <summary>Formats a byte count in binary units, such as "3.2 GiB" or "512 B".</summary>
+    internal static string Format(double bytes) => bytes switch
+    {
+        >= 1 << 30 => $"{bytes / (1 << 30):N1} GiB",
+        >= 1 << 20 => $"{bytes / (1 << 20):N1} MiB",
+        >= 1 << 10 => $"{bytes / (1 << 10):N1} KiB",
+        _ => $"{bytes:N0} B"
+    };
 }
 
 internal sealed class OperationRate(TimeProvider clock)

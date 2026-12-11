@@ -9,7 +9,8 @@ public enum Side
 public enum PageId
 {
     Commander,
-    Search
+    Search,
+    Operations
 }
 
 public enum CommandId
@@ -17,6 +18,7 @@ public enum CommandId
     Back,
     ShowCommander,
     ShowSearch,
+    ShowOperations,
     NewFolder,
     Rename,
     CalculateFolderSizes,
@@ -69,4 +71,30 @@ internal enum FolderMenu
     Drives,
     History,
     Favorites
+}
+
+/// <summary>What the File operations page shows for one operation: its turn while it runs, its outcome once it ends.</summary>
+public enum OperationState
+{
+    Preparing,
+    Queued,
+    Running,
+    Paused,
+    Question,
+    Waiting,
+    Stopping,
+    Finished,
+    Stopped,
+    Issues,
+    Failed
+}
+
+/// <summary>What the Search page's result list shows.</summary>
+internal enum SearchState
+{
+    Waiting,
+    Found,
+    NoMatches,
+    InvalidQuery,
+    Unavailable
 }

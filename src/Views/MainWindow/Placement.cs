@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Windowing;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 using Windows.Graphics;
 
 namespace Syno.SyCo.Views;
@@ -10,6 +11,7 @@ public sealed partial class MainWindow
     private RectInt32? _restoredBounds;
     private OverlappedPresenterState _placementState = OverlappedPresenterState.Restored;
     private bool _isClosing;
+    private bool _isAskingExit;
 
     private void RestorePlacement(WindowPlacement? saved)
     {
@@ -69,12 +71,44 @@ public sealed partial class MainWindow
 
     private void RequestExit()
     {
+        if (!_isClosing && !_isAskingExit)
+            _ = Work.ObserveAsync(ExitAsync());
+    }
+
+    /// <summary>Exits at once when no operation runs. Otherwise the person first confirms what Exit stops.</summary>
+    private async Task ExitAsync()
+    {
+        _isAskingExit = true;
+        try
+        {
+            var unfinished = await _operations.ReadExitAsync();
+            if (!unfinished.IsEmpty)
+            {
+                // The Exit question takes the place of an open dialog, whose draft is dropped as Cancel drops it.
+                _dialogs.Dismiss();
+                if (!await _dialogs.ConfirmExitAsync(unfinished))
+                    return;
+            }
+        }
+        finally
+        {
+            _isAskingExit = false;
+        }
+
+        Exit();
+    }
+
+    private void Exit()
+    {
         if (_isClosing)
             return;
 
         _isClosing = true;
+        _operations.RecoveryRequired -= ShowInterruptedOperations;
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
         _commander.CancelFolderReads();
+        if (_searchModel is { } search)
+            _ = Work.ObserveAsync(search.CloseAsync());
         _dialogs.Close();
 #if DEBUG
         _dispatcherWatch.Cancel();
@@ -111,6 +145,8 @@ public sealed partial class MainWindow
 
     private async Task FinishExitAsync(ViewState state)
     {
+        // Operations stop while the state is saved. Each has its own 10 second limit, so Exit never hangs.
+        var stopping = _operations.CloseAsync();
         try
         {
             await _store.SaveAsync(state).WaitAsync(TimeSpan.FromSeconds(10));
@@ -118,6 +154,11 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)
         {
             Trace.TraceWarning("Unable to save the window state: {0}", error);
+        }
+
+        try
+        {
+            await stopping;
         }
         finally
         {

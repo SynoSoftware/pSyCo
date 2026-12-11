@@ -24,4 +24,20 @@ internal static class ShellOpen
             return failure.NativeErrorCode;
         }
     });
+
+    /// <returns>What to tell the person about <see cref="OpenAsync"/>'s result; null when there is nothing to say.</returns>
+    internal static string? Describe(int error, string name) => error switch
+    {
+        0 or ErrorCancelled => null,
+        ErrorFileNotFound or ErrorPathNotFound => $"“{name}” no longer exists.",
+        ErrorAccessDenied => $"Access to “{name}” is denied.",
+        ErrorNoAssociation => $"No app is set to open “{name}”.",
+        _ => $"Couldn’t open “{name}” (Windows error {error})."
+    };
+
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
+    private const int ErrorAccessDenied = 5;
+    private const int ErrorNoAssociation = 1155;
+    private const int ErrorCancelled = 1223;
 }

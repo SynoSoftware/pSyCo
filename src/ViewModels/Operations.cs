@@ -124,6 +124,13 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         return true;
     });
 
+    /// <summary>Removes an ended operation and its report from the list. It changes no file.</summary>
+    internal void Clear(OperationActivity activity)
+    {
+        if (activity.HasEnded)
+            Items.Remove(activity);
+    }
+
     internal Task DeleteAsync(Tab tab) => RequestAsync(tab, PrepareDeleteAsync);
 
     internal Task<RenameDraft?> CaptureRenameAsync(Tab tab)
@@ -308,7 +315,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             DeleteChoice.Delete => operations.StartDelete(selection.Folder, selection.Entries, token),
             _ => throw new InvalidOperationException("The Delete choice is unavailable.")
         }, token);
-        return new DeleteActivity(operation);
+        return new DeleteActivity(operation) { Source = selection.Folder.Path };
     }
 
     private async Task<OperationActivity?> PrepareTransferAsync(Selection selection, FileOperationKind kind,
@@ -344,7 +351,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             var operation = prompt.Kind == FileOperationKind.Copy
                 ? session.StartCopy(transfer, token)
                 : session.StartMove(transfer, token);
-            return new TransferActivity(operation, prompt.Kind, destination);
+            return new TransferActivity(operation, prompt.Kind, destination) { Source = prompt.Folder.Path };
         }
 
         if (prompt.SynchronizationSource is not { } source)
@@ -352,8 +359,14 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
 
         return choice.Options switch
         {
-            TransferOptions.Sync => new(session.StartSync(source, destination, token), FileOperationKind.Sync, destination),
-            TransferOptions.Mirror => new(session.StartMirror(source, destination, token), FileOperationKind.Mirror, destination),
+            TransferOptions.Sync => new(session.StartSync(source, destination, token), FileOperationKind.Sync, destination)
+            {
+                Source = source.Path
+            },
+            TransferOptions.Mirror => new(session.StartMirror(source, destination, token), FileOperationKind.Mirror, destination)
+            {
+                Source = source.Path
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(choice))
         };
     }
@@ -415,11 +428,12 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             activity = await Task.Run<OperationActivity>(() =>
             {
                 if (record.Kind == FileOperationKind.Delete)
-                    return new DeleteActivity(session.ContinueDelete(record, token));
+                    return new DeleteActivity(session.ContinueDelete(record, token)) { Source = record.Source };
                 if (record.Kind == FileOperationKind.Rename)
-                    return new RenameActivity(session.ContinueRename(record, token));
+                    return new RenameActivity(session.ContinueRename(record, token)) { Source = record.Source };
                 var destination = record.Destination ?? throw new InvalidDataException("The transfer has no destination.");
-                return new TransferActivity(session.ContinueTransfer(record, token), record.Kind, new TransferDestination.Typed(destination));
+                return new TransferActivity(session.ContinueTransfer(record, token), record.Kind,
+                    new TransferDestination.Typed(destination)) { Source = record.Source };
             }, token);
             if (token.IsCancellationRequested)
                 return;

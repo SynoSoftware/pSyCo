@@ -2,25 +2,103 @@
     x:Class="Syno.SyCo.Views.SearchPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:table="using:Syno.TableView">
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
+    xmlns:table="using:Syno.TableView"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
     <Grid Padding="10,8" RowSpacing="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <TextBox x:Name="Query" Header="Search names" />
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="Query" PlaceholderText="Find files and folders" IsSpellCheckEnabled="False"
+                     AutomationProperties.Name="Search" />
+            <controls:ButtonRow Grid.Column="1">
+                <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}" Text="Open"
+                                       ToolTipService.ToolTip="Open with its program (Enter)"
+                                       IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
+                <controls:ActionButton x:Name="LocateButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}" Text="Locate"
+                                       ToolTipService.ToolTip="Show in Commander (Ctrl+Enter)"
+                                       IsEnabled="{x:Bind Model.CanAct, Mode=OneWay}" />
+            </controls:ButtonRow>
+        </Grid>
         <Border Grid.Row="1" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <table:Table AutomationProperties.Name="Search results">
+            <table:Table x:Name="Results" SortMode="External" IsTabStop="True"
+                         AutomationProperties.Name="Search results">
                 <table:Table.Columns>
-                    <table:Column DisplayName="Name" Width="180" />
-                    <table:Column DisplayName="Path" Width="260" />
-                    <table:Column DisplayName="Size" Width="72" />
-                    <table:Column DisplayName="Date modified" Width="128" />
+                    <table:Column x:Name="NameColumn" DisplayName="Name" Width="220" CanHide="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
+                                           controls:Trimming.ShowsToolTip="True" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="PathColumn" DisplayName="Path" Width="320">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind Folder, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                                           controls:Trimming.ShowsToolTip="True" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="SizeColumn" DisplayName="Size" Width="96" CellAlignment="Right"
+                                  CanShrink="False" CanGrow="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           TextAlignment="Right" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="ModifiedColumn" DisplayName="Date modified" ShortName="Modified" Width="140"
+                                  CanShrink="False" CanGrow="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:ResultRow">
+                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
                 </table:Table.Columns>
+                <table:Table.EmptyContent>
+                    <controls:EmptyState Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
+                                         Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}">
+                        <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
+                                               ToolTipService.ToolTip="Search again"
+                                               Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
+                    </controls:EmptyState>
+                </table:Table.EmptyContent>
             </table:Table>
         </Border>
+        <Grid Grid.Row="2" MinHeight="20" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       AutomationProperties.LiveSetting="Polite" />
+            <Grid Grid.Column="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <controls:StatusIcon
+                    Glyph="{x:Bind local:SearchPage.NoticeGlyph(Model.Notice, Model.IsNoticeError), Mode=OneWay}"
+                    Tone="{x:Bind local:SearchPage.NoticeTone(Model.IsNoticeError), Mode=OneWay}"
+                    Text="{x:Bind local:SearchPage.NoticeName(Model.IsNoticeError), Mode=OneWay}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                           controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+            </Grid>
+        </Grid>
     </Grid>
 </UserControl>

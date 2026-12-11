@@ -118,14 +118,15 @@ public sealed class CommandTable
                 DefaultShortcuts = [new(VirtualKey.F7, VirtualKeyModifiers.Menu)],
                 RunsInEditor = true,
             },
+            new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
             rename,
-            .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
             .. transfers,
             new(CommandId.NewFolder, () => EditName(EntryNameAction.CreateFolder),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
             {
                 DefaultShortcuts = [new(VirtualKey.F7)], RunsInEditor = true,
             },
+            .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
             calculateSizes,
             calculatePanelSizes,
             markDifferences,

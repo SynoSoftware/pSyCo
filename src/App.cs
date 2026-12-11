@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
+using Syno.Files;
+using Syno.Index;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.Views;
@@ -34,7 +36,10 @@ public sealed partial class App : Application
             LeftFolder = loaded.State.LeftFolder ?? directories.Home,
             RightFolder = loaded.State.RightFolder ?? directories.Home
         };
-        _window = new MainWindow(store, state);
+        // One index connection serves the folder panels, Search and the operations' size totals.
+        var index = new IndexClient();
+        var operations = FileOperations.OpenAsync(Path.Combine(directories.Data, "Operations"), index);
+        _window = new MainWindow(store, state, index, operations);
         _window.Activate();
     }
 

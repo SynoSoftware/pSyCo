@@ -70,6 +70,9 @@ Console.WriteLine("PASS: independent folder sizes, live refresh, stale replies, 
 await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
+await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: search paging, stale replies, query errors and hidden-page replies.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");

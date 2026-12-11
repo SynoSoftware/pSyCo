@@ -59,6 +59,23 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     internal Task UpAsync() => Parent is { Length: > 0 } parent ? NavigateAsync(parent) : Task.CompletedTask;
 
+    /// <summary>Opens the folder that holds <paramref name="path"/> with the cursor on the entry.</summary>
+    /// <returns>False when the folder could not be opened.</returns>
+    internal async Task<bool> ShowEntryAsync(string path)
+    {
+        if (System.IO.Path.GetDirectoryName(path) is not { } folder)
+            return await NavigateAsync(path);
+        if (!await NavigateAsync(folder))
+            return false;
+        if (_visit is { } visit)
+        {
+            visit.Reveal = new(System.IO.Path.GetFileName(path));
+            if (!TryReveal(visit))
+                visit.Reveal = null;
+        }
+        return true;
+    }
+
     /// <summary>Opens a folder in this tab, or a file with its program, as Enter does in Total Commander.</summary>
     internal async Task OpenAsync(EntryRow row)
     {
@@ -74,21 +91,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var error = await ShellOpen.OpenAsync(System.IO.Path.Combine(Path, row.Name), Path);
         if (_visit != visit)
             return;
-        SetStatus(ref _editMessage, error switch
-        {
-            0 or ErrorCancelled => null,
-            ErrorFileNotFound or ErrorPathNotFound => $"“{row.Name}” no longer exists.",
-            ErrorAccessDenied => $"Access to “{row.Name}” is denied.",
-            ErrorNoAssociation => $"No app is set to open “{row.Name}”.",
-            _ => $"Couldn’t open “{row.Name}” (Windows error {error})."
-        });
+        SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
     }
-
-    private const int ErrorFileNotFound = 2;
-    private const int ErrorPathNotFound = 3;
-    private const int ErrorAccessDenied = 5;
-    private const int ErrorNoAssociation = 1155;
-    private const int ErrorCancelled = 1223;
 
     internal void Refresh() => _visit?.RequestRefresh();
 
