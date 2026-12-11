@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
@@ -87,7 +88,17 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
 {
     private const int RecoveryBlockSize = 128 * 1024;
 
+    private const int ReadBackBlockSize = 1 << 20;
+    // A sector of every common disk fits in it, so an unbuffered read may start at any multiple of it.
+    private const int SectorAlignment = 4096;
+
     internal Action<TransferReport.ReplacedName, TransferReport.Replacement>? RecordReplacement { private get; init; }
+
+    /// <summary>Reads each new copy back from the disk and compares it with the source before the copy counts as done.</summary>
+    internal bool Verifies { private get; init; }
+
+    /// <summary>For the checks: runs with the copy's path after the copy is written and before it is read back.</summary>
+    internal static Action<string>? ReadBackStarting { private get; set; }
 
     internal static TransferItem CheckCurrent(TransferFileSource source, TransferFileDestination target, bool ignoreCase,
         CancellationToken token, Action? progressed)
@@ -212,6 +223,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                 destination.Numbered?.Record(verified.Identity);
                 if (replacement is { ReportFolder: { } folderId, Observed.Identity: { } before } && before != verified.Identity)
                     RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, verified.Identity));
+                // A copy that differs stays for the person to check, and a Move keeps its source.
+                if (Verifies && ReadBack(source, destination, verified.Identity) is { } unverified)
+                    return action == TransferAction.Move ? new TransferItem.Copied(from, to, unverified)
+                        : new TransferItem.Edit(from, unverified);
                 if (action == TransferAction.Move)
                     return Commit(source, destination, verified.Identity, delete);
                 return new TransferItem.Edit(from, new EntryEditOutcome.Applied(to));
@@ -377,9 +392,103 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         }
     }
 
+    // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
     private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path) =>
         FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
-            new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move), activity);
+            new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move || Verifies), activity);
+
+    /// <summary>Reads the copy back past the Windows file cache and compares it with the source, block by block.</summary>
+    /// <remarks>CopyFile2 does not show the bytes it copies, so the source is read a second time; a file that fits in
+    /// memory usually comes from the cache then. A read through the cache would show what was written to memory, not
+    /// what the disk holds, so the copy is opened unbuffered.</remarks>
+    /// <returns>Null when the copy holds the source's bytes; otherwise why it cannot count as done.</returns>
+    private unsafe EntryEditOutcome? ReadBack(TransferFileSource source, TransferFileDestination destination, EntryIdentity output)
+    {
+        const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
+        var from = source.Path;
+        var to = destination.Path;
+        var token = activity.Token;
+        try
+        {
+            ReadBackStarting?.Invoke(to);
+            activity.Verified?.Invoke(0);
+            var input = source.Parent.Handle.OpenChild(source.Entry.Name, access);
+            if (input is EntryOpen.Failed unreadable)
+                return new EntryEditOutcome.Refused(from, unreadable.WindowsError);
+            using var original = ((EntryOpen.Opened)input).Entry;
+            var copied = destination.Parent.Handle.OpenChild(destination.Name, access, new(Unbuffered: true));
+            if (copied is EntryOpen.Failed unavailable)
+                return new EntryEditOutcome.Refused(to, unavailable.WindowsError);
+            using var copy = ((EntryOpen.Opened)copied).Entry;
+
+            var error = original.ReadIdentity(out var identity);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(from, error);
+            if (identity != source.Capture.Identity)
+                return new EntryEditOutcome.SourceChanged(from);
+            error = copy.ReadIdentity(out identity);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(to, error);
+            if (identity != output)
+                return new EntryEditOutcome.DestinationChanged(to);
+            error = original.ReadTransferEntry(source.Entry.Name, out var expected, out _);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(from, error);
+            error = copy.ReadTransferEntry(destination.Name, out var actual, out _);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(to, error);
+            if (expected.Size is not long size || actual.Size != size)
+                return new EntryEditOutcome.CopyDiffers(to);
+
+            var memory = (byte*)NativeMemory.AlignedAlloc(2 * ReadBackBlockSize, SectorAlignment);
+            try
+            {
+                for (long offset = 0; offset < size;)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var count = (int)Math.Min(ReadBackBlockSize, size - offset);
+                    var wanted = new Span<byte>(memory, count);
+                    var found = new Span<byte>(memory + ReadBackBlockSize, ReadBackBlockSize);
+                    if (!ReadBlock(original, wanted, offset, token, activity.Progressed) ||
+                        ReadAligned(copy, found[..AlignUp(count)], offset) < count || !wanted.SequenceEqual(found[..count]))
+                        return new EntryEditOutcome.CopyDiffers(to);
+                    offset += count;
+                    activity.Progressed?.Invoke();
+                    activity.Verified?.Invoke((ulong)offset);
+                }
+            }
+            finally
+            {
+                NativeMemory.AlignedFree(memory);
+            }
+            return null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new EntryEditOutcome.Interrupted(to);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new EntryEditOutcome.CopyFailed(to, error.HResult);
+        }
+
+        static int AlignUp(int count) => (count + SectorAlignment - 1) & ~(SectorAlignment - 1);
+    }
+
+    /// <summary>Reads into an aligned block at an aligned offset; an unbuffered read refuses anything else.</summary>
+    /// <returns>The bytes read; fewer than the block only at the end of the file.</returns>
+    private static int ReadAligned(EntryHandle file, Span<byte> block, long offset)
+    {
+        var total = 0;
+        while (total < block.Length)
+        {
+            var read = file.ReadAt(block[total..], offset + total);
+            total += read;
+            if (read == 0 || total % SectorAlignment != 0)
+                break;
+        }
+        return total;
+    }
 
     // Stop may interrupt the copy. After its successful flush, the final check and removal finish together.
     internal static TransferItem Commit(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,

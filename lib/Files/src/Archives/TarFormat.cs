@@ -49,7 +49,7 @@ internal sealed class TarFormat(bool gzip) : IArchiveFormat
                 return new ArchiveRead.Incomplete(error);
             }
             if (entry is null)
-                return new ArchiveRead.Completed();
+                return withData && unpacked is not null ? ReadToChecksum(unpacked, token) : new ArchiveRead.Completed();
 
             StoredKind? kind = entry.EntryType switch
             {
@@ -75,6 +75,20 @@ internal sealed class TarFormat(bool gzip) : IArchiveFormat
             {
                 return new ArchiveRead.Incomplete(error);
             }
+        }
+    }
+
+    /// <summary>Reads the gzip stream past the TAR's end, so gzip checks its checksum of all the data, which it stores last.</summary>
+    private static ArchiveRead ReadToChecksum(Stream unpacked, CancellationToken token)
+    {
+        try
+        {
+            ArchiveData.Skip(unpacked, token);
+            return new ArchiveRead.Completed();
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException)
+        {
+            return new ArchiveRead.Incomplete(error);
         }
     }
 

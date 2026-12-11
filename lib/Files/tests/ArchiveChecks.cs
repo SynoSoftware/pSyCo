@@ -81,6 +81,7 @@ internal static class ArchiveChecks
             await CheckFormatsAsync(archives, root.FullName, deadline.Token);
             await CheckTarLinksAsync(archives, root.FullName, deadline.Token);
             await CheckLargeEntryAsync(archives, root.FullName, deadline.Token);
+            await CheckTestAsync(operations, archives, root.FullName, deadline.Token);
         }
         finally
         {
@@ -92,7 +93,57 @@ internal static class ArchiveChecks
         }
         Console.WriteLine("PASS: TAR and TGZ catalogs, safe stored paths, archive folder listings, copy out with existing-file policies, questions and recovery, view copies, damaged archives, " +
             "ZIP, 7z and RAR reading with passwords and the stored CRC, ZIP, 7z, TAR and TGZ creation, TAR and RAR links as " +
-            "copies or text files, and Stop inside a large TGZ entry.");
+            "copies or text files, Stop inside a large TGZ entry, and Test of a good and a damaged ZIP and of a TGZ whose checksum differs.");
+    }
+
+    /// <summary>Test reads every file of a good ZIP without a problem, and names the one file whose stored bytes changed.</summary>
+    private static async Task CheckTestAsync(FileOperations operations, Archives archives, string root, CancellationToken token)
+    {
+        var good = Path.Join(root, "test-good.zip");
+        await using (var output = File.Create(good))
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            foreach (var (name, text) in new[] { ("a.txt", "alpha alpha alpha"), ("docs/b.txt", "bravo-marker-bravo") })
+            {
+                await using var data = zip.CreateEntry(name, CompressionLevel.NoCompression).Open();
+                await data.WriteAsync(Encoding.ASCII.GetBytes(text), token);
+            }
+        }
+        var tested = await operations.StartTestArchive(await OpenAsync(archives, good, token), token).Completion.WaitAsync(token);
+        Check(tested is { Files: 2, Unchecked: 0, Problems.IsEmpty: true, Stopped: false, Failure: null },
+            "Test of a good ZIP reported a problem or left a file unread.");
+
+        // Stored without compression, the file's bytes appear as they are, so one changed byte damages only that file.
+        var bytes = await File.ReadAllBytesAsync(good, token);
+        var marker = Encoding.ASCII.GetBytes("marker");
+        var at = bytes.AsSpan().IndexOf(marker);
+        Check(at > 0, "The test ZIP does not hold its file's bytes as they are.");
+        bytes[at] ^= 0x20;
+        var damaged = Path.Join(root, "test-damaged.zip");
+        await File.WriteAllBytesAsync(damaged, bytes, token);
+        var report = await operations.StartTestArchive(await OpenAsync(archives, damaged, token), token).Completion.WaitAsync(token);
+        Check(report is { Files: 2, Stopped: false, Failure: null } &&
+              report.Problems is [{ Path: @"docs\b.txt", Outcome: ExtractOutcome.Damaged or ExtractOutcome.ReadFailed }],
+            "Test of a damaged ZIP did not name the damaged file, or named a good one.");
+
+        // A TGZ stores one checksum, after all its data, so a damage there must not pass as checked.
+        var tgz = Path.Join(root, "test.tgz");
+        await using (var output = File.Create(tgz))
+        await using (var packed = new GZipStream(output, CompressionLevel.Fastest))
+        await using (var tar = new TarWriter(packed))
+        {
+            var entry = new PaxTarEntry(TarEntryType.RegularFile, "c.txt")
+            {
+                DataStream = new MemoryStream(Encoding.ASCII.GetBytes("charlie"))
+            };
+            await tar.WriteEntryAsync(entry, token);
+        }
+        var packedBytes = await File.ReadAllBytesAsync(tgz, token);
+        packedBytes[^8] ^= 0xFF;
+        await File.WriteAllBytesAsync(tgz, packedBytes, token);
+        var trailer = await operations.StartTestArchive(await OpenAsync(archives, tgz, token), token).Completion.WaitAsync(token);
+        Check(trailer is not { Failure: null, Problems.IsEmpty: true, Unchecked: 0 },
+            "Test reported a TGZ whose checksum differs as checked and undamaged.");
     }
 
     // Made once with 7-Zip 26 and WinRAR 7 from docs/a.txt "alpha" and b.txt "bb", both dated 2020-01-02 03:04:05 UTC;

@@ -87,6 +87,18 @@ public sealed partial record TextComparison
     private static TextComparisonLine? Line(ImmutableArray<ReadOnlyMemory<char>> lines, int start, int count, int offset) =>
         offset < count ? new(start + offset + 1, lines[start + offset], []) : null;
 
+    /// <summary>The zero-based line of <paramref name="side"/> that a row shows. A row where that side has no
+    /// line gives the line that text typed there goes before, which is the line count after the last line.</summary>
+    public int LineAt(CompareSide side, int row)
+    {
+        if (!Enum.IsDefined(side))
+            throw new ArgumentOutOfRangeException(nameof(side));
+        if (row < 0 || row > RowCount)
+            throw new ArgumentOutOfRangeException(nameof(row));
+        var lines = LinesAt(row);
+        return side == CompareSide.Left ? lines.Left : lines.Right;
+    }
+
     private (int Left, int Right) LinesAt(int row)
     {
         var index = FirstEndingAfter(Spans, row, static span => span.Rows.End);

@@ -46,14 +46,33 @@ internal static class ControlReplies
         RequireType(reply, expected, IndexFailureKind.Refused);
     }
 
-    private static IndexVolume ReadVolume(JsonElement volume) => new()
+    private static IndexVolume ReadVolume(JsonElement volume)
     {
-        Id = ReadString(volume, "guid"),
-        Mounts = ReadMounts(volume),
-        Phase = ReadString(volume.GetProperty("phase"), "phase"),
-        MetadataPending = volume.GetProperty("metadata_pending").GetBoolean(),
-        UnreadFolders = volume.GetProperty("unread_folders").GetUInt64()
-    };
+        var phase = volume.GetProperty("phase");
+        return new()
+        {
+            Id = ReadString(volume, "guid"),
+            Mounts = ReadMounts(volume),
+            Phase = ReadString(phase, "phase"),
+            MetadataPending = volume.GetProperty("metadata_pending").GetBoolean(),
+            UnreadFolders = volume.GetProperty("unread_folders").GetUInt64(),
+            Entries = volume.TryGetProperty("entries", out var entries) ? entries.GetUInt64() : null,
+            Build = volume.TryGetProperty("progress", out var progress) && progress.ValueKind == JsonValueKind.Object
+                ? ReadBuild(progress) : null,
+            FailureReason = phase.TryGetProperty("reason", out var reason) ? reason.GetString() : null
+        };
+    }
+
+    // gozlerd writes the build's step as the one property of the object: {"Scanning":{...}} or {"Preparing":{...}}.
+    private static IndexBuild? ReadBuild(JsonElement progress)
+    {
+        if (progress.TryGetProperty("Scanning", out var scanning))
+            return new(false, scanning.GetProperty("entries").GetUInt64(),
+                scanning.TryGetProperty("percent", out var percent) && percent.ValueKind == JsonValueKind.Number
+                    ? percent.GetByte() : null);
+        return progress.TryGetProperty("Preparing", out var preparing)
+            ? new(true, preparing.GetProperty("entries").GetUInt64(), null) : null;
+    }
 
     private static IReadOnlyList<string> ReadMounts(JsonElement volume) =>
         ReadArray(volume.GetProperty("mounts"), mount =>

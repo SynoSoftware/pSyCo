@@ -94,6 +94,7 @@ internal sealed class TransferStallWatch : IDisposable
     }
 
     private readonly record struct CopyChange(CopyFile File, ulong Ready, ulong Written);
+    private readonly record struct VerifyChange(CopyFile File, ulong Added);
 
     /// <summary>The progress of one file's copy; several copies can run at once.</summary>
     internal sealed class CopyFile
@@ -111,6 +112,22 @@ internal sealed class TransferStallWatch : IDisposable
         /// <remarks>Written by the thread that runs the copy; read by the walk once the copy has returned.</remarks>
         internal TransferFileProgress Progress { get; private set; }
         internal Action<CopyBytes> Transferred { get; }
+
+        /// <summary>Publishes the bytes of the copy read back so far; the file then shows as verifying.</summary>
+        internal void ReportVerified(ulong bytes)
+        {
+            _watch.MarkProgress();
+            var previous = Progress;
+            var before = previous.BytesVerified ?? 0;
+            if (previous.BytesVerified is not null && bytes <= before)
+                return;
+            Progress = previous with { BytesVerified = bytes };
+            _watch._progress?.Update(new VerifyChange(this, bytes - before), static (progress, change) => progress with
+            {
+                BytesVerified = progress.BytesVerified + change.Added,
+                CurrentFile = ReferenceEquals(progress.CurrentCopy, change.File) ? change.File.Progress : progress.CurrentFile
+            });
+        }
 
         /// <summary>Clears the current file if it is this one. The walk settles its bytes later, in walk order.</summary>
         internal void End() => _watch._progress?.Update(this, static (progress, file) =>

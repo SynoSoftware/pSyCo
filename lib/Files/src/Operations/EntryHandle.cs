@@ -24,7 +24,9 @@ internal readonly record struct EntryIdentity(ulong Volume, ulong Low, ulong Hig
 }
 
 internal enum VolumePath : uint { Dos = 0, Guid = 1, Nt = 2 }
-internal readonly record struct EntryOpenOptions(bool Follow = false, FileShare? Share = null, bool IgnoreCase = false);
+/// <param name="Unbuffered">Reads past the Windows file cache. Buffers, offsets and lengths must then be sector-aligned.</param>
+internal readonly record struct EntryOpenOptions(bool Follow = false, FileShare? Share = null, bool IgnoreCase = false,
+    bool Unbuffered = false);
 internal readonly record struct DirectoryViewAccess(EntryAccess Rights, bool IgnoreCase = false);
 
 internal abstract record EntryOpen
@@ -43,6 +45,7 @@ internal sealed partial class EntryHandle : IDisposable
     private const uint BackupSemantics = 0x02000000;
     private const uint OpenReparsePoint = 0x00200000;
     private const uint SynchronousIo = 0x00000020;
+    private const uint NoIntermediateBuffering = 0x00000008;
     private const uint CaseInsensitive = 0x00000040;
     private const uint DontReparse = 0x00001000;
     private const uint CreateNew = 2;
@@ -134,6 +137,8 @@ internal sealed partial class EntryHandle : IDisposable
                 uint options = open.Follow ? 0 : OpenReparsePoint;
                 if ((access & EntryAccess.Synchronize) != 0)
                     options |= SynchronousIo;
+                if (open.Unbuffered)
+                    options |= NoIntermediateBuffering;
                 var share = (uint)(open.Share ?? ShareAll);
                 var status = create
                     ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)FileAttributes.Normal,

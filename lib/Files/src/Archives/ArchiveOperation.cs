@@ -46,6 +46,14 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         return new((operation, stop) => RunAsync(request, operation, stop), token, laneToken);
     }
 
+    /// <summary>Tests the opened archive: reads every file it holds and checks what the format can check. It writes nothing.</summary>
+    internal Operation<ArchiveProgress, ArchiveTestReport> Test(OpenedArchive archive, CancellationToken token,
+        CancellationToken laneToken)
+    {
+        ArgumentNullException.ThrowIfNull(archive);
+        return new((operation, stop) => TestAsync(archive, operation, stop), token, laneToken);
+    }
+
     internal ExtractRun Extract(ExtractSelection selection, CancellationToken token, CancellationToken laneToken)
     {
         ArgumentNullException.ThrowIfNull(selection);
@@ -87,6 +95,33 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
         return await queue.RunAsync(id, (work, stop) => Task.FromResult(new Writer(request, work, Publisher(operation)).Run(stop)),
             token).ConfigureAwait(false);
+    }
+
+    /// <summary>Admits the Test on the devices of the archive's folder.</summary>
+    private async Task<ArchiveTestReport> TestAsync(OpenedArchive archive, Operation<ArchiveProgress, ArchiveTestReport> operation,
+        CancellationToken token)
+    {
+        if (token.IsCancellationRequested)
+            return new(0, 0, 0, [], Stopped: true, Failure: null);
+        var devices = ReadDevices(Path.GetDirectoryName(archive.Path) ?? archive.Path, out var error);
+        if (devices is null)
+            return new(0, 0, 0, [], Stopped: false, Marshal.GetExceptionForHR(error));
+
+        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
+        return await queue.RunAsync(id, (work, stop) => Task.FromResult(Test(archive, work, Publisher(operation), stop)), token)
+            .ConfigureAwait(false);
+
+        static ArchiveTestReport Test(OpenedArchive archive, OperationWork work, Action<int, long> publish, CancellationToken stop)
+        {
+            try
+            {
+                return archive.Test(work, publish, stop);
+            }
+            catch (Exception failed) when (failed is IOException or UnauthorizedAccessException)
+            {
+                return new(0, 0, 0, [], Stopped: false, failed);
+            }
+        }
     }
 
     private async Task<ExtractReport> ExtractAsync(ExtractSelection selection, TransferAnswers answers,
@@ -307,7 +342,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         return null;
     }
 
-    private static Action<int, long> Publisher(Operation<ArchiveProgress, ArchiveCreateReport> operation) =>
+    private static Action<int, long> Publisher<TReport>(Operation<ArchiveProgress, TReport> operation) =>
         (files, bytes) => operation.Update((files, bytes),
             static (progress, change) => new(progress.Files + change.files, progress.Bytes + change.bytes));
 

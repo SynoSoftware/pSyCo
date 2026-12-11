@@ -12,6 +12,7 @@ if (OperatingSystem.IsWindows())
     await ArchiveChecks.RunAsync();
     await AttributeChecks.RunAsync();
     await SourceFoldersChecks.RunAsync();
+    await VerifyChecks.RunAsync();
     CheckTransferDestination();
     await CheckEntryEditsAsync();
     await CheckDirectMoveAsync();

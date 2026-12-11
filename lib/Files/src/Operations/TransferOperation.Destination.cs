@@ -57,7 +57,8 @@ internal sealed partial class TransferOperation
         return new EditParentOpen.Failed(new EntryEditOutcome.Refused(current, MissingPath));
     }
 
-    private static EditParentOpen CreateDestination(EditParent anchor, Stack<string> missing, TransferStallWatch stall, CancellationToken token)
+    private static EditParentOpen CreateDestination(EditParent anchor, Stack<string> missing, TransferStallWatch? stall,
+        CancellationToken token)
     {
         var path = anchor.Path;
         EntryHandle? owned = null;
@@ -81,7 +82,7 @@ internal sealed partial class TransferOperation
                 if (error != 0 || !tag.IsDirectory || tag.IsNameSurrogate)
                     return new EditParentOpen.Failed(error == 0 ? new EntryEditOutcome.UnsupportedEntry(path)
                         : new EntryEditOutcome.Refused(path, error));
-                stall.Progressed();
+                stall?.Progressed();
             }
 
             var destination = new EditParentOpen.Opened(new EditParent(path,

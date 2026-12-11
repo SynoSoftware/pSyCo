@@ -40,6 +40,12 @@ public abstract record EntryEditOutcome
     public sealed record RecoveryStorageOverlap(string Path) : EntryEditOutcome;
     public sealed record ReplacementIncomplete(string Path, EntryEditOutcome Failure) : EntryEditOutcome;
     public sealed record Refused(string Path, int WindowsError) : EntryEditOutcome;
+    /// <summary>A Copy or Move that keeps folder paths left the entry where it is: its folder is not below the base folder.</summary>
+    /// <param name="Path">The entry's folder.</param>
+    public sealed record OutsideBase(string Path) : EntryEditOutcome;
+    /// <summary>The copy, read back from the disk, differs from the source. The copy stays for the person to check.</summary>
+    /// <param name="Path">The copy.</param>
+    public sealed record CopyDiffers(string Path) : EntryEditOutcome;
 }
 
 public abstract record RenamePreparation

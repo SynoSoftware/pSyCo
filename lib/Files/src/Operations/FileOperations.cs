@@ -243,6 +243,12 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         Submit(() => _archives.Create(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
 
+    /// <summary>Tests the opened archive as Total Commander's Test archive does: reads every file and reports the damaged
+    /// ones. It writes nothing and runs in the Transfers lane on the archive's devices.</summary>
+    public Operation<ArchiveProgress, ArchiveTestReport> StartTestArchive(OpenedArchive archive,
+        CancellationToken cancellationToken = default) =>
+        Submit(() => _archives.Test(archive, cancellationToken, _transferStop.Token), static operation => operation.Completion);
+
     public ExtractRun StartExtract(ExtractSelection selection,
         CancellationToken cancellationToken = default) =>
         Submit(() => _archives.Extract(selection, cancellationToken, _transferStop.Token), static operation => operation.Completion,

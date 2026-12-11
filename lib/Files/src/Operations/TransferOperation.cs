@@ -23,6 +23,15 @@ public sealed record TransferSelection(ImmutableArray<SourceFolder> Sources, Tra
     /// The entries it leaves out stay where they are and are counted in <see cref="TransferCounts.LeftOut"/>.</summary>
     public NameMask? Filter { get; init; }
 
+    /// <summary>Each entry keeps its folder's path below this folder, so an entry of "C:\Base\a\b" goes to
+    /// "Destination\a\b", and missing folders are created. Null puts every entry directly into the destination.</summary>
+    /// <remarks>An entry whose folder is not below it stays where it is and is reported.</remarks>
+    public string? RelativeBase { get; init; }
+
+    /// <summary>Reads each copied file back from the disk and compares it with the source. A copy that differs stays
+    /// and is reported; a Move then keeps its source.</summary>
+    public bool Verify { get; init; }
+
     internal TransferSource DescribeSource()
     {
         if (Sources.IsDefaultOrEmpty)
@@ -31,8 +40,12 @@ public sealed record TransferSelection(ImmutableArray<SourceFolder> Sources, Tra
         return selected.Length > 1 ? new TransferSource.Selections([.. selected.Select(Part)])
             : Part(selected.Length == 1 ? selected[0] : Sources[0]);
 
-        TransferSource.Selection Part(SourceFolder source) =>
-            new(source.Folder.Path, source.Entries, source.Folder.Identity) { Filter = Filter };
+        TransferSource.Selection Part(SourceFolder source) => new(source.Folder.Path, source.Entries, source.Folder.Identity)
+        {
+            Filter = Filter,
+            RelativeBase = RelativeBase,
+            Verify = Verify
+        };
     }
 }
 
@@ -43,6 +56,8 @@ internal abstract record TransferSource(string Path, FileIdentity? Identity)
         : TransferSource(Path, Identity)
     {
         internal NameMask? Filter { get; init; }
+        internal string? RelativeBase { get; init; }
+        internal bool Verify { get; init; }
 
         internal ImmutableArray<FolderEntry> Taken => Filter?.TakenFrom(Entries) ?? Entries;
     }
@@ -59,6 +74,12 @@ internal abstract record TransferSource(string Path, FileIdentity? Identity)
 
     /// <summary>The copy filter, which every selection of one request shares.</summary>
     internal NameMask? CopyFilter => (Parts[0] as Selection)?.Filter;
+
+    /// <summary>The folder below which entries keep their folder paths, which every selection of one request shares.</summary>
+    internal string? KeptFoldersBase => (Parts[0] as Selection)?.RelativeBase;
+
+    /// <summary>Whether each copy is read back and compared, which every selection of one request shares.</summary>
+    internal bool Verifies => (Parts[0] as Selection)?.Verify == true;
 
     /// <summary>The entries a Move takes from each folder.</summary>
     internal TakenEntries TakenFolders =>
@@ -89,7 +110,12 @@ public readonly record struct TransferEstimate(ulong Items, ulong Bytes);
 
 /// <remarks>BytesReady includes the verified prefix of a continued file. TotalBytes is unknown
 /// until the copy reports its size and includes all streams when Windows copies the file.</remarks>
-public readonly record struct TransferFileProgress(string Name, ulong BytesReady = 0, ulong? TotalBytes = null);
+public readonly record struct TransferFileProgress(string Name, ulong BytesReady = 0, ulong? TotalBytes = null)
+{
+    /// <summary>The bytes read back and compared so far, once the copy is written and its read-back has started;
+    /// null before that and when the transfer does not verify.</summary>
+    public ulong? BytesVerified { get; init; }
+}
 
 /// <remarks>BytesTransferred counts newly written bytes reported by the copy, including unfinished copies.</remarks>
 public readonly record struct TransferProgress(TransferCounts Counts, ulong BytesTransferred, TransferEstimate? Estimate = null)
@@ -105,6 +131,11 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     /// <summary>The ready bytes of every copy that has started and is not settled yet,
     /// including the verified prefix of a continued file.</summary>
     public ulong BytesInFlight { get; internal init; }
+    /// <summary>True when each copy is read back and compared; the read-back is as much work as the copy.</summary>
+    public bool Verifies { get; internal init; }
+    /// <summary>The bytes the read-back has finished with: those read back and compared, and the settled bytes of every
+    /// file that needed no read-back, such as a skipped one. It reaches <see cref="BytesSettled"/> at the end.</summary>
+    public ulong BytesVerified { get; internal init; }
     internal ImmutableDictionary<TransferQuestionId, TransferQuestion>? PendingQuestions { get; init; }
     public ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         PendingQuestions ?? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
@@ -606,8 +637,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             answers, token, outputs, recoveryRecord, continues, closing)
         {
             Hints = hints,
-            Filter = filter
+            Filter = filter,
+            RelativeBase = request.Source.KeptFoldersBase,
+            Verifies = request.Source.Verifies
         };
+        if (walk.Verifies)
+            progress.Update(true, static (current, verifies) => current with { Verifies = verifies });
         try
         {
             var roots = sources.Select(part => new Folders(part.Parent, new MoveTarget(destination, destinationId, part.Identity), token,
@@ -808,8 +843,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private bool _settling;
         private SemaphoreSlim? _copySlots;
         private TransferStallWatch.CopyFile? _copied;
+        // The destination folders that keep the source folders' paths, held until every copy into them settles.
+        private readonly List<EntryHandle> _keptFolders = [];
         internal FileHints? Hints { get; init; }
         internal NameMask? Filter { get; init; }
+        internal string? RelativeBase { get; init; }
+        internal bool Verifies { get; init; }
 
         // Dispatched copies and ended folders hold their folders' handles and listing buffers open until
         // they settle, so the window bounds every entry behind the first unsettled copy.
@@ -836,6 +875,27 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
                 for (var part = 0; part < sources.Length; part++)
                 {
+                    var folders = roots[part];
+                    EntryEditOutcome? unplaced = null;
+                    if (RelativeBase is { } relativeBase)
+                    {
+                        await WaitForCopiesAsync(all: false).ConfigureAwait(false);
+                        if (!await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
+                            return false;
+                        try
+                        {
+                            using var watching = dispatch.Stall?.Begin(new(folders.Source.Path, folders.Target.Parent.Path));
+                            Settle();
+                            unplaced = KeepFolderPath(roots[part], relativeBase, out folders);
+                        }
+                        finally
+                        {
+                            Leave(dispatch.Work);
+                        }
+                        if (recoveryRecord?.WriteFailed == true)
+                            return true;
+                    }
+
                     var selected = new HashSet<string>(StringComparer.Ordinal);
                     var entries = ((TransferSource.Selection)sources[part].Request).Entries;
                     for (var index = 0; index < entries.Length; index++)
@@ -849,8 +909,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                             LeaveOut(entry, folder: null);
                             continue;
                         }
+                        if (unplaced is not null)
+                        {
+                            Record(new TransferItem.Edit(Path.Join(folders.Source.Path, entry.Name), unplaced), folder: null);
+                            continue;
+                        }
 
-                        if (!await PlaceRootAsync(roots[part], entry, sources[part].FirstIndex + index, destinationName).ConfigureAwait(false) ||
+                        if (!await PlaceRootAsync(folders, entry, sources[part].FirstIndex + index, destinationName).ConfigureAwait(false) ||
                             !await DrainAsync().ConfigureAwait(false))
                             return false;
                         if (recoveryRecord?.WriteFailed == true)
@@ -868,7 +933,45 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         _details.Add(folder.Report(completed: false));
                     folder.Dispose();
                 }
+                foreach (var kept in _keptFolders)
+                    kept.Dispose();
+                _keptFolders.Clear();
             }
+        }
+
+        /// <summary>Opens the destination folder that keeps the path of <paramref name="root"/>'s source folder below
+        /// <paramref name="relativeBase"/>, creating the folders that are missing. Runs inside the queue's work.</summary>
+        /// <param name="folders">The source folder with that destination folder, or <paramref name="root"/> itself.</param>
+        /// <returns>Why the source folder's entries stay where they are; null when they can be placed.</returns>
+        private EntryEditOutcome? KeepFolderPath(Folders root, string relativeBase, out Folders folders)
+        {
+            folders = root;
+            var source = Path.TrimEndingDirectorySeparator(root.Source.Path);
+            var below = Path.TrimEndingDirectorySeparator(relativeBase);
+            if (!SourceFolder.IsAtOrBelow(below, source))
+                return new EntryEditOutcome.OutsideBase(source);
+            var relative = source[below.Length..].TrimStart('\\');
+            if (relative.Length == 0)
+                return null;
+
+            if (recoveryRecord?.BeforeChange(token) is { } recoveryFailure)
+                return recoveryFailure;
+            var missing = new Stack<string>(relative.Split('\\', StringSplitOptions.RemoveEmptyEntries).Reverse());
+            var opened = CreateDestination(root.Target.Parent, missing, dispatch.Stall, token);
+            if (opened is EditParentOpen.Failed failed)
+                return failed.Outcome;
+            var created = ((EditParentOpen.Opened)opened).Parent;
+            _keptFolders.Add(created.Handle);
+            var error = created.Handle.ReadIdentity(out var identity);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(created.Path, error);
+            if (identity.Volume != root.Target.Identity.Volume)
+                return new EntryEditOutcome.DifferentVolume(created.Path);
+            folders = new Folders(root.Source, new MoveTarget(created, identity, root.Target.SourceParent), token, root.ReadAhead)
+            {
+                SourceVolume = root.SourceVolume
+            };
+            return null;
         }
 
         private async Task<bool> SyncAsync(Folders roots)
@@ -1752,9 +1855,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         }
 
         private FileTransfer FilesFor(TransferStallWatch.CopyFile? file) => new(dispatch.Action, _delete,
-            new CopyActivity(token, file?.Transferred, dispatch.Stall?.Progressed, closing), continues)
+            new CopyActivity(token, file?.Transferred, dispatch.Stall?.Progressed, closing,
+                Verifies && file is not null ? file.ReportVerified : null), continues)
         {
-            RecordReplacement = dispatch.ReportSelectedRoots ? RecordReplacement : null
+            RecordReplacement = dispatch.ReportSelectedRoots ? RecordReplacement : null,
+            Verifies = Verifies
         };
 
         private TransferItem? ResumeFragment(Folders folders, TransferFileSource source, OperationRecovery.FragmentEntry fragment)
@@ -2002,20 +2107,25 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             var ready = copied?.Progress.BytesReady ?? 0;
             var known = bytes is { } size && size >= 0 ? (ulong)size : copied?.Progress.TotalBytes ?? 0;
-            dispatch.Progress.Update(new Settled(counts, Math.Max(known, ready), ready, copied), static (progress, change) =>
+            var settling = Math.Max(known, ready);
+            // The read-back finishes with the rest of the settled bytes, so its amount ends equal to BytesSettled.
+            var verified = Verifies ? settling - Math.Min(settling, copied?.Progress.BytesVerified ?? 0) : 0;
+            dispatch.Progress.Update(new Settled(counts, settling, ready, verified, copied), static (progress, change) =>
             {
                 var settled = progress with
                 {
                     Counts = progress.Counts.Add(change.Counts),
                     BytesSettled = progress.BytesSettled + Math.Min(ulong.MaxValue - progress.BytesSettled, change.Bytes),
-                    BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, change.Ready)
+                    BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, change.Ready),
+                    BytesVerified = progress.BytesVerified + Math.Min(ulong.MaxValue - progress.BytesVerified, change.Verified)
                 };
                 return change.Copied is not null && ReferenceEquals(progress.CurrentCopy, change.Copied)
                     ? settled with { CurrentCopy = null, CurrentFile = null } : settled;
             });
         }
 
-        private readonly record struct Settled(TransferCounts Counts, ulong Bytes, ulong Ready, TransferStallWatch.CopyFile? Copied);
+        private readonly record struct Settled(TransferCounts Counts, ulong Bytes, ulong Ready, ulong Verified,
+            TransferStallWatch.CopyFile? Copied);
 
         private abstract record Pending
         {

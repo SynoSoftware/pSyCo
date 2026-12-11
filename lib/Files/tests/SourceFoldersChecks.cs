@@ -14,8 +14,70 @@ internal static class SourceFoldersChecks
         await CheckDeleteAsync();
         await CheckTransferRecoveryAsync();
         await CheckDeleteRecoveryAsync();
+        await CheckRelativePathsAsync();
         Console.WriteLine("PASS: Copy, Move and Delete of entries from several folders as one operation, " +
-            "with same names, missing entries, the copy filter and Continue.");
+            "with same names, missing entries, the copy filter, kept folder paths and Continue.");
+    }
+
+    private static async Task CheckRelativePathsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-SourceFolders-Relative-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var below = Folder(root, "base");
+            var first = Directory.CreateDirectory(Path.Join(below, "a")).FullName;
+            var second = Directory.CreateDirectory(Path.Join(first, "b")).FullName;
+            var third = Directory.CreateDirectory(Path.Join(below, "c")).FullName;
+            var outside = Folder(root, "outside");
+            var to = Folder(root, "destination");
+            var storage = Path.Join(root.FullName, "recovery");
+            Write(below, "top.txt", [0]);
+            Write(first, "same.txt", [1]);
+            Write(second, "same.txt", [2]);
+            Write(third, "three.txt", [3]);
+            Write(outside, "lost.txt", [4]);
+            Directory.CreateDirectory(Path.Join(to, "c"));
+            Write(Path.Join(to, "c"), "three.txt", [9]);
+
+            ImmutableArray<SourceFolder> sources =
+            [
+                Source(below, File("top.txt")),
+                Source(first, File("same.txt")),
+                Source(second, File("same.txt")),
+                Source(outside, File("lost.txt")),
+                Source(third, File("three.txt"))
+            ];
+            var original = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            var restarted = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            // The existing "c\three.txt" asks, so the Copy waits there and can be stopped and continued.
+            var copy = original.StartCopy(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.Ask)
+            {
+                RelativeBase = below
+            }, deadline.Token);
+            await WaitForAsync(copy, static progress => progress is { Counts.Completed: 3, Questions.Count: 1 }, deadline.Token);
+            await copy.StopAsync();
+            var stopped = await copy.Completion.WaitAsync(deadline.Token);
+            Check(stopped.Stopped && Read(to, "top.txt") is [0] && Read(Path.Join(to, "a"), "same.txt") is [1] &&
+                  Read(Path.Join(to, "a", "b"), "same.txt") is [2] && !System.IO.File.Exists(Path.Join(to, "same (2).txt")) &&
+                  !System.IO.File.Exists(Path.Join(to, "lost.txt")) &&
+                  stopped.Details.Single(item => item.Source == Path.Join(outside, "lost.txt")) is
+                      TransferItem.Edit { Outcome: EntryEditOutcome.OutsideBase },
+                "A Copy that keeps folder paths put an entry in the wrong folder or placed an entry from outside the base.");
+
+            var saved = (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+            var resumed = restarted.ContinueTransfer(saved, deadline.Token);
+            var waiting = await WaitForAsync(resumed, static progress => progress.Questions.Count == 1, deadline.Token);
+            Check(resumed.Answer(waiting.Questions.Keys.Single(), TransferDecision.KeepBoth), "Continue did not ask about the existing file.");
+            var done = await resumed.Completion.WaitAsync(deadline.Token);
+            Check(done is { Stopped: false } && Read(Path.Join(to, "c"), "three.txt") is [9] &&
+                  Read(Path.Join(to, "c"), "three (2).txt") is [3] && !System.IO.File.Exists(Path.Join(to, "three (2).txt")),
+                "Continue lost the base folder of a Copy that keeps folder paths.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     private static async Task CheckCopyAsync()

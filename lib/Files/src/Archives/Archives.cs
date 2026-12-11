@@ -159,6 +159,16 @@ public sealed class OpenedArchive
         extraction.Pass(stream, _format, _password, folder, names, stop);
     }
 
+    /// <summary>Reads every file of the archive and checks it against its stored CRC. Runs on the calling worker.</summary>
+    /// <exception cref="IOException">The archive file cannot be opened.</exception>
+    [SupportedOSPlatform("windows")]
+    internal ArchiveTestReport Test(OperationWork? work, Action<int, long> progress, CancellationToken stop)
+    {
+        using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 1 << 16, FileOptions.SequentialScan);
+        return ArchiveTest.Run(stream, _format, _password, work, progress, stop);
+    }
+
     /// <summary>Writes one file of the archive into a new folder below <paramref name="viewFolder"/>, under its own name
     /// so the viewer can tell its type.</summary>
     /// <param name="entry">The file's path in the archive, such as "docs\a.txt".</param>

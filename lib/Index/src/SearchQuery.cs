@@ -47,6 +47,21 @@ public sealed class SearchQuery
 
     public static SearchQuery Literal(string text, QueryOptions? options = null) =>
         QueryParser.Literal(text, options ?? new());
+
+    /// <summary>
+    /// The entries that match this query and <paramref name="filter"/>, which is parsed on its own, as gozler-ui
+    /// adds each filter's clauses to those of the typed text. The scope is the filter's when it has one. Each
+    /// query keeps its own case rule, so Match case or a typed <c>case:</c> does not change what a filter matches.
+    /// </summary>
+    public SearchQuery And(SearchQuery filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        var added = filter.MatchCase == MatchCase ? filter.Clauses : filter.Clauses
+            .Select(clause => clause.Select(term => term.Test is QueryTest.Text or QueryTest.Related
+                ? term with { Test = new QueryTest.Cased(filter.MatchCase, term.Test) } : term).ToArray())
+            .ToArray();
+        return new SearchQuery(filter.Scope ?? Scope, MatchCase, [.. Clauses, .. added], filter.DirectChildren || DirectChildren);
+    }
 }
 
 internal readonly record struct QueryTerm(QueryTest Test, bool Negated = false);

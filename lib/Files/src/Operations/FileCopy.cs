@@ -40,8 +40,9 @@ internal abstract record FileCopyOutcome
 
 internal readonly record struct CopyDestination(string Name, EntryHandle Parent);
 internal readonly record struct CopyBytes(ulong Written, ulong Total, ulong Reused = 0);
+/// <param name="Verified">Receives the bytes of the file read back and compared so far, from 0 when the read-back starts.</param>
 internal readonly record struct CopyActivity(CancellationToken Token, Action<CopyBytes>? Transferred = null, Action? Progressed = null,
-    CancellationToken Closing = default);
+    CancellationToken Closing = default, Action<ulong>? Verified = null);
 internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false);
 
 [SupportedOSPlatform("windows")]

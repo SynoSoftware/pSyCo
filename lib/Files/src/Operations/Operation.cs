@@ -25,10 +25,11 @@ public sealed record SourceFolder(FolderReference Folder, ImmutableArray<FolderE
                 return paths[0];
         }
         return common;
-
-        static bool IsAtOrBelow(string folder, string path) => path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
-            (path.Length == folder.Length || path[folder.Length] == '\\' || folder.EndsWith('\\'));
     }
+
+    /// <summary>True when <paramref name="path"/> is <paramref name="folder"/> or lies below it, by the text alone.</summary>
+    internal static bool IsAtOrBelow(string folder, string path) => path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
+        (path.Length == folder.Length || path[folder.Length] == '\\' || folder.EndsWith('\\'));
 }
 
 /// <summary>The source entries reserved for removal by an accepted Move or Delete, by the folder that holds them.</summary>
