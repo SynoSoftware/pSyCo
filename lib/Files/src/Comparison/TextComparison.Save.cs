@@ -41,7 +41,9 @@ public sealed partial record TextComparison
 
         var history = History.RemoveAll(step => (step.Side == CompareSide.Left ? leftSaved : rightSaved) &&
             report.Revision.History.Contains(step));
-        return this with { Left = left, Right = right, History = history };
+        var redone = Redone.RemoveAll(step => (step.Side == CompareSide.Left ? leftSaved : rightSaved) &&
+            report.Revision.Redone.Contains(step));
+        return this with { Left = left, Right = right, History = history, Redone = redone };
     }
 
     private ComparisonSaveReport Save(ComparisonSaveTarget? left, ComparisonSaveTarget? right, CancellationToken token)

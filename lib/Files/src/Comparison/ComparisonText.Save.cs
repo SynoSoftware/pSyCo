@@ -10,7 +10,14 @@ public abstract record ComparisonSaveTarget
     private ComparisonSaveTarget() { }
 
     public sealed record Original : ComparisonSaveTarget;
-    public sealed record NewFile(string Path) : ComparisonSaveTarget;
+
+    /// <summary>A file the person named. Without <see cref="ReplacesExisting"/>, a file that has the name is left intact.</summary>
+    public sealed record NewFile(string Path) : ComparisonSaveTarget
+    {
+        /// <summary>The person confirmed that the save replaces a file that has the name, whatever it holds now.
+        /// The new text takes the name in one rename, so a failed save leaves that file whole.</summary>
+        public bool ReplacesExisting { get; init; }
+    }
 }
 
 public abstract record ComparisonSave
@@ -49,7 +56,7 @@ public sealed partial class ComparisonText
     public Task<ComparisonSave> SaveAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => Save(new ComparisonSaveTarget.Original(), cancellationToken));
 
-    /// <summary>Saves to a new file. A destination created by another process is left intact.</summary>
+    /// <summary>Saves to a new file. A file that has the name is left intact.</summary>
     [SupportedOSPlatform("windows")]
     public Task<ComparisonSave> SaveAsAsync(string destination, CancellationToken cancellationToken = default) =>
         Task.Run(() => Save(new ComparisonSaveTarget.NewFile(destination), cancellationToken));
@@ -119,7 +126,7 @@ public sealed partial class ComparisonText
             }, encoded.Text, split.Lines);
             token.ThrowIfCancellationRequested();
             if (expected is null)
-                outcome = PublishNew(folder, output, saved);
+                outcome = PublishNew(folder, output, saved, target is ComparisonSaveTarget.NewFile { ReplacesExisting: true });
             else if (version is null)
                 outcome = new ComparisonSave.Failed(saved.Path, new IOException("The staged comparison file could not be identified."));
             else
@@ -149,9 +156,10 @@ public sealed partial class ComparisonText
     }
 
     [SupportedOSPlatform("windows")]
-    private static ComparisonSave PublishNew(EntryHandle folder, EntryHandle staged, ComparisonText saved)
+    private static ComparisonSave PublishNew(EntryHandle folder, EntryHandle staged, ComparisonText saved, bool replace)
     {
-        var error = staged.Rename(folder, System.IO.Path.GetFileName(saved.Path));
+        // Compare itself can hold the file it replaces open, as when Save As picks the side's own file.
+        var error = staged.Rename(folder, System.IO.Path.GetFileName(saved.Path), replace, replaceOpenFile: replace);
         return error switch
         {
             0 => new ComparisonSave.Saved(saved),

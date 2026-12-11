@@ -9,11 +9,20 @@ public sealed partial record TextComparison
 
     private ImmutableList<UndoStep> History { get; init; } = [];
 
+    /// <summary>The changes that Undo reversed, the next one to redo last. A new edit or merge clears them.</summary>
+    private ImmutableList<UndoStep> Redone { get; init; } = [];
+
     public bool CanUndo => !History.IsEmpty;
+
+    public bool CanRedo => !Redone.IsEmpty;
 
     /// <summary>Undoes the latest retained edit or merge on either side.</summary>
     public Task<TextComparison> UndoAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => Undo(cancellationToken), cancellationToken);
+
+    /// <summary>Makes again the latest change that Undo reversed.</summary>
+    public Task<TextComparison> RedoAsync(CancellationToken cancellationToken = default) =>
+        Task.Run(() => Redo(cancellationToken), cancellationToken);
 
     private TextComparison ApplyEdit(CompareSide side, ComparisonText edited, CancellationToken token)
     {
@@ -33,25 +42,48 @@ public sealed partial record TextComparison
             editedEnd--;
         }
 
-        var history = History.Add(new(side, prefix, editedEnd - prefix, old[prefix..end]));
-        var characters = history.Sum(step => step.Removed.Length);
-        while (history.Count > UndoSteps || characters > UndoCharacters)
-        {
-            characters -= history[0].Removed.Length;
-            history = history.RemoveAt(0);
-        }
-        return WithEdit(side, edited, token) with { History = history };
+        var history = Bounded(History.Add(new(side, prefix, editedEnd - prefix, old[prefix..end])));
+        return WithEdit(side, edited, token) with { History = history, Redone = [] };
     }
 
     private TextComparison Undo(CancellationToken token)
     {
         if (History.IsEmpty)
             return this;
-        var step = History[^1];
+        var (undone, reverse) = Reverse(History[^1], token);
+        return undone with { History = History.RemoveAt(History.Count - 1), Redone = Bounded(Redone.Add(reverse)) };
+    }
+
+    private TextComparison Redo(CancellationToken token)
+    {
+        if (Redone.IsEmpty)
+            return this;
+        var (redone, reverse) = Reverse(Redone[^1], token);
+        return redone with { History = Bounded(History.Add(reverse)), Redone = Redone.RemoveAt(Redone.Count - 1) };
+    }
+
+    /// <summary>Puts a step's removed text back in place of its inserted text.</summary>
+    /// <returns>The comparison after the step, and the step that reverses it.</returns>
+    private (TextComparison Comparison, UndoStep Reverse) Reverse(UndoStep step, CancellationToken token)
+    {
         var edited = Document(step.Side);
         var text = edited.Text.AsSpan();
+        var inserted = text.Slice(step.Offset, step.Inserted).ToString();
         var restored = string.Concat(text[..step.Offset], step.Removed, text[(step.Offset + step.Inserted)..]);
-        return WithEdit(step.Side, edited.Edit(restored, token), token) with { History = History.RemoveAt(History.Count - 1) };
+        return (WithEdit(step.Side, edited.Edit(restored, token), token),
+            new(step.Side, step.Offset, step.Removed.Length, inserted));
+    }
+
+    /// <summary>Drops the oldest steps beyond the step and character limits; the newest step is at the end.</summary>
+    private static ImmutableList<UndoStep> Bounded(ImmutableList<UndoStep> steps)
+    {
+        var characters = steps.Sum(step => step.Removed.Length);
+        while (steps.Count > UndoSteps || characters > UndoCharacters)
+        {
+            characters -= steps[0].Removed.Length;
+            steps = steps.RemoveAt(0);
+        }
+        return steps;
     }
 
     private ComparisonText Document(CompareSide side) => side == CompareSide.Left ? Left : Right;

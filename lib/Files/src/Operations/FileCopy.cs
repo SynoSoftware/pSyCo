@@ -15,7 +15,11 @@ internal abstract record FileCopyOutcome
     private FileCopyOutcome() { }
 
     internal sealed record Created : FileCopyOutcome;
-    internal sealed record Interrupted(EntryIdentity Output) : FileCopyOutcome;
+    internal sealed record Interrupted(EntryIdentity Output) : FileCopyOutcome
+    {
+        /// <summary>Why the copy failed; null for a copy that was stopped.</summary>
+        internal FileCopyOutcome? Failure { get; init; }
+    }
     [SupportedOSPlatform("windows")]
     internal sealed record Verified : FileCopyOutcome, IDisposable
     {
@@ -28,6 +32,8 @@ internal abstract record FileCopyOutcome
         }
 
         internal EntryIdentity Identity { get; }
+
+        internal bool IsDeleted() => _capture.IsDeleted();
 
         public void Dispose() => _capture.Dispose();
     }
@@ -128,15 +134,18 @@ internal static partial class FileCopy
 
         if (progress.Verification is { Interrupted: { } partial })
             return new FileCopyOutcome.Interrupted(partial);
-        if (progress.Verification is { Failure: { } failure })
-            return failure;
-        if (result >= 0)
+        var failure = progress.Verification?.Failure;
+        if (failure is null && result >= 0)
             return progress.Verification?.TakeOutcome() ?? Created;
-        if (result == RequestAborted)
-            cancellationToken.ThrowIfCancellationRequested();
-        if (result is FileExists or AlreadyExists)
+        if (failure is null && result is FileExists or AlreadyExists)
             return NameInUse;
-        return new FileCopyOutcome.Failed(result);
+        if (failure is null && !(result == RequestAborted && cancellationToken.IsCancellationRequested))
+            failure = new FileCopyOutcome.Failed(result);
+        // Windows deletes the output of a copy that does not finish, but another program's handle can keep it at its
+        // full size, so a stopped or failed copy names what is left.
+        if (progress.Verification?.ReadLeftOutput() is { } left)
+            return new FileCopyOutcome.Interrupted(left) { Failure = failure };
+        return failure ?? throw new OperationCanceledException(cancellationToken);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -159,6 +168,10 @@ internal static partial class FileCopy
         return progress.Verification?.Check(message) ?? ContinueCopy;
     }
 
+    /// <summary>For the checks: runs with the output's name after each chunk of a verified copy; true fails the copy as a
+    /// read error (ERROR_READ_FAULT) would.</summary>
+    internal static Func<string, bool>? ChunkFinished { private get; set; }
+
     private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
 
     private sealed class Verification(EntryIdentity source, CopyDestination destination, bool flushWrites) : IDisposable
@@ -178,6 +191,9 @@ internal static partial class FileCopy
             return true;
         }
 
+        /// <summary>The output that a stopped or failed copy left behind; null when Windows deleted it.</summary>
+        internal EntryIdentity? ReadLeftOutput() => _output is { } output && !output.IsDeleted() ? output.Identity : null;
+
         internal FileCopyOutcome TakeOutcome()
         {
             if (_output is not { } output || _openStreams != 0)
@@ -192,7 +208,9 @@ internal static partial class FileCopy
         {
             if (Failure is not null)
                 return CancelCopy;
-            Failure = message->Type switch
+            if (message->Type == CopyMessageType.ChunkFinished && ChunkFinished?.Invoke(destination.Name) == true)
+                Failure = new FileCopyOutcome.Failed(unchecked((int)0x8007001E));
+            Failure ??= message->Type switch
             {
                 CopyMessageType.StreamStarted => Start(message->Source, message->Destination),
                 CopyMessageType.StreamFinished => Finish(message->Destination),

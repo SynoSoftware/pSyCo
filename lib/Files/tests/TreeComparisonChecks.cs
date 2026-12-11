@@ -18,12 +18,15 @@ internal static class TreeComparisonChecks
         await CheckUnreadableContentAsync();
         await CheckComparedSyncAsync();
         await CheckContinuedMatchAsync();
+        await CheckContinuedCutOffAsync();
+        await CheckFailedCopyOutputAsync();
         await CheckDestinationReadFailureAsync();
         await CheckFolderAfterComparisonAsync();
         await CheckCaseRenameAfterComparisonAsync();
         await CheckMirrorIgnoringDatesAsync();
         Console.WriteLine("PASS: tree comparison by Sync's rule, By content and Ignore date, past an unreadable folder or file, " +
-            "its Stop, a Sync that follows it past new folders and case renames, Continue by its rule, and Mirror with Ignore date.");
+            "its Stop, a Sync that follows it past new folders and case renames, Continue by its rule, Continue with Ignore date " +
+            "that reads only the file its record names, and Mirror with Ignore date.");
     }
 
     private static async Task CheckFileMatchAsync()
@@ -158,6 +161,177 @@ internal static class TreeComparisonChecks
         finally
         {
             root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A Sync with Ignore date on a destination whose dates all differ. A record that names the cut-off file and ends with
+    /// the end marker lets Continue resume that file and keep the others unread; a record without them reads every file.
+    /// </summary>
+    private static async Task CheckContinuedCutOffAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonCutOff-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        List<string> compared = [];
+        FileTransfer.ContentCompareStarting = path =>
+        {
+            lock (compared)
+                compared.Add(Path.GetFileName(path));
+        };
+        try
+        {
+            var from = root.CreateSubdirectory("source");
+            var to = root.CreateSubdirectory("destination");
+            var storage = root.CreateSubdirectory("recovery").FullName;
+            var operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            var match = new FileMatch(IgnoreDate: true);
+            var later = Time.AddHours(1);
+            var bytes = new byte[300 * 1024];
+            bytes.AsSpan().Fill(17);
+            var cut = bytes.ToArray();
+            cut.AsSpan(128 * 1024).Clear();
+
+            foreach (var named in new[] { true, false })
+            {
+                compared.Clear();
+                Write(from, "cut.bin", bytes, Time);
+                Write(from, "a.bin", [1, 2], Time);
+                Write(from, "b.bin", [3, 4], Time);
+                Write(to, "cut.bin", cut, later);
+                Write(to, "a.bin", [9, 9], later);
+                Write(to, "b.bin", [8, 8], later);
+                if (named)
+                    SaveStoppedSync(new OperationRecovery(storage), from.FullName, to.FullName, match, "cut.bin", deadline.Token);
+                else
+                    SaveInterruptedSync(new OperationRecovery(storage), from.FullName, to.FullName, match, deadline.Token);
+
+                var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+                var report = await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+                var output = Path.Join(to.FullName, "cut.bin");
+                Check(report is { Stopped: false } && File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes) &&
+                      File.GetLastWriteTimeUtc(output) == Time &&
+                      (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.IsEmpty,
+                    $"Continue did not complete the cut-off file or retire its record (named: {named}).");
+                if (named)
+                    Check(compared.Count == 0 && report.Counts is { Completed: 1, AlreadyCurrent: 2 } &&
+                          File.ReadAllBytes(Path.Join(to.FullName, "a.bin")) is [9, 9],
+                        $"Continue read files that its record says it did not write: {string.Join(", ", compared)}.");
+                else
+                    Check(compared.Order(StringComparer.Ordinal).SequenceEqual(["a.bin", "b.bin", "cut.bin"]) &&
+                          report.Counts.Completed == 3 && File.ReadAllBytes(Path.Join(to.FullName, "a.bin")) is [1, 2],
+                        "A record without the end marker did not take the safe path of reading every file with another date.");
+            }
+
+            // A second hard link stops Continue from resuming the named file in place, so Sync's plan reads and replaces it.
+            Write(to, "cut.bin", cut, later);
+            Check(CreateHardLink(Path.Join(to.FullName, "cut link.bin"), Path.Join(to.FullName, "cut.bin"), 0),
+                "Could not link the cut-off file.");
+            compared.Clear();
+            SaveStoppedSync(new OperationRecovery(storage), from.FullName, to.FullName, match, "cut.bin", deadline.Token);
+            var linked = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+            var replaced = await operations.ContinueTransfer(linked, deadline.Token).Completion.WaitAsync(deadline.Token);
+            Check(replaced is { Stopped: false, Counts.Completed: 1 } &&
+                  !replaced.Details.Any(static item => item is TransferItem.Conflict) && compared.Contains("cut.bin") &&
+                  File.ReadAllBytes(Path.Join(to.FullName, "cut.bin")).AsSpan().SequenceEqual(bytes),
+                "A named cut-off file that Continue could not resume was not compared and replaced by Sync's plan.");
+
+            // A continued run that ends without a clean exit must not leave the earlier run's end marker as its own.
+            var recovery = new OperationRecovery(storage);
+            SaveStoppedSync(recovery, from.FullName, to.FullName, match, "cut.bin", deadline.Token);
+            var id = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single().Id;
+            Check(recovery.Claim(id, FileOperationKind.Sync, deadline.Token, out var first) is null &&
+                  first!.Intent is OperationRecovery.Saved.Transfer { RunEnded: true }, "The stopped Sync's record lost its end marker.");
+            first.Dispose();
+            Check(recovery.Claim(id, FileOperationKind.Sync, deadline.Token, out var second) is null &&
+                  second!.Intent is OperationRecovery.Saved.Transfer { RunEnded: false, Fragments.Count: 1 },
+                "A continued run that did not end kept the earlier run's end marker, or lost the named file.");
+            second.Dispose();
+        }
+        finally
+        {
+            FileTransfer.ContentCompareStarting = null;
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A copy of a Sync with Ignore date fails after its first chunk, and its output survives Windows' delete because
+    /// it is read-only. The run ends with the record and its end marker, so the record must name that output.
+    /// </summary>
+    private static async Task CheckFailedCopyOutputAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonFailedCopy-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var output = Path.Join(root.FullName, "destination", "big.bin");
+        FileCopy.ChunkFinished = name =>
+        {
+            if (name != "big.bin")
+                return false;
+            File.SetAttributes(output, FileAttributes.ReadOnly);
+            return true;
+        };
+        try
+        {
+            var from = root.CreateSubdirectory("source");
+            var to = root.CreateSubdirectory("destination");
+            var storage = root.CreateSubdirectory("recovery").FullName;
+            var operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            var bytes = new byte[8 << 20];
+            Random.Shared.NextBytes(bytes);
+            Write(from, "big.bin", bytes, Time);
+            var match = new FileMatch(IgnoreDate: true);
+            var (entries, _) = await CompareAsync(operations, from.FullName, to.FullName, listSame: false, deadline.Token, match);
+            var failed = await operations.StartSync(new FolderReference(from.FullName), to.FullName, new ComparedTrees(match, entries),
+                deadline.Token).Completion.WaitAsync(deadline.Token);
+            FileCopy.ChunkFinished = null;
+            Check(failed.Details is [TransferItem.Edit { Outcome: EntryEditOutcome.CopyFailed }] &&
+                  new FileInfo(output) is { Exists: true, Length: var length } && length == bytes.Length,
+                "The fixture's failed copy did not leave its output at the full size.");
+            File.SetAttributes(output, FileAttributes.Normal);
+
+            var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+            var report = await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+            Check(report is { Stopped: false, Counts: { Completed: 1, AlreadyCurrent: 0 } } &&
+                  File.ReadAllBytes(output).AsSpan().SequenceEqual(bytes),
+                "Continue kept the output of a failed copy that its record did not name.");
+        }
+        finally
+        {
+            FileCopy.ChunkFinished = null;
+            if (File.Exists(output))
+                File.SetAttributes(output, FileAttributes.Normal);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW",
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLink(string fileName, string existingFileName, nint securityAttributes);
+
+    /// <summary>Saves the record that a stopped Sync leaves: its header, the file it cut off, and the end marker.</summary>
+    private static void SaveStoppedSync(OperationRecovery recovery, string source, string destination, FileMatch match,
+        string cutOff, CancellationToken token)
+    {
+        using var from = ((EntryOpen.Opened)EntryHandle.OpenParent(source)).Entry;
+        using var to = ((EntryOpen.Opened)EntryHandle.OpenParent(destination)).Entry;
+        var sourceError = from.ReadIdentity(out var sourceId);
+        var destinationError = to.ReadIdentity(out var destinationId);
+        Check(sourceError == 0 && destinationError == 0, "Could not identify the fixture folders.");
+        var volume = OperationVolume.Read(from) ?? throw new InvalidOperationException("Could not identify the test volume.");
+        var scope = new TransferScope(OperationId.Create(), FileOperationKind.Sync, new TransferSource.Folder(source) { Match = match },
+            destination);
+        using var record = recovery.Prepare(scope, [new(new(source, sourceId), volume.Id, [])], new(destination, destinationId),
+            volume.Id, ExistingFiles.UpdateChanged, token);
+        Check(record.BeforeChange(token) is null &&
+              record.SaveFragment(new(sourceId, cutOff, ReadIdentity(from, cutOff)), new(destinationId, cutOff, ReadIdentity(to, cutOff)))
+                  is null,
+            "The stopped Sync could not be saved.");
+        record.Finish(new TransferReport([], Stopped: true));
+
+        static EntryIdentity ReadIdentity(EntryHandle parent, string name)
+        {
+            using var entry = ((EntryOpen.Opened)parent.OpenChild(name, EntryAccess.Inspect)).Entry;
+            return entry.ReadIdentity(out var identity) == 0 ? identity : throw new InvalidOperationException("Could not identify " + name);
         }
     }
 

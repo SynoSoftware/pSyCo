@@ -98,7 +98,11 @@ public enum TransferConflict { Replacement, DifferentKind, AmbiguousName, Conten
 
 public abstract record TransferItem(string Source)
 {
-    internal sealed record InterruptedOutput(string Source, EntryIdentity Identity) : TransferItem(Source);
+    /// <summary>An output left with part of the source's bytes, which the recovery record names for Continue.</summary>
+    /// <param name="Failure">The outcome to report for a copy that failed or a resume that did not finish; null for a
+    /// copy that was stopped.</param>
+    internal sealed record InterruptedOutput(string Source, EntryIdentity Identity, EntryEditOutcome? Failure = null)
+        : TransferItem(Source);
     public sealed record Edit(string Source, EntryEditOutcome Outcome) : TransferItem(Source);
     public sealed record Kept(string Source, bool AlreadyCurrent) : TransferItem(Source);
     public sealed record Conflict(string Source, string Destination, TransferConflict Reason) : TransferItem(Source);
@@ -655,7 +659,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             Verifies = request.Source.Verifies,
             // Without a rule or a list, Sync keeps its plain size and date decision.
             Sync = request.Source is TransferSource.Folder folder && (folder.Match != default || folder.Compared is not null)
-                ? new SyncPlan(folder.Match, folder.Compared, continues) : null
+                ? new SyncPlan(folder.Match, folder.Compared, continues,
+                    (recoveryRecord?.Intent as OperationRecovery.Saved.Transfer)?.CutOffOutputs()) : null
         };
         if (walk.Verifies)
             progress.Update(true, static (current, verifies) => current with { Verifies = verifies });
@@ -1564,6 +1569,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     capturedMetadata = true;
                     if (ResumeFragment(folders, new(folders.Source, capture, entry), fragment) is { } resumed)
                     {
+                        RecordOutput(resumed, capture.Identity, tag, entry);
                         Record(resumed, parent, entry.Size);
                         return;
                     }
@@ -1886,8 +1892,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return copied;
 
             var outcome = recoveryRecord?.SaveFragment(new(folders.Target.SourceParent, source.Entry.Name, source.Capture.Identity),
-                new(folders.Target.Identity, target.Name, partial.Identity)) ?? new EntryEditOutcome.Interrupted(target.Path);
-            return new TransferItem.Edit(source.Path, replacement is not null
+                new(folders.Target.Identity, target.Name, partial.Identity)) ?? partial.Failure ?? new EntryEditOutcome.Interrupted(target.Path);
+            return new TransferItem.Edit(source.Path, replacement is not null && partial.Failure is null
                 ? new EntryEditOutcome.ReplacementIncomplete(target.Path, outcome) : outcome);
         }
 
@@ -1910,7 +1916,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
             var file = BeginCopy(source.Entry.Name);
             folders.Listing?.ReadAhead();
-            var result = FilesFor(file).ResumeFragment(source, target, fragment.Identity, folders.IgnoresCase);
+            // A Sync's plan reads a cut-off file it cannot resume and replaces it, as it does without a fragment.
+            var result = FilesFor(file).ResumeFragment(source, target, fragment.Identity, folders.IgnoresCase,
+                decidesElsewhere: folders.Sync is not null);
             if (result is null)
             {
                 names.ReleaseClaim(claim);
@@ -1918,8 +1926,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 _copied = null;
                 if (file is not null)
                     Count(default, 0, file);
+                return null;
             }
-            return result;
+            return CompleteCopy(folders, source, target, replacement: null, result);
         }
 
         private void RecordReplacement(TransferReport.ReplacedName name, TransferReport.Replacement replacement)

@@ -75,12 +75,75 @@ internal static class VerifyChecks
             {
                 FileTransfer.ReadBackStarting = null;
             }
+            await CheckResumedAsync(root.CreateSubdirectory("resumed").FullName, deadline.Token);
         }
         finally
         {
             root.Delete(recursive: true);
         }
-        Console.WriteLine("PASS: Verify reads each copy back past the file cache, and reports and keeps a copy that differs.");
+        Console.WriteLine("PASS: Verify reads each copy back past the file cache, also a file that Continue resumes, " +
+            "and reports and keeps a copy that differs.");
+    }
+
+    /// <summary>Continue resumes a cut-off copy of a verified Copy, and the hook changes its tail before the read-back.</summary>
+    private static async Task CheckResumedAsync(string root, CancellationToken token)
+    {
+        const int block = 128 * 1024;
+        const string name = "resumed.bin";
+        var source = Directory.CreateDirectory(Path.Join(root, "source")).FullName;
+        var destination = Directory.CreateDirectory(Path.Join(root, "destination")).FullName;
+        var storage = Directory.CreateDirectory(Path.Join(root, "recovery")).FullName;
+        var bytes = new byte[3 * block + 5];
+        bytes.AsSpan().Fill(17);
+        File.WriteAllBytes(Path.Join(source, name), bytes);
+        var output = Path.Join(destination, name);
+        File.WriteAllBytes(output, bytes.AsSpan(0, block));
+
+        var recovery = new OperationRecovery(storage);
+        var scope = new TransferScope(OperationId.Create(), FileOperationKind.Copy,
+            new TransferSource.Selection(source, [Entry(name)]) { Verify = true }, destination);
+        using (var from = ((EntryOpen.Opened)EntryHandle.OpenParent(source)).Entry)
+        using (var to = ((EntryOpen.Opened)EntryHandle.OpenParent(destination)).Entry)
+        {
+            var sourceError = from.ReadIdentity(out var sourceId);
+            var destinationError = to.ReadIdentity(out var destinationId);
+            Check(sourceError == 0 && destinationError == 0, "Could not identify the fixture folders.");
+            var volume = OperationVolume.Read(from) ?? throw new InvalidOperationException("Unknown test volume.");
+            using var record = recovery.Prepare(scope, [new(new(source, sourceId), volume.Id, [Entry(name)])],
+                new(destination, destinationId), volume.Id, ExistingFiles.Ask, token);
+            var input = ReadIdentity(from, name);
+            Check(record.BeforeChange(token, new OperationRecovery.Capture(0, input)) is null &&
+                  record.SaveFragment(new(sourceId, name, input), new(destinationId, name, ReadIdentity(to, name))) is null,
+                "Could not save the interrupted verified Copy.");
+        }
+
+        var operations = (await FileOperations.OpenAsync(storage, cancellationToken: token)).Operations;
+        var saved = (await operations.ReadInterruptedOperationsAsync(token)).Operations.Single();
+        FileTransfer.ReadBackStarting = path =>
+        {
+            using var written = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            written.Position = written.Length - 1;
+            written.WriteByte(9);
+            written.Flush(flushToDisk: true);
+        };
+        try
+        {
+            var report = await operations.ContinueTransfer(saved, token).Completion.WaitAsync(token);
+            Check(report.Details is [TransferItem.Edit { Outcome: EntryEditOutcome.CopyDiffers differs }] && differs.Path == output &&
+                  File.ReadAllBytes(output)[^1] == 9,
+                "Verify did not read back a file that Continue resumed, or did not report its changed tail.");
+        }
+        finally
+        {
+            FileTransfer.ReadBackStarting = null;
+            await operations.ShutdownAsync();
+        }
+
+        static EntryIdentity ReadIdentity(EntryHandle parent, string child)
+        {
+            using var entry = ((EntryOpen.Opened)parent.OpenChild(child, EntryAccess.Inspect)).Entry;
+            return entry.ReadIdentity(out var identity) == 0 ? identity : throw new InvalidOperationException("Could not identify " + child);
+        }
     }
 
     private static FolderEntry Entry(string name) => new(name, FileAttributes.Normal, null, null);

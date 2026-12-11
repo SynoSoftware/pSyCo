@@ -29,6 +29,7 @@ internal static class TextComparisonChecks
                 "Strict comparison must also mark the changed case and spacing on the first row.");
             await CheckResyncAsync(comparison.Result);
             await CheckFindAsync(comparison.Result);
+            await CheckRedoAsync(comparison.Result);
             var merged = await comparison.Result.MergeAsync(CompareSide.Right, new(2, 1));
             Require(merged.IsIdentical && merged.Left.IsModified && !merged.Right.IsModified && !comparison.Result.Left.IsModified,
                 "Merging an insertion must add it to the blank side and leave the previous revision available.");
@@ -90,6 +91,22 @@ internal static class TextComparisonChecks
             "Find must keep matches that cross a search window boundary in either direction.");
     }
 
+    private static async Task CheckRedoAsync(TextComparison comparison)
+    {
+        var original = comparison.Left.Text;
+        var first = await comparison.EditAsync(CompareSide.Left, original.Replace("Alpha", "First", StringComparison.Ordinal));
+        var second = await first.EditAsync(CompareSide.Left, first.Left.Text.Replace("End", "Last", StringComparison.Ordinal));
+        var undone = await (await second.UndoAsync()).UndoAsync();
+        Require(undone.Left.Text == original && undone.CanRedo && !undone.CanUndo,
+            "Undo must restore the text and offer Redo.");
+        var redone = await (await undone.RedoAsync()).RedoAsync();
+        Require(redone.Left.Text == second.Left.Text && redone.Changes.SequenceEqual(second.Changes) && !redone.CanRedo &&
+            redone.CanUndo && (await redone.UndoAsync()).Left.Text == first.Left.Text,
+            "Redo must make the undone changes again in order, and Undo must reverse them again.");
+        var edited = await (await redone.UndoAsync()).EditAsync(CompareSide.Right, "new");
+        Require(!edited.CanRedo && edited.CanUndo, "A new edit must clear the changes that Redo could make.");
+    }
+
     private static async Task CheckResyncAsync(TextComparison comparison)
     {
         var edited = await comparison.EditAsync(CompareSide.Left, comparison.Left.Text.Replace("Alpha", "Edited", StringComparison.Ordinal));
@@ -147,6 +164,32 @@ internal static class TextComparisonChecks
         Require(await edit.SaveAsAsync(copy) is ComparisonSave.DestinationExists &&
             await File.ReadAllTextAsync(copy) == "unsaved\r\n" && !Directory.EnumerateFiles(root, ".syco-save-*").Any(),
             "Save As must preserve an occupied destination and clean up its staging file.");
+
+        // The original changed on disk since the comparison read it; the person picks it in Save As and confirms Replace.
+        var draft = await comparison.EditAsync(CompareSide.Left, "replaced");
+        var unconfirmed = new ComparisonSaveTarget.NewFile(original);
+        var confirmed = unconfirmed with { ReplacesExisting = true };
+        Require((await draft.SaveAsync(unconfirmed, null)).Left is ComparisonSave.DestinationExists &&
+            await File.ReadAllTextAsync(original) == "other\r\n",
+            "Save As without the confirmed replacement must leave an existing file intact.");
+        File.SetAttributes(original, FileAttributes.ReadOnly);
+        try
+        {
+            Require((await draft.SaveAsync(confirmed, null)).Left is ComparisonSave.Failed &&
+                await File.ReadAllTextAsync(original) == "other\r\n" && !Directory.EnumerateFiles(root, ".syco-save-*").Any(),
+                "A confirmed replacement that Windows refuses must leave the existing file whole and no staging file.");
+        }
+        finally
+        {
+            File.SetAttributes(original, FileAttributes.Normal);
+        }
+        // Another reader holds the file open, as Compare holds the side it shows.
+        ComparisonSave replacedSave;
+        using (new FileStream(original, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            replacedSave = (await draft.SaveAsync(confirmed, null)).Left!;
+        Require(replacedSave is ComparisonSave.Saved { Document.IsModified: false } &&
+            await File.ReadAllTextAsync(original) == "replaced\r\n" && !Directory.EnumerateFiles(root, ".syco-save-*").Any(),
+            "Save As with the confirmed replacement must replace a file that changed on disk and that a reader holds open.");
     }
 
     private static async Task CheckSaveBothAsync(string root)

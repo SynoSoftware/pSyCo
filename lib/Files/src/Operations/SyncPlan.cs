@@ -11,10 +11,13 @@ internal sealed class SyncPlan
 {
     /// <param name="compared">The entries of the comparison the run starts from; null when there is none.</param>
     /// <param name="continues">The run continues an interrupted one, which can have left a partial copy at full size.</param>
-    internal SyncPlan(FileMatch match, IReadOnlyList<TreeEntry>? compared, bool continues)
+    /// <param name="cutOff">The destination files that the interrupted runs left cut off, when their record names every one
+    /// of them; null when a run may have left one that the record does not name.</param>
+    internal SyncPlan(FileMatch match, IReadOnlyList<TreeEntry>? compared, bool continues, IReadOnlySet<EntryIdentity>? cutOff)
     {
         Match = match;
         Continues = continues;
+        _cutOff = cutOff;
         Unlisted = new(this, SyncFolder.ListState.Unlisted, null);
         New = new(this, SyncFolder.ListState.New, null);
         if (compared is null)
@@ -34,6 +37,8 @@ internal sealed class SyncPlan
         Root = new(this, SyncFolder.ListState.Listed, root);
     }
 
+    private readonly IReadOnlySet<EntryIdentity>? _cutOff;
+
     internal FileMatch Match { get; }
     internal bool Continues { get; }
     internal SyncFolder Root { get; }
@@ -44,6 +49,10 @@ internal sealed class SyncPlan
     internal long Changed { get; private set; }
 
     internal void NoteChanged() => Changed++;
+
+    /// <summary>Whether an interrupted run can have left this destination file as a partial copy at full size.</summary>
+    internal bool MayBeCutOff(TransferEntry existing) =>
+        Continues && (_cutOff is null || existing.Identity is not { } identity || _cutOff.Contains(identity));
 }
 
 /// <summary>A folder that the comparison read on both sides: the entries it listed there, and its folders below that
@@ -189,8 +198,8 @@ internal sealed class SyncFolder
     {
         if (!matches)
             return SyncVerdict.Replace;
-        // An interrupted Sync keeps no fragment, and its partial copy has the full size and another date.
-        if (_plan.Match.ByContent || _plan.Continues && source.Modified != existing.Modified)
+        // A partial copy has the full size, and its date is still another than the source's.
+        if (_plan.Match.ByContent || source.Modified != existing.Modified && _plan.MayBeCutOff(existing))
             return SyncVerdict.CompareContent;
         return SyncVerdict.Current;
     }

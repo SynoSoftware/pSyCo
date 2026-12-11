@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
@@ -89,8 +90,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     private const int RecoveryBlockSize = 128 * 1024;
 
     private const int ReadBackBlockSize = 1 << 20;
-    // A sector of every common disk fits in it, so an unbuffered read may start at any multiple of it.
-    private const int SectorAlignment = 4096;
+    // The memory page size, which a sector of most disks fits in. A disk with larger sectors gives its own size.
+    private const int LeastAlignment = 4096;
 
     internal Action<TransferReport.ReplacedName, TransferReport.Replacement>? RecordReplacement { private get; init; }
 
@@ -99,6 +100,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
 
     /// <summary>For the checks: runs with the copy's path after the copy is written and before it is read back.</summary>
     internal static Action<string>? ReadBackStarting { private get; set; }
+
+    /// <summary>For the checks: runs with the destination's path before a Sync reads both files to compare their bytes.</summary>
+    internal static Action<string>? ContentCompareStarting { private get; set; }
 
     internal static TransferItem CheckCurrent(TransferFileSource source, TransferFileDestination target, bool ignoreCase,
         CancellationToken token, Action? progressed)
@@ -146,6 +150,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         CancellationToken token, Action? progressed)
     {
         const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
+        ContentCompareStarting?.Invoke(target.Path);
         if (source.Entry.Size is not long size ||
             source.Parent.Handle.OpenChild(source.Entry.Name, access, new(Share: FileShare.Read)) is not EntryOpen.Opened input)
             return false;
@@ -241,7 +246,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         else
             copy = Copy(source, destination, path);
         if (copy is FileCopyOutcome.Interrupted interrupted)
-            return new TransferItem.InterruptedOutput(from, interrupted.Output);
+            return new TransferItem.InterruptedOutput(from, interrupted.Output,
+                interrupted.Failure is { } reason ? Describe(reason) : null);
         if (copy is FileCopyOutcome.Verified verified)
         {
             using (verified)
@@ -259,18 +265,26 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             }
         }
 
-        EntryEditOutcome failure = copy switch
+        return new TransferItem.Edit(from, Describe(copy));
+
+        EntryEditOutcome Describe(FileCopyOutcome failed)
         {
-            FileCopyOutcome.SourceChanged => new EntryEditOutcome.SourceChanged(from),
-            FileCopyOutcome.NameInUse => new EntryEditOutcome.NameInUse(to),
-            FileCopyOutcome.Failed error => new EntryEditOutcome.CopyFailed(to, error.HResult),
-            _ => new EntryEditOutcome.UnresolvedPath(to)
-        };
-        return new TransferItem.Edit(from, replacement.HasValue ? new EntryEditOutcome.ReplacementIncomplete(to, failure) : failure);
+            EntryEditOutcome failure = failed switch
+            {
+                FileCopyOutcome.SourceChanged => new EntryEditOutcome.SourceChanged(from),
+                FileCopyOutcome.NameInUse => new EntryEditOutcome.NameInUse(to),
+                FileCopyOutcome.Failed error => new EntryEditOutcome.CopyFailed(to, error.HResult),
+                _ => new EntryEditOutcome.UnresolvedPath(to)
+            };
+            return replacement.HasValue ? new EntryEditOutcome.ReplacementIncomplete(to, failure) : failure;
+        }
     }
 
+    /// <param name="decidesElsewhere">A Sync plan decides an output that cannot be resumed, so this returns null for it
+    /// instead of a conflict.</param>
+    /// <returns>Null when the output is gone, or cannot be resumed and <paramref name="decidesElsewhere"/>.</returns>
     internal TransferItem? ResumeFragment(TransferFileSource source, TransferFileDestination target, EntryIdentity identity,
-        bool ignoreCase)
+        bool ignoreCase, bool decidesElsewhere)
     {
         activity.Token.ThrowIfCancellationRequested();
         var opened = target.Parent.Handle.OpenChild(target.Name, EntryAccess.Inspect, new(IgnoreCase: ignoreCase));
@@ -297,7 +311,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
             TryResume(source, target, observed, ownsOutput: true) is { } resumed)
             return resumed;
-        return new TransferItem.Conflict(source.Path, target.Path, TransferConflict.UnverifiedContent);
+        return decidesElsewhere ? null : new TransferItem.Conflict(source.Path, target.Path, TransferConflict.UnverifiedContent);
     }
 
     private TransferItem? TryResume(TransferFileSource source, TransferFileDestination target, FileReplacement replacement,
@@ -326,7 +340,31 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             new(Share: FileShare.None, IgnoreCase: replacement.IgnoreCase));
         if (opened is not EntryOpen.Opened writable)
             return null;
-        using var output = writable.Entry;
+        TransferItem? written;
+        using (var output = writable.Entry)
+        {
+            written = WriteResumed(source, target, replacement, original, output, size, existingSize, ownsOutput);
+            if (written is not TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
+                return written;
+            // Without a read-back, a Move removes its source while the output is still held against writers.
+            if (!Verifies)
+                return moving ? RemoveSource(source.Path, target.Path, original, delete) : written;
+        }
+
+        // The output's handle shares nothing, so the read-back starts once it is closed.
+        if (ReadBack(source, target, replacement.Observed.Identity!.Value) is { } unverified)
+            return moving ? new TransferItem.Copied(source.Path, target.Path, unverified) : new TransferItem.Edit(source.Path, unverified);
+        return moving ? RemoveSource(source.Path, target.Path, original, delete) : written;
+    }
+
+    /// <summary>Writes the source's bytes after the output's matching prefix and gives the output the source's date.</summary>
+    /// <returns>Applied when the output is complete and, for a Move or a verified copy, flushed; null when it cannot be
+    /// resumed; otherwise the outcome to report.</returns>
+    private TransferItem? WriteResumed(TransferFileSource source, TransferFileDestination target, FileReplacement replacement,
+        EntryHandle original, EntryHandle output, long size, long existingSize, bool ownsOutput)
+    {
+        var moving = action == TransferAction.Move;
+        var token = activity.Token;
         if (replacement.Verify(output, target) is { } replaced)
             return new TransferItem.Edit(source.Path, replaced);
         if (!CanResume(output) || !output.HasSingleLink())
@@ -358,17 +396,20 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             var error = output.CopyBasicInfoFrom(original);
             if (error != 0)
                 return Incomplete(new EntryEditOutcome.Refused(target.Path, error));
-            if (moving)
+            // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
+            if (moving || Verifies)
             {
                 token.ThrowIfCancellationRequested();
                 error = output.FlushToDisk();
                 if (error != 0)
                     return Incomplete(new EntryEditOutcome.Refused(target.Path, error));
+            }
+            if (moving)
+            {
                 if (!original.HasPlainFileData())
                     return Incomplete(new EntryEditOutcome.SourceChanged(source.Path));
                 if (!output.HasPlainFileData())
                     return Incomplete(new EntryEditOutcome.DestinationChanged(target.Path));
-                return RemoveSource(source.Path, target.Path, original, delete);
             }
             return new TransferItem.Edit(source.Path, new EntryEditOutcome.Applied(target.Path));
         }
@@ -381,8 +422,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             return Incomplete(new EntryEditOutcome.CopyFailed(target.Path, error.HResult));
         }
 
+        // The output may hold part of the source's bytes at the full size, so the recovery record names it.
         TransferItem Incomplete(EntryEditOutcome failure) =>
-            new TransferItem.Edit(source.Path, new EntryEditOutcome.ReplacementIncomplete(target.Path, failure));
+            new TransferItem.InterruptedOutput(source.Path, replacement.Observed.Identity!.Value,
+                new EntryEditOutcome.ReplacementIncomplete(target.Path, failure));
     }
 
     private static bool CanResume(EntryHandle file)
@@ -466,7 +509,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             if (expected.Size is not long size || actual.Size != size)
                 return new EntryEditOutcome.CopyDiffers(to);
 
-            var memory = (byte*)NativeMemory.AlignedAlloc(2 * ReadBackBlockSize, SectorAlignment);
+            var alignment = copy.ReadSectorSize(out var sector) == 0 && sector > LeastAlignment && sector <= ReadBackBlockSize &&
+                BitOperations.IsPow2(sector) ? (int)sector : LeastAlignment;
+            var memory = (byte*)NativeMemory.AlignedAlloc(2 * ReadBackBlockSize, (nuint)alignment);
             try
             {
                 for (long offset = 0; offset < size;)
@@ -476,7 +521,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                     var wanted = new Span<byte>(memory, count);
                     var found = new Span<byte>(memory + ReadBackBlockSize, ReadBackBlockSize);
                     if (!ReadBlock(original, wanted, offset, token, activity.Progressed) ||
-                        ReadAligned(copy, found[..AlignUp(count)], offset) < count || !wanted.SequenceEqual(found[..count]))
+                        ReadAligned(copy, found[..AlignUp(count, alignment)], offset, alignment) < count ||
+                        !wanted.SequenceEqual(found[..count]))
                         return new EntryEditOutcome.CopyDiffers(to);
                     offset += count;
                     activity.Progressed?.Invoke();
@@ -498,19 +544,19 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             return new EntryEditOutcome.CopyFailed(to, error.HResult);
         }
 
-        static int AlignUp(int count) => (count + SectorAlignment - 1) & ~(SectorAlignment - 1);
+        static int AlignUp(int count, int alignment) => (count + alignment - 1) & ~(alignment - 1);
     }
 
     /// <summary>Reads into an aligned block at an aligned offset; an unbuffered read refuses anything else.</summary>
     /// <returns>The bytes read; fewer than the block only at the end of the file.</returns>
-    private static int ReadAligned(EntryHandle file, Span<byte> block, long offset)
+    private static int ReadAligned(EntryHandle file, Span<byte> block, long offset, int alignment)
     {
         var total = 0;
         while (total < block.Length)
         {
             var read = file.ReadAt(block[total..], offset + total);
             total += read;
-            if (read == 0 || total % SectorAlignment != 0)
+            if (read == 0 || total % alignment != 0)
                 break;
         }
         return total;

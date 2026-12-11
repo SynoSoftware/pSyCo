@@ -38,7 +38,8 @@ internal sealed class OperationRecovery(string directory)
     private const int FoldersDeleteFormat = 10;
     // A Copy or Move that keeps folder paths or verifies its copies, from one folder or several.
     private const int OptionsTransferFormat = 11;
-    // A Sync or Mirror that compares by content or ignores dates; a record without it compares sizes and dates.
+    // A Sync or Mirror that compares by content or ignores dates; a record without it compares sizes and dates. Its runs
+    // append the outputs they leave cut off, then an end marker when every such output is named.
     private const int MatchedSyncFormat = 12;
     private const byte VerifiesCopies = 1;
     private const byte KeepsFolderPaths = 2;
@@ -86,6 +87,13 @@ internal sealed class OperationRecovery(string directory)
                     throw new InvalidDataException("The recovery record has a different operation kind.");
                 if (stream.Position < stream.Length)
                     stream.SetLength(stream.Position);
+                // The end marker belongs to the run that wrote it. This run writes its own when it ends cleanly.
+                if (saved is Saved.Transfer { RunEnded: true })
+                {
+                    stream.SetLength(stream.Length - sizeof(int));
+                    stream.Position = stream.Length;
+                    stream.Flush(flushToDisk: true);
+                }
                 var completion = saved is Saved.Transfer ? _transfers.AddOrUpdate(id,
                     static _ => new(TaskCreationOptions.RunContinuationsAsynchronously),
                     static (_, waiting) => waiting.Task.IsCompleted
@@ -339,8 +347,8 @@ internal sealed class OperationRecovery(string directory)
             var match = reader.ReadByte();
             if ((match & ~(ComparesContent | IgnoresDates)) != 0 || match == 0)
                 throw new InvalidDataException("Unknown file match in the transfer record.");
-            RequireEnd(stream);
-            return saved with { Match = new((match & ComparesContent) != 0, (match & IgnoresDates) != 0) };
+            saved = saved with { Match = new((match & ComparesContent) != 0, (match & IgnoresDates) != 0) };
+            return includeSelection ? ReadTransferTail(reader, stream, saved, token) : saved;
         }
         if (format == OptionsTransferFormat)
             return ReadOptionsTransfer(reader, stream, saved, includeSelection, token);
@@ -497,6 +505,7 @@ internal sealed class OperationRecovery(string directory)
     private const int MaxFragmentBytes = 2 * (FragmentEntryBytes + MaxPathLength * sizeof(char));
     private const int StagedMarker = -2;
     private const int SettledMarker = -3;
+    private const int EndedMarker = -4;
     private const byte StagedDirectory = 1;
     private const byte StagedNumbers = 2;
     private const int MinStagedBytes = sizeof(int) + 3 * sizeof(ulong) + 3 * (sizeof(int) + sizeof(char)) + sizeof(byte);
@@ -584,13 +593,27 @@ internal sealed class OperationRecovery(string directory)
         Dictionary<int, EntryIdentity>? captures = null;
         Dictionary<FragmentEntry, FragmentEntry>? fragments = null;
         FolderEntry[] entries = [.. saved.Sources.SelectMany(static source => source.Entries)];
+        var synchronizes = saved.Kind is FileOperationKind.Sync or FileOperationKind.Mirror;
+        var ended = false;
         var recordEnd = stream.Length;
         // Only complete appends can establish an entry's identity on Continue.
-        while (recordEnd - stream.Position >= CaptureBytes)
+        while (recordEnd - stream.Position >= sizeof(int))
         {
             token.ThrowIfCancellationRequested();
             var start = stream.Position;
             var index = reader.ReadInt32();
+            if (index == EndedMarker && synchronizes)
+            {
+                ended = true;
+                continue;
+            }
+            ended = false;
+            // The fragment's length or the capture's identity is not complete.
+            if (recordEnd - stream.Position < (index == FragmentMarker ? sizeof(int) : CaptureBytes - sizeof(int)))
+            {
+                stream.Position = start;
+                break;
+            }
             if (index == FragmentMarker)
             {
                 var length = reader.ReadInt32();
@@ -617,7 +640,7 @@ internal sealed class OperationRecovery(string directory)
                 !(captures ??= []).TryAdd(index, identity))
                 throw new InvalidDataException("Invalid captured selection identity in the operation recovery record.");
         }
-        return saved with { Captures = captures, Fragments = fragments };
+        return saved with { Captures = captures, Fragments = fragments, RunEnded = ended };
     }
 
     private static Saved.Rename ReadStaged(BinaryReader reader, FileStream stream, Saved.Rename saved, CancellationToken token)
@@ -816,6 +839,11 @@ internal sealed class OperationRecovery(string directory)
         {
             internal IReadOnlyDictionary<int, EntryIdentity>? Captures { get; init; }
             internal IReadOnlyDictionary<FragmentEntry, FragmentEntry>? Fragments { get; init; }
+
+            /// <summary>Every run of a Sync or Mirror ended with its cut-off outputs in <see cref="Fragments"/>. False after
+            /// a run that ended without a clean exit, which can have left an output that nothing names.</summary>
+            internal bool RunEnded { get; init; }
+
             internal string? DestinationName { get; init; }
             internal NameMask? Filter { get; init; }
             internal string? RelativeBase { get; init; }
@@ -823,6 +851,11 @@ internal sealed class OperationRecovery(string directory)
             internal FileMatch Match { get; init; }
             internal string DestinationPath => DestinationName is { } name ? Path.Join(Destination.Path, name) : Destination.Path;
             internal override string DisplayPath => DescribeSource().Path;
+
+            /// <summary>The destination files that the runs left cut off; null when the record may not name all of them.</summary>
+            internal IReadOnlySet<EntryIdentity>? CutOffOutputs() => RunEnded
+                ? Fragments?.Values.Select(static output => output.Identity).ToHashSet() ?? []
+                : null;
 
             internal TransferSource DescribeSource()
             {
@@ -889,6 +922,8 @@ internal sealed class OperationRecovery(string directory)
         FileStream? claim = null, TaskCompletionSource<CompletedTransfer?>? completion = null) : IDisposable
     {
         private readonly bool _startedHere = claim is null;
+        // A run names every output it cuts off, so the record names them all when no earlier run ended without the marker.
+        private readonly bool _namesCutOff = claim is null || saved is Saved.Transfer { RunEnded: true };
         private FileStream? _claim = claim;
         private EntryEditOutcome? _failure;
         private Action<bool>? _publish;
@@ -907,7 +942,7 @@ internal sealed class OperationRecovery(string directory)
 
         internal EntryEditOutcome? SaveFragment(FragmentEntry source, FragmentEntry destination)
         {
-            if (_claim is not { } file || saved.Kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            if (_claim is not { } file || !AppendsOutputs)
                 return null;
 
             try
@@ -926,6 +961,30 @@ internal sealed class OperationRecovery(string directory)
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
                 return _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
+            }
+        }
+
+        // A plain Sync's record ends after its header, which older versions require.
+        private bool AppendsOutputs => saved is Saved.Transfer transfer &&
+            (transfer.Kind is FileOperationKind.Copy or FileOperationKind.Move || transfer.Match != default);
+
+        /// <summary>Marks that this run ended with every output it cut off saved, so Continue trusts the rule for the others.</summary>
+        /// <remarks>Writes nothing after an append of this record failed or after an earlier run that ended without the
+        /// marker; a failed write leaves none either. Continue then reads every file that the rule alone would keep.</remarks>
+        private void SaveEnded()
+        {
+            if (_claim is not { } file || _failure is not null || !_namesCutOff || !AppendsOutputs ||
+                saved.Kind is not (FileOperationKind.Sync or FileOperationKind.Mirror))
+                return;
+            try
+            {
+                using var writer = new BinaryWriter(file, Encoding.UTF8, leaveOpen: true);
+                writer.Write(EndedMarker);
+                file.Flush(flushToDisk: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
             }
         }
 
@@ -1232,7 +1291,10 @@ internal sealed class OperationRecovery(string directory)
             if (saved is Saved.Transfer transfer)
                 completion?.TrySetResult(new(transfer.Source.Identity, transfer.Destination.Identity, transfer.DescribeSource(), report));
             if (!report.CanRetireRecovery || report.Mirror is { Failure: not null } or { Refusals.IsEmpty: false })
+            {
+                SaveEnded();
                 return report;
+            }
             return Retire() is { } failure ? report with { RecoveryFailure = failure } : report;
         }
 

@@ -57,6 +57,7 @@ internal sealed partial class EntryHandle : IDisposable
     private const uint IgnoreReadOnly = 0x00000010;
     private const int InvalidData = 13;
     private const int NotSupported = 50;
+    private const int InvalidParameter = 87;
     private const int InvalidName = 123;
     private const int NameTooLong = 206;
     private const int NotDirectory = 267;
@@ -197,6 +198,18 @@ internal sealed partial class EntryHandle : IDisposable
 
     internal bool HasSingleLink() =>
         Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;
+
+    /// <summary>The volume's logical sector size, which an unbuffered read's offsets and lengths must be multiples of.</summary>
+    internal int ReadSectorSize(out uint bytes)
+    {
+        var error = Read(InformationClass.FileStorageInfo, out FILE_STORAGE_INFO info);
+        bytes = info.LogicalBytesPerSector;
+        return error;
+    }
+
+    /// <summary>Whether the file is known to be deleted while this handle held it open; false when the query fails.</summary>
+    internal bool IsDeleted() =>
+        Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && (info.NumberOfLinks == 0 || info.DeletePending != 0);
 
     internal int CopyBasicInfoFrom(EntryHandle source)
     {
@@ -451,7 +464,21 @@ internal sealed partial class EntryHandle : IDisposable
     internal int SetClassicDisposition() => Write(InformationClass.FileDispositionInfo, (byte)1);
 
     /// <param name="replace">Replace a file that has the name. A folder or a read-only file is never replaced.</param>
-    internal unsafe int Rename(EntryHandle parent, string name, bool replace = false)
+    /// <param name="replaceOpenFile">Also replace a file that another handle holds open, where the volume allows it.</param>
+    internal int Rename(EntryHandle parent, string name, bool replace = false, bool replaceOpenFile = false)
+    {
+        const int fileRenameInformation = 10;
+        const int fileRenameInformationEx = 65;
+        const uint replaceIfExists = 0x1;
+        const uint posixSemantics = 0x2;
+        if (!replaceOpenFile)
+            return Rename(parent, name, fileRenameInformation, replace ? replaceIfExists : 0);
+        var error = Rename(parent, name, fileRenameInformationEx, replaceIfExists | posixSemantics);
+        // A volume without the extended rename, such as FAT, refuses its class.
+        return error is InvalidParameter or NotSupported ? Rename(parent, name, fileRenameInformation, replaceIfExists) : error;
+    }
+
+    private unsafe int Rename(EntryHandle parent, string name, int informationClass, uint flags)
     {
         if (!WindowsPath.IsLeaf(name))
             return InvalidName;
@@ -460,7 +487,6 @@ internal sealed partial class EntryHandle : IDisposable
 
         // kernel32's SetFileInformationByHandle turns a relative name into a full path even with a root directory,
         // which the kernel refuses as an invalid parameter, so the rename goes to ntdll directly.
-        const int fileRenameInformation = 10;
         var bytes = sizeof(FILE_RENAME_INFORMATION) + name.Length * sizeof(char);
         Span<byte> buffer = bytes <= 512 ? stackalloc byte[bytes] : new byte[bytes];
         buffer.Clear();
@@ -471,13 +497,13 @@ internal sealed partial class EntryHandle : IDisposable
             fixed (byte* data = buffer)
             {
                 var info = (FILE_RENAME_INFORMATION*)data;
-                // FileRenameInformation reads the first byte as ReplaceIfExists.
-                info->Flags = replace ? 1u : 0u;
+                // FileRenameInformation reads the first byte as ReplaceIfExists; the extended class reads all the flags.
+                info->Flags = flags;
                 info->RootDirectory = parent._handle.DangerousGetHandle();
                 info->FileNameLength = (uint)(name.Length * sizeof(char));
                 name.AsSpan().CopyTo(new Span<char>(&info->FileName, name.Length));
                 IO_STATUS_BLOCK io = default;
-                var status = NtSetInformationFile(_handle, &io, data, (uint)buffer.Length, fileRenameInformation);
+                var status = NtSetInformationFile(_handle, &io, data, (uint)buffer.Length, informationClass);
                 return status < 0 ? (int)RtlNtStatusToDosError(status) : 0;
             }
         }
@@ -511,6 +537,7 @@ internal sealed partial class EntryHandle : IDisposable
         FileAttributeTagInfo = 9,
         FileFullDirectoryInfo = 14,
         FileFullDirectoryRestartInfo = 15,
+        FileStorageInfo = 16,
         FileIdInfo = 18,
         FileIdExtdDirectoryInfo = 19,
         FileIdExtdDirectoryRestartInfo = 20,
@@ -518,6 +545,18 @@ internal sealed partial class EntryHandle : IDisposable
     }
 
     private enum OpenPurpose { Existing, CreateDirectory, CreateDirectoryWriteThrough, CreateFile }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_STORAGE_INFO
+    {
+        internal uint LogicalBytesPerSector;
+        internal uint PhysicalBytesPerSectorForAtomicity;
+        internal uint PhysicalBytesPerSectorForPerformance;
+        internal uint FileSystemEffectivePhysicalBytesPerSectorForAtomicity;
+        internal uint Flags;
+        internal uint ByteOffsetForSectorAlignment;
+        internal uint ByteOffsetForPartitionAlignment;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FILE_RENAME_INFORMATION
