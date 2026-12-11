@@ -8,21 +8,44 @@ namespace Syno.SyCo.Services;
 public sealed class Engine
 {
     private readonly Folders _folders;
+    private readonly Archives _archives = new();
     private readonly Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> _readSizes;
 
-    public Engine(Folders folders) : this(folders, folders.ReadSizesAsync) { }
+    /// <param name="search">Opens a panel's branch view; without one the branch view reads the disk.</param>
+    public Engine(Folders folders, FileSearch? search = null) : this(folders, folders.ReadSizesAsync, search) { }
 
-    internal Engine(Folders folders, Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> readSizes)
+    internal Engine(Folders folders, Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> readSizes,
+        FileSearch? search = null)
     {
         _folders = folders;
         _readSizes = readSizes;
+        Search = search ?? new FileSearch(index: null);
     }
 
-    internal Task<FolderRows?> ReadFolderAsync(
+    /// <summary>The index-first search that answers a panel's branch view.</summary>
+    internal FileSearch Search { get; }
+
+    /// <summary>The folder below which a file of an archive is written for the Viewer or for its program; null leaves
+    /// those files unreadable. The application empties it at start.</summary>
+    internal string? ViewFolder { get; init; }
+
+    /// <summary>Asks the person for an archive's password; null when the person cancels.</summary>
+    internal Func<PasswordPrompt, Task<string?>>? RequestPassword { get; init; }
+
+    /// <returns>Null when the folder is unavailable, or when the archive it lies in now asks for another password.</returns>
+    internal async Task<FolderRows?> ReadFolderAsync(
+        FolderLocation location, FolderRows? previous, bool changedOnDisk, CancellationToken cancellationToken) =>
+        await ReadPlaceAsync(location, previous, changedOnDisk, cancellationToken).ConfigureAwait(false) is FolderRead.Listed listed
+            ? listed.Rows : null;
+
+    /// <summary>Reads the folder at <paramref name="location"/>, or the folder inside an archive that its path names,
+    /// such as C:\Downloads\a.zip\docs. A path inside the archive that <paramref name="previous"/> lies in reads that
+    /// archive's catalog again only when <paramref name="changedOnDisk"/>.</summary>
+    internal Task<FolderRead> ReadPlaceAsync(
         FolderLocation location, FolderRows? previous, bool changedOnDisk, CancellationToken cancellationToken) =>
         Task.Run(() => ReadRowsAsync(location, previous, changedOnDisk, cancellationToken), cancellationToken);
 
-    private async Task<FolderRows?> ReadRowsAsync(
+    private async Task<FolderRead> ReadRowsAsync(
         FolderLocation location, FolderRows? previous, bool changedOnDisk, CancellationToken cancellationToken)
     {
         string path;
@@ -33,24 +56,28 @@ public sealed class Engine
             else if (Path.IsPathFullyQualified(location.Path))
                 path = Path.GetFullPath(location.Path);
             else
-                return null;
+                return new FolderRead.Unavailable();
             path = Path.TrimEndingDirectorySeparator(path);
         }
         catch (Exception error) when (error is ArgumentException or IOException)
         {
-            return null;
+            return new FolderRead.Unavailable();
         }
+
+        if (previous?.Archive is { } open && FolderRows.InnerPath(open.Path, path) is { } inner)
+        {
+            var opening = changedOnDisk ? await open.ReopenAsync(cancellationToken).ConfigureAwait(false) : new ArchiveOpening.Opened(open);
+            return await ListArchiveAsync(open.Path, inner, opening, previous, cancellationToken).ConfigureAwait(false);
+        }
+        if (location.OpensArchive)
+            return await OpenArchiveAsync(path, string.Empty, location.Password, cancellationToken).ConfigureAwait(false);
 
         var listing = await (changedOnDisk ? _folders.RefreshAsync(path, cancellationToken)
             : _folders.OpenAsync(path, cancellationToken)).ConfigureAwait(false);
         try
         {
             if (listing.Completeness != ListingCompleteness.Unavailable)
-            {
-                if (!StringComparer.Ordinal.Equals(previous?.Listing.Folder, path))
-                    previous = null;
-                return Project(listing, previous, cancellationToken);
-            }
+                return new FolderRead.Listed(Project(listing, SameFolder(previous, path), archive: null, cancellationToken));
         }
         catch
         {
@@ -58,13 +85,70 @@ public sealed class Engine
             throw;
         }
         await listing.DisposeAsync().ConfigureAwait(false);
+
+        // A path below an archive file, such as one from the folder history, opens the archive.
+        return FindArchive(path) is var (file, below)
+            ? await OpenArchiveAsync(file, below, location.Password, cancellationToken).ConfigureAwait(false)
+            : new FolderRead.Unavailable();
+    }
+
+    private static FolderRows? SameFolder(FolderRows? previous, string path) =>
+        StringComparer.Ordinal.Equals(previous?.Listing.Folder, path) ? previous : null;
+
+    private async Task<FolderRead> OpenArchiveAsync(string file, string inner, string? password, CancellationToken token) =>
+        await ListArchiveAsync(file, inner, await _archives.OpenAsync(file, password, token).ConfigureAwait(false), null, token)
+            .ConfigureAwait(false);
+
+    private static async Task<FolderRead> ListArchiveAsync(string file, string inner, ArchiveOpening opening, FolderRows? previous,
+        CancellationToken token)
+    {
+        if (opening is not ArchiveOpening.Opened { Archive: var archive })
+            return opening switch
+            {
+                ArchiveOpening.NeedsPassword => new FolderRead.NeedsPassword(file, WasWrong: false),
+                ArchiveOpening.WrongPassword => new FolderRead.NeedsPassword(file, WasWrong: true),
+                ArchiveOpening.NotArchive => new FolderRead.NotArchive(file),
+                ArchiveOpening.Failed failed => new FolderRead.Unavailable(
+                    $"Couldn’t read “{Path.GetFileName(file)}”: {failed.Error.Message}"),
+                _ => new FolderRead.Unavailable()
+            };
+
+        var listing = await archive.ListAsync(inner, token).ConfigureAwait(false);
+        try
+        {
+            if (listing.Completeness != ListingCompleteness.Unavailable)
+                return new FolderRead.Listed(Project(listing, SameFolder(previous, listing.Folder), archive, token));
+        }
+        catch
+        {
+            await listing.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        await listing.DisposeAsync().ConfigureAwait(false);
+        return new FolderRead.Unavailable(listing.Failure is DirectoryNotFoundException
+            ? $"“{Path.GetFileName(file)}” has no folder “{inner}”."
+            : $"Couldn’t read “{Path.GetFileName(file)}”: {listing.Failure?.Message}");
+    }
+
+    /// <returns>The archive file that <paramref name="path"/> lies in, and the folder below it; null when a folder on
+    /// the way exists, so the path names no archive.</returns>
+    private static (string File, string Inner)? FindArchive(string path)
+    {
+        for (var candidate = path; candidate is not null; candidate = Path.GetDirectoryName(candidate))
+        {
+            if (File.Exists(candidate))
+                return (candidate, FolderRows.InnerPath(candidate, path) ?? string.Empty);
+            if (Directory.Exists(candidate))
+                return null;
+        }
         return null;
     }
 
-    private static FolderRows Project(FolderListing listing, FolderRows? previous, CancellationToken cancellationToken)
+    private static FolderRows Project(FolderListing listing, FolderRows? previous, OpenedArchive? archive,
+        CancellationToken cancellationToken)
     {
         var page = listing.ReadPage(0, FolderListing.PageLimit);
-        var rows = new FolderRows(listing, page.Total);
+        var rows = new FolderRows(listing, page.Total) { Archive = archive };
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -94,7 +178,7 @@ public sealed class Engine
         }
     }
 
-    internal static Task<PanelMarks> CompareAsync(PanelSnapshot left, PanelSnapshot right, CancellationToken cancellationToken) =>
+    internal static Task<PanelMarks> CompareAsync(FolderSnapshot left, FolderSnapshot right, CancellationToken cancellationToken) =>
         Task.Run(() =>
         {
             var differences = FolderComparison.Compare(left.Visible.Select(row => row.Entry),
@@ -124,20 +208,22 @@ public sealed class Engine
         if (first is null || first.Entry.IsDirectory)
             return new CompareTargets.None();
 
-        var left = Path.Join(active.Folder.Listing.Folder, first.Name);
+        var left = Path.Join(first.Folder, first.Name);
         if (hasMarks && marks.MoveNext())
-            return new CompareTargets.Pair(left, Path.Join(active.Folder.Listing.Folder, marks.Current.Name));
+            return new CompareTargets.Pair(left, Path.Join(marks.Current.Folder, marks.Current.Name));
         if (other is null)
             return new CompareTargets.First(left);
 
-        var folder = other.Folder.Listing.Folder;
         if (hasMarks && MarkedFiles(other, cancellationToken).FirstOrDefault() is { } marked)
-            return new CompareTargets.Pair(left, Path.Join(folder, marked.Name));
+            return new CompareTargets.Pair(left, Path.Join(marked.Folder, marked.Name));
 
-        var right = Path.Join(folder, first.Name);
-        var identity = active.Folder.Listing.Reference.Identity;
+        // The other panel's file of the same name exists only where that panel shows one folder.
+        if (other is not FolderSnapshot otherFolder)
+            return new CompareTargets.First(left);
+        var right = Path.Join(otherFolder.Folder.Listing.Folder, first.Name);
+        var identity = (active as FolderSnapshot)?.Folder.Listing.Reference.Identity;
         if (string.Equals(left, right, StringComparison.Ordinal) ||
-            identity is not null && identity == other.Folder.Listing.Reference.Identity)
+            identity is not null && identity == otherFolder.Folder.Listing.Reference.Identity)
             return new CompareTargets.First(left);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -156,10 +242,13 @@ public sealed class Engine
         }
     }
 
+    /// <remarks>The index holds no archive, so the rows of an archive folder get no sizes.</remarks>
     internal Task<List<SizeChange>> ReadSizesAsync(
         FolderRows rows, IReadOnlyList<string>? names, CancellationToken cancellationToken) =>
         Task.Run<List<SizeChange>>(async () =>
         {
+            if (rows.Archive is not null)
+                return [];
             var reply = await _readSizes(rows.Listing.Folder, names, cancellationToken).ConfigureAwait(false);
             return reply is null ? [] : MatchSizes(rows, reply.Entries, cancellationToken);
         }, cancellationToken);
@@ -167,6 +256,8 @@ public sealed class Engine
     internal async IAsyncEnumerable<MeasuredFolder> MeasureSizesAsync(FolderView view, IReadOnlyList<object> targets,
         bool showHiddenFiles, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        if (view.Folder.Archive is not null)
+            yield break;
         var candidates = await Task.Run(() => CaptureUnindexedFolders(view, targets, showHiddenFiles, cancellationToken),
             cancellationToken).ConfigureAwait(false);
         foreach (var row in candidates)

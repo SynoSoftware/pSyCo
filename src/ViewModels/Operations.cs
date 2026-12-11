@@ -31,6 +31,20 @@ internal sealed record AttributesPrompt(FolderReference Folder, ImmutableArray<F
     }
 }
 
+/// <summary>The marked entries that Create checksums reads; marked folders are read with all their files.</summary>
+internal sealed record ChecksumPrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries)
+{
+    /// <summary>The one checksum file for all, as Total Commander names it: after the one marked entry, or else
+    /// after the folder that holds the entries, in that folder.</summary>
+    internal string SinglePath(ChecksumKind kind)
+    {
+        var stem = Entries is [var entry]
+            ? entry.IsDirectory || Path.GetFileNameWithoutExtension(entry.Name).Length == 0 ? entry.Name : Path.GetFileNameWithoutExtension(entry.Name)
+            : Path.GetFileName(Path.TrimEndingDirectorySeparator(Folder.Path)) is { Length: > 0 } leaf ? leaf : Folder.Path[..1];
+        return Path.Join(Folder.Path, stem + kind.Extension());
+    }
+}
+
 /// <summary>What the Delete question adds for search results, which can come from many folders and
 /// include rows the person never saw.</summary>
 /// <param name="Size">The files' known total size and how many sizes are unknown; null when no file is selected.</param>
@@ -45,11 +59,9 @@ internal sealed record ResultsDelete(int Folders, string? Size, bool HasUnseen, 
 }
 
 /// <summary>Search results that one operation request acts on: their entries, and the same entries
-/// grouped by the folder that holds them, because each operation has one source folder.</summary>
-internal sealed record ResultSelection(ImmutableArray<FolderSelection> Folders, ImmutableArray<FolderEntry> Entries,
+/// grouped by the folder that holds them.</summary>
+internal sealed record ResultSelection(ImmutableArray<SourceFolder> Folders, ImmutableArray<FolderEntry> Entries,
     FileAttributes Attributes);
-
-internal sealed record FolderSelection(FolderReference Folder, ImmutableArray<FolderEntry> Entries);
 
 /// <summary>The operations that started for search results, and the folder a Copy or Move goes to.</summary>
 internal sealed record ResultOperations(ImmutableArray<OperationFolders> Started, string? Destination);
@@ -62,7 +74,12 @@ internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Fo
 
     internal string From => Folders > 1 ? $"From {Folders:N0} folders" : $"From {Folder.Path}";
 
-    internal FolderReference? SynchronizationSource => Kind == FileOperationKind.Copy &&
+    /// <summary>The entries go to the folder that holds them, as Shift+F5 asks, so a single entry needs a new name.</summary>
+    internal bool IsSameFolder => StringComparer.OrdinalIgnoreCase.Equals(
+        Path.TrimEndingDirectorySeparator(Destination), Path.TrimEndingDirectorySeparator(Folder.Path));
+
+    // Sync or Mirror into the folder that holds the source would treat that folder as the copy.
+    internal FolderReference? SynchronizationSource => Kind == FileOperationKind.Copy && !IsSameFolder &&
         Entries is [{ IsDirectory: true } entry] && (entry.Attributes & FileAttributes.ReparsePoint) == 0
         ? new FolderReference(Path.Join(Folder.Path, entry.Name), entry.Identity)
         : null;
@@ -71,7 +88,7 @@ internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Fo
         TransferDestination.Read(text, Folder.Path, Destination, Entries is [var entry] ? entry.Name : null);
 
     internal string InitialDestination => Destination.Length == 0 ? string.Empty
-        : Kind == FileOperationKind.Move && Entries is [var entry] ? Path.Join(Destination, entry.Name)
+        : (Kind == FileOperationKind.Move || IsSameFolder) && Entries is [var entry] ? Path.Join(Destination, entry.Name)
         : Path.EndsInDirectorySeparator(Destination) ? Destination : Destination + Path.DirectorySeparatorChar;
 }
 
@@ -89,14 +106,28 @@ internal readonly record struct PathTransfers(int Started, int Skipped);
 
 internal sealed record RenameDraft(ImmutableArray<RenameRow> Rows, RenameNameLookup Known);
 
-internal sealed record OperationFolders(OperationActivity Activity, FolderReference Source, IEnumerable<FolderEntry>? Taken = null)
+/// <param name="Sources">The folders the operation reads; a Copy, Move or Delete of search results reads many.</param>
+internal sealed record OperationFolders(OperationActivity Activity, ImmutableArray<FolderReference> Sources)
 {
-    internal bool IsSource(FolderReference folder) => (Source.Identity, folder.Identity) is ({ } source, { } current)
-        ? source == current : StringComparer.OrdinalIgnoreCase.Equals(folder.Path, Source.Path);
+    /// <summary>The entries the operation took, by folder; null until it takes them.</summary>
+    internal TakenEntries? Taken { get; init; }
+
+    internal bool IsSource(FolderReference folder) => Sources.Any(source => IsSame(source, folder));
 
     internal bool Affects(FolderReference folder) => IsSource(folder) ||
-        StringComparer.OrdinalIgnoreCase.Equals(folder.Path, Source.Path) ||
+        Sources.Any(source => StringComparer.OrdinalIgnoreCase.Equals(folder.Path, source.Path)) ||
         Activity is TransferActivity transfer && transfer.Affects(folder.Path);
+
+    /// <summary>The entries the operation took from <paramref name="folder"/>; null until it takes them.</summary>
+    internal IEnumerable<FolderEntry>? TakenIn(FolderReference folder) =>
+        Taken?.Folders.Where(source => IsSame(source.Folder, folder)).SelectMany(static source => source.Entries);
+
+    /// <summary>The path of every entry the operation took.</summary>
+    internal IEnumerable<string> TakenPaths => Taken?.Folders.SelectMany(static source =>
+        source.Entries.Select(entry => Path.Join(source.Folder.Path, entry.Name))) ?? [];
+
+    private static bool IsSame(FolderReference source, FolderReference folder) => (source.Identity, folder.Identity) is
+        ({ } held, { } current) ? held == current : StringComparer.OrdinalIgnoreCase.Equals(folder.Path, source.Path);
 }
 
 internal readonly record struct TaskbarProgress(double? Fraction)
@@ -119,7 +150,7 @@ internal readonly record struct TaskbarProgress(double? Fraction)
     }
 }
 
-internal sealed class Operations(Commander commander, Task<OpenedFileOperations> opening,
+internal sealed partial class Operations(Commander commander, Task<OpenedFileOperations> opening,
     Func<DeletePrompt, Task<DeleteChoice>> confirmDelete, Func<string, Task> showFailure,
     Func<TransferPrompt, Task<TransferOptions?>>? confirmTransfer = null) : INotifyPropertyChanged
 {
@@ -181,7 +212,9 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             Items.Remove(activity);
     }
 
-    internal Task DeleteAsync(Tab tab) => RequestAsync(tab, PrepareDeleteAsync);
+    internal Task DeleteAsync(Tab tab) => tab.CaptureSelection() is ResultSnapshot results
+        ? DeleteResultsAsync(tab, results)
+        : RequestAsync(tab, PrepareDeleteAsync);
 
     /// <summary>Asks how the marked entries' attributes and date change, then starts the change as an operation of the queue.</summary>
     internal Task ChangeAttributesAsync(Tab tab, Func<AttributesPrompt, Task<AttributeChange?>> ask) =>
@@ -194,33 +227,71 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             return new AttributeActivity(operation) { Source = selection.Folder.Path };
         });
 
+    /// <summary>Asks how to write the checksums of the marked entries, then starts the Create as an operation of the queue.</summary>
+    internal Task CreateChecksumsAsync(Tab tab, Func<ChecksumPrompt, Task<ChecksumCreation?>> ask) =>
+        RequestAsync(tab, async (selection, token) =>
+        {
+            if (await ask(new ChecksumPrompt(selection.Folder, selection.Entries)) is not { } request ||
+                token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+                return null;
+            var operation = await Task.Run(() => session.StartCreateChecksums(request, token), token);
+            return new ChecksumCreateActivity(operation) { Source = selection.Folder.Path };
+        });
+
+    /// <summary>
+    /// Verifies the marked checksum files as one operation of the queue, and hands its activity to
+    /// <paramref name="show"/> with the checksum file's name, or how many it reads, to list the outcomes as they
+    /// arrive. Marked entries whose name is not a checksum file's are left out, as Total Commander leaves them out.
+    /// </summary>
+    internal Task VerifyChecksumsAsync(Tab tab, Action<ChecksumVerifyActivity, string> show) =>
+        RequestAsync(tab, async (selection, token) =>
+        {
+            var names = selection.Entries
+                .Where(static entry => !entry.IsDirectory && ChecksumKinds.FromFileName(entry.Name) is not null)
+                .Select(static entry => entry.Name).ToArray();
+            if (names.Length == 0)
+            {
+                await showFailure("Select a checksum file, such as an .sfv, .md5 or .sha256 file.");
+                return null;
+            }
+            if (await OpenForNewWorkAsync() is not { } session)
+                return null;
+            ImmutableArray<ChecksumSource> sources =
+                [.. names.Select(name => new ChecksumSource.Listed(Path.Join(selection.Folder.Path, name)))];
+            var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
+            var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
+            show(activity, names is [var name] ? name : $"{names.Length:N0} checksum files");
+            return activity;
+        });
+
     internal Task<RenameDraft?> CaptureRenameAsync(Tab tab)
     {
         var token = _closing.Token;
         if (token.IsCancellationRequested || tab.CaptureSelection() is not { } snapshot)
             return Task.FromResult<RenameDraft?>(null);
-        var source = snapshot.Folder.Listing;
+        // Rows from below the folder lie in folders whose names no panel lists, so the preview knows only the
+        // folders that the panels show; the rename itself checks every name.
+        var source = (snapshot as FolderSnapshot)?.Folder.Listing;
         var opposite = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
-        var other = opposite.CaptureSelection()?.Folder.Listing;
+        var other = (opposite.CaptureSelection() as FolderSnapshot)?.Folder.Listing;
         var known = CaptureKnownNames(source, other);
-        var folder = source.Folder;
         return Task.Run<RenameDraft?>(() =>
         {
             var rows = ImmutableArray.CreateBuilder<RenameRow>();
-            foreach (var entry in snapshot.SelectedEntries(token))
-                rows.Add(new(folder, entry));
+            foreach (var row in snapshot.SelectedRows(token))
+                rows.Add(new(row.Folder, row.Entry));
             return rows.Count == 0 ? null : new RenameDraft(rows.ToImmutable(), known);
         }, token);
     }
 
-    private static RenameNameLookup CaptureKnownNames(FolderListing source, FolderListing? other)
+    private static RenameNameLookup CaptureKnownNames(FolderListing? source, FolderListing? other)
     {
-        var path = source.Folder;
-        var names = source.CaptureNames();
+        var path = source?.Folder;
+        var names = source?.CaptureNames();
         var otherPath = other?.Folder;
         var otherNames = other?.CaptureNames();
         return (directory, name) =>
-            (StringComparer.OrdinalIgnoreCase.Equals(directory, path) && names(name)) ||
+            (names is not null && StringComparer.OrdinalIgnoreCase.Equals(directory, path) && names(name)) ||
             (otherNames is not null && StringComparer.OrdinalIgnoreCase.Equals(directory, otherPath) && otherNames(name));
     }
 
@@ -228,18 +299,100 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     {
         if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
             throw new ArgumentOutOfRangeException(nameof(kind));
+        // An archive is read only: Copy out of it unpacks, and nothing moves out of it.
+        if (tab.Archive is not null)
+            return kind == FileOperationKind.Copy ? CopyOutAsync(tab) : Task.CompletedTask;
 
         var destination = ReferenceEquals(tab, commander.Left) ? commander.Right.Path : commander.Left.Path;
-        return RequestAsync(tab, (selection, token) => PrepareTransferAsync(selection, kind, destination, token));
+        return tab.CaptureSelection() is ResultSnapshot results
+            ? TransferResultsAsync(tab, results, kind, destination)
+            : RequestAsync(tab, (selection, token) => PrepareTransferAsync(selection, kind, destination, token));
     }
 
     /// <summary>
-    /// Starts Copy or Move of entries named by path into <paramref name="destination"/>, one operation for
-    /// each folder the entries come from. It asks nothing, because a paste has no question: a file that
-    /// already exists is asked about in File operations, and a copy into its own folder keeps both.
+    /// Copy or Move of rows from below a panel's folder, such as Find in folder's results or the branch view. They
+    /// take the Search page's route: one question, and one operation for every folder the rows lie in. A Move takes
+    /// its rows out of the panel's list.
     /// </summary>
-    /// <returns>How many operations started and how many paths were left out because Windows could not
-    /// read them; null when nothing could start.</returns>
+    private async Task TransferResultsAsync(Tab tab, ResultSnapshot snapshot, FileOperationKind kind, string destination)
+    {
+        if (await GroupResultsAsync(snapshot) is not { } targets ||
+            await TransferEntriesAsync(kind, targets.Selection, destination) is not { } started)
+            return;
+        if (kind == FileOperationKind.Move)
+            tab.TakeResults(started.Started);
+    }
+
+    /// <summary>Delete of rows from below a panel's folder, by the Search page's route. It takes its rows out of the
+    /// panel's list.</summary>
+    /// <remarks>Every marked row was marked in the panel, as in a folder, so the question asks no typed word.</remarks>
+    private async Task DeleteResultsAsync(Tab tab, ResultSnapshot snapshot)
+    {
+        if (await GroupResultsAsync(snapshot) is not { } targets ||
+            await DeleteEntriesAsync(targets.Selection, new ResultsDelete(targets.Selection.Folders.Length, targets.Size,
+                HasUnseen: false, Unlisted: null)) is not { } started)
+            return;
+        tab.TakeResults(started.Started);
+    }
+
+    /// <returns>The selected rows grouped by the folder that holds each; null when no row is selected.</returns>
+    private async Task<ResultTargets?> GroupResultsAsync(ResultSnapshot snapshot)
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested || _confirming)
+            return null;
+        try
+        {
+            return await Task.Run(() => GroupResults(snapshot, token), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static ResultTargets? GroupResults(ResultSnapshot snapshot, CancellationToken token)
+    {
+        Dictionary<string, ImmutableArray<FolderEntry>.Builder> folders = new(StringComparer.OrdinalIgnoreCase);
+        var entries = ImmutableArray.CreateBuilder<FolderEntry>();
+        FileAttributes attributes = 0;
+        int files = 0, unknownSizes = 0;
+        ulong bytes = 0;
+        foreach (var row in snapshot.SelectedRows(token))
+        {
+            if (!folders.TryGetValue(row.Folder, out var group))
+                folders.Add(row.Folder, group = ImmutableArray.CreateBuilder<FolderEntry>());
+            group.Add(row.Entry);
+            entries.Add(row.Entry);
+            attributes |= row.Entry.Attributes;
+            if (row.Entry.IsDirectory)
+                continue;
+            files++;
+            if (row.Entry.Size is { } size)
+                bytes += (ulong)size;
+            else
+                unknownSizes++;
+        }
+        if (folders.Count == 0)
+            return null;
+        ImmutableArray<SourceFolder> groups =
+            [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
+        return new ResultTargets(new ResultSelection(groups, entries.ToImmutable(), attributes),
+            Search.SizeOf(files, unknownSizes, bytes));
+    }
+
+    /// <summary>Copies the panel's selection into its own folder, as Total Commander's Shift+F5 does: the question offers
+    /// a single entry's name to change, and a name left as it is gets a number.</summary>
+    internal Task CopyToSameFolderAsync(Tab tab) => RequestAsync(tab,
+        (selection, token) => PrepareTransferAsync(selection, FileOperationKind.Copy, selection.Folder.Path, token));
+
+    /// <summary>
+    /// Starts one Copy or Move of entries named by path into <paramref name="destination"/>, from whatever
+    /// folders they come. It asks nothing, because a paste has no question: a file that already exists is
+    /// asked about in File operations, and a copy into its own folder keeps both.
+    /// </summary>
+    /// <returns>How many operations started, 0 or 1, and how many paths were left out because Windows could
+    /// not read them; null when nothing could start.</returns>
     internal async Task<PathTransfers?> TransferPathsAsync(FileOperationKind kind, IReadOnlyList<string> paths,
         string destination)
     {
@@ -251,7 +404,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             return null;
 
         FileOperations session;
-        List<TransferActivity> started;
+        OperationFolders? started;
         int skipped;
         _confirming = true;
         try
@@ -259,7 +412,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             if (await OpenForNewWorkAsync() is not { } opened)
                 return null;
             session = opened;
-            (started, skipped) = await Task.Run(() => StartTransfers(session, kind, paths, destination, token), token);
+            (started, skipped) = await Task.Run(() => StartTransfer(session, kind, paths, destination, token), token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -276,9 +429,10 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             _confirming = false;
         }
 
-        foreach (var activity in started)
-            _ = Work.ObserveAsync(ObserveAsync(activity, session, new(activity.Source!), token));
-        return new(started.Count, skipped);
+        if (started is null)
+            return new(0, skipped);
+        _ = Work.ObserveAsync(ObserveAsync(started.Activity, session, started.Sources, token));
+        return new(1, skipped);
     }
 
     /// <summary>Renames the captured rows to the names the Multi-Rename page shows, as an operation of the queue.</summary>
@@ -296,7 +450,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     {
         if (await StartAsync(session => new RenameActivity(start(session)) { Source = folder }) is not var (activity, session))
             return null;
-        await ObserveAsync(activity, session, new FolderReference(folder), _closing.Token);
+        await ObserveAsync(activity, session, [new FolderReference(folder)], _closing.Token);
         return activity.Report;
     }
 
@@ -322,7 +476,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
                 kind, new TransferDestination.Typed(request.Destination)) { Source = request.Source.Path })
             is not var (activity, session))
             return false;
-        _ = Work.ObserveAsync(ObserveAsync(activity, session, request.Source, token));
+        _ = Work.ObserveAsync(ObserveAsync(activity, session, [request.Source], token));
         return true;
     }
 
@@ -353,7 +507,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
     }
 
-    /// <summary>Asks the Copy or Move question once for search results and starts one operation for each
+    /// <summary>Asks the Copy or Move question once for search results and starts one operation for every
     /// folder they come from. A null <paramref name="destination"/> offers the active panel's folder.</summary>
     /// <param name="selection">Holds at least one folder.</param>
     /// <returns>Null when the person cancelled or nothing could start.</returns>
@@ -381,7 +535,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         });
     }
 
-    /// <summary>Asks the Delete question once for search results and starts one Delete for each folder
+    /// <summary>Asks the Delete question once for search results and starts one Delete for every folder
     /// they come from. Nothing goes to the Recycle Bin.</summary>
     /// <param name="selection">Holds at least one folder.</param>
     /// <returns>Null when the person cancelled or nothing could start.</returns>
@@ -431,48 +585,43 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
 
         foreach (var folders in started)
-            _ = Work.ObserveAsync(ObserveAsync(folders.Activity, session, folders.Source, token));
+            _ = Work.ObserveAsync(ObserveAsync(folders.Activity, session, folders.Sources, token));
         return started.IsEmpty ? null : new(started, start.Destination);
     }
 
+    /// <returns>The one Copy or Move of every folder's entries; empty when a Move would leave every entry where it is.</returns>
     private static ImmutableArray<OperationFolders> StartEntryTransfers(FileOperations session, TransferPrompt prompt,
         ResultSelection selection, TransferChoice choice, CancellationToken token)
     {
-        var started = ImmutableArray.CreateBuilder<OperationFolders>();
-        foreach (var folder in selection.Folders)
-        {
-            // An operation that started must be observed, so closing stops the loop rather than throwing.
-            if (token.IsCancellationRequested)
-                break;
-            if (prompt.Kind == FileOperationKind.Move && choice.Destination is TransferDestination.Folder target &&
-                IsSameFolder(folder.Folder.Path, target.Path))
-                continue;
-            var activity = StartTransfer(session, prompt with { Folder = folder.Folder, Entries = folder.Entries }, choice, token);
-            var taken = choice.Options is TransferOptions.Items { Filter: { } filter } ? filter.TakenFrom(folder.Entries) : folder.Entries;
-            started.Add(new(activity, folder.Folder, taken));
-        }
-        return started.ToImmutable();
+        ImmutableArray<SourceFolder> sources = [.. selection.Folders.Where(source => prompt.Kind != FileOperationKind.Move ||
+            choice.Destination is not TransferDestination.Folder target || !IsSameFolder(source.Folder.Path, target.Path))];
+        if (sources.IsEmpty)
+            return [];
+        var activity = StartTransfer(session, prompt, sources, choice, token);
+        var filter = (choice.Options as TransferOptions.Items)?.Filter;
+        return [Started(activity, sources, filter)];
     }
 
     private static ImmutableArray<OperationFolders> StartEntryDeletes(FileOperations session, ResultSelection selection,
         CancellationToken token)
     {
-        var started = ImmutableArray.CreateBuilder<OperationFolders>();
-        foreach (var folder in selection.Folders)
+        var sources = selection.Folders;
+        var activity = new DeleteActivity(session.StartDelete(sources, token))
         {
-            // An operation that started must be observed, so closing stops the loop rather than throwing.
-            if (token.IsCancellationRequested)
-                break;
-            var activity = new DeleteActivity(session.StartDelete(folder.Folder, folder.Entries, token))
-            {
-                Source = folder.Folder.Path
-            };
-            started.Add(new(activity, folder.Folder, folder.Entries));
-        }
-        return started.ToImmutable();
+            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+        };
+        return [Started(activity, sources, filter: null)];
     }
 
-    private static (List<TransferActivity> Started, int Skipped) StartTransfers(FileOperations session,
+    /// <summary>The operation of search results with the entries it takes, which their list strikes through at once.</summary>
+    private static OperationFolders Started(OperationActivity activity, ImmutableArray<SourceFolder> sources, NameMask? filter) =>
+        new(activity, [.. sources.Select(static source => source.Folder)])
+        {
+            Taken = new([.. sources.Select(source => source with { Entries = filter?.TakenFrom(source.Entries) ?? source.Entries })])
+        };
+
+    /// <returns>The started Copy or Move, null when no path is left to transfer, and how many paths Windows could not read.</returns>
+    private static (OperationFolders? Started, int Skipped) StartTransfer(FileOperations session,
         FileOperationKind kind, IReadOnlyList<string> paths, string destination, CancellationToken token)
     {
         var skipped = 0;
@@ -491,21 +640,20 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             entries.Add(entry);
         }
 
-        List<TransferActivity> started = [];
+        // The engine numbers an entry copied into its own folder whatever the policy, so one policy serves every folder.
+        ImmutableArray<SourceFolder> sources = [.. folders
+            .Where(folder => kind == FileOperationKind.Copy || !IsSameFolder(folder.Key, destination))
+            .Select(static folder => new SourceFolder(new FolderReference(folder.Key), folder.Value.DrainToImmutable()))];
+        if (sources.IsEmpty)
+            return (null, skipped);
         var target = new TransferDestination.Folder(destination);
-        foreach (var (folder, entries) in folders)
+        var selection = new TransferSelection(sources, target, ExistingFiles.Ask);
+        var operation = kind == FileOperationKind.Copy ? session.StartCopy(selection, token) : session.StartMove(selection, token);
+        var activity = new TransferActivity(operation, kind, target)
         {
-            var inPlace = IsSameFolder(folder, destination);
-            if (inPlace && kind == FileOperationKind.Move)
-                continue;
-            var selection = new TransferSelection(new FolderReference(folder), target, entries.DrainToImmutable(),
-                inPlace ? ExistingFiles.KeepBoth : ExistingFiles.Ask);
-            var operation = kind == FileOperationKind.Copy
-                ? session.StartCopy(selection, token)
-                : session.StartMove(selection, token);
-            started.Add(new(operation, kind, target) { Source = folder });
-        }
-        return (started, skipped);
+            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+        };
+        return (new OperationFolders(activity, [.. sources.Select(static source => source.Folder)]), skipped);
     }
 
     /// <summary>Entries moved into the folder that holds them are already where the person wants them,
@@ -535,7 +683,16 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     private async Task RequestAsync(Tab tab, Func<Selection, CancellationToken, Task<OperationActivity?>> prepare)
     {
         var token = _closing.Token;
-        if (token.IsCancellationRequested || _confirming || tab.CaptureSelection() is not { } snapshot)
+        if (token.IsCancellationRequested || _confirming || tab.CaptureSelection() is not { } captured)
+            return;
+        // These operations take one source folder; rows from below the panel's folder lie in many.
+        if (captured is not FolderSnapshot snapshot)
+        {
+            await showFailure("This command acts on the entries of one folder. Press Esc to show the folder, and select the entries there.");
+            return;
+        }
+        // An archive folder is read only; its commands that write are off, and this keeps a late request out.
+        if (snapshot.Folder.Archive is not null)
             return;
 
         var folder = snapshot.Folder.Listing.Reference;
@@ -568,13 +725,13 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         if (activity is null || token.IsCancellationRequested)
             return;
         var session = (await opening).Operations;
-        await ObserveAsync(activity, session, folder, token);
+        await ObserveAsync(activity, session, [folder], token);
     }
 
-    private async Task ObserveAsync(OperationActivity activity, FileOperations session, FolderReference source,
+    private async Task ObserveAsync(OperationActivity activity, FileOperations session, ImmutableArray<FolderReference> sources,
         CancellationToken token)
     {
-        var folders = new OperationFolders(activity, source);
+        var folders = new OperationFolders(activity, sources);
         _active.Add(activity.Id, activity);
         activity.PropertyChanged += OnActivityChanged;
         try
@@ -604,13 +761,23 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
             if (await activity.DetachTakenAsync().WaitAsync(token) is not { } taken || token.IsCancellationRequested)
                 return;
 
-            var folder = taken.Folder;
-            if (folder.Identity is null && source.Identity is not null &&
-                StringComparer.OrdinalIgnoreCase.Equals(source.Path, folder.Path))
-                folder = source;
-            folders = new(activity, folder, taken.Entries);
+            var identified = new TakenEntries([.. taken.Folders.Select(Identify)]);
+            folders = new(activity, [.. identified.Folders.Select(static folder => folder.Folder)]) { Taken = identified };
             Taken = Taken.Add(activity.Id, folders);
             EntriesTaken?.Invoke(folders);
+        }
+
+        // A continued operation names its folders by path; the folder the window captured also holds the identity.
+        SourceFolder Identify(SourceFolder taken)
+        {
+            if (taken.Folder.Identity is not null)
+                return taken;
+            foreach (var source in sources)
+            {
+                if (source.Identity is not null && StringComparer.OrdinalIgnoreCase.Equals(source.Path, taken.Folder.Path))
+                    return taken with { Folder = source };
+            }
+            return taken;
         }
     }
 
@@ -702,16 +869,24 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     }
 
     private static TransferActivity StartTransfer(FileOperations session, TransferPrompt prompt, TransferChoice choice,
-        CancellationToken token)
+        CancellationToken token) =>
+        StartTransfer(session, prompt, [new SourceFolder(prompt.Folder, prompt.Entries)], choice, token);
+
+    /// <param name="sources">The folders of the entries; Sync and Mirror use the prompt's one folder.</param>
+    private static TransferActivity StartTransfer(FileOperations session, TransferPrompt prompt,
+        ImmutableArray<SourceFolder> sources, TransferChoice choice, CancellationToken token)
     {
         var destination = choice.Destination;
         if (choice.Options is TransferOptions.Items items)
         {
-            var transfer = new TransferSelection(prompt.Folder, destination, prompt.Entries, items.Policy) { Filter = items.Filter };
+            var transfer = new TransferSelection(sources, destination, items.Policy) { Filter = items.Filter };
             var operation = prompt.Kind == FileOperationKind.Copy
                 ? session.StartCopy(transfer, token)
                 : session.StartMove(transfer, token);
-            return new TransferActivity(operation, prompt.Kind, destination) { Source = prompt.Folder.Path };
+            return new TransferActivity(operation, prompt.Kind, destination)
+            {
+                Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+            };
         }
 
         if (prompt.SynchronizationSource is not { } source)
@@ -784,9 +959,22 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
 
             if (record.Kind == FileOperationKind.Delete && (confirmDelete is null || !await confirmDelete(record)))
                 return;
+            // The record never holds an archive's password, so Continue asks again.
+            string? password = null;
+            if (record.Kind == FileOperationKind.Extract)
+            {
+                if (await ReadPasswordAsync(record.Source, token) is not { } known)
+                    return;
+                password = known.Password;
+            }
 
             activity = await Task.Run<OperationActivity>(() =>
             {
+                if (record.Kind == FileOperationKind.Extract)
+                    return new ExtractActivity(session.ContinueExtract(record, password, token), record.Destination ?? string.Empty)
+                    {
+                        Source = record.Source
+                    };
                 if (record.Kind == FileOperationKind.Delete)
                     return new DeleteActivity(session.ContinueDelete(record, token)) { Source = record.Source };
                 if (record.Kind == FileOperationKind.Rename)
@@ -815,7 +1003,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
 
         if (!token.IsCancellationRequested)
-            await ObserveAsync(activity, session, new(record.Source), token);
+            await ObserveAsync(activity, session, [new(record.Source)], token);
     }
 
     private void RemoveInterrupted(InterruptedOperation operation)
@@ -916,19 +1104,22 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         }
     }
 
-    private static Selection Capture(FolderReference folder, PanelSnapshot snapshot, CancellationToken token)
+    private static Selection Capture(FolderReference folder, FolderSnapshot snapshot, CancellationToken token)
     {
         var entries = ImmutableArray.CreateBuilder<FolderEntry>();
         FileAttributes attributes = 0;
-        foreach (var entry in snapshot.SelectedEntries(token))
+        foreach (var row in snapshot.SelectedRows(token))
         {
-            entries.Add(entry);
-            attributes |= entry.Attributes;
+            entries.Add(row.Entry);
+            attributes |= row.Entry.Attributes;
         }
         return new(folder, entries.ToImmutable(), attributes);
     }
 
     private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes);
+
+    /// <param name="Size">The files' known total size, as the Delete question names it.</param>
+    private sealed record ResultTargets(ResultSelection Selection, string? Size);
     private sealed record TransferChoice(TransferOptions Options, TransferDestination Destination);
     private sealed record EntriesStart(Func<FileOperations, CancellationToken, ImmutableArray<OperationFolders>> Start,
         string? Destination);

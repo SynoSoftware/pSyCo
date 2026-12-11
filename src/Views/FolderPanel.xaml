@@ -39,7 +39,7 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Extension" DisplayName="Ext" Width="52">
+                    <table:Column Id="Extension" DisplayName="Ext" Width="52" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind Extension}" TextTrimming="CharacterEllipsis" />
@@ -53,14 +53,14 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Size" DisplayName="Size" Width="72" CellAlignment="Right">
+                    <table:Column Id="Size" DisplayName="Size" Width="72" CellAlignment="Right" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column Id="Modified" DisplayName="Date modified" Width="128">
+                    <table:Column Id="Modified" DisplayName="Date modified" Width="128" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind ModifiedText}" TextTrimming="CharacterEllipsis" />

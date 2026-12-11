@@ -1,0 +1,33 @@
+using System.Collections.Immutable;
+using Syno.Files;
+using Syno.SyCo.Commands;
+
+namespace Syno.SyCo.Models;
+
+/// <summary>The person's settings. A setting that a saved file does not name has the default given here.</summary>
+public sealed record Preferences
+{
+    public Theme Theme { get; init; } = Theme.System;
+
+    /// <summary>The full path of the program that Edit (F4) opens a file in; empty runs the Edit command of the file's type.</summary>
+    public string Editor { get; init; } = string.Empty;
+
+    /// <summary>The program that Compare by content starts; an empty program opens the Compare window.</summary>
+    public ComparisonProgram Comparison { get; init; } = new();
+
+    /// <summary>The choice the Copy and Move question first shows for files that already exist.</summary>
+    public ExistingFiles ExistingFiles { get; init; } = ExistingFiles.UpdateChanged;
+
+    public int TransfersPerDevice { get; init; } = 1;
+    public int DeletesPerDevice { get; init; } = 1;
+
+    /// <summary>The keys of each command whose keys differ from its default keys. An empty list removes every key.</summary>
+    public ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Shortcuts { get; init; } =
+        ImmutableDictionary<CommandId, ImmutableArray<Shortcut>>.Empty;
+}
+
+/// <summary>
+/// An external comparison program and its arguments, as the person typed them. In the arguments, %1 is the
+/// left file and %2 the right one.
+/// </summary>
+public sealed record ComparisonProgram(string Program = "", string Arguments = "");

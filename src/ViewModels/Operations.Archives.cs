@@ -1,0 +1,332 @@
+using System.Collections.Immutable;
+using Syno.Files;
+using Syno.SyCo.Models;
+using Syno.SyCo.Services;
+
+namespace Syno.SyCo.ViewModels;
+
+/// <summary>What Unpack asks: where the entries go and what happens to files already there.</summary>
+/// <param name="Archives">The archive files that unpack whole, or the one open archive that a copy out reads.</param>
+/// <param name="Entries">The marked entries of an open archive; empty when whole archives unpack.</param>
+/// <param name="Destination">The folder offered: the other panel's.</param>
+internal sealed record UnpackPrompt(ImmutableArray<string> Archives, ImmutableArray<string> Entries, string Destination)
+{
+    /// <summary>Whole archives can each go into a folder named after the archive, as Total Commander offers.</summary>
+    internal bool OffersOwnFolders => Entries.IsEmpty;
+
+    /// <summary>Several archives unpack into folders of their own unless the person says otherwise, so their entries do
+    /// not mix in one folder.</summary>
+    internal bool OwnFoldersByDefault => Archives.Length > 1;
+}
+
+/// <param name="Destination">As typed. Empty unpacks next to each archive; a relative path is read from the folder offered.</param>
+internal sealed record UnpackOptions(string Destination, ExistingFiles Policy, bool EachIntoOwnFolder);
+
+/// <summary>What Pack asks: the new archive's path and format.</summary>
+/// <param name="Target">The archive offered: in the other panel's folder, named after the single entry or the source folder.</param>
+internal sealed record PackPrompt(string Folder, ImmutableArray<FolderEntry> Entries, string Target);
+
+/// <param name="Target">As typed; a relative path is read from the folder of the archive offered.</param>
+/// <param name="EachIntoOwnArchive">Each entry goes into an archive of its own, named after it, in the target's folder.</param>
+internal sealed record PackOptions(string Target, ArchiveFormat Format, bool EachIntoOwnArchive);
+
+/// <summary>The questions that Unpack, Pack and the archives' passwords ask the person.</summary>
+internal sealed record ArchiveQuestions(Func<UnpackPrompt, Task<UnpackOptions?>> ConfirmUnpack,
+    Func<PackPrompt, Task<PackOptions?>> ConfirmPack, Func<PasswordPrompt, Task<string?>> RequestPassword);
+
+internal sealed partial class Operations
+{
+    private readonly Archives _archives = new();
+
+    /// <summary>Null leaves Unpack, Pack and copying out of archives without their questions, so they do nothing.</summary>
+    internal ArchiveQuestions? ArchiveQuestions { get; init; }
+
+    /// <summary>Unpacks each marked archive of the panel's folder, as Alt+F9 does: one question, then one operation for
+    /// each archive. An archive that cannot open is left out, and the others still unpack.</summary>
+    internal Task UnpackAsync(Tab tab)
+    {
+        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
+            return Task.CompletedTask;
+        ImmutableArray<string> archives = [.. snapshot.SelectedRows(_closing.Token)
+            .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
+            .Select(static row => Path.Join(row.Folder, row.Name))];
+        if (archives.IsEmpty)
+            return showFailure("Select archives to unpack: ZIP, 7z, RAR, TAR or TGZ files.");
+
+        var prompt = new UnpackPrompt(archives, [], OtherFolder(tab));
+        return AskAndStartAsync(async token =>
+        {
+            if (await questions.ConfirmUnpack(prompt) is not { } options)
+                return null;
+            return async (session, observe) =>
+            {
+                List<string> problems = [];
+                foreach (var path in prompt.Archives)
+                {
+                    if (token.IsCancellationRequested)
+                        return;
+                    var name = Path.GetFileName(path);
+                    if (UnpackDestination(options.Destination, prompt.Destination, path) is not { } root)
+                    {
+                        await showFailure("Enter a valid destination path.");
+                        return;
+                    }
+                    var opened = await OpenArchiveAsync(path, questions.RequestPassword, token);
+                    if (opened.Archive is not { } archive)
+                    {
+                        problems.Add(opened.Problem);
+                        continue;
+                    }
+                    var names = await ReadRootNamesAsync(archive, token);
+                    if (names.IsEmpty)
+                    {
+                        problems.Add($"“{name}” holds no entries.");
+                        continue;
+                    }
+                    var destination = options.EachIntoOwnFolder ? Path.Join(root, ArchiveNames.FolderName(name)) : root;
+                    if (await CreateFolderAsync(destination, token) is { } problem)
+                    {
+                        problems.Add(problem);
+                        continue;
+                    }
+                    var selection = new ExtractSelection(archive, string.Empty, names, destination, options.Policy);
+                    observe(await Task.Run(() => new ExtractActivity(session.StartExtract(selection, token), destination) { Source = path },
+                        token));
+                }
+                if (problems.Count != 0 && !token.IsCancellationRequested)
+                    await showFailure(problems.Count == 1 ? problems[0]
+                        : $"{problems.Count:N0} of {prompt.Archives.Length:N0} archives were not unpacked. {problems[0]}");
+            };
+        });
+    }
+
+    /// <summary>Copies the marked entries of the open archive out, as F5 in an archive folder does: the Unpack question,
+    /// then one operation. The engine keeps every stored name inside the destination.</summary>
+    private Task CopyOutAsync(Tab tab)
+    {
+        if (ArchiveQuestions is not { } questions ||
+            tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: { } archive } snapshot)
+            return Task.CompletedTask;
+        var folder = snapshot.Folder.ArchiveFolder;
+        var prompt = new UnpackPrompt([archive.Path], [.. snapshot.SelectedRows(_closing.Token).Select(static row => row.Name)],
+            OtherFolder(tab));
+        if (prompt.Entries.IsEmpty)
+            return Task.CompletedTask;
+
+        return AskAndStartAsync(async token =>
+        {
+            if (await questions.ConfirmUnpack(prompt) is not { } options)
+                return null;
+            if (UnpackDestination(options.Destination, prompt.Destination, archive.Path) is not { } destination)
+            {
+                await showFailure("Enter a valid destination path.");
+                return null;
+            }
+            return async (session, observe) =>
+            {
+                if (await CreateFolderAsync(destination, token) is { } problem)
+                {
+                    await showFailure(problem);
+                    return;
+                }
+                var selection = new ExtractSelection(archive, folder, prompt.Entries, destination, options.Policy);
+                observe(await Task.Run(() => new ExtractActivity(session.StartExtract(selection, token), destination)
+                {
+                    Source = archive.Path
+                }, token));
+            };
+        });
+    }
+
+    /// <summary>Packs the marked entries of the panel's folder, as Alt+F5 does: one question, then one operation for the
+    /// archive, or one for each entry when each goes into its own archive.</summary>
+    internal Task PackAsync(Tab tab)
+    {
+        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
+            return Task.CompletedTask;
+        ImmutableArray<FolderEntry> entries = [.. snapshot.SelectedRows(_closing.Token).Select(static row => row.Entry)];
+        if (entries.IsEmpty)
+            return Task.CompletedTask;
+
+        var source = snapshot.Folder.Listing.Reference;
+        var name = entries is [var single] ? ArchiveNames.ArchiveName(single.Name, single.IsDirectory, ArchiveFormat.Zip)
+            : ArchiveNames.ArchiveName(Path.GetFileName(source.Path) is { Length: > 0 } folderName ? folderName : "Archive",
+                isFolder: true, ArchiveFormat.Zip);
+        var offered = OtherFolder(tab);
+        var prompt = new PackPrompt(source.Path, entries, Path.Join(offered.Length == 0 ? source.Path : offered, name));
+        return AskAndStartAsync(async token =>
+        {
+            if (await questions.ConfirmPack(prompt) is not { } options)
+                return null;
+            string target;
+            try
+            {
+                target = Path.GetFullPath(options.Target.Trim(), Path.GetDirectoryName(prompt.Target)!);
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+            {
+                await showFailure("Enter a valid archive path.");
+                return null;
+            }
+            var folder = Path.GetDirectoryName(target)!;
+            ArchiveCreation[] creations = options.EachIntoOwnArchive && entries.Length > 1
+                ? [.. entries.Select(entry => new ArchiveCreation(source, [entry],
+                    Path.Join(folder, ArchiveNames.ArchiveName(entry.Name, entry.IsDirectory, options.Format)), options.Format))]
+                : [new ArchiveCreation(source, entries, target, options.Format)];
+            return async (session, observe) =>
+            {
+                if (await CreateFolderAsync(folder, token) is { } problem)
+                {
+                    await showFailure(problem);
+                    return;
+                }
+                foreach (var creation in creations)
+                {
+                    if (token.IsCancellationRequested)
+                        return;
+                    observe(await Task.Run(() => new PackActivity(session.StartCreateArchive(creation, token), creation.Target)
+                    {
+                        Source = source.Path
+                    }, token));
+                }
+            };
+        });
+    }
+
+    /// <summary>
+    /// Holds the window's one question while <paramref name="ask"/> asks, then starts the operations it returns. Each
+    /// operation shows in File operations as soon as it starts, so a slow archive does not hide the others.
+    /// </summary>
+    /// <param name="ask">Asks the person; returns how to start the operations, or null when the person cancelled.</param>
+    private async Task AskAndStartAsync(
+        Func<CancellationToken, Task<Func<FileOperations, Action<OperationActivity>, Task>?>> ask)
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested || _confirming)
+            return;
+        _confirming = true;
+        try
+        {
+            if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
+                return;
+            if (await ask(token) is not { } start || token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+                return;
+            await start(session, activity =>
+                _ = Work.ObserveAsync(ObserveAsync(activity, session, [new FolderReference(activity.Source ?? string.Empty)], token)));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested)
+                await showFailure("File operations could not open their recovery folder.");
+        }
+        finally
+        {
+            _confirming = false;
+        }
+    }
+
+    /// <summary>The folder Unpack and Pack offer: the other panel's, or the folder that holds the archive it shows.</summary>
+    private string OtherFolder(Tab tab)
+    {
+        var other = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
+        return other.Archive is { } archive ? Path.GetDirectoryName(archive.Path) ?? string.Empty : other.Path;
+    }
+
+    /// <returns>The folder that receives the entries of <paramref name="archive"/>: next to it when the text is empty, as
+    /// Total Commander does; null when the text is not a valid path.</returns>
+    internal static string? UnpackDestination(string text, string offered, string archive)
+    {
+        var next = Path.GetDirectoryName(archive)!;
+        try
+        {
+            return text.Trim() is { Length: > 0 } typed ? Path.GetFullPath(typed, offered.Length == 0 ? next : offered) : next;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <returns>Null when the folder exists or was created; otherwise what to tell the person.</returns>
+    private static Task<string?> CreateFolderAsync(string folder, CancellationToken token) => Task.Run<string?>(() =>
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return $"Couldn’t create {folder}: {error.Message}";
+        }
+    }, token);
+
+    /// <summary>Reads the archive's catalog on a worker. It asks for the password, and again after a wrong one, until
+    /// the archive opens or the person cancels; the password then stays only with the opened archive.</summary>
+    private async Task<ArchiveAccess> OpenArchiveAsync(string path, Func<PasswordPrompt, Task<string?>> ask, CancellationToken token)
+    {
+        var name = Path.GetFileName(path);
+        string? password = null;
+        while (true)
+        {
+            var result = await _archives.OpenAsync(path, password, token);
+            switch (result)
+            {
+                case ArchiveOpening.Opened opened:
+                    return new(opened.Archive, password, string.Empty);
+                case ArchiveOpening.NeedsPassword or ArchiveOpening.WrongPassword:
+                    password = await ask(new PasswordPrompt(path, result is ArchiveOpening.WrongPassword));
+                    if (password is null)
+                        return new(null, null, $"“{name}” stays closed without its password.") { Cancelled = true };
+                    break;
+                case ArchiveOpening.NotArchive:
+                    return new(null, null, $"“{name}” isn’t an archive that pSyCo can read.");
+                case ArchiveOpening.Failed failed:
+                    return new(null, null, $"Couldn’t read “{name}”: {failed.Error.Message}");
+                default:
+                    return new(null, null, $"Couldn’t read “{name}”.");
+            }
+        }
+    }
+
+    /// <summary>Asks for the password of an archive whose copy out continues after a restart.</summary>
+    /// <returns>Null when the person cancels. An archive that cannot open now continues without a password, and the
+    /// operation's report says why it failed.</returns>
+    private async Task<ContinuePassword?> ReadPasswordAsync(string archive, CancellationToken token)
+    {
+        if (ArchiveQuestions is not { } questions)
+            return new(null);
+        var opened = await OpenArchiveAsync(archive, questions.RequestPassword, token);
+        return opened.Cancelled ? null : new(opened.Password);
+    }
+
+    /// <summary>The names in the archive's root folder: Unpack of a whole archive selects all of them.</summary>
+    private static async Task<ImmutableArray<string>> ReadRootNamesAsync(OpenedArchive archive, CancellationToken token)
+    {
+        await using var listing = await archive.ListAsync(string.Empty, token);
+        return await Task.Run(() =>
+        {
+            var names = ImmutableArray.CreateBuilder<string>();
+            for (var offset = 0; ; )
+            {
+                var page = listing.ReadPage(offset, FolderListing.PageLimit);
+                foreach (var row in page.Rows.Span)
+                    names.Add(row.Entry.Name);
+                offset += page.Rows.Length;
+                if (page.Rows.Length == 0 || offset >= page.Total)
+                    return names.DrainToImmutable();
+            }
+        }, token);
+    }
+
+    /// <param name="Problem">What to tell the person when <paramref name="Archive"/> is null.</param>
+    private sealed record ArchiveAccess(OpenedArchive? Archive, string? Password, string Problem)
+    {
+        internal bool Cancelled { get; init; }
+    }
+
+    private readonly record struct ContinuePassword(string? Password);
+}

@@ -46,10 +46,10 @@ public sealed partial class ViewerWindow : Window
     private bool _sawF3Released;
     private bool _isClosed;
 
-    private ViewerWindow(string path, Window main)
+    private ViewerWindow(string path, Window main, ArchiveFile? archiveFile)
     {
         _main = main;
-        Model = new ViewerDocument(path, PutOnClipboardAsync);
+        Model = new ViewerDocument(path, PutOnClipboardAsync, archiveFile);
         InitializeComponent();
         Title = Model.Title;
         BuildEncodingMenu();
@@ -82,9 +82,10 @@ public sealed partial class ViewerWindow : Window
     /// <summary>Opens a new Viewer of a file, below and to the right of the last one, so the two never
     /// cover each other exactly.</summary>
     /// <param name="main">The window that activates when this Viewer closes.</param>
-    internal static ViewerWindow Open(string path, Window main)
+    /// <param name="archiveFile">For a file inside an archive: the Viewer writes it out first and shows the progress.</param>
+    internal static ViewerWindow Open(string path, Window main, ArchiveFile? archiveFile = null)
     {
-        var window = new ViewerWindow(path, main);
+        var window = new ViewerWindow(path, main, archiveFile);
         ToolWindow.FollowTheme(window, main);
         if (s_open.Count == 0)
             ToolWindow.Place(window, main, 1000, 700);

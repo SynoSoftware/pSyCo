@@ -40,24 +40,34 @@ public sealed partial class MainWindow : Window
     private SynchronizeWindow? _synchronize;
     private Control? _commanderFocus;
 
-    public MainWindow(ViewStateFile store, ViewState state, IndexClient index, Task<OpenedFileOperations> opening)
+    internal MainWindow(ViewStateFile store, ViewState state, PreferencesFile preferences, IndexClient index,
+        Task<OpenedFileOperations> opening, string viewFolder)
     {
         _store = store;
         _index = index;
+        _preferences = preferences;
+        _opening = opening;
         InitializeComponent();
         _commanderKeys = [RenameKey, ViewKey, CopyKey, MoveKey, NewFolderKey, DeleteKey];
 
-        var commander = new Commander(state, new Engine(new Folders(index)));
-        _dialogs = new Dialogs(Root);
+        var commander = new Commander(state, new Engine(new Folders(index), new FileSearch(index))
+        {
+            ViewFolder = viewFolder,
+            RequestPassword = prompt => _dialogs.RequestPasswordAsync(prompt),
+        });
+        _dialogs = new Dialogs(Root) { DefaultPolicy = () => preferences.Current.ExistingFiles };
         _operations = new Operations(commander, opening, _dialogs.ConfirmDeleteAsync, ShowNoticeAsync,
-            _dialogs.ConfirmTransferAsync);
+            _dialogs.ConfirmTransferAsync)
+        {
+            ArchiveQuestions = new(_dialogs.ConfirmUnpackAsync, _dialogs.ConfirmPackAsync, _dialogs.RequestPasswordAsync),
+        };
         commander.ObserveOperations(_operations);
         var clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync);
         _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync,
             _operations.DeleteAsync, _operations.TransferAsync, EditPath, new CommandActions
             {
                 Clipboard = clipboard,
-                Shell = new PanelShell(commander, ShowNoticeAsync),
+                Shell = new PanelShell(commander, ShowNoticeAsync, () => preferences.Current.Editor),
                 RequestMask = _dialogs.EditMaskAsync,
                 View = path => ViewerWindow.Open(path, this),
                 MultiRename = OpenMultiRenameAsync,
@@ -68,11 +78,23 @@ public sealed partial class MainWindow : Window
                 ShowSearchSyntax = _dialogs.ShowSearchSyntaxAsync,
                 ShowAbout = _dialogs.ShowAboutAsync,
                 ChangeAttributes = tab => _operations.ChangeAttributesAsync(tab, _dialogs.EditAttributesAsync),
+                CreateChecksums = tab => _operations.CreateChecksumsAsync(tab, _dialogs.EditChecksumsAsync),
+                VerifyChecksums = tab => _operations.VerifyChecksumsAsync(tab, (activity, files) =>
+                {
+                    if (!_isClosing)
+                        ChecksumWindow.Open(activity, files, this);
+                }),
+                CopyToSameFolder = _operations.CopyToSameFolderAsync,
+                ViewArchiveFile = (archive, entry) =>
+                    ViewerWindow.Open(Path.Join(archive.Path, entry), this, new ArchiveFile(archive, entry, viewFolder)),
+                Unpack = _operations.UnpackAsync,
+                Pack = _operations.PackAsync,
             });
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
         _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
+        _commander.TabMenuRequested += ShowTabMenu;
         _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
@@ -81,6 +103,10 @@ public sealed partial class MainWindow : Window
         _operations.PropertyChanged += OnOperationsChanged;
         _operations.RecoveryRequired += ShowInterruptedOperations;
         ConfigureCommands();
+        _settings = new SettingsCatalog(preferences,
+            new ShortcutEditor(_model.Commands, preferences, CaptionFor, key => ShortcutText(key)));
+        preferences.Changed += ApplyPreferences;
+        ApplyPreferences();
         _model.Commands.ShortcutsChanged += RefreshShortcuts;
         RefreshShortcuts();
         _model.PropertyChanged += OnPageChanged;
@@ -200,6 +226,13 @@ public sealed partial class MainWindow : Window
                 case CommandId.OpenFolderInExplorer:
                 case CommandId.ShowFolderProperties:
                     break;
+                // Only a folder tab's menu shows it, as in Total Commander.
+                case CommandId.CloseOtherTabs:
+                    break;
+                case CommandId.NewTab:
+                    GoMenu.Items.Add(new MenuFlyoutSeparator());
+                    GoMenu.Items.Add(MenuItem(command));
+                    break;
                 case CommandId.Exit:
                     FileMenu.Items.Add(new MenuFlyoutSeparator());
                     FileMenu.Items.Add(MenuItem(command));
@@ -217,7 +250,21 @@ public sealed partial class MainWindow : Window
                 case CommandId.CompareByContent:
                 case CommandId.NewFile:
                 case CommandId.ChangeAttributes:
+                case CommandId.CreateChecksums:
+                case CommandId.VerifyChecksums:
+                case CommandId.OpenWith:
+                case CommandId.CopyToSameFolder:
+                case CommandId.Pack:
+                case CommandId.Unpack:
                     FileMenu.Items.Add(MenuItem(command));
+                    break;
+                case CommandId.SortByName:
+                case CommandId.SortByExtension:
+                case CommandId.SortByDate:
+                case CommandId.SortBySize:
+                    ViewMenu.Items.Add(MenuItem(command));
+                    if (command.Id == CommandId.SortBySize)
+                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
                     break;
                 case CommandId.CutToClipboard:
                 case CommandId.CopyToClipboard:
@@ -240,6 +287,7 @@ public sealed partial class MainWindow : Window
                     break;
                 case CommandId.QuickFilter:
                 case CommandId.FindInPanel:
+                case CommandId.BranchView:
                 case CommandId.ShowOnlyMarked:
                 case CommandId.HideEqualEntries:
                 case CommandId.ShowAllEntries:
@@ -252,6 +300,7 @@ public sealed partial class MainWindow : Window
                 case CommandId.ShowCommander:
                 case CommandId.ShowSearch:
                 case CommandId.ShowOperations:
+                case CommandId.ShowSettings:
                 case CommandId.RefreshFolder:
                 case CommandId.SwapPanels:
                 case CommandId.MarkDifferences:
@@ -311,15 +360,19 @@ public sealed partial class MainWindow : Window
         Text = command.Id is CommandId.Rename or CommandId.Copy or CommandId.Move or CommandId.NewFolder or CommandId.Delete
             or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
             or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
+            or CommandId.OpenWith or CommandId.CopyToSameFolder
+            or CommandId.CreateChecksums
+            or CommandId.Pack or CommandId.Unpack
             ? CaptionFor(command.Id) + "…" : CaptionFor(command.Id)
     };
 
     /// <summary>The menu of a panel's rows.</summary>
     private void ShowEntryMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
     [
-        CommandId.View, CommandId.Edit, null,
+        CommandId.View, CommandId.Edit, CommandId.OpenWith, null,
         CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.PasteFromClipboard, CommandId.CopyPaths, null,
         CommandId.Rename, CommandId.Delete, null,
+        CommandId.CompareByContent, CommandId.ChangeAttributes, null,
         CommandId.ShowInExplorer, CommandId.ShowProperties,
     ]);
 
@@ -327,6 +380,9 @@ public sealed partial class MainWindow : Window
     /// The menu of a panel's empty area, below its last row: the acts on the folder itself that
     /// Total Commander and File Explorer both offer there.
     /// </summary>
+    private void ShowTabMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
+        [CommandId.NewTab, null, CommandId.CloseTab, CommandId.CloseOtherTabs]);
+
     private void ShowFolderAreaMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
     [
         CommandId.RefreshFolder, null,
@@ -393,6 +449,9 @@ public sealed partial class MainWindow : Window
                 return;
 
             var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
+            // The shortcut editor's key box takes every key as the shortcut the person is choosing.
+            if (focused is ShortcutKeyBox)
+                return;
             var command = _model.Commands.Resolve(shortcut, focused is TextBox or RichEditBox or PasswordBox);
             if (command is null)
                 return;
@@ -456,6 +515,7 @@ public sealed partial class MainWindow : Window
             _renamePage.SetShown(page == PageId.MultiRename);
         }
         _commander.SetShown(page == PageId.Commander);
+        ShowSettingsPage(page == PageId.Settings);
 
         // A page shown for the first time takes focus only after its first layout.
         if (!FocusPage(page))
@@ -478,6 +538,8 @@ public sealed partial class MainWindow : Window
                 return _operationsPage!.FocusContent();
             case PageId.MultiRename:
                 return _renamePage!.FocusContent();
+            case PageId.Settings:
+                return FocusSettings();
             default:
                 // Keyboard state, so a restored row shows its focus visual, which is the panel's cursor.
                 if (_commanderFocus?.Focus(FocusState.Keyboard) != true)
@@ -508,6 +570,7 @@ public sealed partial class MainWindow : Window
         CommandId.ShowCommander => "Commander",
         CommandId.ShowSearch => "Search",
         CommandId.ShowOperations => "File operations",
+        CommandId.ShowSettings => "Settings",
         CommandId.NewFolder => "New folder",
         CommandId.Rename => "Rename",
         CommandId.Copy => "Copy",
@@ -554,8 +617,13 @@ public sealed partial class MainWindow : Window
         CommandId.About => "About pSyCo",
         CommandId.NewFile => "New file",
         CommandId.ChangeAttributes => "Attributes",
+        CommandId.Pack => "Pack",
+        CommandId.Unpack => "Unpack",
+        CommandId.CreateChecksums => "Create checksums",
+        CommandId.VerifyChecksums => "Verify checksums",
         CommandId.QuickFilter => "Quick filter",
         CommandId.FindInPanel => "Find in folder",
+        CommandId.BranchView => "Branch view",
         CommandId.ShowOnlyMarked => "Show only selected",
         CommandId.HideEqualEntries => "Hide equal entries",
         CommandId.ShowAllEntries => "Show all entries",
@@ -564,6 +632,19 @@ public sealed partial class MainWindow : Window
         CommandId.RestoreSelection => "Restore selection",
         CommandId.ShowInLeftPanel => "Show in left panel",
         CommandId.ShowInRightPanel => "Show in right panel",
+        CommandId.NewTab => "New tab",
+        CommandId.OpenInNewTab => "Open in new tab",
+        CommandId.NextTab => "Next tab",
+        CommandId.PreviousTab => "Previous tab",
+        CommandId.CloseTab => "Close tab",
+        CommandId.CloseOtherTabs => "Close other tabs",
+        CommandId.ShowFolderInOtherPanel => "Same folder in other panel",
+        CommandId.SortByName => "Sort by name",
+        CommandId.SortByExtension => "Sort by extension",
+        CommandId.SortByDate => "Sort by date",
+        CommandId.SortBySize => "Sort by size",
+        CommandId.CopyToSameFolder => "Copy here",
+        CommandId.OpenWith => "Open with",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
@@ -583,6 +664,18 @@ public sealed partial class MainWindow : Window
                 VirtualKey.Subtract => "Num -",
                 VirtualKey.Multiply => "Num *",
                 VirtualKey.Divide => "Num /",
+                CommandTable.BackslashKey => "\\",
+                // The other punctuation keys, named as on the US layout, which the shortcut editor can give a command.
+                (VirtualKey)186 => ";",
+                (VirtualKey)187 => "=",
+                CommandTable.CommaKey => ",",
+                (VirtualKey)189 => "-",
+                (VirtualKey)190 => ".",
+                (VirtualKey)191 => "/",
+                (VirtualKey)192 => "`",
+                (VirtualKey)219 => "[",
+                (VirtualKey)221 => "]",
+                (VirtualKey)222 => "'",
                 _ => key.Key.ToString()
             }),
         null => string.Empty

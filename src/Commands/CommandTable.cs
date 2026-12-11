@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Windows.Input;
 using Syno.Files;
 using Syno.SyCo.Models;
@@ -82,12 +83,34 @@ internal sealed record CommandActions
 
     /// <summary>Asks how the marked entries' attributes and date change, then starts the change.</summary>
     internal Func<Tab, Task>? ChangeAttributes { get; init; }
+
+    /// <summary>Asks how to write the checksums of the marked entries, then starts the Create.</summary>
+    internal Func<Tab, Task>? CreateChecksums { get; init; }
+
+    /// <summary>Verifies the marked checksum files and shows their outcomes.</summary>
+    internal Func<Tab, Task>? VerifyChecksums { get; init; }
+
+    /// <summary>Asks for the new name or folder of a copy of the marked entries into their own folder, then starts it.</summary>
+    internal Func<Tab, Task>? CopyToSameFolder { get; init; }
+
+    /// <summary>Opens the file at this path inside the archive in a Viewer window.</summary>
+    internal Action<OpenedArchive, string>? ViewArchiveFile { get; init; }
+
+    /// <summary>Asks where the marked archives go, then starts one Unpack for each.</summary>
+    internal Func<Tab, Task>? Unpack { get; init; }
+
+    /// <summary>Asks for the new archive's name and format, then starts the Pack of the marked entries.</summary>
+    internal Func<Tab, Task>? Pack { get; init; }
 }
 
 public sealed class CommandTable
 {
+    internal const VirtualKey BackslashKey = (VirtualKey)220;
+    internal const VirtualKey CommaKey = (VirtualKey)188;
     private readonly Dictionary<Shortcut, Command[]> _defaults;
     private Dictionary<Shortcut, Command[]> _shortcuts;
+    private ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> _changes =
+        ImmutableDictionary<CommandId, ImmutableArray<Shortcut>>.Empty;
 
     internal CommandTable(MainViewModel window, Action exit, Action<Side, FolderMenu> showMenu,
         Func<EntryNamePrompt, Task<string?>> requestName, Func<Tab, Task>? requestDelete,
@@ -97,10 +120,17 @@ public sealed class CommandTable
         actions ??= new();
         bool IsCommander() => window.Page == PageId.Commander;
         bool HasFolder() => IsCommander() && commander.ActiveTab.HasFolder;
-        bool HasFile() => IsCommander() && commander.ActiveTab.Current is { Entry.IsDirectory: false };
+        // An archive folder is read only: there only View, Copy and the commands that read names act. Its status line says so.
+        bool OnDisk() => commander.ActiveTab.Archive is null;
+        bool HasDiskFolder() => HasFolder() && OnDisk();
+        bool HasAnyFile() => IsCommander() && commander.ActiveTab.Current is { Entry.IsDirectory: false };
+        bool HasFile() => HasAnyFile() && OnDisk();
         bool CanOpenRoot() => IsCommander() && commander.ActiveTab.Root is { } root && commander.ActiveTab.Path != root;
-        bool CanMeasure() => IsCommander() && commander.ActiveTab is { HasFolder: true, IsMeasuring: false };
-        bool HasTargets() => IsCommander() && commander.ActiveTab.HasSelection;
+        bool CanMeasure() => IsCommander() && commander.ActiveTab is { HasFolder: true, IsMeasuring: false, Archive: null };
+        bool HasAnyTargets() => IsCommander() && commander.ActiveTab.HasSelection;
+        bool HasTargets() => HasAnyTargets() && OnDisk();
+        // Results of Find in folder and Branch view lie in many folders; these commands take the entries of one.
+        bool HasFolderTargets() => HasTargets() && commander.ActiveTab.Search is null;
         void Go(int step)
         {
             var tab = commander.ActiveTab;
@@ -109,7 +139,7 @@ public sealed class CommandTable
         void EditName(EntryNameAction action) => _ = Work.ObserveAsync(commander.ActiveTab.EditNameAsync(action, requestName));
         void Measure(FolderSizeScope scope) => _ = Work.ObserveAsync(commander.ActiveTab.MeasureSizesAsync(scope));
         var rename = new Command(CommandId.Rename, () => EditName(EntryNameAction.Rename),
-            () => IsCommander() && commander.ActiveTab.Current is not null)
+            () => IsCommander() && commander.ActiveTab.Current is not null && OnDisk())
         {
             DefaultShortcuts = [new(VirtualKey.F2), new(VirtualKey.F6, VirtualKeyModifiers.Shift)], RunsInEditor = true,
         };
@@ -130,7 +160,7 @@ public sealed class CommandTable
         };
         Command[] transfers = requestTransfer is null ? [] :
         [
-            new(CommandId.Copy, () => _ = Work.ObserveAsync(requestTransfer(commander.ActiveTab, FileOperationKind.Copy)), HasTargets)
+            new(CommandId.Copy, () => _ = Work.ObserveAsync(requestTransfer(commander.ActiveTab, FileOperationKind.Copy)), HasAnyTargets)
             {
                 DefaultShortcuts = [new(VirtualKey.F5)], RunsInEditor = true,
             },
@@ -208,11 +238,15 @@ public sealed class CommandTable
             },
             .. (actions.RequestFindText is not { } requestFindText ? Array.Empty<Command>() :
             [
-                new(CommandId.FindInPanel, () => _ = Work.ObserveAsync(FindInPanelAsync(requestFindText)), HasFolder)
+                new(CommandId.FindInPanel, () => _ = Work.ObserveAsync(FindInPanelAsync(requestFindText)), HasDiskFolder)
                 {
                     DefaultShortcuts = [new(VirtualKey.F, VirtualKeyModifiers.Control)],
                 },
             ]),
+            new(CommandId.BranchView, () => _ = Work.ObserveAsync(commander.ActiveTab.ToggleBranchAsync()), HasDiskFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.B, VirtualKeyModifiers.Control)],
+            },
             showOnlyMarked,
             hideEqual,
             showAll,
@@ -224,6 +258,26 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Control)],
             },
+            // Total Commander's Target = Source; it has no default key there either.
+            new(CommandId.ShowFolderInOtherPanel, () =>
+            {
+                var source = commander.ActiveTab;
+                var other = ReferenceEquals(source, commander.Left) ? commander.Right : commander.Left;
+                _ = Work.ObserveAsync(other.NavigateAsync(source.Path));
+            }, HasFolder),
+        ];
+        // Total Commander's keys; the same key again reverses the order, as a second click on the header does.
+        Command SortBy(CommandId id, EntryColumn column, VirtualKey key) =>
+            new(id, () => commander.ActiveTab.SortBy(column), IsCommander)
+            {
+                DefaultShortcuts = [new(key, VirtualKeyModifiers.Control)],
+            };
+        Command[] sorting =
+        [
+            SortBy(CommandId.SortByName, EntryColumn.Name, VirtualKey.F3),
+            SortBy(CommandId.SortByExtension, EntryColumn.Extension, VirtualKey.F4),
+            SortBy(CommandId.SortByDate, EntryColumn.Modified, VirtualKey.F5),
+            SortBy(CommandId.SortBySize, EntryColumn.Size, VirtualKey.F6),
         ];
 
         // These act on the marked entries, or on the cursor's entry when nothing is marked.
@@ -241,28 +295,28 @@ public sealed class CommandTable
                 {
                     DefaultShortcuts = [new(VirtualKey.C, VirtualKeyModifiers.Control), new(VirtualKey.Insert, VirtualKeyModifiers.Control)],
                 },
-                new(CommandId.PasteFromClipboard, () => _ = Work.ObserveAsync(files.PasteAsync()), HasFolder)
+                new(CommandId.PasteFromClipboard, () => _ = Work.ObserveAsync(files.PasteAsync()), HasDiskFolder)
                 {
                     DefaultShortcuts = [new(VirtualKey.V, VirtualKeyModifiers.Control), new(VirtualKey.Insert, VirtualKeyModifiers.Shift)],
                 },
-                new(CommandId.CopyPaths, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: true)), HasTargets)
+                new(CommandId.CopyPaths, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: true)), HasAnyTargets)
                 {
                     DefaultShortcuts = [new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
                 },
-                new(CommandId.CopyNames, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: false)), HasTargets),
+                new(CommandId.CopyNames, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: false)), HasAnyTargets),
             ];
             onTargets.AddRange(clipboard.Where(static command => command.Id != CommandId.PasteFromClipboard));
         }
 
         Command[] shell = actions.Shell is not { } windows ? [] :
         [
-            new(CommandId.ShowInExplorer, () => _ = Work.ObserveAsync(windows.ShowInExplorerAsync()), HasFolder),
-            new(CommandId.ShowProperties, () => _ = Work.ObserveAsync(windows.ShowPropertiesAsync()), HasFolder)
+            new(CommandId.ShowInExplorer, () => _ = Work.ObserveAsync(windows.ShowInExplorerAsync()), HasDiskFolder),
+            new(CommandId.ShowProperties, () => _ = Work.ObserveAsync(windows.ShowPropertiesAsync()), HasDiskFolder)
             {
                 DefaultShortcuts = [new(VirtualKey.Enter, VirtualKeyModifiers.Menu)],
             },
-            new(CommandId.OpenFolderInExplorer, () => _ = Work.ObserveAsync(windows.OpenFolderInExplorerAsync()), HasFolder),
-            new(CommandId.ShowFolderProperties, () => _ = Work.ObserveAsync(windows.ShowFolderPropertiesAsync()), HasFolder),
+            new(CommandId.OpenFolderInExplorer, () => _ = Work.ObserveAsync(windows.OpenFolderInExplorerAsync()), HasDiskFolder),
+            new(CommandId.ShowFolderProperties, () => _ = Work.ObserveAsync(windows.ShowFolderPropertiesAsync()), HasDiskFolder),
         ];
         var edit = actions.Shell is not { } editor ? null : new Command(CommandId.Edit,
             () => _ = Work.ObserveAsync(editor.EditAsync()), HasFile)
@@ -270,7 +324,7 @@ public sealed class CommandTable
             DefaultShortcuts = [new(VirtualKey.F4)], RunsInEditor = true,
         };
         var newFile = actions.Shell is not { } fileEditor ? null : new Command(CommandId.NewFile,
-            () => _ = Work.ObserveAsync(CreateFileAsync(fileEditor)), () => IsCommander() && commander.ActiveTab.HasFolder)
+            () => _ = Work.ObserveAsync(CreateFileAsync(fileEditor)), HasDiskFolder)
         {
             DefaultShortcuts = [new(VirtualKey.F4, VirtualKeyModifiers.Shift)], RunsInEditor = true,
         };
@@ -281,13 +335,59 @@ public sealed class CommandTable
         }
         // No default key: Total Commander gives Change Attributes none.
         var changeAttributes = actions.ChangeAttributes is not { } requestAttributes ? null
-            : new Command(CommandId.ChangeAttributes, () => _ = Work.ObserveAsync(requestAttributes(commander.ActiveTab)), HasTargets);
+            : new Command(CommandId.ChangeAttributes, () => _ = Work.ObserveAsync(requestAttributes(commander.ActiveTab)), HasFolderTargets);
         if (changeAttributes is not null)
             onTargets.Add(changeAttributes);
+        // No default keys: Total Commander gives Create Checksum Files and Verify Checksums none.
+        Command[] checksums =
+        [
+            .. (actions.CreateChecksums is not { } createChecksums ? Array.Empty<Command>() :
+                [new(CommandId.CreateChecksums, () => _ = Work.ObserveAsync(createChecksums(commander.ActiveTab)), HasFolderTargets)]),
+            .. (actions.VerifyChecksums is not { } verifyChecksums ? Array.Empty<Command>() :
+                [new(CommandId.VerifyChecksums, () => _ = Work.ObserveAsync(verifyChecksums(commander.ActiveTab)), HasFolderTargets)]),
+        ];
+        onTargets.AddRange(checksums);
+        var copyToSameFolder = actions.CopyToSameFolder is not { } copyHere ? null
+            : new Command(CommandId.CopyToSameFolder, () => _ = Work.ObserveAsync(copyHere(commander.ActiveTab)), HasFolderTargets)
+            {
+                DefaultShortcuts = [new(VirtualKey.F5, VirtualKeyModifiers.Shift)], RunsInEditor = true,
+            };
+        if (copyToSameFolder is not null)
+            onTargets.Add(copyToSameFolder);
+        // No default key: Total Commander gives Open with none.
+        var openWith = actions.Shell is not { } chooser ? null
+            : new Command(CommandId.OpenWith, () => _ = Work.ObserveAsync(chooser.OpenWithAsync()), HasFile);
         Command[] listing = actions.Listing is not { } rows ? [] :
         [
             new(CommandId.CopyDetails, () => _ = Work.ObserveAsync(rows.CopyAsync()), HasFolder),
             new(CommandId.SaveListing, () => _ = Work.ObserveAsync(rows.SaveAsync()), HasFolder),
+        ];
+        // Total Commander's keys. A side's last tab does not close, so the other tab commands need a second tab.
+        bool HasOtherTabs() => IsCommander() && commander.Tabs(commander.ActiveSide).All.Length > 1;
+        Command[] tabs =
+        [
+            new(CommandId.NewTab, () => commander.OpenTab(commander.ActiveSide, commander.ActiveTab.Path, activate: true),
+                () => IsCommander() && commander.ActiveTab.HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.T, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.OpenInNewTab, commander.OpenInNewTab, () => IsCommander() && commander.ActiveTab.HasFolder)
+            {
+                DefaultShortcuts = [new(VirtualKey.Up, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.NextTab, () => commander.ShowNextTab(1), HasOtherTabs)
+            {
+                DefaultShortcuts = [new(VirtualKey.Tab, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.PreviousTab, () => commander.ShowNextTab(-1), HasOtherTabs)
+            {
+                DefaultShortcuts = [new(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
+            },
+            new(CommandId.CloseTab, () => commander.CloseTab(commander.ActiveTab), HasOtherTabs)
+            {
+                DefaultShortcuts = [new(VirtualKey.W, VirtualKeyModifiers.Control)],
+            },
+            new(CommandId.CloseOtherTabs, () => commander.CloseOtherTabs(commander.ActiveTab), HasOtherTabs),
         ];
         Command[] help =
         [
@@ -299,9 +399,13 @@ public sealed class CommandTable
 
         var view = actions.View is not { } showViewer ? null : new Command(CommandId.View, () =>
         {
-            if (commander.ActiveTab.Current is { Entry.IsDirectory: false } row)
+            if (commander.ActiveTab.Current is not { Entry.IsDirectory: false } row)
+                return;
+            if (commander.ActiveTab.Archive is { } archive)
+                actions.ViewArchiveFile?.Invoke(archive, Path.Join(FolderRows.InnerPath(archive.Path, row.Folder), row.Name));
+            else
                 showViewer(Path.Join(row.Folder, row.Name));
-        }, HasFile)
+        }, HasAnyFile)
         {
             DefaultShortcuts = [new(VirtualKey.F3)], RunsInEditor = true,
         };
@@ -316,9 +420,28 @@ public sealed class CommandTable
             : new Command(CommandId.SynchronizeFolders, showSynchronize, IsCommander);
         // No default key: Total Commander gives it none, and gozler-ui's Ctrl+Shift+C is Copy path here.
         var compare = actions.CompareByContent is not { } compareFiles ? null
-            : new Command(CommandId.CompareByContent, () => _ = Work.ObserveAsync(compareFiles()), HasFolder);
+            : new Command(CommandId.CompareByContent, () => _ = Work.ObserveAsync(compareFiles()), HasDiskFolder);
         if (compare is not null)
             onTargets.Add(compare);
+        // Total Commander's keys. Both act on the marked entries of a folder on disk.
+        Command[] archives =
+        [
+            .. (actions.Pack is not { } pack ? Array.Empty<Command>() :
+            [
+                new(CommandId.Pack, () => _ = Work.ObserveAsync(pack(commander.ActiveTab)), HasFolderTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.F5, VirtualKeyModifiers.Menu)],
+                },
+            ]),
+            .. (actions.Unpack is not { } unpack ? Array.Empty<Command>() :
+            [
+                new(CommandId.Unpack, () => _ = Work.ObserveAsync(unpack(commander.ActiveTab)), HasFolderTargets)
+                {
+                    DefaultShortcuts = [new(VirtualKey.F9, VirtualKeyModifiers.Menu)],
+                },
+            ]),
+        ];
+        onTargets.AddRange(archives);
 
         All = Array.AsReadOnly<Command>([
             new(CommandId.Back, window.Back, () => window.CanGoBack)
@@ -333,19 +456,26 @@ public sealed class CommandTable
                 RunsInEditor = true,
             },
             new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
+            new(CommandId.ShowSettings, () => window.Show(PageId.Settings), () => window.Page != PageId.Settings)
+            {
+                // Ctrl+comma opens the settings of most Windows programs: VK_OEM_COMMA.
+                DefaultShortcuts = [new(CommaKey, VirtualKeyModifiers.Control)], RunsInEditor = true,
+            },
             .. (view is null ? Array.Empty<Command>() : new[] { view }),
             .. (edit is null ? Array.Empty<Command>() : new[] { edit }),
+            .. (openWith is null ? Array.Empty<Command>() : new[] { openWith }),
             rename,
             .. (multiRename is null ? Array.Empty<Command>() : new[] { multiRename }),
             .. transfers,
-            new(CommandId.NewFolder, () => EditName(EntryNameAction.CreateFolder),
-                () => IsCommander() && commander.ActiveTab.HasFolder)
+            .. (copyToSameFolder is null ? Array.Empty<Command>() : new[] { copyToSameFolder }),
+            new(CommandId.NewFolder, () => EditName(EntryNameAction.CreateFolder), HasDiskFolder)
             {
                 DefaultShortcuts = [new(VirtualKey.F7)], RunsInEditor = true,
             },
             .. (newFile is null ? Array.Empty<Command>() : new[] { newFile }),
             .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
             .. (changeAttributes is null ? Array.Empty<Command>() : new[] { changeAttributes }),
+            .. checksums,
             .. clipboard,
             .. listing,
             .. selection,
@@ -354,8 +484,10 @@ public sealed class CommandTable
             calculatePanelSizes,
             markDifferences,
             .. panelView,
+            .. sorting,
             .. (synchronize is null ? Array.Empty<Command>() : new[] { synchronize }),
             .. (compare is null ? Array.Empty<Command>() : new[] { compare }),
+            .. archives,
             new(CommandId.RefreshFolder, () => commander.ActiveTab.Refresh(),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
             {
@@ -366,8 +498,7 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.U, VirtualKeyModifiers.Control)], RunsInEditor = true,
             },
-            new(CommandId.OpenTerminal, () => _ = Work.ObserveAsync(window.CommandLine.OpenTerminalAsync()),
-                () => IsCommander() && commander.ActiveTab.HasFolder),
+            new(CommandId.OpenTerminal, () => _ = Work.ObserveAsync(window.CommandLine.OpenTerminalAsync()), HasDiskFolder),
             new(CommandId.Exit, exit),
             new(CommandId.FolderBack, () => Go(-1), () => IsCommander() && commander.ActiveTab.CanGoBack)
             {
@@ -388,7 +519,11 @@ public sealed class CommandTable
                 var tab = commander.ActiveTab;
                 if (tab.Root is { } root)
                     _ = Work.ObserveAsync(tab.NavigateAsync(root));
-            }, CanOpenRoot),
+            }, CanOpenRoot)
+            {
+                // Ctrl+\, as in Total Commander: VK_OEM_5, the backslash key of the US layout.
+                DefaultShortcuts = [new(BackslashKey, VirtualKeyModifiers.Control)],
+            },
             new(CommandId.LeftDrives, () => showMenu(Side.Left, FolderMenu.Drives), IsCommander)
             {
                 DefaultShortcuts = [new(VirtualKey.F1, VirtualKeyModifiers.Menu)], RunsInEditor = true,
@@ -412,6 +547,7 @@ public sealed class CommandTable
                     DefaultShortcuts = [new(VirtualKey.L, VirtualKeyModifiers.Control)], RunsInEditor = true,
                 },
             ]),
+            .. tabs,
             .. help,
         ]);
         _defaults = All.SelectMany(command => command.DefaultShortcuts.Select(shortcut => (shortcut, command)))
@@ -431,12 +567,17 @@ public sealed class CommandTable
             if (change.PropertyName == nameof(Commander.ActiveSide))
                 Refresh();
         };
-        commander.Left.HistoryChanged += (_, _) => Refresh();
-        commander.Right.HistoryChanged += (_, _) => Refresh();
-        commander.Left.PropertyChanged += OnTabChanged;
-        commander.Right.PropertyChanged += OnTabChanged;
-        commander.Left.PropertyChanged += OnPanelViewChanged;
-        commander.Right.PropertyChanged += OnPanelViewChanged;
+        foreach (var tab in commander.Tabs(Side.Left).All.Concat(commander.Tabs(Side.Right).All))
+            Observe(tab);
+        commander.TabOpened += (_, tab) => Observe(tab);
+        commander.TabsChanged += (_, _) => Refresh();
+
+        void Observe(Tab tab)
+        {
+            tab.HistoryChanged += (_, _) => Refresh();
+            tab.PropertyChanged += OnTabChanged;
+            tab.PropertyChanged += OnPanelViewChanged;
+        }
 
         void OnPanelViewChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
         {
@@ -466,6 +607,7 @@ public sealed class CommandTable
                 rename.Refresh();
                 view?.Refresh();
                 edit?.Refresh();
+                openWith?.Refresh();
             }
             if (change.PropertyName is nameof(Tab.HasSelection) or nameof(Tab.Rows) or nameof(Tab.CanCompare))
             {
@@ -478,6 +620,9 @@ public sealed class CommandTable
                 calculateSizes.Refresh();
                 calculatePanelSizes.Refresh();
             }
+            // Entering or leaving an archive turns the commands that write on or off.
+            if (change.PropertyName is nameof(Tab.Path))
+                Refresh();
         }
     }
 
@@ -485,31 +630,75 @@ public sealed class CommandTable
     internal IEnumerable<Shortcut> Shortcuts => _shortcuts.Keys;
     internal event Action? ShortcutsChanged;
 
-    // Apply validated overrides on the window thread so observers can update accelerator registrations.
-    internal void SetOverrides(IReadOnlyDictionary<Shortcut, CommandId> overrides)
-    {
-        var shortcuts = new Dictionary<Shortcut, Command[]>(_defaults);
-        foreach (var (shortcut, id) in overrides)
-            shortcuts[shortcut] = [All.Single(command => command.Id == id)];
+    /// <summary>The keys of each command whose keys differ from its defaults, as the settings hold them.</summary>
+    internal ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Changes => _changes;
 
-        _shortcuts = shortcuts;
+    /// <summary>
+    /// Gives each command that <paramref name="changes"/> names those keys instead of its defaults. Call it on the
+    /// window thread, because observers install the keys again.
+    /// </summary>
+    internal void SetShortcuts(ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> changes)
+    {
+        _changes = changes;
+        _shortcuts = All.SelectMany(command => KeysOf(changes, command).Select(shortcut => (shortcut, command)))
+            .GroupBy(binding => binding.shortcut, binding => binding.command)
+            .ToDictionary(group => group.Key, group => group.ToArray());
         ShortcutsChanged?.Invoke();
     }
 
-    internal Shortcut? PrimaryShortcut(Command command)
+    internal IReadOnlyList<Shortcut> ShortcutsOf(Command command) => KeysOf(_changes, command);
+
+    internal Shortcut? PrimaryShortcut(Command command) => ShortcutsOf(command) is [var first, ..] ? first : null;
+
+    /// <summary>
+    /// The keys after <paramref name="shortcut"/> is added to <paramref name="command"/>'s keys in
+    /// <paramref name="changes"/>. A key another command has is refused unless <paramref name="replace"/> says to
+    /// take it from that command. Two commands keep a key that both have by default, as Back and Folder back do,
+    /// because only one of them can run at a time.
+    /// </summary>
+    internal ShortcutEdit Assign(ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> changes, Command command,
+        Shortcut shortcut, bool replace)
     {
-        foreach (var shortcut in command.DefaultShortcuts)
-        {
-            if (_shortcuts.TryGetValue(shortcut, out var commands) && Array.IndexOf(commands, command) >= 0)
-                return shortcut;
-        }
+        if (Refusal(shortcut) is { } reason)
+            return new ShortcutEdit.Refused(reason);
+        var keys = KeysOf(changes, command);
+        if (keys.Contains(shortcut))
+            return new ShortcutEdit.Accepted(changes);
+        var owners = All.Where(other => other != command && KeysOf(changes, other).Contains(shortcut) &&
+            !(other.DefaultShortcuts.Contains(shortcut) && command.DefaultShortcuts.Contains(shortcut))).ToImmutableArray();
+        if (!owners.IsEmpty && !replace)
+            return new ShortcutEdit.Taken(owners);
+        var next = With(changes, command, [.. keys, shortcut]);
+        foreach (var owner in owners)
+            next = With(next, owner, [.. KeysOf(next, owner).Where(key => key != shortcut)]);
+        return new ShortcutEdit.Accepted(next);
+    }
 
-        foreach (var (shortcut, commands) in _shortcuts)
-        {
-            if (Array.IndexOf(commands, command) >= 0)
-                return shortcut;
-        }
+    internal static ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Remove(
+        ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> changes, Command command, Shortcut shortcut) =>
+        With(changes, command, [.. KeysOf(changes, command).Where(key => key != shortcut)]);
 
+    private static ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> With(
+        ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> changes, Command command, ImmutableArray<Shortcut> keys) =>
+        keys.SequenceEqual(command.DefaultShortcuts) ? changes.Remove(command.Id) : changes.SetItem(command.Id, keys);
+
+    private static IReadOnlyList<Shortcut> KeysOf(IReadOnlyDictionary<CommandId, ImmutableArray<Shortcut>> changes,
+        Command command) => changes.TryGetValue(command.Id, out var keys) ? keys : command.DefaultShortcuts;
+
+    /// <returns>Why a command cannot have <paramref name="shortcut"/>, because Windows, a panel or a text box owns it; null when it can.</returns>
+    private string? Refusal(Shortcut shortcut)
+    {
+        if (shortcut.Modifiers.HasFlag(VirtualKeyModifiers.Windows))
+            return "Windows keeps the shortcuts with the Windows key.";
+        if (shortcut.Key == VirtualKey.Escape)
+            return "Esc closes menus and dialogs.";
+        if (_defaults.ContainsKey(shortcut))
+            return null;
+        var modifiers = shortcut.Modifiers & ~VirtualKeyModifiers.Shift;
+        if (modifiers == VirtualKeyModifiers.None && (int)shortcut.Key is < (int)VirtualKey.F1 or > (int)VirtualKey.F24)
+            return "Panels and text boxes use this key.";
+        if (modifiers == VirtualKeyModifiers.Menu && shortcut.Key is >= VirtualKey.A and <= VirtualKey.Z)
+            return "Alt with a letter opens the menus.";
         return null;
     }
 
@@ -532,4 +721,15 @@ public sealed class CommandTable
         foreach (var command in All)
             command.Refresh();
     }
+}
+
+/// <summary>What <see cref="CommandTable.Assign"/> decided about a key.</summary>
+internal abstract record ShortcutEdit
+{
+    internal sealed record Accepted(ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Changes) : ShortcutEdit;
+
+    /// <summary>Other commands have the key; it moves only when the person replaces it.</summary>
+    internal sealed record Taken(ImmutableArray<Command> Owners) : ShortcutEdit;
+
+    internal sealed record Refused(string Reason) : ShortcutEdit;
 }

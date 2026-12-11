@@ -27,9 +27,16 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool IsRunning => Turn is { Mode: TurnMode.Running, IsPaused: false };
     internal OperationAmount? Overall => HasEnded ? null : Amount;
     internal double? OverallFraction => Overall?.Fraction;
-    public string Message { get; private set; } = $"Preparing {kind}…";
+    public string Message { get; private set; } = $"Preparing {OperationText.Name(kind)}…";
     public string Action => HasEnded ? HasDetails ? "Details" : "Dismiss" : "Stop";
     public bool CanAct { get; private set; } = true;
+
+    /// <summary>Files of the same name that wait for the person: Skip, Keep both or Replace. Copy and Unpack ask them.</summary>
+    internal virtual ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
+        ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
+
+    /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
+    internal virtual Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) => Task.CompletedTask;
 
     protected abstract string Running { get; }
     protected abstract string? ProgressText { get; }
@@ -92,7 +99,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         catch
         {
             if (!token.IsCancellationRequested)
-                End($"{Kind} could not finish");
+                End($"{OperationText.Name(Kind)} could not finish");
             throw;
         }
     }
@@ -119,17 +126,18 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     protected void PublishMessage()
     {
         var progress = ProgressText;
+        var name = OperationText.Name(Kind);
         var state = Turn switch
         {
             { Mode: TurnMode.WaitingForTransfer } => "Waiting for transfer",
-            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => $"Stopping {Kind}",
-            { IsPaused: true } => $"{Kind} paused",
-            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => $"{Kind} queued",
+            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => $"Stopping {name}",
+            { IsPaused: true } => $"{name} paused",
+            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => $"{name} queued",
             { Mode: TurnMode.SetAside, StalledTransfer: not null } => "Waiting for folder access",
             { Mode: TurnMode.SetAside } => "Waiting for your answer",
             { Mode: TurnMode.Running } => Running,
             _ when progress is not null => Running,
-            _ => $"Preparing {Kind}…"
+            _ => $"Preparing {name}…"
         };
         SetMessage(progress is null ? state : $"{state} · {progress}");
     }
@@ -303,6 +311,91 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
     }
 }
 
+/// <remarks>The files are counted as they are read, so no total is known before the end.</remarks>
+internal sealed class ChecksumCreateActivity(Operation<ChecksumProgress, ChecksumCreateReport> operation)
+    : OperationActivity(FileOperationKind.Checksums, operation.Id, operation.StopAsync)
+{
+    internal ChecksumProgress Progress { get; private set; }
+    internal ChecksumCreateReport? Report { get; private set; }
+    protected override OperationAmount? Amount => null;
+    protected override string Running => "Creating checksums";
+    protected override string? ProgressText =>
+        Progress.Files == 0 ? null : $"{Progress.Files:N0} files read · {ByteSize.Format(Progress.Bytes)}";
+    protected override bool HasDetails => Report is { } report && NeedAttention(report) != 0;
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    private static int NeedAttention(ChecksumCreateReport report) =>
+        report.Issues.Length + report.Outputs.Count(static output => output.Write is not ChecksumWrite.Written);
+
+    private void Publish(ChecksumProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        Progress = progress;
+        PublishMessage();
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(ChecksumCreateReport report)
+    {
+        Report = report;
+        var written = report.Outputs.Count(static output => output.Write is ChecksumWrite.Written);
+        var message = report.Stopped ? $"Checksums stopped · {report.Files:N0} files read"
+            : written == 0 ? "No checksum file was written"
+            : $"Created {(written == 1 ? "1 checksum file" : $"{written:N0} checksum files")} for {report.Files:N0} {(report.Files == 1 ? "file" : "files")}";
+        if (NeedAttention(report) is var attention and not 0)
+            message += $" · {attention:N0} need attention";
+        End(message);
+    }
+}
+
+/// <summary>A Verify checksums operation. Its outcomes arrive while it runs, so the totals grow with them.</summary>
+internal sealed class ChecksumVerifyActivity(Operation<ChecksumProgress, ChecksumVerifyReport> operation)
+    : OperationActivity(FileOperationKind.Checksums, operation.Id, operation.StopAsync)
+{
+    private readonly ChecksumTally _tally = new();
+
+    internal ChecksumProgress Progress { get; private set; }
+    internal ChecksumVerifyReport? Report { get; private set; }
+    protected override OperationAmount? Amount => null;
+    protected override string Running => "Verifying checksums";
+    protected override string? ProgressText => _tally.Count == 0 ? null : _tally.ToString();
+    protected override bool HasDetails => Report is { } report && report.Matched != report.Checks.Length;
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    private void Count(IReadOnlyList<ChecksumCheck> checks)
+    {
+        for (var index = _tally.Count; index < checks.Count; index++)
+            _tally.Add(ChecksumRow.StateOf(checks[index].Outcome));
+    }
+
+    private void Publish(ChecksumProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        Count(progress.Checks);
+        Progress = progress;
+        PublishMessage();
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(ChecksumVerifyReport report)
+    {
+        Count(report.Checks);
+        Report = report;
+        var totals = _tally.ToString();
+        var message = report.Stopped ? (totals.Length == 0 ? "Verify stopped" : $"Verify stopped · {totals}")
+            : _tally.Count == 0 ? "The checksum file lists no files"
+            : _tally.Problems == 0 ? $"All {_tally.Count:N0} files match"
+            : $"Verified {_tally.Count:N0} files · {totals}";
+        End(message);
+    }
+}
+
 internal sealed class TransferActivity(TransferRun operation, FileOperationKind kind,
     TransferDestination destination)
     : OperationActivity(kind, operation.Id, operation.StopAsync)
@@ -313,7 +406,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal TransferReport? Report { get; private set; }
     internal TransferFileProgress? CurrentFile => HasEnded ? null : Progress.CurrentFile;
     protected override OperationAmount? Amount => ReadAmount(Progress);
-    internal ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
+    internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
     internal MirrorQuestion? MirrorQuestion => HasEnded ? null : Progress.MirrorQuestion;
 
@@ -359,8 +452,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal Task<bool> AnswerAsync(TransferQuestionId question, TransferDecision decision) =>
         Task.Run(() => operation.Answer(question, decision));
 
-    /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
-    internal Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) =>
+    internal override Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) =>
         Task.Run(() =>
         {
             foreach (var question in questions)

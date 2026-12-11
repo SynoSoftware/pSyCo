@@ -14,6 +14,16 @@ internal static class ShellOpen
         UseShellExecute = true,
     }));
 
+    /// <summary>Shows Windows' Open with dialog for a file, off the UI thread, so the person picks the program.</summary>
+    /// <returns>0 when the shell accepted the file; otherwise the Windows error.</returns>
+    internal static Task<int> OpenWithAsync(string file, string folder) => Task.Run(() => Start(new ProcessStartInfo
+    {
+        FileName = file,
+        Verb = "openas",
+        WorkingDirectory = folder,
+        UseShellExecute = true,
+    }));
+
     /// <summary>
     /// Opens a file in an editor, off the UI thread: the program of Explorer's Edit command for the
     /// file's type, or Notepad, Total Commander's default editor, for a type that has none.
@@ -41,6 +51,26 @@ internal static class ShellOpen
         var opened = Start(notepad);
         return opened is ErrorFileNotFound or ErrorPathNotFound ? ErrorNoAssociation : opened;
     });
+
+    /// <summary>Starts <paramref name="program"/>, a full path, with <paramref name="file"/> as its one argument, off the UI thread.</summary>
+    /// <returns>0 when the program started; otherwise the Windows error, which <see cref="DescribeProgram"/> words.</returns>
+    internal static Task<int> StartAsync(string program, string file, string folder) => Task.Run(() =>
+    {
+        var start = new ProcessStartInfo(program)
+        {
+            WorkingDirectory = folder,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add(file);
+        return Start(start);
+    });
+
+    /// <returns>What to tell the person when <paramref name="program"/> did not start; null when it started.</returns>
+    internal static string? DescribeProgram(int error, string program) => error switch
+    {
+        ErrorFileNotFound or ErrorPathNotFound => $"“{program}” doesn’t exist. Choose the program again in Settings.",
+        _ => Describe(error, Path.GetFileName(program))
+    };
 
     /// <summary>Opens a folder in a File Explorer window, also when another program opens folders by default.</summary>
     /// <returns>0 when the shell accepted the folder; otherwise the Windows error.</returns>

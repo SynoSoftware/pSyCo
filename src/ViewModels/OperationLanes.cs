@@ -34,13 +34,14 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Clear = new(ClearSelected, () => _selection.Any(static row => row.Activity.HasEnded));
         MoveUp = new(() => Move(-1), () => Neighbour(-1) is not null);
         MoveDown = new(() => Move(1), () => Neighbour(1) is not null);
+        RunNow = new(RunSelectedNow, () => LaneHead() is not null);
         StopTransfers = new(() => StopLane(OperationLane.Transfers), () => IsQueued(OperationLane.Transfers));
         StopDeletes = new(() => StopLane(OperationLane.Deletes), () => IsQueued(OperationLane.Deletes));
         Skip = new(() => Answer(TransferDecision.Skip), () => _selectedConflicts.Count != 0);
         KeepBoth = new(() => Answer(TransferDecision.KeepBoth), () => _selectedConflicts.Count != 0);
         Replace = new(() => Answer(TransferDecision.Replace),
             () => _selectedConflicts.Count != 0 && _selectedConflicts.All(static row => row.Question.CanReplace));
-        _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, StopTransfers, StopDeletes, Skip, KeepBoth, Replace];
+        _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes, Skip, KeepBoth, Replace];
     }
 
     public IReadOnlyList<OperationRow> Transfers { get; private set; } = [];
@@ -59,6 +60,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand Clear { get; }
     public OperationCommand MoveUp { get; }
     public OperationCommand MoveDown { get; }
+    public OperationCommand RunNow { get; }
     public OperationCommand StopTransfers { get; }
     public OperationCommand StopDeletes { get; }
     public OperationCommand Skip { get; }
@@ -66,7 +68,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand Replace { get; }
 
     /// <summary>The first transfer whose file questions wait, in lane order.</summary>
-    internal OperationRow? FirstAsking => Transfers.FirstOrDefault(static row => row.Activity is TransferActivity { Questions.IsEmpty: false });
+    internal OperationRow? FirstAsking => Transfers.FirstOrDefault(static row => row.Activity is { Questions.IsEmpty: false });
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -293,8 +295,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
                     paused++;
                     break;
             }
-            if (row.Activity is TransferActivity { HasEnded: false } transfer)
-                questions += transfer.Questions.Count + (transfer.MirrorQuestion is null ? 0 : 1);
+            if (row.Activity is { HasEnded: false } activity)
+                questions += activity.Questions.Count + (activity is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
         }
 
         List<string> parts = [];
@@ -382,12 +384,33 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _ = Work.ObserveAsync(request);
     }
 
+    // The first turn of the one selected waiting operation's lane that the engine can order, when that is another operation.
+    private OperationTurn? LaneHead()
+    {
+        if (_selection is not [{ Activity.Turn: { Mode: TurnMode.Waiting, IsPaused: false } selected }])
+            return null;
+        foreach (var turn in _operations.Queue.Turns)
+        {
+            if (turn.Lane == selected.Lane && turn.CanOrder)
+                return turn.Id == selected.Id ? null : turn;
+        }
+        return null;
+    }
+
+    // Placed ahead of its lane's first operation, it starts at once: the engine makes a running operation that shares
+    // its disk yield, and that one resumes with its progress when this one ends.
+    private void RunSelectedNow()
+    {
+        if (_selection is [var row] && LaneHead() is { } head)
+            _ = Work.ObserveAsync(_operations.MoveBeforeAsync(row.Activity.Id, head.Id));
+    }
+
     private void Answer(TransferDecision decision)
     {
-        if (Detail.Row?.Activity is not TransferActivity transfer || _selectedConflicts.Count == 0)
+        if (Detail.Row?.Activity is not { } asking || _selectedConflicts.Count == 0)
             return;
         var questions = _selectedConflicts.Select(static row => row.Question.QuestionId).ToArray();
-        _ = Work.ObserveAsync(transfer.AnswerAsync(questions, decision));
+        _ = Work.ObserveAsync(asking.AnswerAsync(questions, decision));
     }
 
     private void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
@@ -473,7 +496,7 @@ public sealed class OperationRow : INotifyPropertyChanged
             return OperationState.Stopping;
         if (activity.Turn is { IsPaused: true })
             return OperationState.Paused;
-        if (activity is TransferActivity { Questions.IsEmpty: false } or TransferActivity { MirrorQuestion: not null })
+        if (activity is { Questions.IsEmpty: false } or TransferActivity { MirrorQuestion: not null })
             return OperationState.Question;
         return activity.Turn switch
         {
@@ -493,10 +516,17 @@ public sealed class OperationRow : INotifyPropertyChanged
         RenameActivity { Report.Stopped: true } => OperationState.Stopped,
         AttributeActivity { Report: null } => OperationState.Failed,
         AttributeActivity { Report.Stopped: true } => OperationState.Stopped,
+        ChecksumCreateActivity { Report: null } or ChecksumVerifyActivity { Report: null } => OperationState.Failed,
+        ChecksumCreateActivity { Report.Stopped: true } or ChecksumVerifyActivity { Report.Stopped: true } => OperationState.Stopped,
         TransferActivity { Report: null } => OperationState.Failed,
         TransferActivity { Report: { } report } when report.PreparationFailure is not null ||
             report.RecoveryFailure is not null || report.Mirror?.Failure is not null => OperationState.Failed,
         TransferActivity { Report.Stopped: true } => OperationState.Stopped,
+        ExtractActivity { Report: null } or ExtractActivity { Report.Failure: not null } or
+            ExtractActivity { Report.RecoveryFailure: not null } => OperationState.Failed,
+        ExtractActivity { Report.Stopped: true } => OperationState.Stopped,
+        PackActivity { Report.Result: ArchiveWrite.Stopped } => OperationState.Stopped,
+        PackActivity { Report.Result: not ArchiveWrite.Written } or PackActivity { Report: null } => OperationState.Failed,
         _ => Report.Count != 0 ? OperationState.Issues : OperationState.Finished
     };
 }
@@ -581,7 +611,7 @@ public sealed class OperationDetail : INotifyPropertyChanged
         if (property is null or nameof(TransferActivity.CurrentFile))
             ReadFile(activity as TransferActivity);
         if (property is null or nameof(TransferActivity.Questions) or nameof(OperationActivity.Action))
-            ReadConflicts(activity as TransferActivity);
+            ReadConflicts(activity);
         if (property is null or nameof(OperationActivity.Action))
             Report = Row?.Report ?? [];
     }
@@ -609,9 +639,9 @@ public sealed class OperationDetail : INotifyPropertyChanged
     }
 
     // Each question keeps its row while it waits, so the table keeps its selection when others arrive or leave.
-    private void ReadConflicts(TransferActivity? transfer)
+    private void ReadConflicts(OperationActivity? activity)
     {
-        var questions = transfer?.Questions;
+        var questions = activity?.Questions;
         if (questions is null || questions.IsEmpty)
         {
             _conflictRows.Clear();
@@ -690,10 +720,13 @@ internal static class OperationText
     {
         FileOperationKind.Sync or FileOperationKind.Mirror when source is not null && destination is not null =>
             $"{kind} {source} to {destination}",
-        _ when destination is not null => $"{kind} to {destination}",
-        _ when source is not null => $"{kind} in {source}",
-        _ => kind.ToString()
+        _ when destination is not null => $"{Name(kind)} to {destination}",
+        _ when source is not null => $"{Name(kind)} in {source}",
+        _ => Name(kind)
     };
+
+    /// <summary>The operation's word, the same as its command's: the engine's Extract is the window's Unpack.</summary>
+    internal static string Name(FileOperationKind kind) => kind == FileOperationKind.Extract ? "Unpack" : kind.ToString();
 
     internal static string Reason(TransferConflict conflict) => conflict switch
     {
@@ -719,6 +752,43 @@ internal static class OperationText
             case AttributeActivity { Report: { } report }:
                 foreach (var issue in report.Issues)
                     lines.Add(Line(issue.Path, Reason(issue.Failure)));
+                break;
+            case ExtractActivity { Report: { } report }:
+                if (report.Failure is { } extractFailure)
+                    lines.Add(Line(activity.Source, extractFailure.Message));
+                if (report.RecoveryFailure is { } extractRecovery)
+                    lines.Add(Line(PathOf(extractRecovery) ?? activity.Destination, Reason(extractRecovery)));
+                foreach (var item in report.Items)
+                {
+                    if (ExtractActivity.NeedsAttention(item.Outcome))
+                        lines.Add(Line(Path.Join(activity.Destination, item.Path), Reason(item.Outcome)));
+                }
+                break;
+            case PackActivity { Report: { } report }:
+                if (report.Result is ArchiveWrite.Failed failedWrite)
+                    lines.Add(Line(failedWrite.Path, $"No archive was written: {WindowsMessage(failedWrite.HResult)}"));
+                else if (report.Result is ArchiveWrite.NameInUse)
+                    lines.Add(Line(activity.Destination, "An item with this name exists, so no archive was written"));
+                foreach (var skip in report.Skipped)
+                    lines.Add(Line(skip.Path, $"Left out: {WindowsMessage(skip.HResult)}"));
+                break;
+            case ChecksumCreateActivity { Report: { } report }:
+                foreach (var issue in report.Issues)
+                    lines.Add(Line(issue.Path, $"Left out: {Reason(issue.Outcome)}"));
+                foreach (var output in report.Outputs)
+                {
+                    if (output.Write is ChecksumWrite.Exists)
+                        lines.Add(Line(output.Path, "A file with this name exists, so it was kept"));
+                    else if (output.Write is ChecksumWrite.Failed failed)
+                        lines.Add(Line(output.Path, $"Not written: {WindowsMessage(failed.HResult)}"));
+                }
+                break;
+            case ChecksumVerifyActivity { Report: { } report }:
+                foreach (var check in report.Checks)
+                {
+                    if (check.Outcome is not ChecksumOutcome.Match)
+                        lines.Add(Line(check.Path, Reason(check.Outcome)));
+                }
                 break;
             case RenameActivity { Report: { } report }:
                 if (report.RecoveryFailure is { } recovery)
@@ -767,6 +837,27 @@ internal static class OperationText
         TransferItem.Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } copied =>
             $"Copied, but the source stays: {Reason(copied.RemovalFailure)}",
         _ => null
+    };
+
+    internal static string Reason(ChecksumOutcome outcome) => outcome switch
+    {
+        ChecksumOutcome.Match => "The checksum matches",
+        ChecksumOutcome.Mismatch => "The file's checksum is different",
+        ChecksumOutcome.Missing => "It wasn't found",
+        ChecksumOutcome.ReadFailed failed => WindowsMessage(failed.HResult),
+        ChecksumOutcome.Unsupported unsupported => $"{unsupported.Method} isn't supported, so it wasn't checked",
+        _ => "The line holds no checksum that can be read"
+    };
+
+    private static string Reason(ExtractOutcome outcome) => outcome switch
+    {
+        ExtractOutcome.NameInUse => "An item with this name exists or changed meanwhile, so it was kept",
+        ExtractOutcome.Link => "It is a link, which was not written",
+        ExtractOutcome.Unsupported => "This kind of entry isn't supported",
+        ExtractOutcome.Failed failed => WindowsMessage(failed.WindowsError),
+        ExtractOutcome.ReadFailed read => $"The archive couldn't be read here: {read.Error.Message.TrimEnd('.')}",
+        ExtractOutcome.Damaged => "It is damaged in the archive, so it was not kept",
+        _ => "Not unpacked"
     };
 
     private static string Reason(AttributeFailure failure) => failure switch

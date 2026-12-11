@@ -8,6 +8,10 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>A run of characters in <see cref="ViewerDocument.PageText"/> that shows as selected.</summary>
 public readonly record struct ViewerSpan(int Start, int Length);
 
+/// <summary>A file inside an archive. The Viewer first writes it into a folder of its own below <paramref name="ViewFolder"/>.</summary>
+/// <param name="Entry">The file's path in the archive, such as "docs\a.txt".</param>
+internal sealed record ArchiveFile(OpenedArchive Archive, string Entry, string ViewFolder);
+
 /// <summary>
 /// One Viewer window's document: the open file, the mode and encoding the page shows in, the page
 /// on screen and the selection. The page is read at a byte position, and only the rows the window
@@ -24,7 +28,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     // Find opens with what was looked for last, in any Viewer.
     private static string s_lastFind = string.Empty;
 
-    private readonly string _path;
+    private string _path;
+    private readonly ArchiveFile? _archiveFile;
+    // The copy of the archive's file that the Viewer reads; removed when the Viewer closes.
+    private ViewCopy? _copy;
+    private long? _unpacked;
     private readonly Func<string, Task<bool>> _putOnClipboard;
     private readonly Dictionary<ViewerEncoding, OperationCommand> _encodingCommands = [];
     private ViewerFile? _file;
@@ -65,9 +73,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private bool _wholeWords;
     private bool _hexBytes;
 
-    internal ViewerDocument(string path, Func<string, Task<bool>> putOnClipboard)
+    /// <param name="path">The file; for <paramref name="archiveFile"/>, its path below the archive file, which names it.</param>
+    internal ViewerDocument(string path, Func<string, Task<bool>> putOnClipboard, ArchiveFile? archiveFile = null)
     {
         _path = path;
+        _archiveFile = archiveFile;
         _putOnClipboard = putOnClipboard;
         Name = System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : path;
         _findText = s_lastFind;
@@ -93,7 +103,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public string EmptyTitle => State switch
     {
-        ViewerState.Opening => _isReading ? "Reading…" : string.Empty,
+        ViewerState.Opening => _unpacked is { } bytes ? $"Unpacking… {ByteSize.Format(bytes)}"
+            : _isReading ? "Reading…" : string.Empty,
         ViewerState.Failed => _failureTitle,
         _ => string.Empty
     };
@@ -286,6 +297,22 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         var verb = "open";
         try
         {
+            if (_archiveFile is { } packed && _copy is null)
+            {
+                verb = "unpack";
+                if (await UnpackAsync(packed, request) is not { } copy)
+                    return;
+                if (copy.File is not { } copied)
+                {
+                    _ = Work.ObserveAsync(Task.Run(copy.Remove));
+                    Fail(verb, new InvalidDataException(copy.Report.Items is [{ Outcome: ExtractOutcome.Damaged }]
+                        ? "The file is damaged in the archive." : copy.Report.Failure?.Message ?? "The file could not be written."));
+                    return;
+                }
+                _copy = copy;
+                _path = copied;
+                verb = "open";
+            }
             opened = await ViewerFile.OpenAsync(_path, request.Token);
             if (_read != request)
                 return;
@@ -442,7 +469,49 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _pendingRows = 0;
         var file = _file;
         _file = null;
-        return file?.DisposeAsync().AsTask() ?? Task.CompletedTask;
+        var copy = _copy;
+        _copy = null;
+        return CloseFileAsync(file, copy);
+    }
+
+    private static async Task CloseFileAsync(ViewerFile? file, ViewCopy? copy)
+    {
+        if (file is not null)
+            await file.DisposeAsync();
+        if (copy is not null)
+            await Task.Run(copy.Remove);
+    }
+
+    /// <summary>Writes the archive's file into a folder of its own, showing the bytes written while it works.</summary>
+    /// <returns>Null when a newer request or Close replaced this one; the copy is then removed.</returns>
+    private async Task<ViewCopy?> UnpackAsync(ArchiveFile packed, ReadCancellation request)
+    {
+        SetUnpacked(0);
+        try
+        {
+            var progress = new Progress<long>(bytes =>
+            {
+                if (_read == request)
+                    SetUnpacked(bytes);
+            });
+            var copy = await packed.Archive.ExtractForViewAsync(packed.Entry, packed.ViewFolder, progress, request.Token);
+            if (_read == request)
+                return copy;
+            _ = Work.ObserveAsync(Task.Run(copy.Remove));
+            return null;
+        }
+        finally
+        {
+            SetUnpacked(null);
+        }
+    }
+
+    private void SetUnpacked(long? bytes)
+    {
+        if (_unpacked == bytes)
+            return;
+        _unpacked = bytes;
+        Raise(nameof(EmptyTitle));
     }
 
     private bool IsShown() => !_isClosed && _file is not null && IsPageShown;

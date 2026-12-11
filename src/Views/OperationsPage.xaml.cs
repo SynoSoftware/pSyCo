@@ -57,6 +57,7 @@ public sealed partial class OperationsPage : UserControl
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         AddMenuItem("Move up", Segoe.ArrowUp, "Alt+Up", Model.MoveUp);
         AddMenuItem("Move down", Segoe.ArrowDown, "Alt+Down", Model.MoveDown);
+        AddMenuItem("Run now", Segoe.ArrowUpToLine, string.Empty, Model.RunNow);
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         AddMenuItem("Clear", Segoe.Eraser, "Ctrl+Delete", Model.Clear);
     }

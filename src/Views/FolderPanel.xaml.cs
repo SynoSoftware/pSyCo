@@ -68,6 +68,7 @@ public sealed partial class FolderPanel : UserControl
         tab.SizesChanged += OnSizesChanged;
         tab.RevealRequested += OnRevealRequested;
         tab.MarksRequested += (_, marks) => Listing.Selection = new(marks, Listing.Selection.Current);
+        tab.SortRequested += (_, sort) => SortBy(sort);
         PathBox.QuerySubmitted += (_, args) => Work.ObserveAsync(SubmitPathAsync(args.QueryText));
         PathBox.PreviewKeyDown += OnPathKeyDown;
         Listing.ItemInvoked += OpenEntry;
@@ -214,6 +215,23 @@ public sealed partial class FolderPanel : UserControl
 
     private Column ColumnOf(EntryColumn column) =>
         Listing.Columns.First(candidate => candidate.Id == column.ToString());
+
+    /// <summary>
+    /// Sorts through the table's own property, as a header click does, so the header shows the mark. The table sorts
+    /// only by a shown column, so a hidden one shows first.
+    /// </summary>
+    private void SortBy(EntrySort sort)
+    {
+        var column = ColumnOf(sort.Column);
+        var layout = Listing.Layout;
+        var id = column.Id!;
+        if (!(layout.VisibilityOverrides.TryGetValue(id, out var visible) ? visible : column.IsVisible))
+            Listing.Layout = layout with
+            {
+                VisibilityOverrides = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal) { [id] = true }
+            };
+        Listing.Sort = new Syno.TableView.Sort(column, sort.Descending ? SortDirection.Descending : SortDirection.Ascending);
+    }
 
     /// <summary>The columns the panel keeps across restarts. Folder shows exactly while the panel shows search results, so it is left out.</summary>
     private PanelColumns SavedColumns(ColumnLayout layout)

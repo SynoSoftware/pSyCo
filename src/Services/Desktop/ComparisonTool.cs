@@ -7,6 +7,38 @@ namespace Syno.SyCo.Services.Desktop;
 
 internal sealed record ComparisonTool(string Program, ImmutableArray<string> Arguments = default)
 {
+    /// <summary>The tool that <paramref name="setting"/> names, with its arguments split at spaces outside double quotes.</summary>
+    internal static ComparisonTool From(ComparisonProgram setting)
+    {
+        var arguments = ImmutableArray.CreateBuilder<string>();
+        var argument = new StringBuilder();
+        var quoted = false;
+        var started = false;
+        foreach (var character in setting.Arguments)
+        {
+            if (character == '"')
+            {
+                quoted = !quoted;
+                started = true;
+            }
+            else if (char.IsWhiteSpace(character) && !quoted)
+            {
+                if (started)
+                    arguments.Add(argument.ToString());
+                argument.Clear();
+                started = false;
+            }
+            else
+            {
+                argument.Append(character);
+                started = true;
+            }
+        }
+        if (started)
+            arguments.Add(argument.ToString());
+        return new(setting.Program, arguments.ToImmutable());
+    }
+
     internal Task LaunchAsync(CompareTargets.Pair pair, CancellationToken cancellationToken) => Task.Run(() =>
     {
         var start = Prepare(pair);

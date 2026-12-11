@@ -36,6 +36,8 @@ public sealed class ViewStateFile(string directory)
             var activeSide = Read(root, "activeSide");
             var splitter = Read(root, "splitter");
             var showHidden = Read(root, "showHiddenFiles");
+            var (leftTabs, leftActiveTab) = ReadTabs(Read(root, "leftInactiveTabs"), Read(root, "leftActiveTabIndex"));
+            var (rightTabs, rightActiveTab) = ReadTabs(Read(root, "rightInactiveTabs"), Read(root, "rightActiveTabIndex"));
             return new(new ViewState
             {
                 Placement = ReadPlacement(Read(root, "placement")),
@@ -49,6 +51,10 @@ public sealed class ViewStateFile(string directory)
                 RightSort = ReadSort(Read(root, "rightSort")),
                 LeftColumns = ReadColumns(Read(root, "leftColumns")),
                 RightColumns = ReadColumns(Read(root, "rightColumns")),
+                LeftInactiveTabs = leftTabs,
+                RightInactiveTabs = rightTabs,
+                LeftActiveTabIndex = leftActiveTab,
+                RightActiveTabIndex = rightActiveTab,
                 Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
@@ -139,6 +145,34 @@ public sealed class ViewStateFile(string directory)
         return order.Count == 0 && shown.Count == 0 ? null : new PanelColumns(order.ToImmutable(), shown.ToImmutable());
     }
 
+    /// <summary>An unreadable tab leaves out only itself, and the shown tab keeps its place among the tabs that remain.</summary>
+    private static (ImmutableArray<SavedTab> Tabs, int ActiveIndex) ReadTabs(JsonElement array, JsonElement activeIndex)
+    {
+        if (array.ValueKind != JsonValueKind.Array)
+            return ([], 0);
+
+        var saved = activeIndex.ValueKind == JsonValueKind.Number && activeIndex.TryGetInt32(out var number) ? number : 0;
+        var tabs = ImmutableArray.CreateBuilder<SavedTab>();
+        var before = 0;
+        var position = 0;
+        foreach (var value in array.EnumerateArray())
+        {
+            if (tabs.Count == ViewState.InactiveTabLimit)
+                break;
+            if (value.ValueKind == JsonValueKind.Object && ReadFolder(Read(value, "folder")) is { } folder &&
+                Path.IsPathFullyQualified(folder))
+            {
+                tabs.Add(new SavedTab(folder, ReadSort(Read(value, "sort")), ReadColumns(Read(value, "columns"))));
+                if (position < saved)
+                    before++;
+            }
+            position++;
+        }
+        if (tabs.Count == 0)
+            return ([], 0);
+        return (tabs.ToImmutable(), before);
+    }
+
     private static string? ReadColumnId(JsonElement value) => value.ValueKind == JsonValueKind.String &&
         value.GetString() is { Length: > 0 and <= ColumnIdLimit } id ? id : null;
 
@@ -210,6 +244,10 @@ public sealed class ViewStateFile(string directory)
         WriteSort(writer, "rightSort", state.RightSort);
         WriteColumns(writer, "leftColumns", state.LeftColumns);
         WriteColumns(writer, "rightColumns", state.RightColumns);
+        WriteTabs(writer, "leftInactiveTabs", state.LeftInactiveTabs);
+        WriteTabs(writer, "rightInactiveTabs", state.RightInactiveTabs);
+        writer.WriteNumber("leftActiveTabIndex", state.LeftActiveTabIndex);
+        writer.WriteNumber("rightActiveTabIndex", state.RightActiveTabIndex);
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
         if (state.Placement is { } placement)
@@ -255,6 +293,23 @@ public sealed class ViewStateFile(string directory)
             writer.WriteBoolean(id, shown);
         writer.WriteEndObject();
         writer.WriteEndObject();
+    }
+
+    private static void WriteTabs(Utf8JsonWriter writer, string name, ImmutableArray<SavedTab> tabs)
+    {
+        if (tabs.IsEmpty)
+            return;
+
+        writer.WriteStartArray(name);
+        foreach (var tab in tabs)
+        {
+            writer.WriteStartObject();
+            WriteFolder(writer, "folder", tab.Folder);
+            WriteSort(writer, "sort", tab.Sort);
+            WriteColumns(writer, "columns", tab.Columns);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
     }
 
     private static void WriteFolders(Utf8JsonWriter writer, string name, ImmutableArray<string> folders)

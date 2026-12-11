@@ -56,10 +56,18 @@ public sealed partial class App : Application
                 break;
         }
 
+        // Files of archives written for the Viewer and for their programs. This process now holds the data folder, so
+        // no program of this session reads the previous session's copies.
+        var viewFolder = Path.Combine(directories.Data, "View");
+        await Task.Run(() => EmptyViewFolder(viewFolder));
+        var readingPreferences = PreferencesFile.OpenAsync(directories.Data);
         var store = new ViewStateFile(directories.Data);
         var loaded = await store.LoadAsync();
         if (loaded.Error is { } error)
             Trace.TraceWarning("Unable to read the saved window state: {0}", error);
+        var preferences = await readingPreferences;
+        if (preferences.LoadError is { } settingsError)
+            Trace.TraceWarning("Unable to read the settings: {0}", settingsError);
 
         var state = loaded.State with
         {
@@ -69,7 +77,7 @@ public sealed partial class App : Application
         // One index connection serves the folder panels, Search and the operations' size totals.
         var index = new IndexClient();
         var operations = FileOperations.OpenAsync(Path.Combine(directories.Data, "Operations"), index);
-        _window = new MainWindow(store, state, index, operations);
+        _window = new MainWindow(store, state, preferences, index, operations, viewFolder);
         _window.Accept(request);
         if (_instance is { } instance)
         {
@@ -80,4 +88,16 @@ public sealed partial class App : Application
 
     private static string KnownFolder(Environment.SpecialFolder folder) =>
         Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+
+    private static void EmptyViewFolder(string folder)
+    {
+        try
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A copy that a program of the last session still holds stays until a later start.
+        }
+    }
 }

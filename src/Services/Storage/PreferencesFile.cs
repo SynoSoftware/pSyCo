@@ -1,0 +1,284 @@
+using System.Buffers;
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Syno.Files;
+using Syno.SyCo.Commands;
+using Syno.SyCo.Models;
+using Windows.System;
+
+namespace Syno.SyCo.Services.Storage;
+
+/// <summary>
+/// The settings file in the data folder and the settings it holds. A change applies once the file holds it: the
+/// whole file goes to a temporary file that then replaces it. The members of a file that this version does not
+/// know, such as a later version's settings, are written back unchanged.
+/// </summary>
+internal sealed class PreferencesFile
+{
+    private const int MaxFileBytes = 1024 * 1024;
+    private const int MaxTextChars = 32_767;
+    private const int MaxShortcutsPerCommand = 16;
+    private readonly string _path;
+    private readonly SemaphoreSlim _writing = new(1, 1);
+    private readonly JsonObject _unknown;
+    private readonly JsonObject _unknownShortcuts;
+
+    private PreferencesFile(string path, Read read, Exception? error)
+    {
+        _path = path;
+        Current = read.Preferences;
+        _unknown = read.Unknown;
+        _unknownShortcuts = read.UnknownShortcuts;
+        LoadError = error;
+    }
+
+    internal Preferences Current { get; private set; }
+
+    /// <summary>Why the file could not be read; its settings then have their defaults.</summary>
+    internal Exception? LoadError { get; }
+
+    /// <summary>Raised after the file holds a change, on the thread that asked for the change.</summary>
+    internal event Action? Changed;
+
+    /// <summary>Reads the file off the calling thread. A value that is not valid keeps its default, and the others still load.</summary>
+    internal static Task<PreferencesFile> OpenAsync(string directory) => Task.Run(() =>
+    {
+        var path = Path.Combine(directory, "settings.json");
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (stream.Length > MaxFileBytes)
+                throw new InvalidDataException("The settings file is too large.");
+            var bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            return new PreferencesFile(path, Parse(bytes), null);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new PreferencesFile(path, Read.Defaults, null);
+        }
+        // JsonObject throws ArgumentException for a name that a file repeats.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+            or JsonException or ArgumentException)
+        {
+            return new PreferencesFile(path, Read.Defaults, error);
+        }
+    });
+
+    /// <summary>
+    /// Saves the settings that <paramref name="change"/> makes of the current ones, one change after another, and
+    /// returns the settings that now apply. When the save fails, the current settings stay and the error is thrown.
+    /// </summary>
+    internal async Task<Preferences> UpdateAsync(Func<Preferences, Preferences> change)
+    {
+        await _writing.WaitAsync();
+        try
+        {
+            var next = change(Current);
+            if (next == Current)
+                return next;
+            var bytes = Serialize(next);
+            await Task.Run(() => Write(bytes));
+            Current = next;
+            Changed?.Invoke();
+            return next;
+        }
+        finally
+        {
+            _writing.Release();
+        }
+    }
+
+    private sealed record Read(Preferences Preferences, JsonObject Unknown, JsonObject UnknownShortcuts)
+    {
+        internal static Read Defaults => new(new Preferences(), new JsonObject(), new JsonObject());
+    }
+
+    private static Read Parse(byte[] bytes)
+    {
+        if (JsonNode.Parse(bytes) is not JsonObject root)
+            throw new InvalidDataException("The settings file must contain an object.");
+
+        var preferences = new Preferences();
+        var unknown = new JsonObject();
+        var unknownShortcuts = new JsonObject();
+        foreach (var (name, value) in root)
+        {
+            switch (name)
+            {
+                case "theme":
+                    preferences = preferences with { Theme = ReadEnum(value, preferences.Theme) };
+                    break;
+                case "editor":
+                    preferences = preferences with { Editor = ReadText(value) ?? preferences.Editor };
+                    break;
+                case "comparisonTool" when value is JsonObject tool:
+                    preferences = preferences with
+                    {
+                        Comparison = new(ReadText(tool["program"]) ?? "", ReadText(tool["arguments"]) ?? "")
+                    };
+                    break;
+                case "existingFiles":
+                    preferences = preferences with { ExistingFiles = ReadEnum(value, preferences.ExistingFiles) };
+                    break;
+                case "transfersPerDevice":
+                    preferences = preferences with { TransfersPerDevice = ReadPerDevice(value) ?? preferences.TransfersPerDevice };
+                    break;
+                case "deletesPerDevice":
+                    preferences = preferences with { DeletesPerDevice = ReadPerDevice(value) ?? preferences.DeletesPerDevice };
+                    break;
+                case "shortcuts" when value is JsonObject commands:
+                    preferences = preferences with { Shortcuts = ReadShortcuts(commands, unknownShortcuts) };
+                    break;
+                case "theme" or "editor" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
+                    or "deletesPerDevice" or "shortcuts":
+                    break;
+                default:
+                    unknown[name] = value?.DeepClone();
+                    break;
+            }
+        }
+        return new(preferences, unknown, unknownShortcuts);
+    }
+
+    private static T ReadEnum<T>(JsonNode? value, T fallback) where T : struct, Enum =>
+        value is JsonValue text && text.TryGetValue(out string? name) &&
+        Enum.TryParse<T>(name, ignoreCase: false, out var parsed) && Enum.IsDefined(parsed) && !char.IsAsciiDigit(name[0])
+            ? parsed : fallback;
+
+    private static string? ReadText(JsonNode? value) =>
+        value is JsonValue text && text.TryGetValue(out string? read) && read.Length <= MaxTextChars ? read : null;
+
+    private static int? ReadPerDevice(JsonNode? value) =>
+        value is JsonValue number && number.TryGetValue(out int count) && count is >= 1 and <= FileOperations.MaximumPerDevice
+            ? count : null;
+
+    /// <summary>A command this version does not know keeps its keys in the file; a key that cannot be read is left out.</summary>
+    private static ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> ReadShortcuts(JsonObject commands,
+        JsonObject unknownShortcuts)
+    {
+        var shortcuts = ImmutableDictionary.CreateBuilder<CommandId, ImmutableArray<Shortcut>>();
+        foreach (var (name, value) in commands)
+        {
+            if (!Enum.TryParse<CommandId>(name, ignoreCase: false, out var id) || !Enum.IsDefined(id) ||
+                char.IsAsciiDigit(name[0]))
+            {
+                unknownShortcuts[name] = value?.DeepClone();
+                continue;
+            }
+            if (value is not JsonArray keys)
+                continue;
+            var read = ImmutableArray.CreateBuilder<Shortcut>();
+            foreach (var key in keys)
+            {
+                if (ReadText(key) is { } text && ParseShortcut(text) is { } shortcut && !read.Contains(shortcut))
+                    read.Add(shortcut);
+                if (read.Count == MaxShortcutsPerCommand)
+                    break;
+            }
+            shortcuts[id] = read.ToImmutable();
+        }
+        return shortcuts.ToImmutable();
+    }
+
+    // A shortcut is written as its modifiers and the key's name, such as "Ctrl+Shift+F5". A key without a name
+    // is written as its number.
+    private static readonly (string Name, VirtualKeyModifiers Modifier)[] Modifiers =
+    [
+        ("Ctrl", VirtualKeyModifiers.Control),
+        ("Alt", VirtualKeyModifiers.Menu),
+        ("Shift", VirtualKeyModifiers.Shift),
+        ("Win", VirtualKeyModifiers.Windows),
+    ];
+
+    private static string FormatShortcut(Shortcut shortcut) => string.Concat(
+        string.Concat(Modifiers.Where(item => shortcut.Modifiers.HasFlag(item.Modifier)).Select(item => item.Name + "+")),
+        shortcut.Key.ToString());
+
+    private static Shortcut? ParseShortcut(string text)
+    {
+        var parts = text.Split('+');
+        var modifiers = VirtualKeyModifiers.None;
+        foreach (var part in parts[..^1])
+        {
+            var index = Array.FindIndex(Modifiers, item => item.Name == part);
+            if (index < 0)
+                return null;
+            modifiers |= Modifiers[index].Modifier;
+        }
+        if (!Enum.TryParse<VirtualKey>(parts[^1], ignoreCase: false, out var key) || (int)key is <= 0 or > 254)
+            return null;
+        return new Shortcut(key, modifiers);
+    }
+
+    private byte[] Serialize(Preferences preferences)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("theme", preferences.Theme.ToString());
+            writer.WriteString("editor", preferences.Editor);
+            writer.WriteStartObject("comparisonTool");
+            writer.WriteString("program", preferences.Comparison.Program);
+            writer.WriteString("arguments", preferences.Comparison.Arguments);
+            writer.WriteEndObject();
+            writer.WriteString("existingFiles", preferences.ExistingFiles.ToString());
+            writer.WriteNumber("transfersPerDevice", preferences.TransfersPerDevice);
+            writer.WriteNumber("deletesPerDevice", preferences.DeletesPerDevice);
+            writer.WriteStartObject("shortcuts");
+            foreach (var (id, keys) in preferences.Shortcuts.OrderBy(static pair => pair.Key.ToString(), StringComparer.Ordinal))
+            {
+                writer.WriteStartArray(id.ToString());
+                foreach (var key in keys)
+                    writer.WriteStringValue(FormatShortcut(key));
+                writer.WriteEndArray();
+            }
+            WriteMembers(writer, _unknownShortcuts);
+            writer.WriteEndObject();
+            WriteMembers(writer, _unknown);
+            writer.WriteEndObject();
+        }
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static void WriteMembers(Utf8JsonWriter writer, JsonObject members)
+    {
+        foreach (var (name, value) in members)
+        {
+            writer.WritePropertyName(name);
+            if (value is null)
+                writer.WriteNullValue();
+            else
+                value.WriteTo(writer);
+        }
+    }
+
+    private void Write(byte[] bytes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryPath, _path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(temporaryPath);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Report the save failure even if its temporary file cannot be removed.
+            }
+            throw;
+        }
+    }
+}

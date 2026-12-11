@@ -160,16 +160,8 @@ public sealed partial class Search
         }
     }
 
-    private static HashSet<string> PathsOf(OperationFolders[] sources)
-    {
-        HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
-        foreach (var folders in sources)
-        {
-            foreach (var entry in folders.Taken ?? [])
-                paths.Add(Path.Join(folders.Source.Path, entry.Name));
-        }
-        return paths;
-    }
+    private static HashSet<string> PathsOf(OperationFolders[] sources) =>
+        new(sources.SelectMany(static folders => folders.TakenPaths), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Applies a change of the taken paths. The rows on screen whose look changes are told;
     /// the others read it when they show. The selection leaves taken rows out.</summary>
@@ -252,8 +244,8 @@ public sealed partial class Search
                     unknownSizes++;
             }
 
-            ImmutableArray<FolderSelection> groups =
-                [.. folders.Select(static pair => new FolderSelection(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
+            ImmutableArray<SourceFolder> groups =
+                [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
             return new(new ResultSelection(groups, entries.ToImmutable(), attributes), paths, SizeOf(files, unknownSizes, bytes));
         }
     }

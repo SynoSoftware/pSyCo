@@ -254,7 +254,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
             lines.Children.Add(title);
             foreach (var item in items.Take(Shown))
                 lines.Children.Add(Fact(item.Destination is { } destination
-                    ? $"{item.Kind} {item.Source} to {destination}" : $"{item.Kind} {item.Source}"));
+                    ? $"{OperationText.Name(item.Kind)} {item.Source} to {destination}" : $"{OperationText.Name(item.Kind)} {item.Source}"));
             if (items.Length > Shown)
                 lines.Children.Add(Fact($"and {items.Length - Shown:N0} more"));
         }

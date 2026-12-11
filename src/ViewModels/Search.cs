@@ -136,7 +136,7 @@ public sealed partial class Search : INotifyPropertyChanged
 
     /// <returns>The files' known total size and how many sizes are unknown, as "12.4 MiB, 1 size
     /// unknown"; null when there is no file.</returns>
-    private static string? SizeOf(int files, int unknownSizes, ulong bytes)
+    internal static string? SizeOf(int files, int unknownSizes, ulong bytes)
     {
         if (files == 0)
             return null;

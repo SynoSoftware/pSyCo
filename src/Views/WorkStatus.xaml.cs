@@ -95,8 +95,7 @@ public sealed partial class WorkStatus : UserControl
                 running ??= item;
             else
                 waiting ??= item;
-            if (item is TransferActivity transfer)
-                questions += transfer.Questions.Count + (transfer.MirrorQuestion is null ? 0 : 1);
+            questions += item.Questions.Count + (item is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
         }
 
         Open.Text = active == 0 ? "Operations" : active == 1 ? "1 operation" : $"{active:N0} operations";

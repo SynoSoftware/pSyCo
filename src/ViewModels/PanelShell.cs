@@ -4,9 +4,10 @@ namespace Syno.SyCo.ViewModels;
 
 /// <summary>
 /// The Windows shell's own windows and programs for the active panel: Properties, File Explorer
-/// and the editor. Without a selection Properties and Show in File Explorer show the panel's folder.
+/// the editor and Open with. Without a selection Properties and Show in File Explorer show the panel's folder.
 /// </summary>
-internal sealed class PanelShell(Commander commander, Func<string, Task> showNotice)
+/// <param name="editor">Reads the full path of the program Edit opens files in; empty for the Edit command of the file's type.</param>
+internal sealed class PanelShell(Commander commander, Func<string, Task> showNotice, Func<string> editor)
 {
     /// <summary>Shows one Properties sheet for the selected entries, or the folder's without a selection.</summary>
     internal async Task ShowPropertiesAsync() => await ShowPropertiesAsync(await CaptureAsync());
@@ -46,10 +47,24 @@ internal sealed class PanelShell(Commander commander, Func<string, Task> showNot
             await EditAsync(Path.Join(row.Folder, row.Name));
     }
 
+    /// <summary>Shows Windows' Open with dialog for the file under the cursor.</summary>
+    internal async Task OpenWithAsync()
+    {
+        if (commander.ActiveTab.Current is not { Entry.IsDirectory: false } row)
+            return;
+        var file = Path.Join(row.Folder, row.Name);
+        if (ShellOpen.Describe(await ShellOpen.OpenWithAsync(file, row.Folder), row.Name) is { } failure)
+            await showNotice(failure);
+    }
+
     /// <summary>Opens <paramref name="file"/>, a full path, in an editor.</summary>
     internal async Task EditAsync(string file)
     {
-        if (ShellOpen.Describe(await ShellOpen.EditAsync(file, Path.GetDirectoryName(file)!), Path.GetFileName(file)) is { } failure)
+        var folder = Path.GetDirectoryName(file)!;
+        var failure = editor() is { Length: > 0 } program
+            ? ShellOpen.DescribeProgram(await ShellOpen.StartAsync(program, file, folder), program)
+            : ShellOpen.Describe(await ShellOpen.EditAsync(file, folder), Path.GetFileName(file));
+        if (failure is not null)
             await showNotice(failure);
     }
 

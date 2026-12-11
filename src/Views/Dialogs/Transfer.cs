@@ -14,7 +14,10 @@ internal sealed partial class Dialogs
 
     private string _transferFilter = string.Empty;
 
-    private static readonly (ExistingFiles Policy, string Name, string Effect)[] Policies =
+    /// <summary>Reads the choice for existing files that the question first shows.</summary>
+    internal required Func<ExistingFiles> DefaultPolicy { get; init; }
+
+    internal static readonly (ExistingFiles Policy, string Name, string Effect)[] Policies =
     [
         (ExistingFiles.UpdateChanged, "Update changed files", "Replaces files that differ in size or date, also newer ones."),
         (ExistingFiles.UpdateNewer, "Update newer files", "Replaces only files that are older."),
@@ -43,16 +46,17 @@ internal sealed partial class Dialogs
         };
         AutomationProperties.SetAutomationId(destination, "TransferDestination");
         var issue = new FieldIssue();
+        var initialPolicy = Math.Max(Array.FindIndex(Policies, item => item.Policy == DefaultPolicy()), 0);
         var policy = new ComboBox
         {
             Header = "Existing files",
             AccessKey = "E",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = Policies.Select(static item => item.Name).ToArray(),
-            SelectedIndex = 0,
+            SelectedIndex = initialPolicy,
         };
         AutomationProperties.SetAutomationId(policy, "TransferPolicy");
-        var effect = Fact(Policies[0].Effect);
+        var effect = Fact(Policies[initialPolicy].Effect);
         AutomationProperties.SetLiveSetting(effect, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
         var lines = Lines(Fact(prompt.From), destination, issue.Line);
@@ -100,8 +104,9 @@ internal sealed partial class Dialogs
 
         destination.Loaded += (_, _) =>
         {
-            // A Move of one entry offers its name for editing, without the extension, as Total Commander does.
-            if (!copying && single is { } moved && destination.Text.EndsWith(moved.Name, StringComparison.Ordinal))
+            // A Move of one entry, or its copy into its own folder, offers its name for editing, without the extension,
+            // as Total Commander does.
+            if ((!copying || prompt.IsSameFolder) && single is { } moved && destination.Text.EndsWith(moved.Name, StringComparison.Ordinal))
             {
                 var dot = moved.IsDirectory ? -1 : moved.Name.LastIndexOf('.');
                 destination.Select(destination.Text.Length - moved.Name.Length, dot > 0 ? dot : moved.Name.Length);

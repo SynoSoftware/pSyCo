@@ -106,6 +106,7 @@ public sealed partial class MainWindow
         _isClosing = true;
         _operations.RecoveryRequired -= ShowInterruptedOperations;
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
+        _preferences.Changed -= ApplyPreferences;
         _commander.CancelFolderReads();
         if (_searchModel is { } search)
             _ = Work.ObserveAsync(search.CloseAsync());
@@ -114,6 +115,7 @@ public sealed partial class MainWindow
         _synchronize?.Close();
         ViewerWindow.CloseAll();
         CompareWindow.CloseAll();
+        ChecksumWindow.CloseAll();
         _dialogs.Close();
 #if DEBUG
         _dispatcherWatch.Cancel();
@@ -144,6 +146,10 @@ public sealed partial class MainWindow
             RightSort = commander.Right.Sort,
             LeftColumns = commander.Left.Columns,
             RightColumns = commander.Right.Columns,
+            LeftInactiveTabs = commander.InactiveTabs(Side.Left),
+            RightInactiveTabs = commander.InactiveTabs(Side.Right),
+            LeftActiveTabIndex = commander.ActiveTabIndex(Side.Left),
+            RightActiveTabIndex = commander.ActiveTabIndex(Side.Right),
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter
@@ -158,7 +164,7 @@ public sealed partial class MainWindow
         var stopping = _operations.CloseAsync();
         try
         {
-            await _store.SaveAsync(state).WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.WhenAll(_store.SaveAsync(state), CloseSettingsAsync()).WaitAsync(TimeSpan.FromSeconds(10));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)
         {

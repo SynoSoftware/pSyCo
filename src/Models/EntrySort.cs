@@ -14,6 +14,13 @@ public readonly record struct EntrySort(EntryColumn Column, bool Descending = fa
     internal static DateTimeOffset? Modified(EntryRow row) => row.Modified;
 
     /// <summary>
+    /// The order a click on <paramref name="column"/>'s header gives, as the panel's table decides it: the ascending
+    /// sorted column reverses, and any other order becomes ascending by that column.
+    /// </summary>
+    internal static EntrySort By(EntryColumn column, EntrySort? current) =>
+        current is { Descending: false } sorted && sorted.Column == column ? sorted with { Descending = true } : new(column);
+
+    /// <summary>
     /// Compares as the table does, before it falls back to the listing's order between equal keys,
     /// which it keeps in both directions.
     /// </summary>

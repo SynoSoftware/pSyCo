@@ -5,38 +5,93 @@ using Syno.Files;
 
 namespace Syno.SyCo.Models;
 
-internal readonly record struct FolderLocation(string Path, string? BasePath = null);
-internal sealed record PanelSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus,
-    RowFilter? Filter = null)
+internal readonly record struct FolderLocation(string Path, string? BasePath = null)
 {
-    internal FolderRows Folder => View.Folder;
+    /// <summary>The path names an archive file to open as a folder, as Enter on it asks.</summary>
+    internal bool OpensArchive { get; init; }
 
-    /// <summary>The folder's rows that the hidden-files setting shows, including those a filter hides.</summary>
-    internal IReadOnlyList<EntryRow> Visible => View.Rows(ShowHidden);
+    /// <summary>The password the person gave for the archive the path lies in. It is never saved.</summary>
+    internal string? Password { get; init; }
+}
+
+/// <summary>The result of reading a place a panel shows: a folder, or a folder inside an archive.</summary>
+internal abstract record FolderRead
+{
+    private FolderRead() { }
+
+    internal sealed record Listed(FolderRows Rows) : FolderRead;
+
+    /// <param name="Reason">Why, in words for the person; null when Windows gave no reason.</param>
+    internal sealed record Unavailable(string? Reason = null) : FolderRead;
+
+    /// <summary>The file is not an archive that pSyCo reads, whatever its extension says.</summary>
+    internal sealed record NotArchive(string File) : FolderRead;
+
+    /// <summary>The archive holds encrypted entries; <paramref name="WasWrong"/> when the given password did not open it.</summary>
+    internal sealed record NeedsPassword(string Archive, bool WasWrong) : FolderRead;
+}
+
+/// <summary>The question for the password of <paramref name="Archive"/>; <paramref name="WasWrong"/> after a wrong one.</summary>
+internal sealed record PasswordPrompt(string Archive, bool WasWrong);
+
+/// <summary>
+/// The rows a panel shows and the ones a command acts on, captured when the command starts. Each row names the
+/// folder that holds it, so a command builds an entry's path from the row, never from the panel's folder.
+/// </summary>
+internal abstract record PanelSnapshot(bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus, RowFilter? Filter)
+{
+    /// <summary>The rows that the hidden-files setting shows, including those a filter hides.</summary>
+    internal abstract IReadOnlyList<EntryRow> Visible { get; }
 
     /// <summary>Whether the panel shows the row, so an operation never acts on an entry a filter hides.</summary>
-    internal bool Contains(EntryRow row) => View.Contains(row, ShowHidden) && Filter?.Shows(row) != false;
+    internal bool Contains(EntryRow row) => Lists(row) && Filter?.Shows(row) != false;
 
-    internal IEnumerable<FolderEntry> SelectedEntries(CancellationToken token)
+    private protected abstract bool Lists(EntryRow row);
+
+    /// <summary>The marked rows, or the cursor's row when nothing is marked.</summary>
+    internal IEnumerable<EntryRow> SelectedRows(CancellationToken token)
     {
         IReadOnlyList<object> targets = Marks.Count != 0 ? Marks : Focus is { } focus ? [focus] : [];
         foreach (var target in targets)
         {
             token.ThrowIfCancellationRequested();
             if (target is EntryRow row && Contains(row))
-                yield return row.Entry;
+                yield return row;
         }
     }
 
-    /// <summary>The full paths of <see cref="SelectedEntries"/>, for the acts that name entries by path.</summary>
+    /// <summary>The full paths of <see cref="SelectedRows"/>, for the acts that name entries by path.</summary>
     internal ImmutableArray<string> SelectedPaths(CancellationToken token)
     {
-        var folder = Folder.Listing.Folder;
         var paths = ImmutableArray.CreateBuilder<string>();
-        foreach (var entry in SelectedEntries(token))
-            paths.Add(Path.Join(folder, entry.Name));
+        foreach (var row in SelectedRows(token))
+            paths.Add(Path.Join(row.Folder, row.Name));
         return paths.DrainToImmutable();
     }
+}
+
+/// <summary>A panel that shows its folder: every row lies in <see cref="Folder"/>.</summary>
+internal sealed record FolderSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus,
+    RowFilter? Filter = null) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
+{
+    internal FolderRows Folder => View.Folder;
+    internal override IReadOnlyList<EntryRow> Visible => View.Rows(ShowHidden);
+    private protected override bool Lists(EntryRow row) => View.Contains(row, ShowHidden);
+}
+
+/// <summary>
+/// A panel that shows entries from below its folder, such as Find in folder's results or the branch view. The rows
+/// lie in many folders, so no operation takes them as entries of one folder.
+/// </summary>
+/// <param name="Shown">The rows the panel listed when the command started, as the hidden-files setting shows them.</param>
+internal sealed record ResultSnapshot(IReadOnlyList<EntryRow> Shown, bool ShowHidden, IReadOnlyList<object> Marks,
+    EntryRow? Focus, RowFilter? Filter = null) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
+{
+    // Built on first use, off the window's thread where the command reads the selection there.
+    private readonly Lazy<HashSet<EntryRow>> _members = new(() => new HashSet<EntryRow>(Shown));
+
+    internal override IReadOnlyList<EntryRow> Visible => Shown;
+    private protected override bool Lists(EntryRow row) => _members.Value.Contains(row);
 }
 internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right);
 
@@ -169,6 +224,12 @@ internal sealed class FolderRows : IAsyncDisposable
     }
 
     internal FolderListing Listing { get; }
+
+    /// <summary>The archive the rows lie in; null for a folder on disk. Inside an archive the rows are read only.</summary>
+    internal OpenedArchive? Archive { get; init; }
+
+    /// <summary>The rows' folder inside <see cref="Archive"/>, such as "" for its root or "docs\2024".</summary>
+    internal string ArchiveFolder => Archive is { } archive ? InnerPath(archive.Path, Listing.Folder) ?? string.Empty : string.Empty;
     internal IReadOnlyList<EntryRow> Entries { get; }
     internal IReadOnlyList<EntryRow> OrdinaryEntries { get; private set; }
     internal Dictionary<string, Position> ByName { get; } = new(StringComparer.Ordinal);
@@ -193,6 +254,17 @@ internal sealed class FolderRows : IAsyncDisposable
     }
 
     internal readonly record struct Position(EntryRow Row, int All, int Ordinary);
+
+    /// <returns>The part of <paramref name="path"/> below the archive file <paramref name="archive"/>, such as "" for the
+    /// archive itself or "docs\2024"; null when the path does not lie in the archive.</returns>
+    internal static string? InnerPath(string archive, string path)
+    {
+        if (!path.StartsWith(archive, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (path.Length == archive.Length)
+            return string.Empty;
+        return path[archive.Length] == '\\' ? path[(archive.Length + 1)..].TrimEnd('\\') : null;
+    }
 
     public ValueTask DisposeAsync() => Listing.DisposeAsync();
 }

@@ -589,7 +589,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `CommandTable` | The one command table: identity, caption key, the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
 | `ViewModels.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
 | `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. |
-| `Panels.Panel` | One side: its ordered tabs and the active tab. It has one tab until stage 6. |
+| `Panels.Panel` | One side: its ordered tabs and the active tab. |
 | `ViewModels.Tab` | One retained view. Its location is a folder, with its accepted rows, or a scoped search, with its `Search.Results`. It also holds history, sort, quick filter, focus, marks, scroll place and a generation number that rejects late results. |
 | `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
@@ -799,9 +799,12 @@ and Library.
 | `Operations.State`: queue, status items, reports and taken entries | `Views.WorkStatus` on every page, `Operations.Page` while it shows, and each `ViewModels.Tab` for its rows and its own folder |
 
 A tab is active while the Commander page shows and it is its panel's current
-tab. An inactive tab stops watching its folder and makes no reads, as
+tab. An inactive tab stops watching its folder and starts no reads, as
 gozler-ui's panels do while Search shows. A tab that becomes active shows its
-last rows as not yet confirmed and reads its folder again.
+last rows as not yet confirmed and reads its folder again. One read is not
+bound to this rule: a Find in folder or Branch view that the person started
+runs to its end while its tab is inactive, because stopping it would discard
+a search the person is waiting for.
 
 ### Window rules
 

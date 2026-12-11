@@ -76,8 +76,9 @@ public sealed partial class MainWindow
             (int)Math.Ceiling(bounds.Bottom * scale) - top);
     }
 
-    private void OnSwitchTheme(object sender, RoutedEventArgs args) =>
-        Root.RequestedTheme = Root.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+    // The theme setting owns the theme, so the button's choice is saved and Settings shows it.
+    private void OnSwitchTheme(object sender, RoutedEventArgs args) => _ = Services.Work.ObserveAsync(
+        _settings.Theme.Submit(Root.ActualTheme == ElementTheme.Dark ? Theme.Light : Theme.Dark));
 
     private void UpdateCaptionColors()
     {

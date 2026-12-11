@@ -60,6 +60,12 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
     /// does: the drop is a paste whose files and destination the drag named.</summary>
     internal async Task DropAsync(FileOperationKind kind, IReadOnlyList<string> paths, string destination)
     {
+        if (commander.Left.Archive is { } left && Models.FolderRows.InnerPath(left.Path, destination) is not null ||
+            commander.Right.Archive is { } right && Models.FolderRows.InnerPath(right.Path, destination) is not null)
+        {
+            await showNotice("Archives open read only, so nothing can be dropped into one.");
+            return;
+        }
         if (await operations.TransferPathsAsync(kind, paths, destination) is { Skipped: > 0 } transfers)
             await showNotice(transfers.Skipped == 1 ? "1 dropped item was not found."
                 : $"{transfers.Skipped:N0} dropped items were not found.");

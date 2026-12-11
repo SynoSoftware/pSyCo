@@ -45,10 +45,10 @@ public sealed partial class MainWindow
                 _ = Work.ObserveAsync(_search!.FindNowAsync(search.Text));
                 break;
             case StartAction.Reveal reveal:
-                _ = Work.ObserveAsync(ShowInCommanderAsync(reveal.Path));
+                _ = Work.ObserveAsync(request.InNewTab ? ShowInNewTabAsync(reveal.Path) : ShowInCommanderAsync(reveal.Path));
                 break;
             case StartAction.Open open:
-                _ = Work.ObserveAsync(OpenPathAsync(open.Path, generation));
+                _ = Work.ObserveAsync(OpenPathAsync(open.Path, generation, request.InNewTab));
                 break;
             case StartAction.Compare compare:
                 CompareWindow.Open(new(compare.Left, compare.Right), this);
@@ -58,18 +58,33 @@ public sealed partial class MainWindow
             _status.ShowNotice("pSyCo could not use part of its command line. " + string.Join(" ", problems));
     }
 
-    /// <summary>Opens a folder in the active panel, or a file's folder with the cursor on the file.</summary>
-    private async Task OpenPathAsync(string path, int generation)
+    /// <summary>Opens a folder in the active panel or a new tab of its side, or a file's folder with the cursor on the file.</summary>
+    private async Task OpenPathAsync(string path, int generation, bool inNewTab)
     {
         var isFile = await Task.Run(() => File.Exists(path));
         if (_isClosing || generation != _startRequest)
             return;
         if (isFile)
         {
-            await ShowInCommanderAsync(path);
+            await (inNewTab ? ShowInNewTabAsync(path) : ShowInCommanderAsync(path));
             return;
         }
         _model.Show(PageId.Commander);
-        await _model.Commander.ActiveTab.NavigateAsync(path);
+        var commander = _model.Commander;
+        if (inNewTab)
+            commander.OpenTab(commander.ActiveSide, path, activate: true);
+        else
+            await commander.ActiveTab.NavigateAsync(path);
+    }
+
+    /// <summary>Opens the folder that holds the entry in a new tab of the active side, with the cursor on the entry.</summary>
+    private Task ShowInNewTabAsync(string path)
+    {
+        if (_isClosing)
+            return Task.CompletedTask;
+        _model.Show(PageId.Commander);
+        var commander = _model.Commander;
+        var tab = commander.OpenTab(commander.ActiveSide, Path.GetDirectoryName(path) ?? path, activate: true);
+        return tab.ShowEntryAsync(path);
     }
 }

@@ -6,7 +6,8 @@ using Syno.SyCo.Services;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 
-/// <summary>A search in a panel and a panel's saved columns, on a real temporary folder without the index.</summary>
+/// <summary>A search in a panel, the commands on its results, the branch view and a panel's saved columns, on real
+/// temporary folders without the index.</summary>
 static class PanelSearchChecks
 {
     internal static async Task CheckAsync()
@@ -38,8 +39,10 @@ static class PanelSearchChecks
 
             var deepResult = results.Single(row => row.Location.Length > 0);
             tab.SetMarksAndFocus([deepResult], deepResult);
-            Check(tab.CaptureSelection() is null && !tab.HasSelection && tab.Current is null && !tab.CanCompare,
-                "An operation would act on a search result as if it were an entry of the panel's folder.");
+            Check(tab.CaptureSelection() is ResultSnapshot selection &&
+                selection.SelectedPaths(deadline.Token) is [var selected] && selected == Path.Join(deep.FullName, "report.txt") &&
+                tab.HasSelection && ReferenceEquals(tab.Current, deepResult) && !tab.CanCompare,
+                "A command would act on a search result as if it were the entry of the same name in the panel's folder.");
 
             tab.EndSearch();
             Check(tab.Search is null && tab.Rows.Count == 3 && revealed == "other.log" &&
@@ -52,6 +55,129 @@ static class PanelSearchChecks
                 "Going to another folder left the panel showing search results.");
 
             await CheckColumnsAsync(root.CreateSubdirectory("state").FullName);
+        }
+        finally
+        {
+            tab.Close();
+            commander.Right.Close();
+            root.Delete(recursive: true);
+        }
+        await CheckResultOperationsAsync();
+        await CheckBranchViewAsync();
+    }
+
+    /// <summary>
+    /// Rename, Copy and Delete of search results in a panel act on each file in its own folder, never on the entry of
+    /// the same name in the searched folder, and the taken rows leave the list.
+    /// </summary>
+    private static async Task CheckResultOperationsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-PanelResults-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var work = root.CreateSubdirectory("work");
+        var target = root.CreateSubdirectory("target");
+        var accounts = work.CreateSubdirectory("Projects").CreateSubdirectory("Accounts");
+        File.WriteAllText(Path.Join(work.FullName, "report.txt"), "top");
+        File.WriteAllText(Path.Join(work.FullName, "report.md"), "top md");
+        File.WriteAllText(Path.Join(accounts.FullName, "report.txt"), "deep");
+        File.WriteAllText(Path.Join(accounts.Parent!.FullName, "report.md"), "deep md");
+
+        var commander = new Commander(new ViewState { LeftFolder = work.FullName, RightFolder = target.FullName },
+            new Engine(new Folders(index: null)));
+        var operations = new Operations(commander,
+            FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token),
+            _ => Task.FromResult(DeleteChoice.Delete), message => throw new InvalidOperationException(message),
+            prompt => Task.FromResult<TransferOptions?>(new TransferOptions.Items(prompt.InitialDestination, ExistingFiles.Ask)));
+        commander.ObserveOperations(operations);
+        var tab = commander.Left;
+        try
+        {
+            Check(await tab.NavigateAsync(work.FullName).WaitAsync(deadline.Token) &&
+                await commander.Right.NavigateAsync(target.FullName).WaitAsync(deadline.Token),
+                "The result operation folders did not open.");
+            await tab.FindAsync("report").WaitAsync(deadline.Token);
+            Check(tab.Rows.Count == 4, "The search did not list the four reports below the folder.");
+
+            var deepMarkdown = tab.Rows.Single(row => row.Name == "report.md" && row.Location == "Projects");
+            tab.SetMarksAndFocus([], deepMarkdown);
+            await tab.EditNameAsync(EntryNameAction.Rename, _ => Task.FromResult<string?>("draft.md")).WaitAsync(deadline.Token);
+            Check(File.Exists(Path.Join(accounts.Parent.FullName, "draft.md")) &&
+                File.ReadAllText(Path.Join(work.FullName, "report.md")) == "top md" &&
+                !File.Exists(Path.Join(work.FullName, "draft.md")) && tab.Rows.Count == 4 &&
+                tab.Rows.Any(row => row.Name == "draft.md" && row.Location == "Projects"),
+                "Renaming a search result did not rename it in its own folder and keep its row.");
+
+            var deep = tab.Rows.Single(row => row.Name == "report.txt" && row.Location.Length > 0);
+            tab.SetMarksAndFocus([deep], deep);
+            await RunAsync(() => operations.TransferAsync(tab, FileOperationKind.Copy));
+            Check(File.ReadAllText(Path.Join(target.FullName, "report.txt")) == "deep" && tab.Rows.Count == 4,
+                "Copy of a search result copied the entry of the same name in the searched folder.");
+
+            tab.SetMarksAndFocus([deep], deep);
+            await RunAsync(() => operations.DeleteAsync(tab));
+            Check(!File.Exists(Path.Join(accounts.FullName, "report.txt")) &&
+                File.ReadAllText(Path.Join(work.FullName, "report.txt")) == "top" &&
+                tab.Rows.Count == 3 && !tab.Rows.Contains(deep) && tab.Current is null,
+                "Delete of a search result deleted the entry of the same name in the searched folder, or kept its row.");
+        }
+        finally
+        {
+            await operations.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            tab.Close();
+            commander.Right.Close();
+            root.Delete(recursive: true);
+        }
+
+        async Task RunAsync(Func<Task> request)
+        {
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnEnded(OperationFolders _) => ended.TrySetResult();
+            operations.Ended += OnEnded;
+            try
+            {
+                await request().WaitAsync(deadline.Token);
+                await ended.Task.WaitAsync(deadline.Token);
+            }
+            finally
+            {
+                operations.Ended -= OnEnded;
+            }
+        }
+    }
+
+    /// <summary>The branch view lists every file below the folder and no folder, says the disk answered without the
+    /// index, and Ctrl+B on a file opens the folder that holds it.</summary>
+    private static async Task CheckBranchViewAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-PanelBranch-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+        var tab = commander.Left;
+        string? revealed = null;
+        tab.RevealRequested += (_, row) => revealed = row.Name;
+        try
+        {
+            File.WriteAllText(Path.Join(root.FullName, "a.txt"), "a");
+            var raw = root.CreateSubdirectory("Raw");
+            File.WriteAllText(Path.Join(raw.FullName, "b.nef"), "b");
+            var rejected = raw.CreateSubdirectory("Rejected");
+            File.WriteAllText(Path.Join(rejected.FullName, "c.nef"), "c");
+            root.CreateSubdirectory("Empty");
+
+            await tab.NavigateAsync(root.FullName).WaitAsync(deadline.Token);
+            await tab.ToggleBranchAsync().WaitAsync(deadline.Token);
+            Check(tab.Search is { IsBranch: true, State: PanelSearchState.Finished } branch && tab.Rows.Count == 3 &&
+                tab.Rows.All(row => !row.Entry.IsDirectory) &&
+                tab.Rows.Select(row => row.Location).Order(StringComparer.Ordinal)
+                    .SequenceEqual([string.Empty, "Raw", Path.Join("Raw", "Rejected")]) &&
+                branch.Describe("3 items").StartsWith("Branch view read from the disk", StringComparison.Ordinal),
+                "The branch view did not list every file below the folder, without folders, read from the disk.");
+
+            var deepest = tab.Rows.Single(row => row.Name == "c.nef");
+            tab.SetMarksAndFocus([], deepest);
+            await tab.ToggleBranchAsync().WaitAsync(deadline.Token);
+            Check(tab.Search is null && tab.Path == rejected.FullName && revealed == "c.nef",
+                "Leaving the branch view on a file did not open its folder with the file under the cursor.");
         }
         finally
         {

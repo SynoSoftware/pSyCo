@@ -73,9 +73,12 @@ internal sealed class PanelListing(Commander commander, Func<string, Task> showN
         }
     }
 
-    private async Task<CapturedRows?> CaptureAsync() => commander.ActiveTab.CaptureSelection() is { } snapshot
-        ? await Task.Run(() => new CapturedRows(snapshot.Folder.Listing.Folder, Rows(snapshot)))
-        : null;
+    private async Task<CapturedRows?> CaptureAsync()
+    {
+        var tab = commander.ActiveTab;
+        var folder = tab.Path;
+        return tab.CaptureSelection() is { } snapshot ? await Task.Run(() => new CapturedRows(folder, Rows(snapshot))) : null;
+    }
 
     private static EntryRow[] Rows(PanelSnapshot snapshot)
     {
@@ -87,9 +90,10 @@ internal sealed class PanelListing(Commander commander, Func<string, Task> showN
     {
         using var writer = new SearchExportWriter(output, format, Columns);
         foreach (var row in listing.Rows)
-            writer.Write(new SearchRow(Path.Join(listing.Folder, row.Name), row.Entry.IsDirectory, row.Size, row.Modified,
+            writer.Write(new SearchRow(Path.Join(row.Folder, row.Name), row.Entry.IsDirectory, row.Size, row.Modified,
                 row.Entry.Attributes, Identity: null));
     }
 
+    /// <param name="Folder">The panel's folder, which names the saved file.</param>
     private sealed record CapturedRows(string Folder, EntryRow[] Rows);
 }

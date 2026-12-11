@@ -19,6 +19,8 @@ internal static class CommandIcons
         CommandId.NewFolder => NewFolder,
         CommandId.Delete => Segoe.Trash2,
         CommandId.View => Segoe.Eye,
+        CommandId.Pack => Segoe.FileArchive,
+        CommandId.Unpack => Segoe.FolderDown,
         CommandId.Edit => Segoe.Pencil,
         CommandId.ShowSearch => Segoe.Search,
         CommandId.ShowOperations => Segoe.ListChecks,
@@ -34,6 +36,9 @@ internal static class CommandIcons
         FileOperationKind.Delete => Segoe.Trash2,
         FileOperationKind.Rename => Rename,
         FileOperationKind.Attributes => Segoe.Tag,
+        FileOperationKind.Checksums => Segoe.Hash,
+        FileOperationKind.Extract => Segoe.FolderDown,
+        FileOperationKind.Pack => Segoe.FileArchive,
         FileOperationKind.Sync or FileOperationKind.Mirror => Sync,
         _ => Segoe.Files
     };

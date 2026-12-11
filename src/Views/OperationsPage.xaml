@@ -58,6 +58,9 @@
                 <controls:ActionButton Text="Resume" Glyph="{x:Bind icons:Segoe.Play, Mode=OneTime}"
                                        Command="{x:Bind Model.Resume, Mode=OneTime}"
                                        ToolTipService.ToolTip="Resume the selected operations (Ctrl+S)" />
+                <controls:ActionButton Text="Run now" Glyph="{x:Bind icons:Segoe.ArrowUpToLine, Mode=OneTime}"
+                                       Command="{x:Bind Model.RunNow, Mode=OneTime}"
+                                       ToolTipService.ToolTip="Start the selected waiting operation now, ahead of the others in its list. An operation on the same disk waits and then continues" />
                 <controls:ActionButton Text="Stop" Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
                                        Command="{x:Bind Model.Stop, Mode=OneTime}"
                                        ToolTipService.ToolTip="Stop the selected operations. Finished work stays (Delete)" />

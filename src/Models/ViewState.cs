@@ -7,6 +7,7 @@ public sealed record ViewState
     internal const int RecentLimit = 10;
     internal const int SavedRecentLimit = RecentLimit + 1;
     internal const int FavoriteLimit = 50;
+    internal const int InactiveTabLimit = 256;
     internal const bool DefaultShowHiddenFiles = true;
 
     public WindowPlacement? Placement { get; init; }
@@ -23,6 +24,16 @@ public sealed record ViewState
     /// <summary>The panel's column order and shown columns; null, as in a file saved before panels kept them, is the default.</summary>
     public PanelColumns? LeftColumns { get; init; }
     public PanelColumns? RightColumns { get; init; }
+
+    /// <summary>
+    /// The side's other folder tabs, in their order. The tab the side shows is the one the folder, sort and columns
+    /// above describe, and it stands at the active tab index among them. A file saved before tabs has none, so each
+    /// side opens with one tab.
+    /// </summary>
+    public ImmutableArray<SavedTab> LeftInactiveTabs { get; init; } = [];
+    public ImmutableArray<SavedTab> RightInactiveTabs { get; init; } = [];
+    public int LeftActiveTabIndex { get; init; }
+    public int RightActiveTabIndex { get; init; }
     public ImmutableArray<string> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     public double Splitter { get; init; } = 0.5;
@@ -36,6 +47,9 @@ public sealed record PanelColumns(ImmutableArray<string> Order, ImmutableDiction
 {
     internal const int Limit = 64;
 }
+
+/// <summary>A folder tab that a side keeps but does not show.</summary>
+public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns);
 
 public sealed record WindowPlacement
 {

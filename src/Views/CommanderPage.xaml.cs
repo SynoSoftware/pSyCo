@@ -3,6 +3,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
@@ -12,10 +13,12 @@ namespace Syno.SyCo.Views;
 
 public sealed partial class CommanderPage : UserControl
 {
+    private static readonly Side[] Sides = [Side.Left, Side.Right];
     private readonly Commander _commander;
     private readonly CommandLine _commandLine;
-    private readonly FolderPanel _first;
-    private readonly FolderPanel _second;
+    // A tab's panel is created when the tab first shows, and it keeps its scroll and focus while the tab is hidden.
+    private readonly Dictionary<Tab, FolderPanel> _panels = [];
+    private bool _isShowingTabs;
     private double _splitter;
     private double _dragStart;
     private bool _isComposing;
@@ -25,18 +28,21 @@ public sealed partial class CommanderPage : UserControl
         InitializeComponent();
         _commander = commander;
         _commandLine = commandLine;
-        _first = AddPanel(commander.Left);
-        _second = AddPanel(commander.Right);
-        PlacePanels();
-        _commander.PanelsSwapped += (_, _) => PlacePanels();
+        foreach (var side in Sides)
+        {
+            foreach (var tab in commander.Tabs(side).All)
+                tab.PropertyChanged += OnTabChanged;
+        }
+        _commander.TabOpened += (_, tab) => tab.PropertyChanged += OnTabChanged;
+        _commander.TabsChanged += (_, _) => ShowTabs();
         _commander.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(Commander.ActiveSide))
                 ShowActive();
         };
-        commander.Left.PropertyChanged += OnPanelChanged;
-        commander.Right.PropertyChanged += OnPanelChanged;
-        ShowActive();
+        AttachStrip(LeftTabs, Side.Left);
+        AttachStrip(RightTabs, Side.Right);
+        ShowTabs();
         SetSplitter(splitter);
 
         _commandLine.PropertyChanged += OnCommandLineChanged;
@@ -61,27 +67,28 @@ public sealed partial class CommanderPage : UserControl
     /// <summary>The empty area of either panel's listing asks for the folder's menu.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
 
+    /// <summary>A folder tab asks for its menu. The tab is shown and its side active, so the tab commands act on it.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?>? TabMenuRequested;
+
     /// <summary>Files dropped on either panel are to be copied or moved into the folder.</summary>
     internal event Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string>? FilesDropped;
 
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
-    internal Task LoadFoldersAsync() => Task.WhenAll(_first.LoadAsync(), _second.LoadAsync());
+    internal Task LoadFoldersAsync() => Task.WhenAll(PanelAt(Side.Left).LoadAsync(), PanelAt(Side.Right).LoadAsync());
 
     internal void CancelFolderReads()
     {
         _commandLine.Close();
         SetShown(false);
-        _commander.Left.Close();
-        _commander.Right.Close();
+        _commander.Close();
     }
 
     internal void SetShown(bool shown)
     {
-        if (!shown)
-            _commander.CancelComparison();
-        _first.SetShown(shown);
-        _second.SetShown(shown);
+        _commander.SetShown(shown);
+        foreach (var side in Sides)
+            PanelAt(side).SetShown(shown);
     }
 
     internal double Splitter => _splitter;
@@ -98,16 +105,145 @@ public sealed partial class CommanderPage : UserControl
 
     private FolderPanel ActivePanel => PanelAt(_commander.ActiveSide);
 
-    private FolderPanel PanelAt(Side side) => ReferenceEquals(_commander.Tab(side), _first.Tab) ? _first : _second;
+    private FolderPanel PanelAt(Side side) => PanelFor(_commander.Tab(side));
 
-    private void PlacePanels()
+    private TabView StripAt(Side side) => side == Side.Left ? LeftTabs : RightTabs;
+
+    /// <summary>
+    /// Shows the tab each side shows, with its strip when the side has more than one tab, and hides the other tabs'
+    /// panels. A panel that held the keyboard focus hands it to the active panel before it hides.
+    /// </summary>
+    private void ShowTabs()
     {
-        var left = PanelAt(Side.Left);
-        var right = PanelAt(Side.Right);
-        Grid.SetColumn(left, 0);
-        Grid.SetColumn(right, 2);
-        left.SetSide(Side.Left);
-        right.SetSide(Side.Right);
+        var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        var losesFocus = false;
+        foreach (var side in Sides)
+        {
+            var tabs = _commander.Tabs(side);
+            var hasStrip = tabs.All.Length > 1;
+            var panel = PanelFor(tabs.Active);
+            Grid.SetColumn(panel, side == Side.Left ? 0 : 2);
+            Grid.SetRow(panel, hasStrip ? 1 : 0);
+            Grid.SetRowSpan(panel, hasStrip ? 1 : 2);
+            panel.SetSide(side);
+            panel.Visibility = Visibility.Visible;
+            panel.SetShown(_commander.IsShown);
+            var strip = StripAt(side);
+            losesFocus |= !hasStrip && Holds(strip);
+            ShowStrip(strip, tabs);
+        }
+
+        var hidden = _panels.Where(pair => !ReferenceEquals(pair.Key, _commander.Tabs(_commander.SideOf(pair.Key)).Active))
+            .ToArray();
+        losesFocus |= hidden.Any(pair => Holds(pair.Value));
+        if (losesFocus)
+            FocusShownPanel();
+        foreach (var (tab, panel) in hidden)
+        {
+            panel.SetShown(false);
+            panel.Visibility = Visibility.Collapsed;
+            if (!_commander.Tabs(_commander.SideOf(tab)).All.Contains(tab))
+            {
+                PanelsGrid.Children.Remove(panel);
+                _panels.Remove(tab);
+            }
+        }
+        ShowActive();
+
+        bool Holds(UIElement area) => focused is not null && IsWithin(focused, area);
+    }
+
+    /// <summary>A panel shown for the first time takes the focus once it is loaded.</summary>
+    private void FocusShownPanel()
+    {
+        var panel = ActivePanel;
+        if (panel.FocusListing())
+            return;
+        panel.Loaded += FocusWhenLoaded;
+
+        void FocusWhenLoaded(object sender, RoutedEventArgs args)
+        {
+            panel.Loaded -= FocusWhenLoaded;
+            if (ReferenceEquals(panel, ActivePanel))
+                panel.FocusListing();
+        }
+    }
+
+    private void ShowStrip(TabView strip, PanelTabs tabs)
+    {
+        _isShowingTabs = true;
+        try
+        {
+            if (!strip.TabItems.Select(item => ((TabViewItem)item).Tag).SequenceEqual(tabs.All))
+            {
+                strip.TabItems.Clear();
+                foreach (var tab in tabs.All)
+                    strip.TabItems.Add(StripItem(tab));
+            }
+            strip.SelectedItem = strip.TabItems.First(item => ReferenceEquals(((TabViewItem)item).Tag, tabs.Active));
+            strip.Visibility = tabs.All.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _isShowingTabs = false;
+        }
+    }
+
+    private TabViewItem StripItem(Tab tab)
+    {
+        var item = new TabViewItem { Header = FolderName(tab.Path), Tag = tab };
+        ToolTipService.SetToolTip(item, tab.Path);
+        item.ContextRequested += (_, args) =>
+        {
+            args.Handled = true;
+            var side = _commander.SideOf(tab);
+            _commander.ShowTab(tab);
+            PanelAt(side).FocusListing();
+            _commander.Activate(side);
+            TabMenuRequested?.Invoke(item, args.TryGetPosition(item, out var point) ? point : null);
+        };
+        return item;
+    }
+
+    private static string FolderName(string path) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
+
+    /// <summary>A strip stays with its side, so after Swap it shows the tabs that moved to that side.</summary>
+    private void AttachStrip(TabView strip, Side side)
+    {
+        strip.SelectionChanged += (_, _) =>
+        {
+            if (!_isShowingTabs && strip.SelectedItem is TabViewItem { Tag: Tab tab })
+                _commander.ShowTab(tab);
+        };
+        strip.TabCloseRequested += (_, args) =>
+        {
+            if (args.Tab.Tag is Tab tab)
+                _commander.CloseTab(tab);
+        };
+        strip.GotFocus += (_, _) => _commander.Activate(side);
+        // A click on a tab leaves the keyboard in its listing, as a click on the panel does.
+        strip.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) =>
+        {
+            _commander.Activate(side);
+            if (!PanelAt(side).FocusListing())
+                FocusShownPanel();
+        }), true);
+    }
+
+    private void OnTabChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(Tab.Path) || sender is not Tab tab)
+            return;
+        if (ReferenceEquals(tab, _commander.ActiveTab))
+            WorkingFolder.Text = tab.Path;
+        foreach (var item in LeftTabs.TabItems.Concat(RightTabs.TabItems).OfType<TabViewItem>())
+        {
+            if (!ReferenceEquals(item.Tag, tab))
+                continue;
+            item.Header = FolderName(tab.Path);
+            ToolTipService.SetToolTip(item, tab.Path);
+        }
     }
 
     private void OnCommandLineChanged(object? sender, PropertyChangedEventArgs args)
@@ -150,9 +286,12 @@ public sealed partial class CommanderPage : UserControl
         args.Handled = true;
     }
 
-    private FolderPanel AddPanel(Tab tab)
+    private FolderPanel PanelFor(Tab tab)
     {
-        var panel = new FolderPanel(tab);
+        if (_panels.TryGetValue(tab, out var existing))
+            return existing;
+
+        var panel = new FolderPanel(tab) { Visibility = Visibility.Collapsed };
         panel.GotFocus += (_, _) => _commander.Activate(_commander.SideOf(tab));
         panel.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler((_, args) =>
@@ -172,23 +311,17 @@ public sealed partial class CommanderPage : UserControl
             FolderAreaMenuRequested?.Invoke(target, position);
         };
         PanelsGrid.Children.Add(panel);
+        _panels.Add(tab, panel);
         return panel;
-    }
-
-    private void OnPanelChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        var active = _commander.Tab(_commander.ActiveSide);
-        if (ReferenceEquals(sender, active) && args.PropertyName == nameof(Tab.Path))
-            WorkingFolder.Text = active.Path;
     }
 
     private void OnListKey(object? sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Tab || HasModifiers())
+        if (args.Key != VirtualKey.Tab || HasModifiers() || sender is not FolderPanel panel)
             return;
 
-        var other = ReferenceEquals(sender, _first) ? _second : _first;
-        args.Handled = other.FocusListing();
+        var other = _commander.SideOf(panel.Tab) == Side.Left ? Side.Right : Side.Left;
+        args.Handled = PanelAt(other).FocusListing();
     }
 
     private static bool HasModifiers() => IsDown(VirtualKey.Shift) || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu);
@@ -196,11 +329,24 @@ public sealed partial class CommanderPage : UserControl
     private static bool IsDown(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
+    private static bool IsWithin(DependencyObject element, UIElement area)
+    {
+        for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, area))
+                return true;
+        }
+        return false;
+    }
+
     private void ShowActive()
     {
         var active = ActivePanel;
-        _first.ShowActive(ReferenceEquals(active, _first));
-        _second.ShowActive(ReferenceEquals(active, _second));
+        foreach (var side in Sides)
+        {
+            var panel = PanelAt(side);
+            panel.ShowActive(ReferenceEquals(panel, active));
+        }
         WorkingFolder.Text = _commander.ActiveTab.Path;
     }
 

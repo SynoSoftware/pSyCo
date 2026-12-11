@@ -7,13 +7,23 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid x:Name="PanelsGrid">
+        <Grid x:Name="PanelsGrid" RowSpacing="4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="LeftWidth" Width="*" />
                 <ColumnDefinition Width="10" />
                 <ColumnDefinition x:Name="RightWidth" Width="*" />
             </Grid.ColumnDefinitions>
-            <Thumb x:Name="Divider" Grid.Column="1" IsTabStop="True"
+            <TabView x:Name="LeftTabs" Visibility="Collapsed" AutomationProperties.Name="Left folder tabs"
+                     TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
+                     CanReorderTabs="False" CanDragTabs="False" AllowDropTabs="False" />
+            <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed" AutomationProperties.Name="Right folder tabs"
+                     TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
+                     CanReorderTabs="False" CanDragTabs="False" AllowDropTabs="False" />
+            <Thumb x:Name="Divider" Grid.Column="1" Grid.RowSpan="2" IsTabStop="True"
                    AutomationProperties.Name="Resize folder panels">
                 <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">

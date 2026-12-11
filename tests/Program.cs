@@ -59,8 +59,12 @@ window.Commands.All.Single(command => command.Id == CommandId.Exit).Execute(null
 Check(exits == 1, "Exit did not reach the host once.");
 
 Console.WriteLine("PASS: page history, active side, and shell commands.");
-CheckShortcutOverrides(window.Commands);
-Console.WriteLine("PASS: shortcut overrides, editor keys, and restoration of defaults.");
+PreferencesChecks.CheckShortcutTable(window.Commands);
+Console.WriteLine("PASS: changed shortcuts, editor keys, and restoration of defaults.");
+await PreferencesChecks.CheckAsync();
+Console.WriteLine("PASS: settings file from an earlier version, a changed shortcut after a restart, and a refused conflict.");
+CheckSortKeys(window);
+Console.WriteLine("PASS: sort keys reverse on the second press, as the column header does.");
 await CheckViewStateAsync();
 Console.WriteLine("PASS: view state, save ordering, and partial recovery.");
 var tabScheduler = new ConcurrentExclusiveSchedulerPair();
@@ -75,7 +79,13 @@ await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
 Console.WriteLine("PASS: panel filters, hidden marks, quick search order, restored marks and saved sort.");
 await Task.Factory.StartNew(PanelSearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: search in a panel, results no operation takes, leaving the search, and saved panel columns.");
+Console.WriteLine("PASS: search in a panel, operations on results in their own folders, the branch view, leaving them, and saved panel columns.");
+await Task.Factory.StartNew(TabChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: folder tabs from an older state file, saved tabs, Swap, closing, and a closed tab's late listing.");
+await Task.Factory.StartNew(ArchiveFolderChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: an archive opens as a read-only folder, leaves to its folder, opens from a path inside it, and names Pack and Unpack outputs.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
@@ -126,6 +136,8 @@ StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
 FileDropChecks.Check();
 Console.WriteLine("PASS: drop effect by volume and keys, own-folder and into-itself refusals, and items without paths.");
+ChecksumResultsChecks.Check();
+Console.WriteLine("PASS: Verify checksums lists each outcome as it arrives, filters problems and keeps partial results.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: on-demand folder sizes, captured marks, indexed totals, and Stop.");
@@ -133,45 +145,35 @@ await Task.Factory.StartNew(CheckCommandLineAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: command line navigation, launch capture, and draft recall.");
 
-static void CheckShortcutOverrides(CommandTable commands)
+// The panel's table applies a requested sort and reports it back to the tab; this stands in for it.
+static void CheckSortKeys(MainViewModel window)
 {
-    var search = commands.All.Single(command => command.Id == CommandId.ShowSearch);
-    var drives = commands.All.Single(command => command.Id == CommandId.RightDrives);
-    var exit = commands.All.Single(command => command.Id == CommandId.Exit);
-    var searchKey = new Shortcut(VirtualKey.F7, VirtualKeyModifiers.Menu);
-    var alternate = new Shortcut(VirtualKey.F11);
-    var copy = new Shortcut(VirtualKey.C, VirtualKeyModifiers.Control);
-    var windowsKey = new Shortcut(VirtualKey.F12, VirtualKeyModifiers.Windows);
-    var changes = 0;
-    commands.ShortcutsChanged += () => changes++;
-
-    commands.SetOverrides(new Dictionary<Shortcut, CommandId>
+    var tab = window.Commander.ActiveTab;
+    var previous = tab.Sort;
+    EventHandler<EntrySort> applySort = (_, sort) => tab.Sort = sort;
+    tab.SortRequested += applySort;
+    try
     {
-        [searchKey] = drives.Id,
-        [alternate] = search.Id,
-        [copy] = drives.Id,
-        [windowsKey] = exit.Id
-    });
+        void Press(VirtualKey key) => window.Commands.Resolve(new(key, VirtualKeyModifiers.Control), editingText: false)?.Execute(null);
 
-    Check(changes == 1 && commands.PrimaryShortcut(search) == alternate &&
-        ReferenceEquals(commands.Resolve(alternate, editingText: true), search) &&
-        ReferenceEquals(commands.Resolve(searchKey, editingText: false), drives),
-        "An override did not update the displayed shortcut and resolution together.");
-    Check(ReferenceEquals(commands.Resolve(copy, editingText: false), drives) &&
-        commands.Resolve(copy, editingText: true) is null,
-        "A custom binding took Ctrl+C from the text editor.");
-    Check(commands.Shortcuts.Contains(windowsKey) && ReferenceEquals(commands.Resolve(windowsKey, editingText: false), exit),
-        "The command table lost a Windows modifier.");
-
-    commands.SetOverrides(new Dictionary<Shortcut, CommandId> { [searchKey] = CommandId.Back });
-    Check(commands.Resolve(searchKey, editingText: false) is null && search.CanExecute(null),
-        "An unavailable override fell through to the old shortcut or disabled the menu command.");
-
-    commands.SetOverrides(new Dictionary<Shortcut, CommandId>());
-    Check(changes == 3 && commands.PrimaryShortcut(search) == searchKey &&
-        ReferenceEquals(commands.Resolve(searchKey, editingText: true), search) &&
-        !commands.Shortcuts.Contains(alternate) && commands.Resolve(alternate, editingText: false) is null,
-        "Restoring defaults kept a stale shortcut or failed to restore Search.");
+        tab.Sort = null;
+        Press(VirtualKey.F6);
+        Check(tab.Sort == new EntrySort(EntryColumn.Size), "Ctrl+F6 did not sort by size, smallest first.");
+        Press(VirtualKey.F6);
+        Check(tab.Sort == new EntrySort(EntryColumn.Size, Descending: true), "Ctrl+F6 again did not reverse the size order.");
+        Press(VirtualKey.F6);
+        Check(tab.Sort == new EntrySort(EntryColumn.Size), "A third Ctrl+F6 did not return to smallest first.");
+        Press(VirtualKey.F5);
+        Check(tab.Sort == new EntrySort(EntryColumn.Modified), "Ctrl+F5 after a size sort did not sort by date, oldest first.");
+        Press(VirtualKey.F4);
+        Press(VirtualKey.F3);
+        Check(tab.Sort == new EntrySort(EntryColumn.Name), "Ctrl+F3 did not sort by name.");
+    }
+    finally
+    {
+        tab.SortRequested -= applySort;
+        tab.Sort = previous;
+    }
 }
 
 static async Task CheckDeleteCommandAsync()
@@ -1077,7 +1079,7 @@ static async Task CheckFolderCommandsAsync()
         var allRight = right.Rows;
         var hiddenRow = allLeft.Single(row => row.Name == "hidden");
         var visibleRow = allLeft.Single(row => row.Name == "visible");
-        var folder = left.CaptureSelection()?.Folder ?? throw new InvalidOperationException("The left listing was unavailable.");
+        var folder = (left.CaptureSelection() as FolderSnapshot)?.Folder ?? throw new InvalidOperationException("The left listing was unavailable.");
         var hiddenTaken = FolderView.Exclude(folder, [hiddenRow.Entry, hiddenRow.Entry], deadline.Token);
         var visibleTaken = FolderView.Exclude(folder, [visibleRow.Entry], deadline.Token);
         Check(hiddenTaken.Rows(true) is [var ordinary] && ReferenceEquals(ordinary, visibleRow) &&

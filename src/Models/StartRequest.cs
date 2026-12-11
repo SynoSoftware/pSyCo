@@ -19,6 +19,12 @@ internal abstract record StartAction
 /// </summary>
 internal sealed record StartRequest(string? DataFolder, StartAction? Action, ImmutableArray<string> Problems)
 {
+    /// <summary>
+    /// The request asked for a new window. pSyCo has one main window per data folder, so the folder or entry it
+    /// opens shows in a new tab of the active side instead, as Total Commander's /T does.
+    /// </summary>
+    internal bool InNewTab { get; init; }
+
     /// <param name="arguments">The arguments after the program's own path, as Windows split them.</param>
     /// <param name="currentDirectory">The folder that relative paths are relative to.</param>
     internal static StartRequest Parse(IReadOnlyList<string> arguments, string currentDirectory)
@@ -26,6 +32,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
         string? dataFolder = null;
         StartAction? action = null;
         string? actionOption = null;
+        var inNewTab = false;
         var problems = ImmutableArray.CreateBuilder<string>();
         var at = 0;
         while (at < arguments.Count)
@@ -33,8 +40,8 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
             var option = arguments[at++];
             switch (option)
             {
-                // pSyCo has one main window per data folder, so the request goes to that window.
                 case "--new-window":
+                    inNewTab = true;
                     break;
                 case "--data-dir":
                     if (Values(option, 1) is [var folder] && FullPath(folder) is { } fullFolder)
@@ -70,7 +77,7 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                     break;
             }
         }
-        return new(dataFolder, action, problems.ToImmutable());
+        return new(dataFolder, action, problems.ToImmutable()) { InNewTab = inNewTab };
 
         // Takes the values that follow an option, also when fewer arrived than it needs.
         string[]? Values(string option, int count)

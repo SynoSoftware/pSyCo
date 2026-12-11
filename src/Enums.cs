@@ -11,7 +11,8 @@ public enum PageId
     Commander,
     Search,
     Operations,
-    MultiRename
+    MultiRename,
+    Settings
 }
 
 public enum CommandId
@@ -67,6 +68,12 @@ public enum CommandId
     RestoreSelection,
     ShowInLeftPanel,
     ShowInRightPanel,
+    NewTab,
+    OpenInNewTab,
+    NextTab,
+    PreviousTab,
+    CloseTab,
+    CloseOtherTabs,
     Edit,
     ShowFolderProperties,
     OpenFolderInExplorer,
@@ -75,7 +82,28 @@ public enum CommandId
     SearchSyntax,
     About,
     NewFile,
-    ChangeAttributes
+    ChangeAttributes,
+    CreateChecksums,
+    VerifyChecksums,
+    SortByName,
+    SortByExtension,
+    SortByDate,
+    SortBySize,
+    CopyToSameFolder,
+    ShowFolderInOtherPanel,
+    OpenWith,
+    ShowSettings,
+    Pack,
+    Unpack,
+    BranchView
+}
+
+/// <summary>The window's colours. The names are the values in the settings file.</summary>
+public enum Theme
+{
+    System,
+    Light,
+    Dark
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }
@@ -200,6 +228,16 @@ internal enum CompareState
     Comparing,
     Shown,
     Failed
+}
+
+/// <summary>What Verify checksums found for one listed file. The problems come first, so sorting by it lists them first.</summary>
+public enum ChecksumState
+{
+    Different,
+    ReadFailed,
+    Missing,
+    NotChecked,
+    Matches
 }
 
 /// <summary>What a Viewer's document area shows.</summary>
