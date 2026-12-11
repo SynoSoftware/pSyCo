@@ -103,6 +103,7 @@ public sealed partial class SearchPage : UserControl
                 _rowMenu.ShowAt(request.Target);
         };
         Results.RealizedItemsChanged += (_, items) => _ = Work.ObserveAsync(model.ReadVisibleAsync(items));
+        FileDragSource.Attach(Results, row => row is ResultRow pressed ? model.DragPaths(pressed) : []);
         Results.LayoutChanged += (_, _) => OnLayoutChanged();
         OpenButton.Click += (_, _) => Act(Results.Selection.Current as ResultRow, locate: false);
         LocateButton.Click += (_, _) => Act(Results.Selection.Current as ResultRow, locate: true);

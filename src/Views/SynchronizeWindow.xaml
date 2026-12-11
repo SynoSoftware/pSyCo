@@ -68,7 +68,8 @@
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
-                                <TextBlock Text="{x:Bind Action, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
+                                <TextBlock Text="{x:Bind Action, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                           ToolTipService.ToolTip="{x:Bind ActionDetail, Mode=OneTime}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>

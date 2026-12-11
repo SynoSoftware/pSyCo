@@ -89,7 +89,10 @@ internal static class FileClipboard
         }
     }
 
-    private static int Put(IReadOnlyList<string> paths, bool move)
+    /// <summary>The path list in the CF_HDROP format, which a clipboard or a drag hands to other programs.</summary>
+    /// <returns>The memory, which the caller owns until Windows takes it; 0 with the Windows error set when
+    /// it could not be allocated.</returns>
+    internal static nint AllocateDropFiles(IReadOnlyList<string> paths)
     {
         // DROPFILES, then each path with its terminator, then the list's terminator.
         var characters = 1;
@@ -103,12 +106,17 @@ internal static class FileClipboard
             offset += path.Length + 1;
         }
 
-        var files = Allocate(checked(DropFilesSize + characters * sizeof(char)), target =>
+        return Allocate(checked(DropFilesSize + characters * sizeof(char)), target =>
         {
             Marshal.WriteInt32(target, 0, DropFilesSize);
             Marshal.WriteInt32(target, DropFilesWideOffset, 1);
             Marshal.Copy(list, 0, target + DropFilesSize, list.Length);
         });
+    }
+
+    private static int Put(IReadOnlyList<string> paths, bool move)
+    {
+        var files = AllocateDropFiles(paths);
         if (files == 0)
             return Marshal.GetLastPInvokeError();
         var effect = Allocate(sizeof(int), target => Marshal.WriteInt32(target, move ? DropEffectMove : DropEffectCopy));

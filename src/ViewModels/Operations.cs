@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
@@ -15,6 +16,19 @@ internal sealed record DeletePrompt(FolderReference Folder, ImmutableArray<Folde
 
     /// <summary>What the question adds for search results; null for a panel's Delete.</summary>
     internal ResultsDelete? Results { get; init; }
+}
+
+/// <summary>The marked entries whose attributes and modified date the Attributes question changes.</summary>
+internal sealed record AttributesPrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries)
+{
+    internal bool HasFolders => Entries.Any(static entry => entry.IsDirectory);
+
+    /// <returns>True when every entry has <paramref name="attribute"/>, false when none has it, null when some have it.</returns>
+    internal bool? Shared(FileAttributes attribute)
+    {
+        var count = Entries.Count(entry => (entry.Attributes & attribute) != 0);
+        return count == 0 ? false : count == Entries.Length ? true : null;
+    }
 }
 
 /// <summary>What the Delete question adds for search results, which can come from many folders and
@@ -63,7 +77,10 @@ internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Fo
 
 internal abstract record TransferOptions(string Destination)
 {
-    internal sealed record Items(string Destination, ExistingFiles Policy) : TransferOptions(Destination);
+    internal sealed record Items(string Destination, ExistingFiles Policy) : TransferOptions(Destination)
+    {
+        internal NameMask? Filter { get; init; }
+    }
     internal sealed record Sync(string Destination) : TransferOptions(Destination);
     internal sealed record Mirror(string Destination) : TransferOptions(Destination);
 }
@@ -165,6 +182,17 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
     }
 
     internal Task DeleteAsync(Tab tab) => RequestAsync(tab, PrepareDeleteAsync);
+
+    /// <summary>Asks how the marked entries' attributes and date change, then starts the change as an operation of the queue.</summary>
+    internal Task ChangeAttributesAsync(Tab tab, Func<AttributesPrompt, Task<AttributeChange?>> ask) =>
+        RequestAsync(tab, async (selection, token) =>
+        {
+            if (await ask(new AttributesPrompt(selection.Folder, selection.Entries)) is not { } change ||
+                token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+                return null;
+            var operation = await Task.Run(() => session.StartChangeAttributes(selection.Folder, selection.Entries, change, token), token);
+            return new AttributeActivity(operation) { Source = selection.Folder.Path };
+        });
 
     internal Task<RenameDraft?> CaptureRenameAsync(Tab tab)
     {
@@ -272,12 +300,14 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         return activity.Report;
     }
 
-    /// <summary>Reviews the destination's extra entries for Synchronize folders. Dispose an available review.</summary>
-    internal async Task<MirrorReviewOutcome> ReviewMirrorAsync(string source, string destination,
-        CancellationToken cancellationToken)
+    /// <summary>Compares two folder trees for Synchronize folders.</summary>
+    internal async IAsyncEnumerable<TreeComparisonStep> CompareTreesAsync(string source, string destination, bool listSame,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var session = (await RestoreSessionAsync()).Operations;
-        return await session.ReviewMirrorAsync(source, destination, cancellationToken);
+        // The caller's own await brings each step to the window, so this loop stays off the window's thread.
+        await foreach (var step in session.CompareTreesAsync(source, destination, listSame, cancellationToken).ConfigureAwait(false))
+            yield return step;
     }
 
     /// <summary>Starts the Sync or Mirror that Synchronize folders asks for.</summary>
@@ -418,7 +448,8 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
                 IsSameFolder(folder.Folder.Path, target.Path))
                 continue;
             var activity = StartTransfer(session, prompt with { Folder = folder.Folder, Entries = folder.Entries }, choice, token);
-            started.Add(new(activity, folder.Folder, folder.Entries));
+            var taken = choice.Options is TransferOptions.Items { Filter: { } filter } ? filter.TakenFrom(folder.Entries) : folder.Entries;
+            started.Add(new(activity, folder.Folder, taken));
         }
         return started.ToImmutable();
     }
@@ -676,7 +707,7 @@ internal sealed class Operations(Commander commander, Task<OpenedFileOperations>
         var destination = choice.Destination;
         if (choice.Options is TransferOptions.Items items)
         {
-            var transfer = new TransferSelection(prompt.Folder, destination, prompt.Entries, items.Policy);
+            var transfer = new TransferSelection(prompt.Folder, destination, prompt.Entries, items.Policy) { Filter = items.Filter };
             var operation = prompt.Kind == FileOperationKind.Copy
                 ? session.StartCopy(transfer, token)
                 : session.StartMove(transfer, token);

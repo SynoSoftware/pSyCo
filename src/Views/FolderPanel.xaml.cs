@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -13,6 +14,7 @@ using Syno.SyCo.ViewModels;
 using Windows.System;
 using Windows.UI.Core;
 using Column = Syno.TableView.Column;
+using ColumnLayout = Syno.TableView.ColumnLayout;
 using ItemInvokedEventArgs = Syno.TableView.ItemInvokedEventArgs;
 using SortDirection = Syno.TableView.SortDirection;
 
@@ -27,6 +29,7 @@ public sealed partial class FolderPanel : UserControl
     private VirtualKey _lastKey;
     private MenuFlyoutItem? _driveStatus;
     private MenuFlyout? _placesMenu;
+    private PanelSearch? _shownSearch;
 
     public FolderPanel(Tab tab)
     {
@@ -38,11 +41,18 @@ public sealed partial class FolderPanel : UserControl
             .SortKey(ColumnOf(EntryColumn.Extension), EntrySort.Extension, EntrySort.TextOrder)
             .SortKey(ColumnOf(EntryColumn.Size), EntrySort.Size)
             .SortKey(ColumnOf(EntryColumn.Modified), EntrySort.Modified);
-        if (tab.Sort is { } sort)
+        if (tab.Columns is { } columns)
+            Listing.Layout = new ColumnLayout(columns.Order, columns.Shown, tab.Sort?.Column.ToString(),
+                tab.Sort is { Descending: true } ? SortDirection.Descending : SortDirection.Ascending);
+        else if (tab.Sort is { } sort)
             Listing.Sort = new Syno.TableView.Sort(ColumnOf(sort.Column),
                 sort.Descending ? SortDirection.Descending : SortDirection.Ascending);
-        Listing.LayoutChanged += (_, _) => tab.Sort = Listing.Sort is { } shown && Enum.TryParse<EntryColumn>(shown.Column.Id, out var column)
-            ? new EntrySort(column, shown.Direction == SortDirection.Descending) : null;
+        Listing.LayoutChanged += (_, _) =>
+        {
+            tab.Sort = Listing.Sort is { } shown && Enum.TryParse<EntryColumn>(shown.Column.Id, out var column)
+                ? new EntrySort(column, shown.Direction == SortDirection.Descending) : null;
+            tab.Columns = SavedColumns(Listing.Layout);
+        };
         tab.QuickSearch.Changed += (_, _) => ShowSummary();
         ListingFrame.PreviewKeyDown += OnTypingKey;
         Listing.CharacterReceived += OnCharacter;
@@ -79,6 +89,9 @@ public sealed partial class FolderPanel : UserControl
         StopSizing.Click += (_, _) => tab.StopMeasuring();
         Listing.RealizedItemsChanged += (_, items) => ObserveVisibleRows(items);
         Listing.PreviewKeyDown += OnListKeyDown;
+        FileDragSource.Attach(Listing, DragPaths);
+        FolderDropTarget.Attach(tab, Listing, ListingFrame, DropHighlight,
+            (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder));
         DriveMenu.Opening += (_, _) => OpenDriveMenu();
         DriveMenu.Closed += (_, _) => _driveStatus = null;
     }
@@ -100,7 +113,15 @@ public sealed partial class FolderPanel : UserControl
 
     /// <summary>The listing's empty area asks for the folder's menu, at a point of the listing or, from the keyboard, at the listing.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
+
+    /// <summary>Files dropped on the listing are to be copied or moved into the folder.</summary>
+    internal event Action<FileOperationKind, IReadOnlyList<string>, string>? FilesDropped;
     internal Tab Tab => _tab;
+
+    /// <summary>A drag carries the entries the file commands act on, when the pressed row is among them.</summary>
+    private IReadOnlyList<string> DragPaths(object row) =>
+        Listing.Selection.Items.Contains(row) && _tab.CaptureSelection() is { } snapshot
+            ? snapshot.SelectedPaths(CancellationToken.None) : [];
 
     internal void SetSide(Side side)
     {
@@ -194,10 +215,43 @@ public sealed partial class FolderPanel : UserControl
     private Column ColumnOf(EntryColumn column) =>
         Listing.Columns.First(candidate => candidate.Id == column.ToString());
 
+    /// <summary>The columns the panel keeps across restarts. Folder shows exactly while the panel shows search results, so it is left out.</summary>
+    private PanelColumns SavedColumns(ColumnLayout layout)
+    {
+        var shown = ImmutableDictionary.CreateBuilder<string, bool>(StringComparer.Ordinal);
+        foreach (var column in Listing.Columns)
+        {
+            if (column.Id is { } id && !ReferenceEquals(column, FolderColumn))
+                shown[id] = layout.VisibilityOverrides.TryGetValue(id, out var visible) ? visible : column.IsVisible;
+        }
+        return new PanelColumns([.. layout.Order], shown.ToImmutable());
+    }
+
+    /// <summary>
+    /// Search results and the folder are different lists, so the next rows replace the shown ones whole, from the
+    /// top. The Folder column shows while the results do.
+    /// </summary>
+    private void ShowSearch()
+    {
+        var search = _tab.Search;
+        if (ReferenceEquals(search, _shownSearch))
+            return;
+        var wasSearching = _shownSearch is not null;
+        _shownSearch = search;
+        Listing.Withdraw();
+        var searching = search is not null;
+        if (searching == wasSearching)
+            return;
+        var layout = Listing.Layout;
+        var shown = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal) { [FolderColumn.Id!] = searching };
+        Listing.Layout = layout with { VisibilityOverrides = shown };
+    }
+
     /// <summary>
     /// The keys of an open quick search, before the table takes them: Backspace and Space edit the text,
     /// Up and Down go to the other matches, Esc ends it. A key that acts elsewhere ends it and then acts.
-    /// With no quick search, Esc shows the entries a filter hides.
+    /// With no quick search, Esc shows the entries a filter hides; then it stops a search in the panel, and then it
+    /// shows the folder again.
     /// </summary>
     private void OnTypingKey(object sender, KeyRoutedEventArgs args)
     {
@@ -206,11 +260,17 @@ public sealed partial class FolderPanel : UserControl
         var plain = !IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Menu);
         if (search.Mode == QuickSearchMode.Closed)
         {
-            if (args.Key == VirtualKey.Escape && plain && _tab.Filter is not null)
-            {
-                args.Handled = true;
+            if (args.Key != VirtualKey.Escape || !plain)
+                return;
+            if (_tab.Filter is not null)
                 _tab.ClearFilter();
-            }
+            else if (_tab.Search is { State: PanelSearchState.Searching } running)
+                running.Stop();
+            else if (_tab.Search is not null)
+                _tab.EndSearch();
+            else
+                return;
+            args.Handled = true;
             return;
         }
 
@@ -280,7 +340,7 @@ public sealed partial class FolderPanel : UserControl
         // Ctrl+PgUp goes up, as in Total Commander; the table would otherwise take it as a page move.
         var goesUp = args.Key == VirtualKey.Back || args.Key == VirtualKey.PageUp && IsDown(VirtualKey.Control)
             && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu);
-        if (goesUp && _tab.Parent is { Length: > 0 })
+        if (goesUp && (_tab.Search is not null || _tab.Parent is { Length: > 0 }))
         {
             args.Handled = true;
             _ = Work.ObserveAsync(_tab.UpAsync());
@@ -303,6 +363,10 @@ public sealed partial class FolderPanel : UserControl
                 Listing.ItemsSource = _tab.Rows;
                 _summary.SetRows(_tab.Rows, _tab.HiddenCount);
                 _summary.SetMarks(Listing.Selection.Items);
+                ShowSummary();
+                break;
+            case nameof(Tab.Search):
+                ShowSearch();
                 ShowSummary();
                 break;
             case nameof(Tab.FreeBytes):
@@ -475,15 +539,18 @@ public sealed partial class FolderPanel : UserControl
         _tab.SetVisibleFolders(names);
     }
 
-    /// <summary>The status line, which an open quick search takes over with its text.</summary>
+    /// <summary>
+    /// The status line, which an open quick search takes over with its text. Search results say so, and how to leave them.
+    /// </summary>
     private void ShowSummary()
     {
         var search = _tab.QuickSearch;
+        var counts = _tab.Search is { } found ? found.Describe(_summary.Text) : _summary.Text;
         var text = search.Mode switch
         {
             QuickSearchMode.Jump => $"Find: {search.Text}",
-            QuickSearchMode.Filter => $"Filter: {search.Text} · {_summary.Text}",
-            _ => _summary.Text
+            QuickSearchMode.Filter => $"Filter: {search.Text} · {counts}",
+            _ => counts
         };
         if (Summary.Text != text)
             Summary.Text = text;
@@ -499,7 +566,7 @@ public sealed partial class FolderPanel : UserControl
                 _summary.RefreshSizes();
                 ShowSummary();
             });
-        if (ReferenceEquals(Listing.Sort?.Column, Listing.Columns[2]))
+        if (ReferenceEquals(Listing.Sort?.Column, ColumnOf(EntryColumn.Size)))
             Listing.RefreshView(rows);
     }
 }

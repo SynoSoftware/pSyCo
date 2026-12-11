@@ -56,6 +56,15 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
                 : $"{transfers.Skipped:N0} items on the clipboard were not found.");
     }
 
+    /// <summary>Copies or moves files dropped on a panel into <paramref name="destination"/>, as a paste
+    /// does: the drop is a paste whose files and destination the drag named.</summary>
+    internal async Task DropAsync(FileOperationKind kind, IReadOnlyList<string> paths, string destination)
+    {
+        if (await operations.TransferPathsAsync(kind, paths, destination) is { Skipped: > 0 } transfers)
+            await showNotice(transfers.Skipped == 1 ? "1 dropped item was not found."
+                : $"{transfers.Skipped:N0} dropped items were not found.");
+    }
+
     private Task<ImmutableArray<string>> CapturePathsAsync() => commander.ActiveTab.CaptureSelection() is { } snapshot
         ? Task.Run(() => snapshot.SelectedPaths(CancellationToken.None))
         : Task.FromResult(ImmutableArray<string>.Empty);

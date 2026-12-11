@@ -15,8 +15,14 @@ public sealed class Commander : INotifyPropertyChanged
         ActiveSide = state.ActiveSide;
         ShowHiddenFiles = state.ShowHiddenFiles;
         Favorites = state.Favorites;
-        Left = new(engine, state.LeftFolder ?? string.Empty, state.LeftRecent, () => ShowHiddenFiles) { Sort = state.LeftSort };
-        Right = new(engine, state.RightFolder ?? string.Empty, state.RightRecent, () => ShowHiddenFiles) { Sort = state.RightSort };
+        Left = new(engine, state.LeftFolder ?? string.Empty, state.LeftRecent, () => ShowHiddenFiles)
+        {
+            Sort = state.LeftSort, Columns = state.LeftColumns
+        };
+        Right = new(engine, state.RightFolder ?? string.Empty, state.RightRecent, () => ShowHiddenFiles)
+        {
+            Sort = state.RightSort, Columns = state.RightColumns
+        };
     }
 
     public Side ActiveSide { get; private set; }

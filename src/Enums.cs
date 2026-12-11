@@ -56,7 +56,9 @@ public enum CommandId
     View,
     MultiRename,
     SynchronizeFolders,
+    CompareByContent,
     QuickFilter,
+    FindInPanel,
     ShowOnlyMarked,
     HideEqualEntries,
     ShowAllEntries,
@@ -71,7 +73,9 @@ public enum CommandId
     CopyDetails,
     SaveListing,
     SearchSyntax,
-    About
+    About,
+    NewFile,
+    ChangeAttributes
 }
 
 internal enum DeleteChoice { Cancel, Delete, Queue }
@@ -81,7 +85,8 @@ internal enum ProgressUnit { Items, Bytes }
 internal enum EntryNameAction
 {
     CreateFolder,
-    Rename
+    Rename,
+    CreateFile
 }
 
 internal enum FolderSizeScope
@@ -112,6 +117,17 @@ internal enum QuickSearchMode
     Closed,
     Jump,
     Filter
+}
+
+/// <summary>Where a search in a panel stands: still reading, read to the end, stopped by the person, stopped at the row
+/// limit, or unable to start.</summary>
+internal enum PanelSearchState
+{
+    Searching,
+    Finished,
+    Stopped,
+    Limited,
+    Failed
 }
 
 internal enum FolderMenu
@@ -168,16 +184,6 @@ internal enum RenameSortKey
     Location
 }
 
-/// <summary>How one entry of Synchronize folders' comparison differs between the source and the destination.</summary>
-internal enum SynchronizeDifference
-{
-    SourceOnly,
-    Changed,
-    Same,
-    DestinationOnly,
-    KindConflict
-}
-
 /// <summary>What Synchronize folders' list shows.</summary>
 internal enum SynchronizeState
 {
@@ -185,6 +191,14 @@ internal enum SynchronizeState
     Comparing,
     Compared,
     Stopped,
+    Failed
+}
+
+/// <summary>What a Compare window's sides show.</summary>
+internal enum CompareState
+{
+    Comparing,
+    Shown,
     Failed
 }
 

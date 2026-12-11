@@ -9,6 +9,7 @@ public sealed class ViewStateFile(string directory)
 {
     private const int MaxFileBytes = 8 * 1024 * 1024;
     private const int MaxPathChars = 32_767;
+    private const int ColumnIdLimit = 64;
     private readonly string _path = Path.Combine(directory, "view-state.json");
     private readonly Work _work = new();
 
@@ -46,6 +47,8 @@ public sealed class ViewStateFile(string directory)
                 RightRecent = ReadFolders(Read(root, "rightRecent"), ViewState.SavedRecentLimit),
                 LeftSort = ReadSort(Read(root, "leftSort")),
                 RightSort = ReadSort(Read(root, "rightSort")),
+                LeftColumns = ReadColumns(Read(root, "leftColumns")),
+                RightColumns = ReadColumns(Read(root, "rightColumns")),
                 Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
@@ -103,6 +106,41 @@ public sealed class ViewStateFile(string directory)
         }
         return null;
     }
+
+    /// <summary>Unreadable columns read as the default columns, and one unreadable name leaves out only itself.</summary>
+    private static PanelColumns? ReadColumns(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return null;
+        var order = ImmutableArray.CreateBuilder<string>();
+        var ids = Read(value, "order");
+        if (ids.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var id in ids.EnumerateArray())
+            {
+                if (ReadColumnId(id) is { } name && !order.Contains(name))
+                    order.Add(name);
+                if (order.Count == PanelColumns.Limit)
+                    break;
+            }
+        }
+        var shown = ImmutableDictionary.CreateBuilder<string, bool>(StringComparer.Ordinal);
+        var states = Read(value, "shown");
+        if (states.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var state in states.EnumerateObject())
+            {
+                if (state.Name.Length is > 0 and <= ColumnIdLimit && state.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    shown[state.Name] = state.Value.GetBoolean();
+                if (shown.Count == PanelColumns.Limit)
+                    break;
+            }
+        }
+        return order.Count == 0 && shown.Count == 0 ? null : new PanelColumns(order.ToImmutable(), shown.ToImmutable());
+    }
+
+    private static string? ReadColumnId(JsonElement value) => value.ValueKind == JsonValueKind.String &&
+        value.GetString() is { Length: > 0 and <= ColumnIdLimit } id ? id : null;
 
     private static string? ReadFolder(JsonElement value)
     {
@@ -170,6 +208,8 @@ public sealed class ViewStateFile(string directory)
         WriteFolders(writer, "rightRecent", state.RightRecent);
         WriteSort(writer, "leftSort", state.LeftSort);
         WriteSort(writer, "rightSort", state.RightSort);
+        WriteColumns(writer, "leftColumns", state.LeftColumns);
+        WriteColumns(writer, "rightColumns", state.RightColumns);
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
         if (state.Placement is { } placement)
@@ -198,6 +238,22 @@ public sealed class ViewStateFile(string directory)
         writer.WriteStartObject(name);
         writer.WriteString("column", order.Column.ToString());
         writer.WriteBoolean("descending", order.Descending);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteColumns(Utf8JsonWriter writer, string name, PanelColumns? columns)
+    {
+        if (columns is null)
+            return;
+        writer.WriteStartObject(name);
+        writer.WriteStartArray("order");
+        foreach (var id in columns.Order)
+            writer.WriteStringValue(id);
+        writer.WriteEndArray();
+        writer.WriteStartObject("shown");
+        foreach (var (id, shown) in columns.Shown)
+            writer.WriteBoolean(id, shown);
+        writer.WriteEndObject();
         writer.WriteEndObject();
     }
 

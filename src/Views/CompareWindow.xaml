@@ -1,0 +1,100 @@
+<Window
+    x:Class="Syno.SyCo.Views.CompareWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+    <Grid x:Name="Root" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <controls:ButtonRow HorizontalAlignment="Left">
+            <controls:ActionButton x:Name="PreviousButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}" Text="Previous"
+                                   Command="{x:Bind Model.Previous, Mode=OneTime}"
+                                   AutomationProperties.Name="Previous difference"
+                                   ToolTipService.ToolTip="Previous difference (Alt+Up)" />
+            <controls:ActionButton x:Name="NextButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}" Text="Next"
+                                   Command="{x:Bind Model.Next, Mode=OneTime}"
+                                   AutomationProperties.Name="Next difference"
+                                   ToolTipService.ToolTip="Next difference (Alt+Down)" />
+        </controls:ButtonRow>
+        <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{x:Bind Model.LeftPath, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Left file" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.RightPath, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.Name="Right file" />
+            <Border Grid.Row="1" BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}">
+                <Grid>
+                    <Grid x:Name="LeftRows" />
+                    <ScrollViewer x:Name="LeftDocument" IsTabStop="True" UseSystemFocusVisuals="True"
+                                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                                  ZoomMode="Disabled" Padding="10,8" Background="Transparent"
+                                  AutomationProperties.Name="{x:Bind Model.LeftPath, Mode=OneTime}">
+                        <TextBlock x:Name="LeftPage" Style="{StaticResource IdentifierTextStyle}"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                   TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
+                                   LineStackingStrategy="BlockLineHeight" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+            <Border Grid.Row="1" Grid.Column="1" BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}">
+                <Grid>
+                    <Grid x:Name="RightRows" />
+                    <ScrollViewer x:Name="RightDocument" IsTabStop="True" UseSystemFocusVisuals="True"
+                                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                                  ZoomMode="Disabled" Padding="10,8" Background="Transparent"
+                                  AutomationProperties.Name="{x:Bind Model.RightPath, Mode=OneTime}">
+                        <TextBlock x:Name="RightPage" Style="{StaticResource IdentifierTextStyle}"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                   TextTrimming="None" IsTextSelectionEnabled="False" VerticalAlignment="Top"
+                                   LineStackingStrategy="BlockLineHeight" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+            <ScrollBar x:Name="Scroller" Grid.Row="1" Grid.Column="2" Orientation="Vertical" IndicatorMode="MouseIndicator"
+                       IsEnabled="False" AutomationProperties.Name="Position in the comparison" />
+            <controls:EmptyState Grid.Row="1" Grid.ColumnSpan="3" Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
+                                 Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}"
+                                 Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                 Visibility="{x:Bind local:ViewerWindow.VisibleUnless(Model.IsShown), Mode=OneWay}">
+                <controls:ActionButton x:Name="RetryButton" Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}" Text="Retry"
+                                       Command="{x:Bind Model.Retry, Mode=OneTime}"
+                                       ToolTipService.ToolTip="Compare the files again"
+                                       Visibility="{x:Bind Model.CanRetry, Mode=OneWay}" />
+            </controls:EmptyState>
+        </Grid>
+        <Grid Grid.Row="2" MinHeight="20" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                       AutomationProperties.LiveSetting="Polite" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
+                       controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+        </Grid>
+    </Grid>
+</Window>

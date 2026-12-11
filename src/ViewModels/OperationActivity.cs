@@ -267,6 +267,42 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
     }
 }
 
+internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeReport> operation)
+    : OperationActivity(FileOperationKind.Attributes, operation.Id, operation.StopAsync)
+{
+    internal AttributeProgress Progress { get; private set; }
+    internal AttributeReport? Report { get; private set; }
+    protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
+        ? OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Items, (UInt128)total) : null;
+    protected override string Running => "Changing attributes";
+    protected override string? ProgressText => Progress.Items == 0 ? null : $"{Progress.Items:N0} changed";
+    protected override bool HasDetails => Report is { Issues.IsEmpty: false };
+
+    internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
+    internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    private void Publish(AttributeProgress progress)
+    {
+        if (Progress == progress)
+            return;
+        var amount = Overall;
+        Progress = progress;
+        PublishMessage();
+        NotifyProgress(amount);
+        Notify(nameof(Progress));
+    }
+
+    private void Complete(AttributeReport report)
+    {
+        Report = report;
+        var message = report.Stopped ? $"Attributes stopped · {report.Items:N0} changed"
+            : $"Changed attributes of {report.Items:N0} {(report.Items == 1 ? "item" : "items")}";
+        if (!report.Issues.IsEmpty)
+            message += $" · {report.Issues.Length:N0} need attention";
+        End(message);
+    }
+}
+
 internal sealed class TransferActivity(TransferRun operation, FileOperationKind kind,
     TransferDestination destination)
     : OperationActivity(kind, operation.Id, operation.StopAsync)
@@ -406,6 +442,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         message += $" · {report.Counts.Completed:N0} completed";
         if (report.Counts.Skipped != 0)
             message += $" · {report.Counts.Skipped:N0} skipped";
+        if (report.Counts.LeftOut != 0)
+            message += $" · {report.Counts.LeftOut:N0} left out by the filter";
         if (report.Mirror is { } mirror)
         {
             if (mirror.Removed != 0)

@@ -491,6 +491,8 @@ public sealed class OperationRow : INotifyPropertyChanged
         DeleteActivity { Report.Stopped: true } => OperationState.Stopped,
         RenameActivity { Report: null } => OperationState.Failed,
         RenameActivity { Report.Stopped: true } => OperationState.Stopped,
+        AttributeActivity { Report: null } => OperationState.Failed,
+        AttributeActivity { Report.Stopped: true } => OperationState.Stopped,
         TransferActivity { Report: null } => OperationState.Failed,
         TransferActivity { Report: { } report } when report.PreparationFailure is not null ||
             report.RecoveryFailure is not null || report.Mirror?.Failure is not null => OperationState.Failed,
@@ -714,6 +716,10 @@ internal static class OperationText
                 foreach (var issue in report.Issues)
                     lines.Add(Line(issue.Path, Reason(issue.Outcome)));
                 break;
+            case AttributeActivity { Report: { } report }:
+                foreach (var issue in report.Issues)
+                    lines.Add(Line(issue.Path, Reason(issue.Failure)));
+                break;
             case RenameActivity { Report: { } report }:
                 if (report.RecoveryFailure is { } recovery)
                     lines.Add(Line(PathOf(recovery) ?? activity.Source, Reason(recovery)));
@@ -761,6 +767,14 @@ internal static class OperationText
         TransferItem.Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } copied =>
             $"Copied, but the source stays: {Reason(copied.RemovalFailure)}",
         _ => null
+    };
+
+    private static string Reason(AttributeFailure failure) => failure switch
+    {
+        AttributeFailure.Changed => "It changed after it was selected, so it was left as it is",
+        AttributeFailure.VolumeUnavailable => "The drive isn't available",
+        AttributeFailure.Failed failed => WindowsMessage(failed.WindowsError),
+        _ => "Not changed"
     };
 
     private static string Reason(DeleteOutcome outcome) => outcome switch

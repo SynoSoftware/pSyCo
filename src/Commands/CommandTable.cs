@@ -70,9 +70,18 @@ internal sealed record CommandActions
     internal Action<string>? View { get; init; }
     internal Func<Tab, Task>? MultiRename { get; init; }
     internal Action? SynchronizeFolders { get; init; }
+
+    /// <summary>Compares the two files the panels' selections give, or says why they give none.</summary>
+    internal Func<Task>? CompareByContent { get; init; }
+
+    /// <summary>Asks for the names to find below this folder; null when the person cancels.</summary>
+    internal Func<string, Task<string?>>? RequestFindText { get; init; }
     internal PanelListing? Listing { get; init; }
     internal Func<Task>? ShowSearchSyntax { get; init; }
     internal Func<Task>? ShowAbout { get; init; }
+
+    /// <summary>Asks how the marked entries' attributes and date change, then starts the change.</summary>
+    internal Func<Tab, Task>? ChangeAttributes { get; init; }
 }
 
 public sealed class CommandTable
@@ -158,6 +167,12 @@ public sealed class CommandTable
             if (await requestMask(select) is { } mask)
                 commander.ActiveTab.MarkMatching(mask, select);
         }
+        async Task FindInPanelAsync(Func<string, Task<string?>> requestText)
+        {
+            var tab = commander.ActiveTab;
+            if (await requestText(tab.Path) is { Length: > 0 } text)
+                await tab.FindAsync(text);
+        }
 
         bool HasFocus() => IsCommander() && commander.ActiveTab.Current is not null;
         var selectSameExtension = new Command(CommandId.SelectSameExtension,
@@ -171,7 +186,7 @@ public sealed class CommandTable
             DefaultShortcuts = [new(VirtualKey.Subtract, VirtualKeyModifiers.Menu)],
         };
         var showOnlyMarked = new Command(CommandId.ShowOnlyMarked, () => commander.ActiveTab.ShowOnlyMarked(),
-            () => IsCommander() && commander.ActiveTab.HasMarks);
+            () => IsCommander() && commander.ActiveTab is { HasMarks: true, Search: null });
         var hideEqual = new Command(CommandId.HideEqualEntries, () => _ = Work.ObserveAsync(commander.HideEqualEntriesAsync()),
             () => IsCommander() && commander.Left.CanCompare && commander.Right.CanCompare);
         var showAll = new Command(CommandId.ShowAllEntries, () => commander.ActiveTab.ClearFilter(),
@@ -191,6 +206,13 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.S, VirtualKeyModifiers.Control)],
             },
+            .. (actions.RequestFindText is not { } requestFindText ? Array.Empty<Command>() :
+            [
+                new(CommandId.FindInPanel, () => _ = Work.ObserveAsync(FindInPanelAsync(requestFindText)), HasFolder)
+                {
+                    DefaultShortcuts = [new(VirtualKey.F, VirtualKeyModifiers.Control)],
+                },
+            ]),
             showOnlyMarked,
             hideEqual,
             showAll,
@@ -247,6 +269,21 @@ public sealed class CommandTable
         {
             DefaultShortcuts = [new(VirtualKey.F4)], RunsInEditor = true,
         };
+        var newFile = actions.Shell is not { } fileEditor ? null : new Command(CommandId.NewFile,
+            () => _ = Work.ObserveAsync(CreateFileAsync(fileEditor)), () => IsCommander() && commander.ActiveTab.HasFolder)
+        {
+            DefaultShortcuts = [new(VirtualKey.F4, VirtualKeyModifiers.Shift)], RunsInEditor = true,
+        };
+        async Task CreateFileAsync(PanelShell opener)
+        {
+            if (await commander.ActiveTab.EditNameAsync(EntryNameAction.CreateFile, requestName) is { } file)
+                await opener.EditAsync(file);
+        }
+        // No default key: Total Commander gives Change Attributes none.
+        var changeAttributes = actions.ChangeAttributes is not { } requestAttributes ? null
+            : new Command(CommandId.ChangeAttributes, () => _ = Work.ObserveAsync(requestAttributes(commander.ActiveTab)), HasTargets);
+        if (changeAttributes is not null)
+            onTargets.Add(changeAttributes);
         Command[] listing = actions.Listing is not { } rows ? [] :
         [
             new(CommandId.CopyDetails, () => _ = Work.ObserveAsync(rows.CopyAsync()), HasFolder),
@@ -277,6 +314,11 @@ public sealed class CommandTable
             onTargets.Add(multiRename);
         var synchronize = actions.SynchronizeFolders is not { } showSynchronize ? null
             : new Command(CommandId.SynchronizeFolders, showSynchronize, IsCommander);
+        // No default key: Total Commander gives it none, and gozler-ui's Ctrl+Shift+C is Copy path here.
+        var compare = actions.CompareByContent is not { } compareFiles ? null
+            : new Command(CommandId.CompareByContent, () => _ = Work.ObserveAsync(compareFiles()), HasFolder);
+        if (compare is not null)
+            onTargets.Add(compare);
 
         All = Array.AsReadOnly<Command>([
             new(CommandId.Back, window.Back, () => window.CanGoBack)
@@ -301,7 +343,9 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.F7)], RunsInEditor = true,
             },
+            .. (newFile is null ? Array.Empty<Command>() : new[] { newFile }),
             .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
+            .. (changeAttributes is null ? Array.Empty<Command>() : new[] { changeAttributes }),
             .. clipboard,
             .. listing,
             .. selection,
@@ -311,6 +355,7 @@ public sealed class CommandTable
             markDifferences,
             .. panelView,
             .. (synchronize is null ? Array.Empty<Command>() : new[] { synchronize }),
+            .. (compare is null ? Array.Empty<Command>() : new[] { compare }),
             new(CommandId.RefreshFolder, () => commander.ActiveTab.Refresh(),
                 () => IsCommander() && commander.ActiveTab.HasFolder)
             {

@@ -15,7 +15,7 @@ static class SynchronizeChecks
         var identity = new FileIdentity(Guid.NewGuid(), 7);
         List<SynchronizeRequest> requests = [];
         var source = new FakeComparison();
-        var model = new Synchronize(source, request =>
+        var model = new Synchronize(source.CompareAsync, request =>
         {
             requests.Add(request);
             return Task.FromResult(true);
@@ -25,14 +25,13 @@ static class SynchronizeChecks
             "A window with both roots did not wait for Compare, or offered Synchronize before it.");
 
         var comparing = model.CompareAsync();
-        await source.Started.Reader.ReadAsync(token);
-        source.Send(new SynchronizeFound.Entries([
-            Entry("new.txt", SynchronizeDifference.SourceOnly), Entry("same.txt", SynchronizeDifference.Same)]));
+        Check(!await source.Started.Reader.ReadAsync(token), "A comparison listed the same files while Same was off.");
+        source.Send(Page(Entry("new.txt", TreeDifference.SourceOnly), Entry("same.txt", TreeDifference.Same)));
         await WaitUntilAsync(() => model.Rows.Count == 1, token);
         Check(model.Rows[0].Action == "Copy" && !model.CanSynchronize,
             "An arriving entry was not listed at once, Same was shown by default, or Synchronize ran before the end.");
-        source.Send(new SynchronizeFound.Entries([Entry("old.txt", SynchronizeDifference.DestinationOnly)]));
-        source.Send(new SynchronizeFound.Compared(new(1, 10, 0, new MirrorTally(1, 0, 20)), IsListed: true));
+        source.Send(Page(Entry("old.txt", TreeDifference.DestinationOnly)));
+        source.Send(new TreeComparisonStep.Compared(Totals(conflicts: 0)));
         source.End();
         await comparing.WaitAsync(token);
         Check(model.State == SynchronizeState.Compared && model.CanSynchronize && model.Rows.Count == 2 &&
@@ -45,7 +44,14 @@ static class SynchronizeChecks
 
         var version = model.ListVersion;
         model.ShowSame = true;
-        Check(model.Rows.Count == 3 && model.ListVersion == version + 1, "Showing Same did not list the same file as a new list.");
+        Check(await source.Started.Reader.ReadAsync(token) && model.ListVersion > version,
+            "Showing Same after a comparison that only counted the same files did not compare again to list them.");
+        source.Send(Page(Entry("new.txt", TreeDifference.SourceOnly), Entry("same.txt", TreeDifference.Same),
+            Entry("old.txt", TreeDifference.DestinationOnly)));
+        source.Send(new TreeComparisonStep.Compared(Totals(conflicts: 0)));
+        source.End();
+        await WaitUntilAsync(() => model.State == SynchronizeState.Compared, token);
+        Check(model.Rows.Count == 3, "Showing Same did not list the same file.");
 
         await model.SynchronizeAsync().WaitAsync(token);
         Check(requests is [{ Mirror: true, Destination: @"D:\Backup", Source.Identity: { } passed }] && passed == identity,
@@ -57,7 +63,7 @@ static class SynchronizeChecks
         Check(ReferenceEquals(model.Rows, shown) && model.CanSynchronize,
             "Compare again removed the shown rows before the new ones arrived.");
         // The entry is sent before the root changes, so it reaches the model as a late reply.
-        source.Send(new SynchronizeFound.Entries([Entry("late.txt", SynchronizeDifference.SourceOnly)]));
+        source.Send(Page(Entry("late.txt", TreeDifference.SourceOnly)));
         model.SetDestination(@"D:\Other");
         source.End();
         await comparing.WaitAsync(token);
@@ -66,7 +72,7 @@ static class SynchronizeChecks
 
         comparing = model.CompareAsync();
         await source.Started.Reader.ReadAsync(token);
-        source.Send(new SynchronizeFound.Entries([Entry("first.txt", SynchronizeDifference.Changed)]));
+        source.Send(Page(Entry("first.txt", TreeDifference.Changed)));
         await WaitUntilAsync(() => model.Rows.Count == 1, token);
         model.Stop();
         await comparing.WaitAsync(token);
@@ -75,7 +81,7 @@ static class SynchronizeChecks
 
         comparing = model.CompareAsync();
         await source.Started.Reader.ReadAsync(token);
-        source.Send(new SynchronizeFound.Compared(new(0, 0, Conflicts: 2, default), IsListed: true));
+        source.Send(new TreeComparisonStep.Compared(Totals(conflicts: 2)));
         source.End();
         await comparing.WaitAsync(token);
         Check(model.State == SynchronizeState.Compared && !model.CanSynchronize,
@@ -83,7 +89,7 @@ static class SynchronizeChecks
 
         comparing = model.CompareAsync();
         await source.Started.Reader.ReadAsync(token);
-        source.Send(new SynchronizeFound.Failed(new EntryEditOutcome.DestinationInsideSource(@"D:\Other")));
+        source.Send(new TreeComparisonStep.Failed(new EntryEditOutcome.DestinationInsideSource(@"D:\Other")));
         source.End();
         await comparing.WaitAsync(token);
         Check(model.State == SynchronizeState.Failed && model.CanRetry && model.EmptyDetail.Length > 0,
@@ -92,16 +98,20 @@ static class SynchronizeChecks
         comparing = model.CompareAsync();
         await source.Started.Reader.ReadAsync(token);
         model.Close();
-        source.Send(new SynchronizeFound.Entries([Entry("closed.txt", SynchronizeDifference.SourceOnly)]));
+        source.Send(Page(Entry("closed.txt", TreeDifference.SourceOnly)));
         source.End();
         await comparing.WaitAsync(token);
         Check(model.Rows.Count == 0, "A reply that arrived after the window closed was shown.");
     }
 
-    private static SynchronizeEntry Entry(string path, SynchronizeDifference difference) => new(path, IsFolder: false,
-        difference,
-        difference == SynchronizeDifference.DestinationOnly ? null : new SynchronizeSide(10, DateTimeOffset.UnixEpoch),
-        difference == SynchronizeDifference.SourceOnly ? null : new SynchronizeSide(20, DateTimeOffset.UnixEpoch));
+    private static TreeComparisonStep.Page Page(params TreeEntry[] entries) => new([.. entries], entries.Length);
+
+    private static TreeTotals Totals(long conflicts) =>
+        new(CopyFiles: 1, CopyBytes: 10, Same: 1, conflicts, NotCompared: 0, new MirrorTally(1, 0, 20));
+
+    private static TreeEntry Entry(string path, TreeDifference difference) => new(path, IsFolder: false, difference,
+        difference == TreeDifference.DestinationOnly ? null : new TreeSide(10, DateTimeOffset.UnixEpoch),
+        difference == TreeDifference.SourceOnly ? null : new TreeSide(20, DateTimeOffset.UnixEpoch));
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)
     {
@@ -119,21 +129,22 @@ static class SynchronizeChecks
     }
 
     /// <summary>A comparison that delivers what the check sends, one comparison at a time.</summary>
-    private sealed class FakeComparison : ISynchronizeSource
+    private sealed class FakeComparison
     {
-        private Channel<SynchronizeFound> _found = Channel.CreateUnbounded<SynchronizeFound>();
+        private Channel<TreeComparisonStep> _found = Channel.CreateUnbounded<TreeComparisonStep>();
 
+        /// <summary>Each comparison that starts, with whether it lists the same files.</summary>
         internal Channel<bool> Started { get; } = Channel.CreateUnbounded<bool>();
 
-        internal void Send(SynchronizeFound found) => _found.Writer.TryWrite(found);
+        internal void Send(TreeComparisonStep found) => _found.Writer.TryWrite(found);
 
         internal void End() => _found.Writer.TryComplete();
 
-        public async IAsyncEnumerable<SynchronizeFound> CompareAsync(string source, string destination,
+        internal async IAsyncEnumerable<TreeComparisonStep> CompareAsync(string source, string destination, bool listSame,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            var found = _found = Channel.CreateUnbounded<SynchronizeFound>();
-            Started.Writer.TryWrite(true);
+            var found = _found = Channel.CreateUnbounded<TreeComparisonStep>();
+            Started.Writer.TryWrite(listSame);
             await foreach (var item in found.Reader.ReadAllAsync(cancellationToken))
                 yield return item;
         }

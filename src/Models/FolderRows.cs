@@ -202,7 +202,7 @@ internal sealed record FolderTotals(ulong? Bytes, ulong? Files, ulong? Folders, 
 internal readonly record struct SizeChange(EntryRow Row, FolderTotals Totals);
 internal readonly record struct MeasuredFolder(EntryRow Row, FolderMeasurement Measurement);
 
-public sealed class EntryRow : INotifyPropertyChanged
+public class EntryRow : INotifyPropertyChanged
 {
     private FolderTotals? _totals;
 
@@ -235,6 +235,10 @@ public sealed class EntryRow : INotifyPropertyChanged
         _ => Entry.IsDirectory ? "Folder" : string.Empty
     };
     public string ModifiedText => Modified?.ToLocalTime().ToString("g") ?? string.Empty;
+    public string AttributesText => AttributeLetters.Of(Entry.Attributes);
+
+    /// <summary>The folder below the searched folder that holds a search result; empty for a folder's own entry.</summary>
+    public virtual string Location => string.Empty;
 
     // A list row's accessible name is its item's text, so a screen reader reads the name.
     public override string ToString() => Name;

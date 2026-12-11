@@ -4,12 +4,15 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Syno.Files;
 using Syno.SyCo.ViewModels;
+using Windows.System;
 
 namespace Syno.SyCo.Views;
 
 internal sealed partial class Dialogs
 {
     private enum TransferMethod { Items, Sync, Mirror }
+
+    private string _transferFilter = string.Empty;
 
     private static readonly (ExistingFiles Policy, string Name, string Effect)[] Policies =
     [
@@ -70,6 +73,20 @@ internal sealed partial class Dialogs
         lines.Children.Add(policy);
         lines.Children.Add(effect);
 
+        // Last, below the fields of a routine copy. It starts empty and Down brings back the last mask,
+        // because a mask applied unseen would leave files behind.
+        var filter = new TextBox
+        {
+            Header = "Only files of this type",
+            AccessKey = "O",
+            PlaceholderText = _transferFilter.Length == 0 ? "All files" : $"All files · Down: {_transferFilter}",
+            IsSpellCheckEnabled = false,
+        };
+        ToolTipService.SetToolTip(filter,
+            "Separate names with a semicolon. Names after | are left out, and a name ending in \\ is a folder: *.*|*.bak;obj\\");
+        AutomationProperties.SetAutomationId(filter, "TransferFilter");
+        lines.Children.Add(filter);
+
         var dialog = new Dialog
         {
             Title = single is { } one ? $"{verb} “{one.Name}”" : $"{verb} {prompt.Entries.Length:N0} items",
@@ -97,6 +114,15 @@ internal sealed partial class Dialogs
             issue.Show(null);
             ShowBlocker();
         };
+        filter.TextChanged += (_, _) => ShowBlocker();
+        filter.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != VirtualKey.Down || filter.Text.Length != 0 || _transferFilter.Length == 0)
+                return;
+            filter.Text = _transferFilter;
+            filter.SelectAll();
+            args.Handled = true;
+        };
         policy.SelectionChanged += (_, _) => ShowEffect();
         if (methods is not null)
             methods.SelectionChanged += (_, _) => ShowEffect();
@@ -111,12 +137,18 @@ internal sealed partial class Dialogs
 
         if (await ShowAsync(dialog) != ContentDialogResult.Primary)
             return null;
+        var mask = ReadFilter();
+        if (mask is not null)
+            _transferFilter = mask.Text.Trim();
         return Method() switch
         {
             TransferMethod.Sync => new TransferOptions.Sync(destination.Text),
             TransferMethod.Mirror => new TransferOptions.Mirror(destination.Text),
-            _ => new TransferOptions.Items(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy)
+            _ => new TransferOptions.Items(destination.Text, Policies[Math.Max(policy.SelectedIndex, 0)].Policy) { Filter = mask }
         };
+
+        // Sync and Mirror keep their whole-tree meaning, so they take no filter.
+        NameMask? ReadFilter() => Method() == TransferMethod.Items ? NameMask.Parse(filter.Text) : null;
 
         TransferMethod Method() => methods?.SelectedIndex switch
         {
@@ -128,14 +160,18 @@ internal sealed partial class Dialogs
         void ShowBlocker()
         {
             var empty = string.IsNullOrWhiteSpace(destination.Text);
-            dialog.IsPrimaryButtonEnabled = !empty;
-            dialog.Footer = empty ? new DialogFooter.Detail("Enter a destination.") : null;
+            var invalidFilter = filter.IsEnabled && !string.IsNullOrWhiteSpace(filter.Text) && ReadFilter() is null;
+            dialog.IsPrimaryButtonEnabled = !empty && !invalidFilter;
+            dialog.Footer = empty ? new DialogFooter.Detail("Enter a destination.")
+                : invalidFilter ? new DialogFooter.Detail("Enter wildcards such as *.jpg. A folder name ending in \\ goes after |.")
+                : null;
         }
 
         void ShowEffect()
         {
             var method = Method();
             policy.IsEnabled = method == TransferMethod.Items;
+            filter.IsEnabled = method == TransferMethod.Items;
             effect.Text = method switch
             {
                 TransferMethod.Sync => "Copies new and changed files. Keeps the destination’s other files.",
@@ -144,6 +180,7 @@ internal sealed partial class Dialogs
             };
             dialog.PrimaryButtonText = method == TransferMethod.Items ? verb : method.ToString();
             dialog.PrimaryGlyph = method == TransferMethod.Items ? glyph : CommandIcons.Sync;
+            ShowBlocker();
         }
     }
 }

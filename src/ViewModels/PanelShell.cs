@@ -42,10 +42,14 @@ internal sealed class PanelShell(Commander commander, Func<string, Task> showNot
     /// <summary>Opens the file under the cursor in an editor.</summary>
     internal async Task EditAsync()
     {
-        if (commander.ActiveTab.Current is not { Entry.IsDirectory: false } row)
-            return;
-        var file = Path.Join(row.Folder, row.Name);
-        if (ShellOpen.Describe(await ShellOpen.EditAsync(file, row.Folder), row.Name) is { } failure)
+        if (commander.ActiveTab.Current is { Entry.IsDirectory: false } row)
+            await EditAsync(Path.Join(row.Folder, row.Name));
+    }
+
+    /// <summary>Opens <paramref name="file"/>, a full path, in an editor.</summary>
+    internal async Task EditAsync(string file)
+    {
+        if (ShellOpen.Describe(await ShellOpen.EditAsync(file, Path.GetDirectoryName(file)!), Path.GetFileName(file)) is { } failure)
             await showNotice(failure);
     }
 

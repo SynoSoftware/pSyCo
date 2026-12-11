@@ -73,6 +73,9 @@ Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison 
 await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: panel filters, hidden marks, quick search order, restored marks and saved sort.");
+await Task.Factory.StartNew(PanelSearchChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: search in a panel, results no operation takes, leaving the search, and saved panel columns.");
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh and selection totals.");
@@ -88,6 +91,9 @@ Console.WriteLine("PASS: Compare by content captures marked files and probes sam
 await Task.Factory.StartNew(CheckCompareSessionAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare accepts saves and edits in order and preserves literal external arguments.");
+await Task.Factory.StartNew(CompareDocumentChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Compare window opens on the first difference and moves with Next and Previous.");
 await Task.Factory.StartNew(CheckRenameCaptureAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Multi-Rename captures marked rows and known names without waiting for operations startup.");
@@ -118,6 +124,8 @@ CheckTaskbarProgress();
 Console.WriteLine("PASS: weighted taskbar progress, mixed units, and unknown totals.");
 StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
+FileDropChecks.Check();
+Console.WriteLine("PASS: drop effect by volume and keys, own-folder and into-itself refusals, and items without paths.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: on-demand folder sizes, captured marks, indexed totals, and Stop.");

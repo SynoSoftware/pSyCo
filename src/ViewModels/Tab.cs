@@ -7,7 +7,7 @@ using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
 
-internal sealed record EntryNamePrompt(string Parent, FolderEntry? Source);
+internal sealed record EntryNamePrompt(EntryNameAction Action, string Parent, FolderEntry? Source);
 
 public sealed class Tab(Engine engine, string path, ImmutableArray<string> recent, Func<bool> showHiddenFiles) : INotifyPropertyChanged
 {
@@ -26,6 +26,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private IReadOnlyList<string> _visibleFolders = [];
     private RowFilter? _filter;
     private IReadOnlyList<EntryRow>? _shown;
+    private PanelSearch? _search;
     private SavedMarks? _restorable;
     private QuickSearch? _quickSearch;
     private string? _listingMessage;
@@ -35,12 +36,22 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private int _freeSpaceRead;
 
     public string Path { get; private set; } = path;
-    /// <summary>The rows the panel shows: the folder's listing without the entries <see cref="Filter"/> hides.</summary>
+    /// <summary>
+    /// The rows the panel shows: the folder's listing, or the results of <see cref="Search"/>, without the entries
+    /// <see cref="Filter"/> hides.
+    /// </summary>
     public IReadOnlyList<EntryRow> Rows => _shown ?? Listed;
-    private IReadOnlyList<EntryRow> Listed => _visit?.View.Rows(showHiddenFiles()) ?? [];
+    private IReadOnlyList<EntryRow> Listed => ListedFor(showHiddenFiles());
     internal RowFilter? Filter => _filter;
     internal int HiddenCount => _shown is null ? 0 : Listed.Count - _shown.Count;
     internal EntrySort? Sort { get; set; }
+    internal PanelColumns? Columns { get; set; }
+
+    /// <summary>
+    /// The search whose results the panel shows instead of its folder; null while it shows the folder. Its rows
+    /// lie in other folders, so nothing that acts on the panel's folder addresses them.
+    /// </summary>
+    internal PanelSearch? Search => _search;
     internal QuickSearch QuickSearch => _quickSearch ??= new(this);
     public string? Message => _editMessage ?? _sizeMessage ?? _listingMessage;
     internal ImmutableArray<string> Recent { get; private set; } = recent;
@@ -53,8 +64,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>The bytes free on the folder's volume as last read; null while Windows has not said.</summary>
     internal ulong? FreeBytes { get; private set; }
     internal bool IsMeasuring => _visit?.Measurement is not null;
-    internal bool CanCompare => _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
-    internal bool HasSelection => _visit is { IsAvailable: true } && (_marks.Count != 0 || Current is not null);
+    internal bool CanCompare => _search is null &&
+        _visit is { IsAvailable: true, Folder.Listing.Completeness: ListingCompleteness.Complete };
+    internal bool HasSelection => _search is null && _visit is { IsAvailable: true } && (_marks.Count != 0 || Current is not null);
     internal bool HasMarks => _marks.Count != 0;
     internal EntryRow? Current => _current is { } row && CanAddress(row) ? row : null;
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
@@ -72,7 +84,16 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal Task GoToHistoryAsync(int index) => index >= 0 && index < History.Length && index != HistoryIndex
         ? NavigateAsync(new FolderLocation(History[index]), index) : Task.CompletedTask;
 
-    internal Task UpAsync() => Parent is { Length: > 0 } parent ? NavigateAsync(parent) : Task.CompletedTask;
+    /// <summary>Goes to the parent folder; from search results, shows the searched folder again.</summary>
+    internal Task UpAsync()
+    {
+        if (_search is not null)
+        {
+            EndSearch();
+            return Task.CompletedTask;
+        }
+        return Parent is { Length: > 0 } parent ? NavigateAsync(parent) : Task.CompletedTask;
+    }
 
     /// <summary>Opens the folder that holds <paramref name="path"/> with the cursor on the entry.</summary>
     /// <returns>False when the folder could not be opened.</returns>
@@ -94,6 +115,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>Opens a folder in this tab, or a file with its program, as Enter does in Total Commander.</summary>
     internal async Task OpenAsync(EntryRow row)
     {
+        if (_search is { } search)
+        {
+            await OpenResultAsync(search, row);
+            return;
+        }
         if (ChildPath(row) is { } folder)
         {
             await NavigateAsync(folder);
@@ -107,6 +133,74 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         if (_visit != visit)
             return;
         SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
+    }
+
+    /// <summary>A folder result shows that folder, which ends the search; a file result opens as Windows opens it.</summary>
+    private async Task OpenResultAsync(PanelSearch search, EntryRow row)
+    {
+        if (!search.Holds(row))
+            return;
+        var path = System.IO.Path.Join(row.Folder, row.Name);
+        if (row.Entry.IsDirectory)
+        {
+            await NavigateAsync(path);
+            return;
+        }
+        SetStatus(ref _editMessage, null);
+        var error = await ShellOpen.OpenAsync(path, row.Folder);
+        if (_search != search)
+            return;
+        SetStatus(ref _editMessage, ShellOpen.Describe(error, row.Name));
+    }
+
+    /// <summary>
+    /// Shows the entries below the panel's folder whose names match <paramref name="text"/>, read from the disk
+    /// while the panel shows them. A new search replaces the one before.
+    /// </summary>
+    internal async Task FindAsync(string text)
+    {
+        if (_visit is null || _isClosed)
+            return;
+        var search = new PanelSearch(text, Path, _search?.ReturnTo ?? Current?.Name);
+        ReplaceSearch(search);
+        search.Changed += () =>
+        {
+            if (_search != search)
+                return;
+            _shown = Filtered(Listed, _filter);
+            PropertyChanged?.Invoke(this, new(nameof(Rows)));
+            PropertyChanged?.Invoke(this, new(nameof(Search)));
+        };
+        await search.RunAsync();
+    }
+
+    /// <summary>Stops the search and shows the folder again, with the cursor on the entry it had before the search.</summary>
+    internal void EndSearch()
+    {
+        if (_search is not { } search || _visit is not { } visit)
+            return;
+        ReplaceSearch(null);
+        if (search.ReturnTo is { } name)
+        {
+            visit.Reveal = new(name);
+            if (!TryReveal(visit))
+                visit.Reveal = null;
+        }
+    }
+
+    /// <remarks>The panel learns of the other search before its rows, so it shows them as a new list.</remarks>
+    private void ReplaceSearch(PanelSearch? search)
+    {
+        var previous = _search;
+        _search = search;
+        previous?.Stop();
+        _quickSearch?.Close();
+        _filter = null;
+        _shown = null;
+        _restorable = null;
+        SetMarksAndFocus([], null);
+        PropertyChanged?.Invoke(this, new(nameof(Search)));
+        PropertyChanged?.Invoke(this, new(nameof(Rows)));
     }
 
     internal void Refresh() => _visit?.RequestRefresh();
@@ -150,7 +244,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     internal void PublishVisibility()
     {
-        if (_visit is { } visit && !ReferenceEquals(visit.View.Rows(true), visit.View.Rows(false)))
+        if (_visit is not null && !ReferenceEquals(ListedFor(true), ListedFor(false)))
         {
             _shown = Filtered(Listed, _filter);
             PropertyChanged?.Invoke(this, new(nameof(Rows)));
@@ -173,7 +267,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
     }
 
-    internal PanelSnapshot? CaptureSelection() => _visit is { IsAvailable: true } visit
+    /// <returns>Null while the panel shows search results, so no operation takes a result for an entry of the folder.</returns>
+    internal PanelSnapshot? CaptureSelection() => _search is null && _visit is { IsAvailable: true } visit
         ? new PanelSnapshot(visit.View, showHiddenFiles(), _marks, Current, _filter) : null;
 
     internal PanelSnapshot? CaptureComparison() => CanCompare ? CaptureSelection() : null;
@@ -225,8 +320,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>Hides every entry that is not marked, as Total Commander's Show only selected files does.</summary>
     internal void ShowOnlyMarked() => ShowOnly(MarkedRows());
 
+    /// <remarks>Search results of the same name lie in different folders, which a filter by name cannot tell apart.</remarks>
     internal void ShowOnly(IEnumerable<EntryRow> rows)
     {
+        if (_search is not null)
+            return;
         _quickSearch?.Close();
         SetFilter(new RowFilter.Names(rows.Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
     }
@@ -291,7 +389,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// </summary>
     internal void RestoreMarks()
     {
-        if (_visit is not { } visit)
+        if (_visit is not { } visit || _search is not null)
             return;
         if (_restorable is not { } saved || !StringComparer.OrdinalIgnoreCase.Equals(saved.Folder, Path))
         {
@@ -411,17 +509,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         PropertyChanged?.Invoke(this, new(nameof(IsMeasuring)));
     }
 
-    internal async Task EditNameAsync(EntryNameAction action, Func<EntryNamePrompt, Task<string?>> requestName)
+    /// <returns>The path of the entry the edit created or renamed, or of the file that New file found; otherwise null.</returns>
+    internal async Task<string?> EditNameAsync(EntryNameAction action, Func<EntryNamePrompt, Task<string?>> requestName)
     {
         if (_visit is not { } visit)
-            return;
+            return null;
 
         var parent = visit.Folder.Listing.Folder;
         var source = action == EntryNameAction.Rename ? Current?.Entry : null;
         if (action == EntryNameAction.Rename && source is null)
-            return;
+            return null;
 
-        var prompt = new EntryNamePrompt(parent, source);
+        var prompt = new EntryNamePrompt(action, parent, source);
         visit.Edit = prompt;
         EntryEdits.PreparedRename? capture = null;
         if (source is { Identity: null } selected)
@@ -430,18 +529,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             if (result is RenamePreparation.Failed failure)
             {
                 ReportEdit(visit, prompt, failure.Outcome);
-                return;
+                return null;
             }
             capture = ((RenamePreparation.Ready)result).Rename;
         }
 
         await using var rename = capture;
         if (_visit != visit || !ReferenceEquals(visit.Edit, prompt))
-            return;
+            return null;
 
         var name = await requestName(prompt);
         if (name is null || _isClosed)
-            return;
+            return null;
 
         if (_visit == visit && ReferenceEquals(visit.Edit, prompt))
         {
@@ -454,11 +553,20 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         else
         {
             EntryEdit edit = source is { } entry ? new EntryEdit.Rename(parent, entry.Name, name, entry.Identity)
+                : action == EntryNameAction.CreateFile ? new EntryEdit.CreateFile(parent, name)
                 : new EntryEdit.CreateFolder(parent, name);
             outcome = await EntryEdits.ApplyAsync(edit);
         }
         ReportEdit(visit, prompt, outcome);
+        return EditedPath(outcome);
     }
+
+    private static string? EditedPath(EntryEditOutcome outcome) => outcome switch
+    {
+        EntryEditOutcome.Applied applied => applied.Path,
+        EntryEditOutcome.Unchanged existing => existing.Path,
+        _ => null
+    };
 
     private void ReportEdit(Visit visit, EntryNamePrompt prompt, EntryEditOutcome outcome)
     {
@@ -467,8 +575,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
         switch (outcome)
         {
-            case EntryEditOutcome.Applied applied:
-                visit.Reveal = new(System.IO.Path.GetFileName(applied.Path));
+            case EntryEditOutcome.Applied or EntryEditOutcome.Unchanged:
+                visit.Reveal = new(System.IO.Path.GetFileName(EditedPath(outcome)!));
                 if (!TryReveal(visit))
                     visit.Folder.Listing.RequestRefresh();
                 break;
@@ -491,7 +599,12 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 SetStatus(ref _editMessage, "Access denied.");
                 break;
             case EntryEditOutcome.Refused failure:
-                var action = prompt.Source is null ? "New folder" : "Rename";
+                var action = prompt.Action switch
+                {
+                    EntryNameAction.Rename => "Rename",
+                    EntryNameAction.CreateFile => "New file",
+                    _ => "New folder"
+                };
                 SetStatus(ref _editMessage, $"{action} failed (Windows error {failure.WindowsError}).");
                 break;
         }
@@ -582,6 +695,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             _operations = null;
         }
         _ended = _ended.Clear();
+        var search = _search;
+        _search = null;
+        search?.Stop();
         var request = _request;
         _request = null;
         request?.Cancel();
@@ -591,12 +707,15 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         visit?.Stop.Cancel();
     }
 
-    internal void SetVisibleFolders(IReadOnlyList<string> names) => _visibleFolders = names;
+    internal void SetVisibleFolders(IReadOnlyList<string> names) => _visibleFolders = _search is null ? names : [];
 
     internal string? ChildPath(EntryRow row) =>
         row.Entry.IsDirectory && CanAddress(row) ? System.IO.Path.Combine(Path, row.Name) : null;
 
-    private bool CanAddress(EntryRow row) => _visit?.View.Contains(row, showHiddenFiles()) == true;
+    private bool CanAddress(EntryRow row) => _search is null && _visit?.View.Contains(row, showHiddenFiles()) == true;
+
+    private IReadOnlyList<EntryRow> ListedFor(bool showHidden) =>
+        _search?.Rows(showHidden) ?? _visit?.View.Rows(showHidden) ?? [];
 
     private void Accept(FolderView view, int? historyIndex, long started)
     {
@@ -611,13 +730,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var pathChanged = !StringComparer.Ordinal.Equals(Path, location);
         Path = location;
         var historyChanged = RecordVisit(location, historyIndex);
-        if (pathChanged)
+        var search = _search;
+        _search = null;
+        search?.Stop();
+        if (pathChanged || search is not null)
         {
             _visibleFolders = [];
             _filter = null;
             _quickSearch?.Close();
             SetMarksAndFocus([], null);
         }
+        if (search is not null)
+            PropertyChanged?.Invoke(this, new(nameof(Search)));
         PublishRows(visit);
         // Going up puts the cursor on the folder that was left, as in Total Commander.
         if (pathChanged && _visit == visit && FolderOnTheWay(location, left) is { } child)

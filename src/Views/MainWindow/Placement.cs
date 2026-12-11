@@ -113,6 +113,7 @@ public sealed partial class MainWindow
             _ = Work.ObserveAsync(rename.Model.CloseAsync());
         _synchronize?.Close();
         ViewerWindow.CloseAll();
+        CompareWindow.CloseAll();
         _dialogs.Close();
 #if DEBUG
         _dispatcherWatch.Cancel();
@@ -141,6 +142,8 @@ public sealed partial class MainWindow
             RightRecent = commander.Right.Recent,
             LeftSort = commander.Left.Sort,
             RightSort = commander.Right.Sort,
+            LeftColumns = commander.Left.Columns,
+            RightColumns = commander.Right.Columns,
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter

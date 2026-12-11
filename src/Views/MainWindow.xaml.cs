@@ -52,23 +52,28 @@ public sealed partial class MainWindow : Window
         _operations = new Operations(commander, opening, _dialogs.ConfirmDeleteAsync, ShowNoticeAsync,
             _dialogs.ConfirmTransferAsync);
         commander.ObserveOperations(_operations);
+        var clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync);
         _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync,
             _operations.DeleteAsync, _operations.TransferAsync, EditPath, new CommandActions
             {
-                Clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync),
+                Clipboard = clipboard,
                 Shell = new PanelShell(commander, ShowNoticeAsync),
                 RequestMask = _dialogs.EditMaskAsync,
                 View = path => ViewerWindow.Open(path, this),
                 MultiRename = OpenMultiRenameAsync,
                 SynchronizeFolders = ShowSynchronize,
+                CompareByContent = CompareByContentAsync,
+                RequestFindText = _dialogs.EditFindTextAsync,
                 Listing = new PanelListing(commander, ShowNoticeAsync, PickListingFileAsync),
                 ShowSearchSyntax = _dialogs.ShowSearchSyntaxAsync,
                 ShowAbout = _dialogs.ShowAboutAsync,
+                ChangeAttributes = tab => _operations.ChangeAttributesAsync(tab, _dialogs.EditAttributesAsync),
             });
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
         _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
+        _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
         StatusHost.Children.Add(_status);
@@ -155,7 +160,7 @@ public sealed partial class MainWindow : Window
         var commander = _model.Commander;
         var active = commander.ActiveTab;
         var other = ReferenceEquals(active, commander.Left) ? commander.Right : commander.Left;
-        var model = new Synchronize(new MirrorReviewSource(_operations.ReviewMirrorAsync), _operations.SynchronizeAsync,
+        var model = new Synchronize(_operations.CompareTreesAsync, _operations.SynchronizeAsync,
             active.HasFolder ? new FolderReference(active.Path) : null, other.HasFolder ? other.Path : string.Empty);
         var window = new SynchronizeWindow(model);
         ToolWindow.FollowTheme(window, this);
@@ -209,6 +214,9 @@ public sealed partial class MainWindow : Window
                 case CommandId.CalculatePanelSizes:
                 case CommandId.OpenTerminal:
                 case CommandId.SynchronizeFolders:
+                case CommandId.CompareByContent:
+                case CommandId.NewFile:
+                case CommandId.ChangeAttributes:
                     FileMenu.Items.Add(MenuItem(command));
                     break;
                 case CommandId.CutToClipboard:
@@ -231,6 +239,7 @@ public sealed partial class MainWindow : Window
                     EditMenu.Items.Add(MenuItem(command));
                     break;
                 case CommandId.QuickFilter:
+                case CommandId.FindInPanel:
                 case CommandId.ShowOnlyMarked:
                 case CommandId.HideEqualEntries:
                 case CommandId.ShowAllEntries:
@@ -301,7 +310,7 @@ public sealed partial class MainWindow : Window
         Command = command,
         Text = command.Id is CommandId.Rename or CommandId.Copy or CommandId.Move or CommandId.NewFolder or CommandId.Delete
             or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
-            or CommandId.SaveListing
+            or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
             ? CaptionFor(command.Id) + "…" : CaptionFor(command.Id)
     };
 
@@ -322,7 +331,7 @@ public sealed partial class MainWindow : Window
     [
         CommandId.RefreshFolder, null,
         CommandId.PasteFromClipboard, null,
-        CommandId.NewFolder, null,
+        CommandId.NewFolder, CommandId.NewFile, null,
         CommandId.SelectAll, null,
         CommandId.OpenTerminal, CommandId.OpenFolderInExplorer, CommandId.ShowFolderProperties,
     ]);
@@ -535,6 +544,7 @@ public sealed partial class MainWindow : Window
         CommandId.View => "View",
         CommandId.MultiRename => "Multi-Rename",
         CommandId.SynchronizeFolders => "Synchronize folders",
+        CommandId.CompareByContent => "Compare by content",
         CommandId.Edit => "Edit",
         CommandId.ShowFolderProperties => "Folder properties",
         CommandId.OpenFolderInExplorer => "Open in File Explorer",
@@ -542,7 +552,10 @@ public sealed partial class MainWindow : Window
         CommandId.SaveListing => "Save listing",
         CommandId.SearchSyntax => "Search syntax",
         CommandId.About => "About pSyCo",
+        CommandId.NewFile => "New file",
+        CommandId.ChangeAttributes => "Attributes",
         CommandId.QuickFilter => "Quick filter",
+        CommandId.FindInPanel => "Find in folder",
         CommandId.ShowOnlyMarked => "Show only selected",
         CommandId.HideEqualEntries => "Hide equal entries",
         CommandId.ShowAllEntries => "Show all entries",

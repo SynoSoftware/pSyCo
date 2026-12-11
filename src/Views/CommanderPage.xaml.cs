@@ -61,6 +61,9 @@ public sealed partial class CommanderPage : UserControl
     /// <summary>The empty area of either panel's listing asks for the folder's menu.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
 
+    /// <summary>Files dropped on either panel are to be copied or moved into the folder.</summary>
+    internal event Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string>? FilesDropped;
+
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
     internal Task LoadFoldersAsync() => Task.WhenAll(_first.LoadAsync(), _second.LoadAsync());
@@ -160,6 +163,7 @@ public sealed partial class CommanderPage : UserControl
             }), true);
         panel.ListKeyDown += OnListKey;
         panel.EntryMenuRequested += (target, position) => EntryMenuRequested?.Invoke(target, position);
+        panel.FilesDropped += (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder);
         // The menu acts on the active panel, so the panel the person points at becomes it.
         panel.FolderAreaMenuRequested += (target, position) =>
         {

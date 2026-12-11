@@ -24,6 +24,14 @@ public sealed partial class App : Application
         var arguments = Environment.GetCommandLineArgs()[1..];
         var currentDirectory = Environment.CurrentDirectory;
         var request = StartRequest.Parse(arguments, currentDirectory);
+        // Git's difftool deletes its temporary files when the tool's process ends, so --compare runs in a
+        // process of its own that holds no data folder and ends when its one window closes.
+        if (request.Action is StartAction.Compare compare)
+        {
+            CompareWindow.OpenAlone(new(compare.Left, compare.Right), request.Problems.IsEmpty ? null
+                : "pSyCo could not use part of its command line. " + string.Join(" ", request.Problems));
+            return;
+        }
         // Keep the original data directory for saved tabs and window placement.
         var directories = await Task.Run(() => (
             Data: request.DataFolder ?? Path.Combine(KnownFolder(Environment.SpecialFolder.LocalApplicationData),

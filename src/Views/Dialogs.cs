@@ -20,6 +20,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
     private ContentDialog? _active;
     private bool _closed;
     private string _mask = "*";
+    private string _findText = string.Empty;
 
     static Dialogs()
     {
@@ -33,21 +34,31 @@ internal sealed partial class Dialogs(FrameworkElement host)
     {
         var source = prompt.Source;
         var original = source?.Name ?? string.Empty;
-        var renaming = source is not null;
+        var (title, glyph, action, tip, automation) = prompt.Action switch
+        {
+            EntryNameAction.Rename => ("Rename", CommandIcons.Rename, "Rename", "Give the item this name", "Rename"),
+            EntryNameAction.CreateFile => ("New file", Segoe.FilePlus, "Create",
+                "Create an empty file here and open it in the editor. A file that has this name opens as it is.", "NewFile"),
+            _ => ("New folder", CommandIcons.NewFolder, "Create", "Create the folder here", "NewFolder"),
+        };
         var name = new TextBox { Header = "Name", Text = original, AccessKey = "N", IsSpellCheckEnabled = false };
-        AutomationProperties.SetAutomationId(name, renaming ? "RenameName" : "FolderName");
+        AutomationProperties.SetAutomationId(name, prompt.Action switch
+        {
+            EntryNameAction.Rename => "RenameName",
+            EntryNameAction.CreateFile => "FileName",
+            _ => "FolderName"
+        });
         var issue = new FieldIssue();
-        var glyph = renaming ? CommandIcons.Rename : CommandIcons.NewFolder;
         var dialog = new Dialog
         {
-            Title = renaming ? "Rename" : "New folder",
+            Title = title,
             Glyph = glyph,
             Content = Lines(Fact(prompt.Parent), name, issue.Line),
-            PrimaryButtonText = renaming ? "Rename" : "Create",
+            PrimaryButtonText = action,
             PrimaryGlyph = glyph,
-            PrimaryToolTip = renaming ? "Give the item this name" : "Create the folder here",
+            PrimaryToolTip = tip,
         };
-        AutomationProperties.SetAutomationId(dialog, renaming ? "RenameDialog" : "NewFolderDialog");
+        AutomationProperties.SetAutomationId(dialog, automation + "Dialog");
         name.Loaded += (_, _) =>
         {
             var dot = source is { IsDirectory: false } ? original.LastIndexOf('.') : -1;
@@ -98,6 +109,41 @@ internal sealed partial class Dialogs(FrameworkElement host)
         void Check()
         {
             var valid = NameMask.Parse(names.Text) is not null;
+            dialog.IsPrimaryButtonEnabled = valid;
+            dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name or a wildcard.");
+        }
+    }
+
+    /// <summary>Asks for the names to find in <paramref name="folder"/> and its subfolders. The last text stays for the next question.</summary>
+    internal async Task<string?> EditFindTextAsync(string folder)
+    {
+        var names = new TextBox
+        {
+            Header = "Names", Text = _findText, PlaceholderText = "report *.pdf", AccessKey = "N", IsSpellCheckEnabled = false,
+        };
+        ToolTipService.SetToolTip(names, "Finds names with words that start with the text. Wildcards and Search's syntax work too.");
+        AutomationProperties.SetAutomationId(names, "FindText");
+        var dialog = new Dialog
+        {
+            Title = "Find in folder",
+            Glyph = Segoe.Search,
+            Content = Lines(Fact(folder), names),
+            PrimaryButtonText = "Find",
+            PrimaryGlyph = Segoe.Search,
+            PrimaryToolTip = "Show the matching items of this folder and its subfolders in the panel",
+        };
+        AutomationProperties.SetAutomationId(dialog, "FindInFolderDialog");
+        names.Loaded += (_, _) => names.SelectAll();
+        names.TextChanged += (_, _) => Check();
+        Check();
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary)
+            return null;
+        _findText = names.Text.Trim();
+        return _findText;
+
+        void Check()
+        {
+            var valid = !string.IsNullOrWhiteSpace(names.Text);
             dialog.IsPrimaryButtonEnabled = valid;
             dialog.Footer = valid ? null : new DialogFooter.Detail("Enter a name or a wildcard.");
         }

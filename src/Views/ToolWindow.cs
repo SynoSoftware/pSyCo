@@ -28,10 +28,14 @@ internal static class ToolWindow
         window.AppWindow.SetIcon(Win32Interop.GetIconIdFromIcon(icon.DangerousGetHandle()));
     }
 
-    /// <summary>Gives a window the theme the main window shows, its title bar included.</summary>
-    internal static void FollowTheme(Window window, Window main)
+    /// <summary>
+    /// Gives a window the theme the main window shows, its title bar included. Without a main
+    /// window, it gives the window the application's theme.
+    /// </summary>
+    internal static void FollowTheme(Window window, Window? main)
     {
-        var theme = (main.Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default;
+        var theme = (main?.Content as FrameworkElement)?.ActualTheme
+            ?? (Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light);
         if (window.Content is FrameworkElement root)
             root.RequestedTheme = theme;
         window.AppWindow.TitleBar.PreferredTheme = theme switch
@@ -44,16 +48,18 @@ internal static class ToolWindow
 
     /// <summary>
     /// Sizes a window in effective pixels and centres it on the main window, inside the work area
-    /// of the main window's screen.
+    /// of the main window's screen. Without a main window, it centres the window on its own screen
+    /// in pixels, as the main window places itself before it has a scale.
     /// </summary>
-    internal static void Place(Window window, Window main, int width, int height)
+    internal static void Place(Window window, Window? main, int width, int height)
     {
-        var scale = main.Content?.XamlRoot?.RasterizationScale ?? 1;
-        var area = DisplayArea.GetFromWindowId(main.AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var scale = main?.Content?.XamlRoot?.RasterizationScale ?? 1;
+        var area = DisplayArea.GetFromWindowId((main ?? window).AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
         var size = new SizeInt32(Math.Min((int)(width * scale), area.Width), Math.Min((int)(height * scale), area.Height));
-        var owner = main.AppWindow;
-        var x = owner.Position.X + (owner.Size.Width - size.Width) / 2;
-        var y = owner.Position.Y + (owner.Size.Height - size.Height) / 2;
+        var owner = main is null ? area : new RectInt32(main.AppWindow.Position.X, main.AppWindow.Position.Y,
+            main.AppWindow.Size.Width, main.AppWindow.Size.Height);
+        var x = owner.X + (owner.Width - size.Width) / 2;
+        var y = owner.Y + (owner.Height - size.Height) / 2;
         window.AppWindow.MoveAndResize(new RectInt32(
             Math.Clamp(x, area.X, area.X + area.Width - size.Width),
             Math.Clamp(y, area.Y, area.Y + area.Height - size.Height), size.Width, size.Height));

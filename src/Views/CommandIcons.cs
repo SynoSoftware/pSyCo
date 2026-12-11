@@ -33,6 +33,7 @@ internal static class CommandIcons
         FileOperationKind.Move => Segoe.FolderInput,
         FileOperationKind.Delete => Segoe.Trash2,
         FileOperationKind.Rename => Rename,
+        FileOperationKind.Attributes => Segoe.Tag,
         FileOperationKind.Sync or FileOperationKind.Mirror => Sync,
         _ => Segoe.Files
     };

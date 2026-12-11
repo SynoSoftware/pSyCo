@@ -19,9 +19,22 @@ public sealed record ViewState
     /// <summary>The panel's order; null is the listing's own order, which a file saved before panels kept a sort also gives.</summary>
     public EntrySort? LeftSort { get; init; }
     public EntrySort? RightSort { get; init; }
+
+    /// <summary>The panel's column order and shown columns; null, as in a file saved before panels kept them, is the default.</summary>
+    public PanelColumns? LeftColumns { get; init; }
+    public PanelColumns? RightColumns { get; init; }
     public ImmutableArray<string> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     public double Splitter { get; init; } = 0.5;
+}
+
+/// <summary>
+/// A panel's columns by their table ids: their order, and whether each one shows. The panel's table ignores an id
+/// it does not know, and a column a file does not name keeps its default place and visibility.
+/// </summary>
+public sealed record PanelColumns(ImmutableArray<string> Order, ImmutableDictionary<string, bool> Shown)
+{
+    internal const int Limit = 64;
 }
 
 public sealed record WindowPlacement

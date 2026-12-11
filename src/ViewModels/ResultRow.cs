@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using Syno.Index;
+using Syno.SyCo.Models;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -12,17 +13,6 @@ public sealed class ResultRow : INotifyPropertyChanged
 {
     // An empty name tells a bound cell that every property changed.
     private static readonly PropertyChangedEventArgs Filled = new(string.Empty);
-
-    // FileAttributes has no names for Unpinned (U), Pinned (P) and Recall on data access (M).
-    private static readonly (char Letter, FileAttributes Attribute)[] AttributeLetters =
-    [
-        ('R', FileAttributes.ReadOnly), ('H', FileAttributes.Hidden), ('S', FileAttributes.System),
-        ('D', FileAttributes.Directory), ('A', FileAttributes.Archive), ('V', FileAttributes.IntegrityStream),
-        ('X', FileAttributes.NoScrubData), ('N', FileAttributes.Normal), ('T', FileAttributes.Temporary),
-        ('L', FileAttributes.ReparsePoint), ('C', FileAttributes.Compressed), ('O', FileAttributes.Offline),
-        ('I', FileAttributes.NotContentIndexed), ('E', FileAttributes.Encrypted),
-        ('U', (FileAttributes)0x10_0000), ('P', (FileAttributes)0x8_0000), ('M', (FileAttributes)0x40_0000)
-    ];
 
     private static readonly PropertyChangedEventArgs TakenChanged = new(nameof(IsTaken));
 
@@ -71,22 +61,8 @@ public sealed class ResultRow : INotifyPropertyChanged
     public string Extension => Entry is { IsDirectory: false, Path: { } path } ? Path.GetExtension(path).TrimStart('.') : string.Empty;
 
     /// <summary>The attribute letters in es's order, as gozler prints them.</summary>
-    public string AttributesText
-    {
-        get
-        {
-            if (Entry is not { IsGone: false, Attributes: { } attributes })
-                return string.Empty;
-            Span<char> letters = stackalloc char[AttributeLetters.Length];
-            var count = 0;
-            foreach (var (letter, attribute) in AttributeLetters)
-            {
-                if ((attributes & attribute) != 0)
-                    letters[count++] = letter;
-            }
-            return new string(letters[..count]);
-        }
-    }
+    public string AttributesText => Entry is { IsGone: false, Attributes: { } attributes }
+        ? AttributeLetters.Of(attributes) : string.Empty;
 
     public string FilesText => Entry is { IsGone: false, Details.Files: { } files } ? files.ToString("N0") : string.Empty;
 

@@ -50,8 +50,8 @@ public sealed partial class MainWindow
             case StartAction.Open open:
                 _ = Work.ObserveAsync(OpenPathAsync(open.Path, generation));
                 break;
-            case StartAction.Compare:
-                problems = problems.Add("“--compare” was not used, because this pSyCo has no Compare window yet.");
+            case StartAction.Compare compare:
+                CompareWindow.Open(new(compare.Left, compare.Right), this);
                 break;
         }
         if (!problems.IsEmpty)
