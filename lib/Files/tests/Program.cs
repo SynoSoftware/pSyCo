@@ -10,12 +10,14 @@ if (OperatingSystem.IsWindows())
     await RenameBatchChecks.RunAsync();
     await ChecksumChecks.RunAsync();
     await ArchiveChecks.RunAsync();
+    await AttributeChecks.RunAsync();
     CheckTransferDestination();
     await CheckEntryEditsAsync();
     await CheckDirectMoveAsync();
     await CheckMoveSelectionAsync();
     await CheckMoveMergeAsync();
     await CheckCopySelectionAsync();
+    await CheckFilteredTransferAsync();
     await CheckParallelCopyAsync();
     await CheckMissingDestinationAsync();
     await CheckNamedTransferAsync();
@@ -26,6 +28,7 @@ if (OperatingSystem.IsWindows())
     await CheckReplacementAsync();
     await CheckSyncAsync();
     await CheckMirrorReviewAsync();
+    await TreeComparisonChecks.RunAsync();
     await CheckMirrorCleanupAsync();
     await CheckMirrorOperationAsync();
     await CheckTransferRecoveryAsync();
@@ -1466,6 +1469,16 @@ static async Task CheckEntryEditsAsync()
             "New folder did not trim trailing dots and spaces before creating the entry.");
         Check(await EntryEdits.ApplyAsync(new EntryEdit.CreateFolder(parent, "Reports. ")) is EntryEditOutcome.NameInUse,
             "A trimmed folder name bypassed the collision check.");
+
+        var notes = Path.Combine(parent, "notes.txt");
+        Check(await EntryEdits.ApplyAsync(new EntryEdit.CreateFile(parent, "notes.txt")) is EntryEditOutcome.Applied
+            { Path: var createdFile } && createdFile == notes && new FileInfo(notes).Length == 0,
+            "New file did not create an empty file.");
+        await File.WriteAllTextAsync(notes, "kept");
+        Check(await EntryEdits.ApplyAsync(new EntryEdit.CreateFile(parent, "NOTES.txt")) is EntryEditOutcome.Unchanged &&
+            await File.ReadAllTextAsync(notes) == "kept", "New file replaced or refused an existing file of that name.");
+        Check(await EntryEdits.ApplyAsync(new EntryEdit.CreateFile(parent, "Reports")) is EntryEditOutcome.NameInUse,
+            "New file treated a folder of that name as a file to edit.");
         foreach (var badName in new[] { @"..\Escaped", " . ", "name:stream", "COM¹.txt" })
         {
             Check(await EntryEdits.ApplyAsync(new EntryEdit.CreateFolder(parent, badName)) is EntryEditOutcome.InvalidName,
@@ -1703,6 +1716,116 @@ static async Task CheckCopySelectionAsync()
     {
         root.Delete(recursive: true);
     }
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static async Task CheckFilteredTransferAsync()
+{
+    Check(NameMask.Parse(@"photos\") is null && NameMask.Parse(@"*.*|\") is null && NameMask.Parse(@"*.*|**\") is null &&
+          NameMask.Parse(@"*.*|a\b\") is null && NameMask.Parse(@"*.*|obj\") is { } folders &&
+          folders.Includes("x.txt", isFolder: false) && !folders.Includes("OBJ", isFolder: true) &&
+          folders.Includes("objects", isFolder: true),
+        "The copy filter accepted a folder part it cannot apply, or matched a folder name by part.");
+
+    var root = Directory.CreateTempSubdirectory("pSyCo-FilteredTransfer-");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    try
+    {
+        var from = root.CreateSubdirectory("from");
+        var tree = from.CreateSubdirectory("tree");
+        var sub = tree.CreateSubdirectory("sub");
+        tree.CreateSubdirectory("empty");
+        File.WriteAllText(Path.Join(from.FullName, "a.jpg"), "a");
+        File.WriteAllText(Path.Join(from.FullName, "c.txt"), "cc");
+        File.WriteAllText(Path.Join(tree.FullName, "d.jpg"), "d");
+        File.WriteAllText(Path.Join(tree.FullName, "e.txt"), "eee");
+        File.WriteAllText(Path.Join(sub.FullName, "f.jpg"), "f");
+        ImmutableArray<FolderEntry> selection =
+        [
+            new("a.jpg", FileAttributes.Archive, 1, null),
+            new("c.txt", FileAttributes.Archive, 2, null),
+            new("tree", FileAttributes.Directory, null, null)
+        ];
+        var operations = new FileOperations();
+
+        var included = root.CreateSubdirectory("included").FullName;
+        var copy = operations.StartCopy(new TransferSelection(from.FullName, included, selection, ExistingFiles.UpdateChanged)
+        {
+            Filter = NameMask.Parse("*.jpg")
+        }, deadline.Token);
+        var copied = await copy.Completion.WaitAsync(deadline.Token);
+        Check(copied is { Stopped: false, PreparationFailure: null, Details.Length: 2, Counts: { Completed: 6, LeftOut: 2 } } &&
+              copied.Details.All(static item => item is TransferItem.Edit { Outcome: EntryEditOutcome.Applied } or
+                  TransferItem.Folder { Completed: true }) &&
+              copy.ReadProgress().Progress.BytesSettled == 8 &&
+              File.Exists(Path.Join(included, "a.jpg")) && File.Exists(Path.Join(included, "tree", "d.jpg")) &&
+              File.Exists(Path.Join(included, "tree", "sub", "f.jpg")) && Directory.Exists(Path.Join(included, "tree", "empty")) &&
+              !File.Exists(Path.Join(included, "c.txt")) && !File.Exists(Path.Join(included, "tree", "e.txt")),
+            "A Copy with an include mask copied a file it leaves out, missed a match, or reported left-out files as failures.");
+
+        var excluded = root.CreateSubdirectory("excluded").FullName;
+        var copyRest = await operations.StartCopy(new TransferSelection(from.FullName, excluded, selection, ExistingFiles.UpdateChanged)
+        {
+            Filter = NameMask.Parse(@"*.*|*.txt;SUB\")
+        }, deadline.Token).Completion.WaitAsync(deadline.Token);
+        Check(copyRest is { Stopped: false, Details.Length: 2, Counts: { Completed: 4, LeftOut: 3 } } &&
+              File.Exists(Path.Join(excluded, "a.jpg")) && File.Exists(Path.Join(excluded, "tree", "d.jpg")) &&
+              Directory.Exists(Path.Join(excluded, "tree", "empty")) && !Directory.Exists(Path.Join(excluded, "tree", "sub")) &&
+              !File.Exists(Path.Join(excluded, "c.txt")) && !File.Exists(Path.Join(excluded, "tree", "e.txt")),
+            "A Copy with an exclude mask copied an excluded file or an excluded folder.");
+
+        // The same volume renames a whole folder when nothing is left out, so a filter must walk it instead.
+        var moved = root.CreateSubdirectory("moved").FullName;
+        var move = operations.StartMove(new TransferSelection(from.FullName, moved, selection, ExistingFiles.UpdateChanged)
+        {
+            Filter = NameMask.Parse("*.jpg")
+        }, deadline.Token);
+        var taken = await move.DetachTakenAsync().WaitAsync(deadline.Token);
+        var report = await move.Completion.WaitAsync(deadline.Token);
+        Check(taken is not null && taken.Entries.Select(static entry => entry.Name).SequenceEqual(["a.jpg", "tree"]),
+            "Move took a selected entry that its filter leaves out.");
+        Check(report is { Stopped: false, Details.Length: 2, Counts.LeftOut: 2 } &&
+              report.Details.Any(item => item is TransferItem.Folder { Completed: true, SourceRemoved: false } &&
+                  item.Source == tree.FullName) &&
+              File.Exists(Path.Join(moved, "tree", "d.jpg")) && File.Exists(Path.Join(moved, "tree", "sub", "f.jpg")) &&
+              Directory.Exists(Path.Join(moved, "tree", "empty")) &&
+              File.Exists(Path.Join(tree.FullName, "e.txt")) && File.Exists(Path.Join(from.FullName, "c.txt")) &&
+              !File.Exists(Path.Join(tree.FullName, "d.jpg")) && !Directory.Exists(sub.FullName) &&
+              !Directory.Exists(Path.Join(tree.FullName, "empty")) && !File.Exists(Path.Join(from.FullName, "a.jpg")),
+            "A filtered Move removed a folder that holds left-out files, left a match behind, or kept an emptied folder.");
+
+        // An interrupted filtered Copy continues with the same filter after a restart.
+        var storage = Path.Join(root.FullName, "recovery");
+        var original = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+        var restarted = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+        var source = root.CreateSubdirectory("source").FullName;
+        var target = root.CreateSubdirectory("target").FullName;
+        File.WriteAllText(Path.Join(source, "x.jpg"), "x");
+        File.WriteAllText(Path.Join(source, "y.txt"), "y");
+        File.WriteAllText(Path.Join(source, "conflict.jpg"), "new");
+        File.WriteAllText(Path.Join(target, "conflict.jpg"), "old");
+        var interrupted = original.StartCopy(new TransferSelection(source, target, TransferEntries("x.jpg", "y.txt", "conflict.jpg"),
+            ExistingFiles.Ask) { Filter = NameMask.Parse("*.jpg") }, deadline.Token);
+        await WaitForTransferAsync(interrupted, static progress => progress is { Counts.Completed: 1, Questions.Count: 1 },
+            deadline.Token);
+        await interrupted.StopAsync();
+        Check((await interrupted.Completion.WaitAsync(deadline.Token)).Stopped, "The filtered Copy did not stop.");
+        var saved = (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+        var resumed = restarted.ContinueTransfer(saved, deadline.Token);
+        var waiting = await WaitForTransferAsync(resumed, static progress => progress.Questions.Count == 1, deadline.Token);
+        Check(resumed.Answer(waiting.Questions.Keys.Single(), TransferDecision.KeepBoth), "The continued Copy lost its question.");
+        var done = await resumed.Completion.WaitAsync(deadline.Token);
+        Check(done is { Stopped: false, Counts: { Completed: 1, AlreadyCurrent: 1, LeftOut: 1 } } &&
+              !File.Exists(Path.Join(target, "y.txt")) && File.ReadAllText(Path.Join(target, "conflict (2).jpg")) == "new" &&
+              (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.IsEmpty,
+            "A continued Copy lost its filter, or a left-out file kept its recovery record.");
+    }
+    finally
+    {
+        root.Delete(recursive: true);
+    }
+
+    Console.WriteLine("PASS: copy filter: include and exclude masks, excluded folders, filtered Move, and a continued filtered Copy.");
 }
 
 // Copies between SSDs run on several workers; on a disk with a seek penalty the same contract holds one file at a time.

@@ -146,37 +146,13 @@ internal sealed class MirrorReview : IDisposable
         try
         {
             token.ThrowIfCancellationRequested();
-            var left = OpenParent(source, EntryAccess.Traverse);
-            if (left is EditParentOpen.Failed missingSource)
-                return new MirrorReviewOutcome.Unavailable(missingSource.Outcome);
-            var from = ((EditParentOpen.Opened)left).Parent;
-            using var sourceHandle = from.Handle;
+            if (SynchronizationRoots.Open(source, destination, out var opened) is { } refusal)
+                return new MirrorReviewOutcome.Unavailable(refusal);
+            using var roots = opened!;
             token.ThrowIfCancellationRequested();
-            var right = OpenParent(destination, DirectoryAccess);
-            if (right is EditParentOpen.Failed missingDestination)
-                return new MirrorReviewOutcome.Unavailable(missingDestination.Outcome);
-            var to = ((EditParentOpen.Opened)right).Parent;
-            using var destinationHandle = to.Handle;
-            var error = sourceHandle.ReadIdentity(out var fromId);
-            if (error != 0)
-                return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.Refused(from.Path, error));
-            error = destinationHandle.ReadIdentity(out var toId);
-            if (error != 0)
-                return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.Refused(to.Path, error));
-            if (fromId == toId)
-                return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.DestinationInsideSource(to.Path));
-            if ((CheckFolderDestination(from, to) ?? CheckFolderDestination(to, from)) is { } overlap)
-                return new MirrorReviewOutcome.Unavailable(overlap);
-
-            var fromVolume = OperationVolume.Read(sourceHandle);
-            if (fromVolume is null)
-                return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.UnresolvedPath(from.Path));
-            var toVolume = fromId.Volume == toId.Volume ? fromVolume : OperationVolume.Read(destinationHandle);
-            if (toVolume is null)
-                return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.UnresolvedPath(to.Path));
-            token.ThrowIfCancellationRequested();
-            var turn = queue.Enqueue(OperationLane.Transfers, fromVolume.Devices.Concat(toVolume.Devices));
-            var outcome = await queue.RunAsync(turn, (work, stop) => RetainAsync(new(from, fromId), new(to, toId), work, stop), token)
+            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices);
+            var outcome = await queue.RunAsync(turn, (work, stop) => RetainAsync(new(roots.Source, roots.SourceId),
+                    new(roots.Destination, roots.DestinationId), work, stop), token)
                 .ConfigureAwait(false);
             if (token.IsCancellationRequested && outcome is MirrorReviewOutcome.Available available)
             {

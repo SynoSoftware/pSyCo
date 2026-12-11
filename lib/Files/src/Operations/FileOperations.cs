@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
+using System.Threading.Channels;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -34,6 +36,7 @@ public sealed class FileOperations
     private readonly RenameOperation _renames;
     private readonly ChecksumOperation _checksums;
     private readonly ArchiveOperation _archives;
+    private readonly AttributeOperation _attributes;
     private readonly OperationRecovery? _recovery;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
@@ -54,6 +57,7 @@ public sealed class FileOperations
         _renames = new RenameOperation(recovery, _closing.Token);
         _checksums = new ChecksumOperation(queue);
         _archives = new ArchiveOperation(queue, recovery, recovery is null ? default : _closing.Token);
+        _attributes = new AttributeOperation(queue);
         _recovery = recovery;
     }
 
@@ -193,6 +197,32 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         RequestAsync(stop => MirrorReview.ReadAsync(source, destination, _queue, stop), cancellationToken);
 
+    /// <summary>Compares the source tree with the destination tree by the rule Sync applies, as work of the
+    /// transfer lane. It yields pages while it reads, then one <see cref="TreeComparisonStep.Compared"/> or
+    /// <see cref="TreeComparisonStep.Failed"/>, and it ends without either when it is stopped.</summary>
+    /// <param name="listSame">Lists the files that are the same; otherwise they are only counted.</param>
+    public async IAsyncEnumerable<TreeComparisonStep> CompareTreesAsync(string source, string destination, bool listSame,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pages = Channel.CreateBounded<TreeComparisonStep.Page>(
+            new BoundedChannelOptions(2) { SingleReader = true, SingleWriter = true });
+        var comparing = RequestAsync(token => TreeComparison.ReadAsync(source, destination, listSame, _queue, pages.Writer, token),
+            stop.Token);
+        try
+        {
+            await foreach (var page in pages.Reader.ReadAllAsync(stop.Token).ConfigureAwait(false))
+                yield return page;
+            if (await comparing.ConfigureAwait(false) is { } outcome)
+                yield return outcome;
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await ((Task)comparing).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     /// <remarks>Call after the person confirms replacing any checksum files that exist.</remarks>
     public Operation<ChecksumProgress, ChecksumCreateReport> StartCreateChecksums(ChecksumCreation request,
         CancellationToken cancellationToken = default) =>
@@ -210,6 +240,13 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default) =>
         Submit(() => _archives.Extract(selection, cancellationToken, _transferStop.Token), static operation => operation.Completion,
             operation => Describe(operation, FileOperationKind.Extract, selection.Archive.Path, selection.Destination));
+
+    /// <summary>Sets and clears attributes and the modified time of the selected rows. It waits in the Transfers lane.</summary>
+    /// <remarks>Pass the folder reference captured with the selection. It never enters a link to a folder.</remarks>
+    public Operation<AttributeProgress, AttributeReport> StartChangeAttributes(FolderReference folder,
+        ImmutableArray<FolderEntry> entries, AttributeChange change, CancellationToken cancellationToken = default) =>
+        Submit(() => _attributes.Start(new(folder, entries, change), cancellationToken, _transferStop.Token),
+            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Attributes, folder.Path, null));
 
     /// <remarks>Call after confirming permanent Delete with the selected rows from the captured folder.</remarks>
     public Operation<DeleteProgress, DeleteReport> StartDelete(string folder, ImmutableArray<FolderEntry> entries,

@@ -14,13 +14,22 @@ public sealed record TransferSelection(FolderReference Source, TransferDestinati
 
     public TransferSelection(string Source, string Destination, ImmutableArray<FolderEntry> Entries, ExistingFiles Policy)
         : this(new FolderReference(Source), new TransferDestination.Folder(Destination), Entries, Policy) { }
+
+    /// <summary>Copy or Move takes only the files that match, in the selection and in every folder below it.
+    /// The entries it leaves out stay where they are and are counted in <see cref="TransferCounts.LeftOut"/>.</summary>
+    public NameMask? Filter { get; init; }
 }
 
 internal enum TransferAction { Copy, Move }
 internal abstract record TransferSource(string Path, FileIdentity? Identity)
 {
     internal sealed record Selection(string Path, ImmutableArray<FolderEntry> Entries, FileIdentity? Identity = null)
-        : TransferSource(Path, Identity);
+        : TransferSource(Path, Identity)
+    {
+        internal NameMask? Filter { get; init; }
+
+        internal ImmutableArray<FolderEntry> Taken => Filter?.TakenFrom(Entries) ?? Entries;
+    }
     internal sealed record Folder(string Path, FileIdentity? Identity = null) : TransferSource(Path, Identity);
 }
 
@@ -36,10 +45,11 @@ public abstract record TransferItem(string Source)
     public sealed record Copied(string Source, string Destination, EntryEditOutcome RemovalFailure) : TransferItem(Source);
 }
 
-public readonly record struct TransferCounts(long Completed = 0, long AlreadyCurrent = 0, long Skipped = 0)
+/// <param name="LeftOut">Entries the copy filter left out; a folder it leaves out counts once, without its contents.</param>
+public readonly record struct TransferCounts(long Completed = 0, long AlreadyCurrent = 0, long Skipped = 0, long LeftOut = 0)
 {
-    internal TransferCounts Add(TransferCounts counts) =>
-        new(Completed + counts.Completed, AlreadyCurrent + counts.AlreadyCurrent, Skipped + counts.Skipped);
+    internal TransferCounts Add(TransferCounts counts) => new(Completed + counts.Completed,
+        AlreadyCurrent + counts.AlreadyCurrent, Skipped + counts.Skipped, LeftOut + counts.LeftOut);
 }
 
 /// <summary>The selected work as estimated from the listing and the index.</summary>
@@ -56,7 +66,7 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     /// <summary>The copy that started last, while it runs.</summary>
     public TransferFileProgress? CurrentFile { get; internal init; }
     internal TransferStallWatch.CopyFile? CurrentCopy { get; init; }
-    /// <summary>Known bytes from settled outcomes, including files kept or skipped.</summary>
+    /// <summary>Known bytes from settled outcomes, including files kept, skipped or left out by the filter.</summary>
     /// <remarks>A settled copy adds at least the bytes it made ready, so BytesSettled plus BytesInFlight never
     /// decreases; a failed copy adds only those.</remarks>
     public ulong BytesSettled { get; internal init; }
@@ -104,12 +114,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         CancellationToken laneToken)
     {
         var answers = new TransferAnswers();
-        var source = new TransferSource.Selection(selection.Source.Path, selection.Entries, selection.Source.Identity);
+        var source = new TransferSource.Selection(selection.Source.Path, selection.Entries, selection.Source.Identity)
+        {
+            Filter = selection.Filter
+        };
         var request = new TransferRequest(source, selection.Destination, selection.Policy, action);
         return new TransferRun(answers, (operation, stop) => RunAsync(request, operation, answers, stop), token, laneToken)
         {
             Taken = action == TransferAction.Move
-                ? Task.FromResult<TakenEntries?>(new(selection.Source, selection.Entries)) : null
+                ? Task.FromResult<TakenEntries?>(new(selection.Source, source.Taken)) : null
         };
     }
 
@@ -162,8 +175,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 using var saved = claim!;
                 saved.ObserveRecord(operation.SetRecoveryRecord);
                 var restored = (OperationRecovery.Saved.Transfer)saved.Intent;
-                taken?.TrySetResult(new(new(restored.Source.Path), restored.Entries));
                 var from = restored.DescribeSource();
+                taken?.TrySetResult(new(new(restored.Source.Path), ((TransferSource.Selection)from).Taken));
                 var request = new TransferRequest(from, new TransferDestination.Root(restored.Destination.Path), restored.Policy,
                     kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy);
                 ScopeCaptured?.Invoke(operation, new(operation.Id, kind, request.Source, request.Destination.Path)
@@ -460,9 +473,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     {
         var (_, _, request, progress, answers, outputs, recoveryRecord, continues) = transfer;
         var selection = request.Source as TransferSource.Selection;
-        if (work.HasValue)
+        // The index gives a folder's total with everything below it, so a filter that leaves out
+        // folders has no total: the progress then shows amounts without a percent.
+        if (work.HasValue && selection?.Filter is not { ExcludesFolders: true })
             progress.UpdateInBackground(stop => selection is null ? ReadFolderEstimateAsync(transfer.Source.Path, stop)
-                    : ReadEstimateAsync(transfer.Source.Path, selection.Entries, stop),
+                    : ReadEstimateAsync(transfer.Source.Path, selection.Taken, stop),
                 static (current, estimate) => current with { Estimate = estimate }, token);
         using var stall = work is { } active ? new TransferStallWatch(active, TimeProvider.System, progress) : null;
         using var readAhead = request.Action == TransferAction.Copy ? new DirectoryReadAhead() : null;
@@ -470,7 +485,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             ? new FileHints(client, token) : null;
         var walk = new Walk(request.Policy,
             new Dispatch(request.Action, work, stall, progress, transfer.Reservations, work.HasValue ? transfer.CopyWorkers : 1),
-            answers, token, outputs, recoveryRecord, continues, closing) { Hints = hints };
+            answers, token, outputs, recoveryRecord, continues, closing)
+        {
+            Hints = hints,
+            Filter = (request.Source as TransferSource.Selection)?.Filter
+        };
         try
         {
             var roots = new Folders(transfer.Source, transfer.Target, token, readAhead) { SourceVolume = transfer.SourceVolume };
@@ -633,6 +652,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private SemaphoreSlim? _copySlots;
         private TransferStallWatch.CopyFile? _copied;
         internal FileHints? Hints { get; init; }
+        internal NameMask? Filter { get; init; }
 
         // Dispatched copies and ended folders hold their folders' handles and listing buffers open until
         // they settle, so the window bounds every entry behind the first unsettled copy.
@@ -664,6 +684,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     var entry = entries[index];
                     if (!selected.Add(entry.Name))
                         continue;
+                    if (Filter?.Includes(entry.Name, entry.IsDirectory) == false)
+                    {
+                        LeaveOut(entry, folder: null);
+                        continue;
+                    }
 
                     if (!await PlaceRootAsync(roots, entry, index, destinationName).ConfigureAwait(false) || !await DrainAsync().ConfigureAwait(false))
                         return false;
@@ -755,8 +780,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     }
                     if (await folder.NextAsync(token).ConfigureAwait(false) is { } child)
                     {
-                        if (folder.Folders.Hints?.TryVisit(child) != false)
-                            Place(folder.Folders, child, folder);
+                        if (Filter?.Includes(child.Name, child.IsDirectory) == false)
+                            LeaveOut(child, folder);
+                        else if (folder.Folders.Hints?.TryVisit(child.Name) != false)
+                            Place(folder.Folders, child.Name, folder);
                         if (recoveryRecord?.WriteFailed == true)
                             return true;
                         continue;
@@ -788,7 +815,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             folder.Dispose();
             if (folder.Deferred is { } pending)
+            {
                 pending.Keep = folder.Keep || result is not null;
+                pending.HoldsLeftOut |= folder.HoldsLeftOut;
+            }
             if (result is not null)
                 Record(result, folder.Parent);
         }
@@ -984,14 +1014,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private async Task<bool> FinishAnsweredFoldersAsync(DeferredFolder? folder, bool completed)
         {
+            var heldChild = false;
             while (folder is not null)
             {
                 folder.Keep |= !completed;
+                folder.HoldsLeftOut |= heldChild;
                 if (--folder.Waiting != 0)
                     return true;
 
                 TransferItem result;
-                if (dispatch.Action == TransferAction.Copy || folder.Keep)
+                if (dispatch.Action == TransferAction.Copy || folder.Keep || folder.HoldsLeftOut)
                     result = folder.Report(completed: !folder.Keep);
                 else
                 {
@@ -1010,6 +1042,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 _deferredFolders.Remove(folder);
                 Record(result, folder: null);
                 completed = result is TransferItem.Folder { Completed: true };
+                heldChild = folder.HoldsLeftOut;
                 folder = folder.Parent;
             }
             return true;
@@ -1109,7 +1142,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private bool PlaceHint(Folders folders, FolderTransfer? parent)
         {
             if (folders.Hints is not { } hints || hints.Next() is not { Identity: { } identity } hint ||
-                identity.Volume != folders.SourceVolume ||
+                identity.Volume != folders.SourceVolume || Filter?.Includes(hint.Name, isFolder: false) == false ||
                 CaptureRename(folders.Source, hint.Name, token) is not RenamePreparation.Ready { Rename: var capture })
                 return false;
 
@@ -1313,8 +1346,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return false;
             }
             var placement = names.Reserve(entry, destinationName, isSelfCopy: samePath, read: folders.Read, continues: continues);
+            // A filtered Move walks the folder instead of renaming it, so the entries it leaves out stay.
             var createsFolder = placement is Placement.Create && entry.Kind == TransferKind.Folder &&
-                (dispatch.Action == TransferAction.Copy || capture.Identity.Volume != folders.Target.Identity.Volume);
+                (dispatch.Action == TransferAction.Copy || capture.Identity.Volume != folders.Target.Identity.Volume ||
+                 Filter is not null);
             if (placement is Placement.Merge || createsFolder)
             {
                 var failure = placement is Placement.Numbered numbered
@@ -1684,7 +1719,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private TransferItem Finish(FolderTransfer folder)
         {
-            if (dispatch.Action == TransferAction.Copy || folder.Keep)
+            if (dispatch.Action == TransferAction.Copy || folder.Keep || folder.HoldsLeftOut)
                 return folder.Report(completed: !folder.Keep);
 
             folder.CloseSourceView();
@@ -1761,6 +1796,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var moving = dispatch.Action == TransferAction.Move;
             switch (item)
             {
+                case TransferItem.Folder { Completed: true, SourceRemoved: false } when moving:
+                    Count(new(Completed: 1), bytes, copied);
+                    folder?.HoldLeftOut(item.Source);
+                    return;
                 case TransferItem.Edit { Outcome: EntryEditOutcome.Applied }:
                 case TransferItem.Folder { Completed: true }:
                     Count(new(Completed: 1), bytes, copied);
@@ -1785,6 +1824,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
 
             folder?.Retain(item.Source, skipOnRestart: moving);
+        }
+
+        /// <summary>Counts an entry the copy filter left out. Move keeps its source folder for it.</summary>
+        /// <remarks>A file's size settles, so the amount reaches the estimate; a folder's size is not read.</remarks>
+        private void LeaveOut(FolderEntry entry, FolderTransfer? folder)
+        {
+            if (dispatch.Action == TransferAction.Move)
+                folder?.HoldLeftOut(entry.Name);
+            Count(new(LeftOut: 1), entry.IsDirectory ? null : entry.Size, copied: null);
         }
 
         /// <summary>Counts an outcome and moves its copy's ready bytes from in flight to settled, in one update.</summary>
@@ -1841,6 +1889,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal DeferredFolder? Parent { get; set; }
         internal int Waiting { get; set; }
         internal bool Keep { get; set; }
+        internal bool HoldsLeftOut { get; set; }
 
         internal TransferItem.Folder Report(bool completed) => new(Source, Destination, completed, SourceRemoved: false);
     }
@@ -1861,15 +1910,18 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal DeferredFolder? Deferred { get; set; }
         internal bool Keep { get; private set; }
 
-        internal async ValueTask<string?> NextAsync(CancellationToken token)
+        /// <summary>True when a Move keeps this source folder for entries the copy filter left out.</summary>
+        internal bool HoldsLeftOut { get; private set; }
+
+        internal async ValueTask<FolderEntry?> NextAsync(CancellationToken token)
         {
             while (true)
             {
                 if (await _scan.MoveNextAsync(token).ConfigureAwait(false))
                 {
-                    var name = _scan.Current.Name;
-                    if (_retained?.Contains(name) != true)
-                        return name;
+                    var entry = _scan.Current;
+                    if (_retained?.Contains(entry.Name) != true)
+                        return entry;
                     continue;
                 }
 
@@ -1892,6 +1944,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         }
 
         internal void SkipOnRestart(string source) => (_retained ??= new(StringComparer.Ordinal)).Add(Path.GetFileName(source));
+
+        internal void HoldLeftOut(string source)
+        {
+            HoldsLeftOut = true;
+            SkipOnRestart(source);
+        }
 
         internal TransferItem.Folder Report(bool completed, bool sourceRemoved = false) =>
             new(Folders.Source.Path, Folders.Target.Parent.Path, completed, sourceRemoved);

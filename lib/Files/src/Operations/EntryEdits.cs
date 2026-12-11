@@ -13,6 +13,10 @@ public abstract record EntryEdit
     public sealed record Move(string Parent, string Name, string Destination, string NewName) : EntryEdit;
 
     public sealed record CreateFolder(string Parent, string Name) : EntryEdit;
+
+    /// <summary>Creates an empty file. A file that already has the name is kept as it is and reported as
+    /// <see cref="EntryEditOutcome.Unchanged"/>; a folder with the name is <see cref="EntryEditOutcome.NameInUse"/>.</summary>
+    public sealed record CreateFile(string Parent, string Name) : EntryEdit;
 }
 
 public abstract record EntryEditOutcome
@@ -75,7 +79,9 @@ public static class EntryEdits
     {
         token.ThrowIfCancellationRequested();
         if (edit is EntryEdit.CreateFolder create)
-            return CreateFolder(create.Parent, create.Name, token);
+            return Create(create.Parent, create.Name, folder: true, token);
+        if (edit is EntryEdit.CreateFile file)
+            return Create(file.Parent, file.Name, folder: false, token);
         var (parent, source, typed) = edit switch
         {
             EntryEdit.Rename rename => (rename.Parent, rename.Name, rename.NewName),
@@ -116,7 +122,7 @@ public static class EntryEdits
         }
     }
 
-    private static EntryEditOutcome CreateFolder(string parent, string typed, CancellationToken token)
+    private static EntryEditOutcome Create(string parent, string typed, bool folder, CancellationToken token)
     {
         if (NormalizeName(typed) is not { } name)
             return new EntryEditOutcome.InvalidName(typed);
@@ -128,11 +134,29 @@ public static class EntryEdits
         using var handle = directory.Handle;
         token.ThrowIfCancellationRequested();
         var path = Path.Join(directory.Path, name);
-        var created = handle.CreateChildDirectory(name, ignoreCase: true, writeThrough: false);
-        if (created is EntryOpen.Failed failure)
-            return Outcome(path, failure.WindowsError);
-        using var folder = ((EntryOpen.Opened)created).Entry;
-        return new EntryEditOutcome.Applied(path);
+        var created = folder ? handle.CreateChildDirectory(name, ignoreCase: true, writeThrough: false)
+            : handle.CreateChildFile(name, ignoreCase: true);
+        if (created is EntryOpen.Opened entry)
+        {
+            entry.Entry.Dispose();
+            return new EntryEditOutcome.Applied(path);
+        }
+        var error = ((EntryOpen.Failed)created).WindowsError;
+        // Windows refuses a file over a folder as access denied, not as a name in use.
+        return folder ? Outcome(path, error) : ReadExisting(handle, name) switch
+        {
+            { IsDirectory: true } => new EntryEditOutcome.NameInUse(path),
+            { IsDirectory: false } => new EntryEditOutcome.Unchanged(path),
+            null => Outcome(path, error)
+        };
+    }
+
+    private static EntryTag? ReadExisting(EntryHandle parent, string name)
+    {
+        if (parent.OpenChild(name, EntryAccess.Inspect, new(IgnoreCase: true)) is not EntryOpen.Opened opened)
+            return null;
+        using var entry = opened.Entry;
+        return entry.ReadTag(out var tag) == 0 ? tag : null;
     }
 
     private static RenamePreparation PrepareRename(string requested, string name, CancellationToken token)

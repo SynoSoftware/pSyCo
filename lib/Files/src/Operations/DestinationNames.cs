@@ -195,7 +195,8 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         return new Placement.Replace(existing);
     }
 
-    private static bool MetadataMatches(TransferEntry source, TransferEntry existing) =>
+    /// <summary>Sync's rule for a file that is already current: both are files with the same known size and last write time.</summary>
+    internal static bool MetadataMatches(TransferEntry source, TransferEntry existing) =>
         source.Kind == TransferKind.File && existing.Kind == TransferKind.File &&
         source.Size is not null && source.Modified is not null && source.Size == existing.Size && source.Modified == existing.Modified;
 

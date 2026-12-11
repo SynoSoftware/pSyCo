@@ -14,6 +14,7 @@ internal enum EntryAccess : uint
     List = ReadData | Synchronize,
     Delete = Inspect | 0x00010000,
     DeleteWithAttributes = Delete | 0x00000100,
+    ChangeAttributes = Inspect | 0x00000100,
     GenericWrite = 0x40000000
 }
 
@@ -92,8 +93,9 @@ internal sealed partial class EntryHandle : IDisposable
         OpenNamed(name, EntryAccess.Traverse, new(IgnoreCase: ignoreCase),
             writeThrough ? OpenPurpose.CreateDirectoryWriteThrough : OpenPurpose.CreateDirectory);
 
-    internal EntryOpen CreateChildFile(string name) => OpenNamed(name, EntryAccess.GenericWrite | EntryAccess.Delete | EntryAccess.List,
-        new(Share: FileShare.None), OpenPurpose.CreateFile);
+    internal EntryOpen CreateChildFile(string name, bool ignoreCase = false) => OpenNamed(name,
+        EntryAccess.GenericWrite | EntryAccess.Delete | EntryAccess.List, new(Share: FileShare.None, IgnoreCase: ignoreCase),
+        OpenPurpose.CreateFile);
 
     private EntryOpen OpenNamed(string name, EntryAccess access, EntryOpenOptions options, OpenPurpose purpose)
     {
@@ -428,6 +430,15 @@ internal sealed partial class EntryHandle : IDisposable
 
     internal int WriteLastWriteTime(DateTimeOffset time) =>
         Write(InformationClass.FileBasicInfo, new FILE_BASIC_INFO { LastWriteTime = time.ToFileTime() });
+
+    /// <param name="attributes">Zero leaves the attributes unchanged.</param>
+    /// <param name="lastWriteTime">Null leaves the modified time unchanged.</param>
+    internal int WriteBasicInfo(FileAttributes attributes, DateTimeOffset? lastWriteTime) =>
+        Write(InformationClass.FileBasicInfo, new FILE_BASIC_INFO
+        {
+            FileAttributes = attributes,
+            LastWriteTime = lastWriteTime?.ToFileTime() ?? 0
+        });
 
     internal int SetPosixDisposition() =>
         Write(InformationClass.FileDispositionInfoEx, Delete | PosixSemantics | IgnoreReadOnly);

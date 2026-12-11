@@ -1,0 +1,536 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Threading.Channels;
+
+namespace Syno.Files;
+
+/// <summary>How an entry differs between two compared trees, by the rule that Sync applies.</summary>
+public enum TreeDifference
+{
+    /// <summary>Only the source has it, so Sync copies it.</summary>
+    SourceOnly,
+    /// <summary>Both have the file with another size or last write time, so Sync replaces it.</summary>
+    Changed,
+    Same,
+    /// <summary>Only the destination has it: Sync keeps it and Mirror deletes it.</summary>
+    DestinationOnly,
+    /// <summary>A file on one side and a folder on the other, which Sync and Mirror refuse.</summary>
+    KindConflict,
+    /// <summary>The entry could not be read, or it is a link or another item that Sync does not copy.</summary>
+    NotCompared
+}
+
+/// <summary>One side's facts about a compared entry.</summary>
+/// <param name="Size">A file's size; for a folder that one side alone has, the bytes of the files in it.</param>
+public readonly record struct TreeSide(ulong? Size, DateTimeOffset? Modified);
+
+/// <summary>An entry of a tree comparison, named by its path relative to both roots. A side is null where
+/// that root has no entry of this name. A folder that one side alone has is one entry for all it holds.</summary>
+public sealed record TreeEntry(string Path, bool IsFolder, TreeDifference Difference, TreeSide? Source, TreeSide? Destination)
+{
+    /// <summary>Why a <see cref="TreeDifference.NotCompared"/> entry was not compared.</summary>
+    public EntryEditOutcome? Failure { get; init; }
+}
+
+/// <summary>What a synchronization of the compared trees changes.</summary>
+/// <param name="CopyFiles">The files Sync copies or replaces, including those in folders the destination lacks.</param>
+/// <param name="CopyBytes">The source bytes of those files.</param>
+/// <param name="DestinationOnly">What Mirror deletes, counted as its review counts it.</param>
+public readonly record struct TreeTotals(long CopyFiles, ulong CopyBytes, long Same, long Conflicts, long NotCompared,
+    MirrorTally DestinationOnly);
+
+/// <summary>One delivery of a tree comparison.</summary>
+public abstract record TreeComparisonStep
+{
+    private TreeComparisonStep() { }
+
+    /// <param name="Items">The entries compared so far, listed or not.</param>
+    public sealed record Page(ImmutableArray<TreeEntry> Entries, long Items) : TreeComparisonStep;
+
+    public sealed record Compared(TreeTotals Totals) : TreeComparisonStep;
+
+    /// <summary>The roots could not be compared.</summary>
+    public sealed record Failed(EntryEditOutcome Reason) : TreeComparisonStep;
+}
+
+/// <summary>
+/// Compares a source tree with a destination tree depth first, one entry per step. It holds the
+/// destination listing of each folder on the current branch, never the whole tree, and it counts
+/// the files that are the same and the contents of a folder that one side alone has without listing them.
+/// </summary>
+/// <remarks>Sizes and times come from the folder listings. Sync reads them from each file when it
+/// runs, so a file that is being written can compare differently then.</remarks>
+[SupportedOSPlatform("windows")]
+internal sealed class TreeComparison : IDisposable
+{
+    private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
+    private const int StepsPerTurn = 64;
+    private const int PageLimit = 4096;
+    private static readonly TimeSpan PageInterval = TimeSpan.FromMilliseconds(250);
+    private readonly Stack<Frame> _frames = new();
+    private readonly string _sourceRoot;
+    private readonly string _destinationRoot;
+    private readonly bool _listSame;
+    private readonly ImmutableArray<TreeEntry>.Builder _page = ImmutableArray.CreateBuilder<TreeEntry>();
+    private long _items;
+    private long _copyFiles;
+    private ulong _copyBytes;
+    private long _same;
+    private long _conflicts;
+    private long _notCompared;
+    private MirrorTally _extra;
+
+    private TreeComparison(SynchronizationRoots roots, bool listSame)
+    {
+        _sourceRoot = roots.Source.Path;
+        _destinationRoot = roots.Destination.Path;
+        _listSame = listSame;
+        _frames.Push(new PairFrame(roots.Source.Handle, roots.Destination.Handle, string.Empty));
+    }
+
+    /// <summary>Why the roots themselves could not be read; the comparison then ends.</summary>
+    private EntryEditOutcome? RootFailure { get; set; }
+
+    private TreeTotals Totals => new(_copyFiles, _copyBytes, _same, _conflicts, _notCompared, _extra);
+
+    /// <summary>Compares the trees as work of the transfer lane and writes its pages to <paramref name="pages"/>,
+    /// which it completes.</summary>
+    /// <returns>Null when the comparison was stopped.</returns>
+    internal static Task<TreeComparisonStep?> ReadAsync(string source, string destination, bool listSame, OperationQueue queue,
+        ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token) => Task.Run<TreeComparisonStep?>(async () =>
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (SynchronizationRoots.Open(source, destination, out var opened) is { } refusal)
+                return new TreeComparisonStep.Failed(refusal);
+            using var roots = opened!;
+            token.ThrowIfCancellationRequested();
+            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices);
+            return await queue.RunAsync(turn, (work, stop) => CompareAsync(roots, listSame, work, pages, stop), token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            pages.TryComplete();
+        }
+    });
+
+    private static async Task<TreeComparisonStep?> CompareAsync(SynchronizationRoots roots, bool listSame, OperationWork work,
+        ChannelWriter<TreeComparisonStep.Page> pages, CancellationToken token)
+    {
+        using var stall = new TransferStallWatch(work, TimeProvider.System);
+        using var comparison = new TreeComparison(roots, listSame);
+        var locations = new TransferLocations(roots.Source.Path, roots.Destination.Path);
+        var delivered = Stopwatch.StartNew();
+        try
+        {
+            while (await work.Queue.EnterWorkAsync(work.Turn, token).ConfigureAwait(false))
+            {
+                bool reading;
+                try
+                {
+                    using var watching = stall.Begin(locations);
+                    reading = comparison.Advance(token);
+                }
+                finally
+                {
+                    work.Queue.LeaveWork(work.Turn);
+                }
+
+                // Pages are written outside the turn's work, so a window that reads slowly never holds the disks.
+                if (!reading)
+                {
+                    await pages.WriteAsync(comparison.TakePage(), token).ConfigureAwait(false);
+                    return comparison.RootFailure is { } failure
+                        ? new TreeComparisonStep.Failed(failure) : new TreeComparisonStep.Compared(comparison.Totals);
+                }
+                if (comparison._page.Count >= PageLimit || delivered.Elapsed >= PageInterval)
+                {
+                    await pages.WriteAsync(comparison.TakePage(), token).ConfigureAwait(false);
+                    delivered.Restart();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (OverflowException)
+        {
+            return new TreeComparisonStep.Failed(new EntryEditOutcome.UnresolvedPath(roots.Destination.Path));
+        }
+        return null;
+    }
+
+    /// <summary>Compares up to <see cref="StepsPerTurn"/> entries.</summary>
+    /// <returns>False when the comparison is complete or the roots could not be read.</returns>
+    private bool Advance(CancellationToken token)
+    {
+        for (var step = 0; step < StepsPerTurn && _page.Count < PageLimit; step++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!_frames.TryPeek(out var frame))
+                return false;
+            if (Read(frame))
+                continue;
+            _frames.Pop();
+            frame.Dispose();
+            if (RootFailure is not null)
+                return false;
+            if (frame is CountFrame { IsTop: true, Subtree.IsRead: true } top)
+                ListSubtree(top);
+        }
+        return true;
+    }
+
+    private TreeComparisonStep.Page TakePage() => new(_page.DrainToImmutable(), _items);
+
+    /// <returns>False when the frame has no more entries or could not be read further.</returns>
+    private bool Read(Frame frame)
+    {
+        try
+        {
+            return frame is PairFrame pair ? ReadPair(pair) : ReadCount((CountFrame)frame);
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidDataException or OverflowException)
+        {
+            var reason = Reason(error, Path.Join(frame.ReadsSource ? _sourceRoot : _destinationRoot, frame.Path));
+            if (frame.Path.Length == 0)
+                RootFailure = reason;
+            else
+            {
+                if (frame is CountFrame { IsTop: true } top)
+                    top.Subtree.IsRead = false;
+                NotCompared(frame.Path, isFolder: true, reason);
+            }
+            return false;
+        }
+    }
+
+    private bool ReadPair(PairFrame pair)
+    {
+        switch (pair.Phase)
+        {
+            case PairPhase.Start:
+                var ignoreCase = !pair.Destination.Directory.IsCaseSensitiveDirectory();
+                pair.Start(ignoreCase, ignoreCase && pair.Source.Directory.IsCaseSensitiveDirectory());
+                return true;
+            case PairPhase.Destination:
+                if (!pair.Destination.MoveNext())
+                {
+                    pair.Phase = PairPhase.Source;
+                    return true;
+                }
+                var listed = new Listed(pair.Destination.Current, pair.Destination.Tag);
+                if (!pair.Listed.TryAdd(listed.Entry.Name, listed))
+                {
+                    _items++;
+                    var path = Path.Join(pair.Path, listed.Entry.Name);
+                    NotCompared(path, listed.Entry.IsDirectory, new EntryEditOutcome.NameInUse(Path.Join(_destinationRoot, path)));
+                }
+                return true;
+            case PairPhase.Source:
+                if (!pair.Source.MoveNext())
+                {
+                    pair.Remaining = pair.Listed.Values.GetEnumerator();
+                    pair.Phase = PairPhase.Remaining;
+                    return true;
+                }
+                CompareSource(pair, pair.Source.Current, pair.Source.Tag);
+                return true;
+            default:
+                if (!pair.Remaining.MoveNext())
+                    return false;
+                ListDestinationOnly(pair, pair.Remaining.Current);
+                return true;
+        }
+    }
+
+    private void CompareSource(PairFrame pair, FolderEntry row, EntryTag tag)
+    {
+        _items++;
+        var name = row.Name;
+        var source = TransferEntry.From(row, tag);
+        if (pair.SourceNames?.Add(name) == false)
+        {
+            // Sync refuses a second source name that the destination folder cannot tell apart from the first.
+            var path = Path.Join(pair.Path, name);
+            NotCompared(path, row.IsDirectory, new EntryEditOutcome.NameInUse(Path.Join(_destinationRoot, path)));
+            return;
+        }
+        if (!pair.Listed.Remove(name, out var existing))
+        {
+            ListSourceOnly(pair, source, tag);
+            return;
+        }
+
+        var destination = TransferEntry.From(existing.Entry, existing.Tag);
+        if (source.Kind != destination.Kind)
+        {
+            _conflicts++;
+            List(new(Path.Join(pair.Path, name), IsFolder: true, TreeDifference.KindConflict, Side(source), Side(destination)));
+            return;
+        }
+        switch (source.Kind)
+        {
+            case TransferKind.File when DestinationNames.MetadataMatches(source, destination):
+                _same++;
+                if (_listSame)
+                    List(new(Path.Join(pair.Path, name), IsFolder: false, TreeDifference.Same, Side(source), Side(destination)));
+                break;
+            case TransferKind.File when FileTransfer.IsOrdinaryFile(tag):
+                AddCopy(1, Bytes(source));
+                List(new(Path.Join(pair.Path, name), IsFolder: false, TreeDifference.Changed, Side(source), Side(destination)));
+                break;
+            case TransferKind.Folder:
+                var folder = Path.Join(pair.Path, name);
+                if (TryOpenFolder(pair.Source.Directory, name, tag, readsSource: true, folder) is not { } from)
+                    break;
+                if (TryOpenFolder(pair.Destination.Directory, existing.Entry.Name, existing.Tag, readsSource: false, folder) is not { } to)
+                {
+                    from.Dispose();
+                    break;
+                }
+                _frames.Push(new PairFrame(from, to, folder));
+                break;
+            default:
+                var unsupported = Path.Join(pair.Path, name);
+                NotCompared(unsupported, row.IsDirectory, new EntryEditOutcome.UnsupportedEntry(Path.Join(_sourceRoot, unsupported)));
+                break;
+        }
+    }
+
+    private void ListSourceOnly(PairFrame pair, TransferEntry source, EntryTag tag)
+    {
+        var path = Path.Join(pair.Path, source.Name);
+        switch (source.Kind)
+        {
+            case TransferKind.File when FileTransfer.IsOrdinaryFile(tag):
+                AddCopy(1, Bytes(source));
+                List(new(path, IsFolder: false, TreeDifference.SourceOnly, Side(source), null));
+                break;
+            case TransferKind.Folder:
+                if (TryOpenFolder(pair.Source.Directory, source.Name, tag, readsSource: true, path) is { } folder)
+                    _frames.Push(new CountFrame(folder, path, new Subtree(TreeDifference.SourceOnly, source.Modified, tag.Attributes),
+                        isTop: true));
+                break;
+            default:
+                NotCompared(path, tag.IsDirectory, new EntryEditOutcome.UnsupportedEntry(Path.Join(_sourceRoot, path)));
+                break;
+        }
+    }
+
+    private void ListDestinationOnly(PairFrame pair, Listed extra)
+    {
+        _items++;
+        var entry = TransferEntry.From(extra.Entry, extra.Tag);
+        var path = Path.Join(pair.Path, entry.Name);
+        switch (entry.Kind)
+        {
+            case TransferKind.File:
+                AddExtra(files: 1, folders: 0, Bytes(entry), extra.Tag.Attributes);
+                List(new(path, IsFolder: false, TreeDifference.DestinationOnly, null, Side(entry)));
+                break;
+            case TransferKind.Folder:
+                if (TryOpenFolder(pair.Destination.Directory, entry.Name, extra.Tag, readsSource: false, path) is { } folder)
+                    _frames.Push(new CountFrame(folder, path,
+                        new Subtree(TreeDifference.DestinationOnly, entry.Modified, extra.Tag.Attributes), isTop: true));
+                break;
+            default:
+                // Mirror refuses to review a link in the destination.
+                NotCompared(path, isFolder: true, new EntryEditOutcome.UnsupportedEntry(Path.Join(_destinationRoot, path)));
+                break;
+        }
+    }
+
+    private bool ReadCount(CountFrame frame)
+    {
+        var listing = frame.Listing;
+        if (!listing.MoveNext())
+            return false;
+        _items++;
+        var row = listing.Current;
+        var tag = listing.Tag;
+        var subtree = frame.Subtree;
+        var readsSource = frame.ReadsSource;
+        var entry = TransferEntry.From(row, tag);
+        switch (entry.Kind)
+        {
+            case TransferKind.File when !readsSource || FileTransfer.IsOrdinaryFile(tag):
+                subtree.Files++;
+                subtree.Bytes = checked(subtree.Bytes + Bytes(entry));
+                subtree.Attributes |= tag.Attributes;
+                break;
+            case TransferKind.Folder:
+                var path = Path.Join(frame.Path, row.Name);
+                if (TryOpenFolder(listing.Directory, row.Name, tag, readsSource, path) is not { } folder)
+                    break;
+                subtree.Folders++;
+                subtree.Attributes |= tag.Attributes;
+                _frames.Push(new CountFrame(folder, path, subtree, isTop: false));
+                break;
+            default:
+                var unsupported = Path.Join(frame.Path, row.Name);
+                NotCompared(unsupported, tag.IsDirectory, new EntryEditOutcome.UnsupportedEntry(
+                    Path.Join(readsSource ? _sourceRoot : _destinationRoot, unsupported)));
+                break;
+        }
+        return true;
+    }
+
+    private void ListSubtree(CountFrame top)
+    {
+        var subtree = top.Subtree;
+        var side = new TreeSide(subtree.Bytes, subtree.Modified);
+        if (subtree.Difference == TreeDifference.SourceOnly)
+        {
+            AddCopy(subtree.Files, subtree.Bytes);
+            List(new(top.Path, IsFolder: true, TreeDifference.SourceOnly, side, null));
+        }
+        else
+        {
+            AddExtra(subtree.Files, subtree.Folders + 1, subtree.Bytes, subtree.Attributes);
+            List(new(top.Path, IsFolder: true, TreeDifference.DestinationOnly, null, side));
+        }
+    }
+
+    private EntryHandle? TryOpenFolder(EntryHandle parent, string name, EntryTag listed, bool readsSource, string path)
+    {
+        try
+        {
+            using var entry = Open(parent.OpenChild(name, EntryAccess.Inspect));
+            var error = entry.ReadTag(out var tag);
+            if (error != 0)
+                throw new Win32Exception(error);
+            if (tag.IsDirectory != listed.IsDirectory || tag.IsNameSurrogate)
+                throw new InvalidDataException("The folder changed during the comparison.");
+            return Open(entry.OpenDirectoryView(parent, name, tag, new(DirectoryAccess)));
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidDataException)
+        {
+            NotCompared(path, isFolder: true, Reason(error, Path.Join(readsSource ? _sourceRoot : _destinationRoot, path)));
+            return null;
+        }
+    }
+
+    private static EntryHandle Open(EntryOpen open) => open is EntryOpen.Opened opened ? opened.Entry
+        : throw new Win32Exception(((EntryOpen.Failed)open).WindowsError);
+
+    private static EntryEditOutcome Reason(Exception error, string path) => error is Win32Exception refused
+        ? new EntryEditOutcome.Refused(path, refused.NativeErrorCode) : new EntryEditOutcome.UnresolvedPath(path);
+
+    private static TreeSide Side(TransferEntry entry) =>
+        new(entry.Kind == TransferKind.File && entry.Size is { } size ? (ulong)size : null, entry.Modified);
+
+    private static ulong Bytes(TransferEntry file) => (ulong)file.Size.GetValueOrDefault();
+
+    private void AddCopy(long files, ulong bytes)
+    {
+        _copyFiles += files;
+        _copyBytes = checked(_copyBytes + bytes);
+    }
+
+    private void AddExtra(long files, long folders, ulong bytes, FileAttributes attributes) =>
+        _extra = new MirrorTally(_extra.Files + files, _extra.Folders + folders, checked(_extra.Bytes + bytes))
+        {
+            ProtectedAttributes = _extra.ProtectedAttributes | (attributes & FileOperations.ProtectedAttributes)
+        };
+
+    private void NotCompared(string path, bool isFolder, EntryEditOutcome reason)
+    {
+        _notCompared++;
+        List(new(path, isFolder, TreeDifference.NotCompared, null, null) { Failure = reason });
+    }
+
+    private void List(TreeEntry entry) => _page.Add(entry);
+
+    public void Dispose()
+    {
+        while (_frames.TryPop(out var frame))
+            frame.Dispose();
+    }
+
+    private readonly record struct Listed(FolderEntry Entry, EntryTag Tag);
+
+    private enum PairPhase { Start, Destination, Source, Remaining }
+
+    private abstract class Frame(string path) : IDisposable
+    {
+        /// <summary>The folder's path relative to both roots; empty for the roots.</summary>
+        internal string Path { get; } = path;
+
+        /// <summary>Which root a failure to read this frame now belongs to.</summary>
+        internal abstract bool ReadsSource { get; }
+
+        public abstract void Dispose();
+    }
+
+    /// <summary>A folder that both trees have: the destination's listing first, then the source's
+    /// matched against it, then the destination's entries that no source entry matched.</summary>
+    private sealed class PairFrame(EntryHandle source, EntryHandle destination, string path) : Frame(path)
+    {
+        internal DirectoryScan Source { get; } = new(source);
+        internal DirectoryScan Destination { get; } = new(destination);
+        internal PairPhase Phase { get; set; }
+        internal Dictionary<string, Listed> Listed { get; private set; } = [];
+        internal HashSet<string>? SourceNames { get; private set; }
+        internal Dictionary<string, Listed>.ValueCollection.Enumerator Remaining;
+
+        internal override bool ReadsSource => Phase == PairPhase.Source;
+
+        /// <param name="ignoreCase">The destination folder does not tell names apart by case, as Sync then matches them.</param>
+        /// <param name="foldsSourceNames">The source folder does, so two of its names can match one destination name.</param>
+        internal void Start(bool ignoreCase, bool foldsSourceNames)
+        {
+            Listed = new(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            SourceNames = foldsSourceNames ? new(StringComparer.OrdinalIgnoreCase) : null;
+            Phase = PairPhase.Destination;
+        }
+
+        public override void Dispose()
+        {
+            Source.Dispose();
+            Destination.Dispose();
+            if (Path.Length == 0)
+                return;
+            Source.Directory.Dispose();
+            Destination.Directory.Dispose();
+        }
+    }
+
+    /// <summary>A folder of a subtree that one side alone has, counted into its <see cref="Subtree"/>.</summary>
+    private sealed class CountFrame(EntryHandle folder, string path, Subtree subtree, bool isTop) : Frame(path)
+    {
+        internal DirectoryScan Listing { get; } = new(folder);
+        internal Subtree Subtree { get; } = subtree;
+        internal bool IsTop { get; } = isTop;
+
+        internal override bool ReadsSource => Subtree.Difference == TreeDifference.SourceOnly;
+
+        public override void Dispose()
+        {
+            Listing.Dispose();
+            Listing.Directory.Dispose();
+        }
+    }
+
+    /// <summary>The running count of a folder that one side alone has, listed as one entry once it is read.</summary>
+    private sealed class Subtree(TreeDifference difference, DateTimeOffset? modified, FileAttributes attributes)
+    {
+        internal TreeDifference Difference { get; } = difference;
+        internal DateTimeOffset? Modified { get; } = modified;
+        internal long Files { get; set; }
+        internal long Folders { get; set; }
+        internal ulong Bytes { get; set; }
+        internal FileAttributes Attributes { get; set; } = attributes;
+
+        /// <summary>False when its own folder could not be read; it is then listed as not compared instead.</summary>
+        internal bool IsRead { get; set; } = true;
+    }
+}

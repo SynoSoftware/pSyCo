@@ -8,7 +8,7 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract }
+public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract, Attributes }
 
 public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination);
 
@@ -31,6 +31,7 @@ internal sealed class OperationRecovery(string directory)
     private const int NamedTransferFormat = 5;
     private const int RenameFormat = 6;
     private const int ExtractFormat = 7;
+    private const int FilteredTransferFormat = 8;
     private const int MaxPathLength = 32_767;
     private const int SharingViolation = unchecked((int)0x80070020);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<CompletedTransfer?>> _transfers = new();
@@ -41,8 +42,9 @@ internal sealed class OperationRecovery(string directory)
     {
         var id = Guid.NewGuid();
         var completion = _transfers.GetOrAdd(id, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+        var selection = scope.Source as TransferSource.Selection;
         var saved = new Saved.Transfer(scope.Kind, source, sourceVolume, destination, destinationVolume, policy,
-            scope.Source is TransferSource.Selection selection ? selection.Entries : []) { DestinationName = scope.DestinationName };
+            selection?.Entries ?? []) { DestinationName = scope.DestinationName, Filter = selection?.Filter };
         return new(this, id, saved, token, completion: completion);
     }
 
@@ -276,11 +278,11 @@ internal sealed class OperationRecovery(string directory)
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         var format = reader.ReadInt32();
         if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat or RenameFormat
-            or ExtractFormat))
+            or ExtractFormat or FilteredTransferFormat))
             throw new InvalidDataException("Unknown operation recovery format.");
         var kind = (FileOperationKind)reader.ReadByte();
-        if (!Enum.IsDefined(kind) || (format is HeldDeleteFormat or HeldChildrenFormat) && kind != FileOperationKind.Delete ||
-            format == NamedTransferFormat && kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
+        if (!Enum.IsDefined(kind) || kind == FileOperationKind.Attributes || (format is HeldDeleteFormat or HeldChildrenFormat) && kind != FileOperationKind.Delete ||
+            format is (NamedTransferFormat or FilteredTransferFormat) && kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
             (format == RenameFormat) != (kind == FileOperationKind.Rename) ||
             (format == ExtractFormat) != (kind == FileOperationKind.Extract))
             throw new InvalidDataException("Unknown operation kind.");
@@ -314,12 +316,22 @@ internal sealed class OperationRecovery(string directory)
         }
         var saved = new Saved.Transfer(kind, source, volume,
             ReadRoot(reader, stream), new(ReadText(reader, stream)), ExistingFiles.UpdateChanged, []);
-        if (format == NamedTransferFormat)
+        if (format is NamedTransferFormat or FilteredTransferFormat)
         {
-            var name = ReadText(reader, stream);
-            if (NormalizeName(name) != name)
-                throw new InvalidDataException("Invalid destination name in the transfer record.");
-            saved = saved with { DestinationName = name };
+            // The filtered format writes an empty name when the transfer keeps the entry's own name.
+            var name = ReadText(reader, stream, allowEmpty: format == FilteredTransferFormat);
+            if (name.Length != 0)
+            {
+                if (NormalizeName(name) != name)
+                    throw new InvalidDataException("Invalid destination name in the transfer record.");
+                saved = saved with { DestinationName = name };
+            }
+        }
+        if (format == FilteredTransferFormat)
+        {
+            var filter = NameMask.Parse(ReadText(reader, stream)) ??
+                throw new InvalidDataException("Invalid copy filter in the transfer record.");
+            saved = saved with { Filter = filter };
         }
         if (kind is FileOperationKind.Copy or FileOperationKind.Move)
         {
@@ -327,7 +339,7 @@ internal sealed class OperationRecovery(string directory)
             if (!Enum.IsDefined(policy))
                 throw new InvalidDataException("Unknown existing-file policy.");
             var count = ReadCount(reader, stream, MinimumRowBytes);
-            if (format == NamedTransferFormat && count != 1)
+            if (saved.DestinationName is not null && count != 1)
                 throw new InvalidDataException("A named transfer must have one selected entry.");
             if (!includeSelection)
                 return saved;
@@ -666,10 +678,11 @@ internal sealed class OperationRecovery(string directory)
             internal IReadOnlyDictionary<int, EntryIdentity>? Captures { get; init; }
             internal IReadOnlyDictionary<FragmentEntry, FragmentEntry>? Fragments { get; init; }
             internal string? DestinationName { get; init; }
+            internal NameMask? Filter { get; init; }
             internal string DestinationPath => DestinationName is { } name ? Path.Join(Destination.Path, name) : Destination.Path;
 
             internal TransferSource DescribeSource() => Kind is FileOperationKind.Copy or FileOperationKind.Move
-                ? new TransferSource.Selection(Source.Path, Entries) : new TransferSource.Folder(Source.Path);
+                ? new TransferSource.Selection(Source.Path, Entries) { Filter = Filter } : new TransferSource.Folder(Source.Path);
         }
 
         internal sealed record Delete(TransferRoot Source, VolumeId SourceVolume, IReadOnlyList<DeleteRoot> Roots)
@@ -835,6 +848,7 @@ internal sealed class OperationRecovery(string directory)
                         {
                             Saved.Delete { HeldChildren.Count: > 0 } => HeldChildrenFormat,
                             Saved.Delete { Holds.Count: > 0 } => HeldDeleteFormat,
+                            Saved.Transfer { Filter: not null } => FilteredTransferFormat,
                             Saved.Transfer { DestinationName: not null } => NamedTransferFormat,
                             Saved.Rename => RenameFormat,
                             Saved.Extract => ExtractFormat,
@@ -908,7 +922,12 @@ internal sealed class OperationRecovery(string directory)
             {
                 WriteRoot(writer, transfer.Destination);
                 WriteText(writer, transfer.DestinationVolume.Value);
-                if (transfer.DestinationName is { } name)
+                if (transfer.Filter is { } filter)
+                {
+                    WriteText(writer, transfer.DestinationName ?? string.Empty, allowEmpty: true);
+                    WriteText(writer, filter.Text);
+                }
+                else if (transfer.DestinationName is { } name)
                     WriteText(writer, name);
                 if (transfer.Entries.IsEmpty)
                     return;

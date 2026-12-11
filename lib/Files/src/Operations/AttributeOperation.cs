@@ -1,0 +1,244 @@
+using System.Collections.Immutable;
+using System.ComponentModel;
+using System.Runtime.Versioning;
+
+namespace Syno.Files;
+
+/// <summary>What Attributes changes on each entry. An attribute in neither set keeps each entry's own value.</summary>
+/// <param name="Modified">The new modified date and time; null keeps each entry's own.</param>
+/// <param name="IncludeContents">Also change every entry inside the marked folders. A link to a folder is changed
+/// itself but not entered.</param>
+public sealed record AttributeChange(FileAttributes Set, FileAttributes Clear, DateTimeOffset? Modified, bool IncludeContents)
+{
+    public const FileAttributes Changeable =
+        FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive;
+
+    public bool ChangesNothing => Set == 0 && Clear == 0 && Modified is null;
+}
+
+/// <param name="EstimatedItems">The number of marked entries when no folder contents are included; otherwise null.</param>
+public readonly record struct AttributeProgress(int Items, int? EstimatedItems);
+
+public abstract record AttributeFailure
+{
+    private AttributeFailure() { }
+
+    /// <summary>The entry at the marked name is not the entry that was marked.</summary>
+    public sealed record Changed : AttributeFailure;
+    public sealed record VolumeUnavailable : AttributeFailure;
+    public sealed record Failed(int WindowsError) : AttributeFailure;
+}
+
+public sealed record AttributeIssue(string Path, AttributeFailure Failure);
+
+/// <param name="Items">The entries that now have the requested attributes and date.</param>
+public sealed record AttributeReport(int Items, ImmutableArray<AttributeIssue> Issues, bool Stopped);
+
+internal sealed record AttributeSelection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, AttributeChange Change);
+
+/// <summary>Changes the attributes and the modified time of a captured selection as one turn in the Transfers lane.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed class AttributeOperation(OperationQueue queue)
+{
+    private const int InvalidData = 13;
+    private static readonly AttributeFailure Changed = new AttributeFailure.Changed();
+    private static readonly AttributeFailure VolumeUnavailable = new AttributeFailure.VolumeUnavailable();
+
+    internal Operation<AttributeProgress, AttributeReport> Start(AttributeSelection selection, CancellationToken token,
+        CancellationToken laneToken)
+    {
+        var change = selection.Change;
+        if ((change.Set & change.Clear) != 0 || ((change.Set | change.Clear) & ~AttributeChange.Changeable) != 0)
+            throw new ArgumentException("Attributes sets or clears only Read-only, Hidden, System and Archive, each in one direction.",
+                nameof(selection));
+        return new((operation, stop) => RunAsync(selection, operation, stop), token, laneToken);
+    }
+
+    private async Task<AttributeReport> RunAsync(AttributeSelection selection,
+        Operation<AttributeProgress, AttributeReport> operation, CancellationToken token)
+    {
+        var (folder, entries, change) = selection;
+        if (token.IsCancellationRequested || entries.IsDefaultOrEmpty)
+            return new(0, [], token.IsCancellationRequested);
+
+        var opened = EntryHandle.OpenParent(folder.Path);
+        if (opened is EntryOpen.Failed failure)
+            return Refused(folder.Path, new AttributeFailure.Failed(failure.WindowsError));
+        using var parent = ((EntryOpen.Opened)opened).Entry;
+        var volume = OperationVolume.Read(parent);
+        if (volume is null)
+            return Refused(folder.Path, VolumeUnavailable);
+        if (folder.Identity is { } expected)
+        {
+            var error = parent.ReadIdentity(out var actual);
+            if (error != 0)
+                return Refused(folder.Path, new AttributeFailure.Failed(error));
+            if (volume.VolumeGuid != expected.Volume || actual.FileId != expected.FileId)
+                return Refused(folder.Path, Changed);
+        }
+
+        if (!change.IncludeContents || !entries.Any(static entry => entry.IsDirectory))
+            operation.Update(entries.Length, static (progress, total) => progress with { EstimatedItems = total });
+        var id = queue.Enqueue(OperationLane.Transfers, volume.Devices, operation.Id);
+        return await queue.RunAsync(id, (work, stop) =>
+            Task.FromResult(new Walk(work, change, volume.VolumeGuid, operation).Run(parent, folder.Path, entries, stop)), token)
+            .ConfigureAwait(false);
+    }
+
+    private static AttributeReport Refused(string path, AttributeFailure failure) => new(0, [new(path, failure)], Stopped: false);
+
+    /// <summary>Changes the marked entries, and with <see cref="AttributeChange.IncludeContents"/> the entries below
+    /// each marked folder, depth first. Each step holds the turn, so a pause or a yield waits between entries.</summary>
+    private sealed class Walk(OperationWork work, AttributeChange change, Guid? volume,
+        Operation<AttributeProgress, AttributeReport> operation)
+    {
+        private readonly ImmutableArray<AttributeIssue>.Builder _issues = ImmutableArray.CreateBuilder<AttributeIssue>();
+        private readonly Stack<Folder> _folders = new();
+        private int _items;
+
+        internal AttributeReport Run(EntryHandle parent, string parentPath, ImmutableArray<FolderEntry> entries,
+            CancellationToken stop)
+        {
+            var stopped = false;
+            try
+            {
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var entry in entries)
+                {
+                    if (!names.Add(entry.Name))
+                        continue;
+                    Enter(stop);
+                    try
+                    {
+                        Change(parent, Path.Join(parentPath, entry.Name), entry.Name, entry.Identity);
+                    }
+                    finally
+                    {
+                        work.Queue.LeaveWork(work.Turn);
+                    }
+                    ChangeContents(stop);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                stopped = true;
+            }
+            finally
+            {
+                while (_folders.TryPop(out var folder))
+                    folder.Dispose();
+            }
+            return new(_items, _issues.ToImmutable(), stopped);
+        }
+
+        private void ChangeContents(CancellationToken stop)
+        {
+            while (_folders.TryPeek(out var folder))
+            {
+                Enter(stop);
+                try
+                {
+                    if (Next(folder) is { } row)
+                        Change(folder.View, Path.Join(folder.Path, row.Name), row.Name, listed: null);
+                    else
+                        _folders.Pop().Dispose();
+                }
+                finally
+                {
+                    work.Queue.LeaveWork(work.Turn);
+                }
+            }
+        }
+
+        private void Enter(CancellationToken stop)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (!work.Queue.EnterWorkAsync(work.Turn, stop).AsTask().GetAwaiter().GetResult())
+                throw new OperationCanceledException(stop);
+        }
+
+        private void Change(EntryHandle container, string path, string name, FileIdentity? listed)
+        {
+            var opened = container.OpenChild(name, EntryAccess.ChangeAttributes);
+            if (opened is EntryOpen.Failed failure)
+            {
+                Record(path, new AttributeFailure.Failed(failure.WindowsError));
+                return;
+            }
+
+            using var entry = ((EntryOpen.Opened)opened).Entry;
+            if (listed is { } expected && CheckIdentity(entry, expected) is { } refused)
+            {
+                Record(path, refused);
+                return;
+            }
+            var error = entry.ReadTag(out var tag);
+            if (error == 0)
+            {
+                // Windows reports Normal only for an entry without other attributes, and accepts it only alone.
+                var current = tag.Attributes & ~FileAttributes.Normal;
+                var attributes = (current & ~change.Clear) | change.Set;
+                if (attributes != current || change.Modified is not null)
+                    error = entry.WriteBasicInfo(attributes == current ? 0 : attributes == 0 ? FileAttributes.Normal : attributes,
+                        change.Modified);
+            }
+            if (error != 0)
+            {
+                Record(path, new AttributeFailure.Failed(error));
+                return;
+            }
+
+            _items++;
+            operation.Update(1, static (progress, count) => progress with { Items = progress.Items + count });
+            if (!change.IncludeContents || !tag.IsDirectory || tag.IsNameSurrogate)
+                return;
+            var view = entry.OpenDirectoryView(container, name, tag, new(EntryAccess.List));
+            if (view is EntryOpen.Failed unavailable)
+                Record(path, new AttributeFailure.Failed(unavailable.WindowsError));
+            else
+                _folders.Push(new Folder(((EntryOpen.Opened)view).Entry, path));
+        }
+
+        private AttributeFailure? CheckIdentity(EntryHandle entry, FileIdentity listed)
+        {
+            if (volume is not { } local)
+                return VolumeUnavailable;
+            if (local != listed.Volume)
+                return Changed;
+            var error = entry.ReadIdentity(out var actual);
+            return error != 0 ? new AttributeFailure.Failed(error) : actual.FileId != listed.FileId ? Changed : null;
+        }
+
+        private FolderEntry? Next(Folder folder)
+        {
+            try
+            {
+                return folder.Scan.MoveNext() ? folder.Scan.Current : null;
+            }
+            catch (Win32Exception error)
+            {
+                Record(folder.Path, new AttributeFailure.Failed(error.NativeErrorCode));
+            }
+            catch (InvalidDataException)
+            {
+                Record(folder.Path, new AttributeFailure.Failed(InvalidData));
+            }
+            return null;
+        }
+
+        private void Record(string path, AttributeFailure failure) => _issues.Add(new(path, failure));
+    }
+
+    private sealed class Folder(EntryHandle view, string path) : IDisposable
+    {
+        internal EntryHandle View { get; } = view;
+        internal string Path { get; } = path;
+        internal DirectoryScan Scan { get; } = new(view);
+
+        public void Dispose()
+        {
+            Scan.Dispose();
+            View.Dispose();
+        }
+    }
+}
