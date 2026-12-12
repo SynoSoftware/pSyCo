@@ -54,40 +54,18 @@ internal sealed class RenamePlan
         }
     }
 
-    /// <summary>
-    /// The rows the rule reads: each entry as it is on disk, or, for an entry that earlier steps named, that name in
-    /// the folder it names. The lookup leaves out the names on disk of those entries, because Rename moves them away.
-    /// </summary>
-    internal static (ImmutableArray<RenameRow> Rows, RenameNameLookup Known) Sources(ImmutableArray<RenameItem> items,
-        ImmutableDictionary<RenameItem, string> steps, RenameNameLookup known)
-    {
-        if (steps.IsEmpty)
-            return (ImmutableArray.CreateRange(items, static item => item.Row), known);
-        var rows = ImmutableArray.CreateBuilder<RenameRow>(items.Length);
-        var moved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in items)
-        {
-            if (!steps.TryGetValue(item, out var step))
-            {
-                rows.Add(item.Row);
-                continue;
-            }
-            moved.Add(Path.Join(item.Row.Parent, item.OldName));
-            var separator = step.LastIndexOf('\\');
-            var entry = item.Row.Entry with { Name = step[(separator + 1)..] };
-            rows.Add(separator < 0 ? item.Row with { Entry = entry }
-                : item.Row with { Parent = Path.GetFullPath(Path.Join(item.Row.Parent, step[..separator])), Entry = entry });
-        }
-        return (rows.MoveToImmutable(), (directory, name) => !moved.Contains(Path.Join(directory, name)) && known(directory, name));
-    }
+    /// <summary>The rows the rule reads: each entry as it is on disk, with the name that earlier steps gave it.</summary>
+    internal static ImmutableArray<RenameRow> Sources(ImmutableArray<RenameItem> items, ImmutableDictionary<RenameItem, string> steps) =>
+        ImmutableArray.CreateRange(items, item => steps.TryGetValue(item, out var step) ? item.Row with { Step = step } : item.Row);
 
     /// <summary>
-    /// Joins the engine's preview with the earlier steps and the names the person typed. A typed name passes the
-    /// checks of a typed name; one that another entry takes is numbered by the engine at Rename, which the row says.
+    /// Joins the engine's preview with the earlier steps and the names the person typed. A row the rule cannot name
+    /// keeps the name of the step before. A typed name passes the checks of a typed name; one that another entry takes
+    /// is numbered by the engine at Rename, which the row says.
     /// </summary>
-    internal static RenamePlan Build(ImmutableArray<RenameItem> items, ImmutableArray<RenameRow> sources,
-        ImmutableArray<RenameName> names, ImmutableDictionary<RenameItem, string> steps,
-        ImmutableDictionary<RenameItem, string> edits, RenameNameLookup known, CancellationToken token)
+    internal static RenamePlan Build(ImmutableArray<RenameItem> items, ImmutableArray<RenameName> names,
+        ImmutableDictionary<RenameItem, string> steps, ImmutableDictionary<RenameItem, string> edits, RenameNameLookup known,
+        CancellationToken token)
     {
         var finals = names.ToBuilder();
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -96,11 +74,10 @@ internal sealed class RenamePlan
         for (var index = 0; index < items.Length; index++)
         {
             var item = items[index];
-            if (steps.TryGetValue(item, out var step))
+            if (finals[index] is RenameName.Invalid { Error: var error } && steps.TryGetValue(item, out var step))
             {
-                if (finals[index] is RenameName.Invalid { Error: var error })
-                    (kept ??= [])[index] = error;
-                finals[index] = Compose(item, sources[index].Parent, step, finals[index]);
+                (kept ??= [])[index] = error;
+                finals[index] = Named(item, step);
             }
             if (edits.TryGetValue(item, out var typed))
                 finals[index] = RenameBatch.ReadEdit(typed) is { } relative
@@ -145,23 +122,8 @@ internal sealed class RenamePlan
         return new(items, finals.ToImmutable(), views.MoveToImmutable());
     }
 
-    /// <summary>
-    /// The rule's name for an entry that earlier steps named, as a path below the entry's folder on disk. A row the
-    /// rule keeps, or cannot name, keeps the name of the step before.
-    /// </summary>
-    private static RenameName Compose(RenameItem item, string sourceParent, string step, RenameName name) => name switch
-    {
-        RenameName.Changed changed => Named(item, Below(item, sourceParent, changed.RelativePath)),
-        RenameName.Numbered numbered => Named(item, Below(item, sourceParent, numbered.RelativePath)) is RenameName.Changed { RelativePath: var path }
-            ? new RenameName.Numbered(path, Below(item, sourceParent, numbered.RequestedPath)) : new RenameName.Unchanged(),
-        _ => Named(item, step),
-    };
-
     private static RenameName Named(RenameItem item, string relative) =>
         relative == item.OldName ? new RenameName.Unchanged() : new RenameName.Changed(relative);
-
-    private static string Below(RenameItem item, string sourceParent, string relative) => sourceParent == item.Row.Parent
-        ? relative : Path.GetRelativePath(item.Row.Parent, Path.GetFullPath(Path.Join(sourceParent, relative)));
 
     private static string? TargetOf(RenameName name) => name switch
     {
@@ -839,9 +801,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 Clipboard = clipboard,
                 Variables = _variables,
             };
-            var (sources, lookup) = await Task.Run(() => RenamePlan.Sources(items, steps, known), token);
-            var names = await rule.PreviewAsync(sources, context, lookup, token);
-            var plan = await Task.Run(() => RenamePlan.Build(items, sources, names, steps, edits, lookup, token), token);
+            var sources = await Task.Run(() => RenamePlan.Sources(items, steps), token);
+            var names = await rule.PreviewAsync(sources, context, known, token);
+            var plan = await Task.Run(() => RenamePlan.Build(items, names, steps, edits, known, token), token);
             if (version != _version)
                 return false;
             Show(plan, version);

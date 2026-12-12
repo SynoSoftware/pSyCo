@@ -32,6 +32,8 @@ public sealed partial class App : Application
             var data = request.DataFolder ?? await Task.Run(() => Path.Combine(
                 KnownFolder(Environment.SpecialFolder.LocalApplicationData), "SynapseCommander"));
             Strings.Apply((await PreferencesFile.OpenAsync(data)).Current.Language);
+            // It reads the view state for the Compare choices and never writes it: the main process owns that file.
+            ViewModels.CompareDocument.Choices = (await new ViewStateFile(data).LoadAsync()).State.Compare;
             CompareWindow.OpenAlone(new(compare.Left, compare.Right),
                 request.Problems.IsEmpty ? null : MainWindow.ProblemNotice(request.Problems));
             return;

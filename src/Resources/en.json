@@ -351,7 +351,11 @@
     "compare_needs_two": "Compare by content needs two files. Select two files, or put the cursor on a file that the other panel's folder also holds.",
     "compare_tool_failed": "Couldn’t start the comparison tool “{0}”. {1}",
     "unpack_folder": "{0} files",
-    "format_tar_gzip": "TGZ (TAR with gzip)"
+    "format_tar_gzip": "TGZ (TAR with gzip)",
+    "index_values_missing_one": "{0:N0} entry shows no value from the index. {1}",
+    "index_values_missing_other": "{0:N0} entries show no value from the index. {1}",
+    "index_values_not_indexed": "The index doesn't cover them.",
+    "index_values_pending": "The index hasn't read them yet."
   },
   "tabs": {
     "left_strip": "Left folder tabs",
@@ -432,7 +436,10 @@
     "size": "Size",
     "modified": "Date modified",
     "attributes": "Attributes",
-    "folder_size": "Folder"
+    "folder_size": "Folder",
+    "date_today": "Today {0}",
+    "date_yesterday": "Yesterday {0}",
+    "date_tomorrow": "Tomorrow {0}"
   },
   "operations": {
     "pause": "Pause",
@@ -620,7 +627,10 @@
     "archive_needs_password": "“{0}” stays closed without its password.",
     "not_an_archive": "“{0}” isn’t an archive that pSyCo can read.",
     "archive_read_failed": "Couldn’t read “{0}”: {1}",
-    "archive_unreadable": "Couldn’t read “{0}”."
+    "archive_unreadable": "Couldn’t read “{0}”.",
+    "interrupted_filter": "Only files of this type: {0}",
+    "left_source_after_comparison_one": "{0:N0} listed item was no longer in the source, so it was not copied",
+    "left_source_after_comparison_other": "{0:N0} listed items were no longer in the source, so they were not copied"
   },
   "outcomes": {
     "replacement": "A file with this name exists",
@@ -768,7 +778,7 @@
     "filter_key": "O",
     "filter_placeholder": "All files",
     "filter_placeholder_last": "All files · Down: {0}",
-    "filter_tip": "Separate names with a semicolon. Names after | are left out, and a name ending in \\ is a folder: *.*|*.bak;obj\\",
+    "filter_tip": "Separate names with a semicolon. Names after | are left out, and a name ending in \\ is a folder: *.*|*.bak;obj\\ End with |**\\ to leave out folders that would stay empty.",
     "keep_folders": "Keep folders",
     "keep_folders_key": "K",
     "keep_folders_tip": "Rebuild each item’s folders below {0} at the destination, instead of putting every item in one folder.",
@@ -944,8 +954,6 @@
     "clear_tip": "Clear filters",
     "location": "Location",
     "location_key": "L",
-    "location_placeholder": "Everywhere",
-    "location_tip": "The folder to search in; empty searches everywhere (Alt+L)",
     "browse_tip": "Choose the folder to search in",
     "direct_children": "Only directly in this folder",
     "direct_children_key": "D",
@@ -997,17 +1005,11 @@
     "attributes_key": "T",
     "attribute_any": "Any",
     "attribute_hidden": "Hidden",
-    "attribute_not_hidden": "Not hidden",
     "attribute_system": "System",
-    "attribute_not_system": "Not system",
     "attribute_read_only": "Read-only",
-    "attribute_not_read_only": "Not read-only",
     "attribute_link": "Link",
-    "attribute_not_link": "Not a link",
     "attribute_compressed": "Compressed",
-    "attribute_not_compressed": "Not compressed",
     "attribute_encrypted": "Encrypted",
-    "attribute_not_encrypted": "Not encrypted",
     "results_name": "Search results",
     "column_name": "Name",
     "column_path": "Path",
@@ -1072,7 +1074,15 @@
     "totals_folders_one": "{0:N0} folder",
     "totals_folders_other": "{0:N0} folders",
     "totals_unread": "{0:N0} not read yet",
-    "totals_gone": "{0:N0} gone"
+    "totals_gone": "{0:N0} gone",
+    "everywhere": "Everywhere",
+    "location_indexing": "{0} (indexing)",
+    "location_not_updating": "{0} (not updating)",
+    "location_not_indexed": "{0} (not indexed)",
+    "attribute_only": "Only",
+    "attribute_exclude": "Exclude",
+    "close_inspector": "Close inspector",
+    "copy_path_tip": "Copy the full path of each selected entry"
   },
   "export": {
     "csv": "Comma-separated values",
@@ -1326,7 +1336,29 @@
     "undone_one": "Undid the rename of {0:N0} entry.",
     "undone_other": "Undid the renames of {0:N0} entries.",
     "not_undone_one": "{0:N0} couldn't be undone.",
-    "not_undone_other": "{0:N0} couldn't be undone."
+    "not_undone_other": "{0:N0} couldn't be undone.",
+    "rules": "Rules",
+    "rules_key": "R",
+    "rules_tip": "Show or hide the rules",
+    "regex_help": "Regular expressions",
+    "regex_help_tip": "Show the syntax of Search for and Replace with while Regular expression is on",
+    "regex_title": "Regular expressions",
+    "regex_any_character": "Any character.",
+    "regex_any_times": "The character before it, any number of times.",
+    "regex_once_or_more": "The character before it, once or more.",
+    "regex_optional": "The character before it, or none.",
+    "regex_set": "One of a, b and c; one of a to z.",
+    "regex_classes": "A digit; a space or a tab; a letter, a digit or _.",
+    "regex_anchors": "The start of the name; its end.",
+    "regex_either": "a or b.",
+    "regex_group": "A group, whose text Replace with can insert.",
+    "regex_named_group": "A group with a name.",
+    "regex_group_text": "The text of group 1 to 9.",
+    "regex_named_group_text": "The text of the group with this name.",
+    "regex_case": "The next group in UPPERCASE, in lowercase, or with a capital first letter.",
+    "regex_case_unchanged": "The next group as it is.",
+    "regex_dollar": "A dollar sign.",
+    "regex_unsupported": "Look-around and backreferences do not work, as in Search's regex:."
   },
   "synchronize": {
     "source": "Source",
@@ -1443,7 +1475,9 @@
     "detail_changed": "It changed while it was compared. Compare again.",
     "row_name": "{0} {1}",
     "row_name_detail": "{0} {1}. {2}",
-    "folder": "Folder"
+    "folder": "Folder",
+    "content_compared_one": "content of {1:N0} of {0:N0} file compared ({2} of {3})",
+    "content_compared_other": "content of {1:N0} of {0:N0} files compared ({2} of {3})"
   },
   "viewer": {
     "title": "{0} – View",
@@ -1553,7 +1587,7 @@
     "save_left_as": "Save left as…",
     "save_right": "Save right",
     "save_right_as": "Save right as…",
-    "find_tip": "Find text in either file",
+    "find_tip": "Find text or bytes in either file",
     "options_tip": "How the files compare, their encodings, and Swap sides",
     "case_sensitive": "Case sensitive",
     "ignore_repeated_spaces": "Ignore repeated spaces",
@@ -1602,7 +1636,6 @@
     "copy_failed": "Couldn’t copy to {0}. {1}",
     "undid": "Undid the last change",
     "redid": "Redid the last undone change",
-    "find_needs_text": "Find works on text. These files compare as Hex.",
     "left": "left",
     "right": "right",
     "left_start": "Left",
@@ -1624,7 +1657,19 @@
     "read_only_size": "{0} is larger than {1:N0} MB, so it is read-only.",
     "read_only_encoding": "{0} would not save back to the same bytes in its encoding, so it is read-only.",
     "read_only_line_break": "{0} holds a character that breaks a line, such as a form feed, so it is read-only.",
-    "names_and": "{0} and {1}"
+    "names_and": "{0} and {1}",
+    "resync": "Resync from here",
+    "resync_tip": "Choose this line, then a line on the other side, so the two lines show in one row",
+    "clear_resync": "Clear resync",
+    "resync_needs_text": "Resync works on text. These files compare as Hex.",
+    "no_left_line": "This row has no left line to choose.",
+    "no_right_line": "This row has no right line to choose.",
+    "left_line_chosen": "Left line {0} is chosen. Now choose Resync from here on a right line.",
+    "right_line_chosen": "Right line {0} is chosen. Now choose Resync from here on a left line.",
+    "lines_paired": "Left line {0} and right line {1} now show in one row.",
+    "paired_lines_one": "{0:N0} pair of lines is set by Resync.",
+    "paired_lines_other": "{0:N0} pairs of lines are set by Resync.",
+    "find_failed": "Couldn’t search the files. {0}"
   },
   "settings": {
     "general": "General",
@@ -1652,7 +1697,7 @@
     "sign_in_unreadable": "pSyCo could not read its sign-in entry. {0}",
     "global_shortcuts": "Shortcuts from any program",
     "check_for_updates": "Check for updates automatically",
-    "check_for_updates_description": "Once a day, at start, pSyCo asks GitHub for a newer release and shows one in the status bar.",
+    "check_for_updates_description": "Once a day, at start and when you turn this on, pSyCo asks GitHub for a newer release and shows one in the status bar.",
     "context_menu": "Context menu",
     "editor": "Editor",
     "viewer": "Viewer",
@@ -1672,7 +1717,10 @@
     "deletes_per_device": "Deletes per device",
     "per_device": "Enter a number from 1 to {0}.",
     "drives_and_service": "Drives and service",
-    "index_service": "Index service"
+    "index_service": "Index service",
+    "date_relative": "Today and Yesterday by name",
+    "verify_copies": "Verify copies",
+    "verify_copies_description": "Copy and Move start with Verify on, which reads each copy back and takes about twice as long."
   },
   "shortcuts": {
     "filter_placeholder": "Filter by name or key",

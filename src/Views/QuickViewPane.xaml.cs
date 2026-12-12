@@ -61,6 +61,27 @@ public sealed partial class QuickViewPane : UserControl
         ToolTipService.SetToolTip(Caption, keys);
     }
 
+    /// <summary>Shows the pane's own buttons, which run the host's acts: Close in the heading, and Open, Locate and
+    /// Copy beside the status line. Quick View asks for none, so it shows none.</summary>
+    internal void ShowActions(PaneActions actions)
+    {
+        CloseButton.Visibility = Visibility.Visible;
+        Actions.Visibility = Visibility.Visible;
+        CloseButton.Click += (_, _) => actions.Close();
+        OpenEntryButton.Click += (_, _) => actions.Open();
+        LocateButton.Click += (_, _) => actions.Locate();
+        CopyPathButton.Click += (_, _) => actions.Copy();
+    }
+
+    /// <param name="canAct">Open and Locate can act on the shown entry.</param>
+    /// <param name="canCopy">Copy has a selected entry whose path it can copy.</param>
+    internal void EnableActions(bool canAct, bool canCopy)
+    {
+        OpenEntryButton.IsEnabled = canAct;
+        LocateButton.IsEnabled = canAct;
+        CopyPathButton.IsEnabled = canCopy;
+    }
+
     /// <summary>Sets the text that code builds in the current language. The preview stays; nothing is read again.</summary>
     private void ApplyText()
     {
@@ -161,3 +182,6 @@ public sealed partial class QuickViewPane : UserControl
 
     private static Visibility Shows(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
 }
+
+/// <summary>The host's acts that the pane's own buttons run, so each act keeps one implementation.</summary>
+internal sealed record PaneActions(Action Close, Action Open, Action Locate, Action Copy);

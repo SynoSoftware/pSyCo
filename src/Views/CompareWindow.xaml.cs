@@ -40,6 +40,8 @@ public sealed partial class CompareWindow : Window
     private readonly List<MenuFlyoutSubItem> _otherCodePages = [];
     private readonly Rectangle _leftCaret = NewCaret();
     private readonly Rectangle _rightCaret = NewCaret();
+    private readonly MenuFlyoutItem _resyncItem = new();
+    private readonly MenuFlyoutItem _clearResyncItem = new();
     private (CompareRowEdit Edit, TextBox Box)? _editor;
     private double _lineHeight;
     private int _wheel;
@@ -67,9 +69,16 @@ public sealed partial class CompareWindow : Window
         Root.Loaded += OnLoaded;
         Root.PreviewKeyDown += OnKeyDown;
         LeftDocument.SizeChanged += (_, _) => ResizeDocument();
+        // A press of either mouse button puts the caret first, so the menu acts on the line the person pointed at.
+        var sideMenu = new MenuFlyout();
+        _resyncItem.Click += (_, _) => _ = Work.ObserveAsync(ResyncAsync());
+        _clearResyncItem.Command = Model.ClearResync;
+        sideMenu.Items.Add(_resyncItem);
+        sideMenu.Items.Add(_clearResyncItem);
         // The scroll viewers handle the wheel for panning, so their handled events are observed too.
         foreach (var (document, side) in new[] { (LeftDocument, CompareSide.Left), (RightDocument, CompareSide.Right) })
         {
+            document.ContextFlyout = sideMenu;
             document.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             document.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => OnPressed(side, args)), true);
             document.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, _) => BeginEdit()), true);
@@ -119,6 +128,10 @@ public sealed partial class CompareWindow : Window
         SetTip(CloseFindButton, Strings.Get("viewer", "close_find"), VirtualKey.Escape);
         SaveChangesItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control);
         SwapItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.U, VirtualKeyModifiers.Control);
+        _resyncItem.Text = Strings.Get("compare", "resync");
+        _resyncItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.R, VirtualKeyModifiers.Control);
+        ToolTipService.SetToolTip(_resyncItem, Strings.Get("compare", "resync_tip"));
+        _clearResyncItem.Text = Strings.Get("compare", "clear_resync");
         foreach (var other in _otherCodePages)
             other.Text = Strings.Get("viewer", "other_code_pages");
         foreach (var (item, _, encoding) in _encodingItems)
@@ -260,8 +273,8 @@ public sealed partial class CompareWindow : Window
     private void RenderPage()
     {
         var page = Model.Page;
-        Render(LeftPage, LeftRows, page.Left, page.LeftMarks, page.LeftFound, page.DifferingRows);
-        Render(RightPage, RightRows, page.Right, page.RightMarks, page.RightFound, page.DifferingRows);
+        Render(LeftPage, LeftRows, page.Left, page.LeftMarks, page.LeftFound, page.DifferingRows, page.LeftChosen);
+        Render(RightPage, RightRows, page.Right, page.RightMarks, page.RightFound, page.DifferingRows, page.RightChosen);
         RenderCaret();
 
         Scroller.IsEnabled = Model.CanScroll;
@@ -274,7 +287,7 @@ public sealed partial class CompareWindow : Window
     }
 
     private void Render(TextBlock text, Grid rows, string page, IReadOnlyList<ViewerSpan> marks, IReadOnlyList<ViewerSpan> found,
-        IReadOnlyList<int> differing)
+        IReadOnlyList<int> differing, IReadOnlyList<int> chosen)
     {
         text.Text = page;
         // New highlighters each time, because the text block draws ranges when a highlighter is
@@ -293,6 +306,20 @@ public sealed partial class CompareWindow : Window
             rows.Children.Add(new Rectangle
             {
                 Fill = fill,
+                Height = _lineHeight,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, top + row * _lineHeight, 0, 0),
+            });
+        }
+        // A dashed outline marks a line that Resync chose or paired; the caret's outline is solid.
+        var stroke = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        foreach (var row in chosen)
+        {
+            rows.Children.Add(new Rectangle
+            {
+                Stroke = stroke,
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 3, 2 },
                 Height = _lineHeight,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, top + row * _lineHeight, 0, 0),
@@ -451,6 +478,9 @@ public sealed partial class CompareWindow : Window
             case VirtualKey.Y when control && !shift && !inEditor && !inFind:
                 Model.Redo.Execute(null);
                 return;
+            case VirtualKey.R when control && !shift && !inEditor && !inFind:
+                _ = Work.ObserveAsync(ResyncAsync());
+                return;
         }
         args.Handled = side is { } current && !control && !shift && SideKey(args.Key, current);
     }
@@ -555,6 +585,14 @@ public sealed partial class CompareWindow : Window
         (edit.Side == CompareSide.Left ? LeftSide : RightSide).Children.Remove(box);
         if (commit)
             _ = Work.ObserveAsync(Model.CommitEditAsync(edit, box.Text));
+    }
+
+    /// <summary>Waits for the line that was being typed, so Resync chooses a line of the text that then shows.</summary>
+    private async Task ResyncAsync()
+    {
+        EndEdit(commit: true);
+        await Model.HasUnsavedChangesAsync();
+        Model.Resync();
     }
 
     private void ShowFind()

@@ -819,6 +819,9 @@ public sealed class InterruptedRow : INotifyPropertyChanged
 
     internal InterruptedOperation Operation { get; }
     public string Title => OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
+    /// <summary>The copy filter that Continue applies again; empty without one.</summary>
+    public string Description => Operation.Filter is { } filter
+        ? Strings.Format("operations", "interrupted_filter", filter) : string.Empty;
     public string ContinueText => Strings.Get("operations", "continue");
     public string ContinueTip => Strings.Get("operations", "continue_tip");
     public string DismissText => Strings.Get("operations", "dismiss");
@@ -828,8 +831,8 @@ public sealed class InterruptedRow : INotifyPropertyChanged
 
     internal void RefreshText()
     {
-        foreach (var property in new[] { nameof(Title), nameof(ContinueText), nameof(ContinueTip), nameof(DismissText),
-            nameof(DismissTip) })
+        foreach (var property in new[] { nameof(Title), nameof(Description), nameof(ContinueText), nameof(ContinueTip),
+            nameof(DismissText), nameof(DismissTip) })
             PropertyChanged?.Invoke(this, new(property));
     }
 }

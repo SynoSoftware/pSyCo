@@ -380,15 +380,25 @@ internal sealed class IndexHealth : INotifyPropertyChanged
     private static IndexDriveRow Row(IndexVolume volume)
     {
         var name = NameOf(volume.Mounts, volume.Id);
-        return volume.Phase switch
+        return (StateOf(volume.Phase), volume.Phase) switch
         {
-            "Live" or "Snapshot" => new(name, IndexDriveState.Indexed, volume.Entries) { MetadataPending = volume.MetadataPending },
-            "Bootstrapping" or "Rescanning" => new(name, IndexDriveState.Indexing, volume.Entries) { Build = volume.Build },
-            "Offline" => new(name, IndexDriveState.NotUpdating, volume.Entries),
-            "Failed" => new(name, IndexDriveState.NotIndexed, null) { Reason = volume.FailureReason },
-            var phase => new(name, IndexDriveState.NotIndexed, volume.Entries) { UnknownPhase = phase }
+            (IndexDriveState.Indexed, _) => new(name, IndexDriveState.Indexed, volume.Entries) { MetadataPending = volume.MetadataPending },
+            (IndexDriveState.Indexing, _) => new(name, IndexDriveState.Indexing, volume.Entries) { Build = volume.Build },
+            (IndexDriveState.NotUpdating, _) => new(name, IndexDriveState.NotUpdating, volume.Entries),
+            (_, "Failed") => new(name, IndexDriveState.NotIndexed, null) { Reason = volume.FailureReason },
+            (_, var phase) => new(name, IndexDriveState.NotIndexed, volume.Entries) { UnknownPhase = phase }
         };
     }
+
+    /// <summary>A volume's index phase, as the service names it, as the state the window words: a failed or unknown
+    /// phase is not indexed.</summary>
+    internal static IndexDriveState StateOf(string phase) => phase switch
+    {
+        "Live" or "Snapshot" => IndexDriveState.Indexed,
+        "Bootstrapping" or "Rescanning" => IndexDriveState.Indexing,
+        "Offline" => IndexDriveState.NotUpdating,
+        _ => IndexDriveState.NotIndexed
+    };
 
     private static string NameOf(IReadOnlyList<string> mounts, string fallback) => mounts.Count == 0 ? fallback : string.Join("; ", mounts);
 

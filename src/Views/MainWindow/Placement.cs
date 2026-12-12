@@ -165,7 +165,9 @@ public sealed partial class MainWindow
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter,
-            SearchInspector = _model.SearchInspector
+            SearchInspector = _model.SearchInspector,
+            Compare = ViewModels.CompareDocument.Choices,
+            SearchFilterPane = _searchModel?.SavedFilterPane ?? _searchFilterPane
         };
         AppWindow.Hide();
         _ = FinishExitAsync(state);

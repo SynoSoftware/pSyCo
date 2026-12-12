@@ -22,8 +22,19 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="Heading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            controls:Trimming.ShowsToolTip="True" />
-                <TextBlock x:Name="Caption" Grid.Column="1" VerticalAlignment="Center"
-                           Style="{StaticResource SecondaryTextStyle}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <TextBlock x:Name="Caption" VerticalAlignment="Center"
+                               Style="{StaticResource SecondaryTextStyle}" />
+                    <!-- Margins rather than a column, so Quick View, which hides the button, keeps its heading. The
+                         negative ones keep the heading 32 high. Tab passes the button by, so the keyboard reaches the
+                         content first; the inspector's key closes the pane. -->
+                    <controls:ActionButton x:Name="CloseButton" IconOnly="True" Visibility="Collapsed" IsTabStop="False"
+                                           Margin="8,-2,-8,-2" VerticalAlignment="Center"
+                                           Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                           Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
+                                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'close_inspector'), Mode=OneWay}"
+                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'close_inspector'), Mode=OneWay}" />
+                </StackPanel>
             </Grid>
         </Border>
         <Border Grid.Row="1" BorderThickness="1"
@@ -39,7 +50,22 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <!-- A host's own acts on the shown entry, top right beside the facts, as the Search inspector's
+                     prototype has them; Quick View has none, and a collapsed row takes no width. -->
+                <controls:ButtonRow x:Name="Actions" Grid.Column="2" Grid.RowSpan="2" Margin="0,8,10,0"
+                                    VerticalAlignment="Top" Visibility="Collapsed">
+                    <controls:ActionButton x:Name="OpenEntryButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
+                                           Text="{x:Bind Catalogue.Text.Get('search', 'open'), Mode=OneWay}"
+                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'open_tip'), Mode=OneWay}" />
+                    <controls:ActionButton x:Name="LocateButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}"
+                                           Text="{x:Bind Catalogue.Text.Get('search', 'locate'), Mode=OneWay}"
+                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'locate_tip'), Mode=OneWay}" />
+                    <controls:ActionButton x:Name="CopyPathButton" Glyph="{x:Bind icons:Segoe.Link, Mode=OneTime}"
+                                           Text="{x:Bind Catalogue.Text.Get('buttons', 'copy'), Mode=OneWay}"
+                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'copy_path_tip'), Mode=OneWay}" />
+                </controls:ButtonRow>
                 <Grid x:Name="Stage">
                     <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
                                   HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"

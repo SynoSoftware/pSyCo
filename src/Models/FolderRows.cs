@@ -1,7 +1,9 @@
 using System.Collections;
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Syno.Files;
+using Syno.Index;
 
 namespace Syno.SyCo.Models;
 
@@ -12,6 +14,12 @@ internal readonly record struct FolderLocation(string Path, string? BasePath = n
 
     /// <summary>The password the person gave for the archive the path lies in. It is never saved.</summary>
     internal string? Password { get; init; }
+
+    /// <summary>
+    /// The panel shows Date created, so the folder is read from the disk: the index holds the dates only when its owner
+    /// turned them on, and a listing from it would leave the column empty.
+    /// </summary>
+    internal bool ReadsCreated { get; init; }
 }
 
 /// <summary>The result of reading a place a panel shows: a folder, or a folder inside an archive.</summary>
@@ -292,18 +300,39 @@ internal sealed class FolderRows : IAsyncDisposable
 
 internal sealed record FolderTotals(ulong? Bytes, ulong? Files, ulong? Folders, FolderSizeSource Source);
 
-internal readonly record struct SizeChange(EntryRow Row, FolderTotals Totals);
+/// <summary>An entry the index answered for.</summary>
+/// <param name="Totals">A folder's size and counts; null for a file, or a folder the index has none for.</param>
+/// <param name="Writes">The entry's writes of the last hour; null for none, or when the request did not ask.</param>
+internal readonly record struct SizeChange(EntryRow Row, FolderTotals? Totals, SearchWrites? Writes);
+
+/// <summary>The index's answer for a panel's folder.</summary>
+/// <param name="IsAnswered">Whether the index answered; without an answer every value stays as it was.</param>
+/// <param name="Gap">For a request of the whole folder, the shown entries the answer left without a value; null
+/// when none, or when the request named entries.</param>
+internal sealed record SizeAnswer(List<SizeChange> Changes, bool IsAnswered, IndexGap? Gap)
+{
+    internal static readonly SizeAnswer None = new([], IsAnswered: false, Gap: null);
+}
+
+/// <summary>How many shown entries have no value in the shown columns that the index fills, and why.</summary>
+/// <param name="Failure">Why the index gave no answer; null when it answered and left the entries out.</param>
+/// <param name="IsPending">The index answered, but has not read every size and count of the drive yet.</param>
+internal sealed record IndexGap(int Entries, IndexFailure? Failure, bool IsPending);
+
 internal readonly record struct MeasuredFolder(EntryRow Row, FolderMeasurement Measurement);
 
 public class EntryRow : INotifyPropertyChanged
 {
     private FolderTotals? _totals;
+    // Boxed, so the table's sort reads it whole off the window's thread, as it reads the totals.
+    private StrongBox<SearchWrites>? _writes;
 
-    internal EntryRow(FolderEntry entry, string folder, FolderTotals? totals = null)
+    internal EntryRow(FolderEntry entry, string folder, FolderTotals? totals = null, SearchWrites? writes = null)
     {
         Entry = entry;
         Folder = folder;
         _totals = totals;
+        _writes = writes is { } known ? new StrongBox<SearchWrites>(known) : null;
     }
 
     internal FolderEntry Entry { get; }
@@ -335,7 +364,24 @@ public class EntryRow : INotifyPropertyChanged
         _ => Entry.IsDirectory ? Strings.Get("columns", "folder_size") : string.Empty
     };
     public string ModifiedText => Modified is { } modified ? ListFormats.Date(modified) : string.Empty;
+    public DateTimeOffset? Created => Entry.Created;
+    public string CreatedText => Created is { } created ? ListFormats.Date(created) : string.Empty;
     public string AttributesText => AttributeLetters.Of(Entry.Attributes);
+
+    /// <summary>The writes of the last hour, from the index; null for none, or while the index has not said.</summary>
+    internal SearchWrites? Writes => Volatile.Read(ref _writes)?.Value;
+
+    /// <summary>A folder's count, from the index or a measurement; empty for a file, and while it is unknown.</summary>
+    public string FilesText => CountText(Totals?.Files);
+    public string FoldersText => CountText(Totals?.Folders);
+    public string WritesText => Writes is { } writes ? writes.Count.ToString("N0") : string.Empty;
+
+    /// <summary>The bytes the writes are known to have put on the disk, after "≥" when that is only the least.</summary>
+    public string WrittenText => Writes is { Bytes: { } bytes } writes
+        ? (writes.BytesAtLeast ? "≥" : string.Empty) + ListFormats.Size(bytes) : string.Empty;
+
+    private string CountText(ulong? count) => count is not { } value ? string.Empty
+        : Totals?.Source == FolderSizeSource.PartialDisk ? $"≥{value:N0}" : value.ToString("N0");
 
     /// <summary>The folder below the searched folder that holds a search result; empty for a folder's own entry.</summary>
     public virtual string Location => string.Empty;
@@ -354,19 +400,43 @@ public class EntryRow : INotifyPropertyChanged
     /// <summary>Tells the Size cell that the language changed; the panel calls it on its rows.</summary>
     internal void RefreshText() => PropertyChanged?.Invoke(this, new(nameof(SizeText)));
 
-    internal bool ApplySize(FolderTotals totals)
+    /// <returns>Whether the size changed.</returns>
+    /// <param name="countsChanged">Whether the count of files or folders changed.</param>
+    internal bool ApplySize(FolderTotals totals, out bool countsChanged)
     {
         var previous = Totals;
         var updated = previous is null ? totals : new FolderTotals(
             totals.Bytes ?? previous.Bytes, totals.Files ?? previous.Files, totals.Folders ?? previous.Folders,
             totals.Bytes is null ? previous.Source : totals.Source);
+        countsChanged = false;
         if (updated == previous)
             return false;
 
         Volatile.Write(ref _totals, updated);
         var sizeChanged = updated.Bytes != previous?.Bytes;
-        if (sizeChanged || (updated.Source == FolderSizeSource.PartialDisk) != (previous?.Source == FolderSizeSource.PartialDisk))
+        var partialChanged = (updated.Source == FolderSizeSource.PartialDisk) != (previous?.Source == FolderSizeSource.PartialDisk);
+        if (sizeChanged || partialChanged)
             PropertyChanged?.Invoke(this, new(nameof(SizeText)));
+        if (updated.Files != previous?.Files || partialChanged)
+            PropertyChanged?.Invoke(this, new(nameof(FilesText)));
+        if (updated.Folders != previous?.Folders || partialChanged)
+            PropertyChanged?.Invoke(this, new(nameof(FoldersText)));
+        countsChanged = updated.Files != previous?.Files || updated.Folders != previous?.Folders;
         return sizeChanged;
+    }
+
+    /// <summary>Takes the writes of the last hour the index gave; null or a count of 0 is none.</summary>
+    /// <returns>Whether the writes changed.</returns>
+    internal bool ApplyWrites(SearchWrites? writes)
+    {
+        if (writes is { Count: 0 })
+            writes = null;
+        if (Nullable.Equals(writes, Writes))
+            return false;
+
+        Volatile.Write(ref _writes, writes is { } known ? new StrongBox<SearchWrites>(known) : null);
+        PropertyChanged?.Invoke(this, new(nameof(WritesText)));
+        PropertyChanged?.Invoke(this, new(nameof(WrittenText)));
+        return true;
     }
 }

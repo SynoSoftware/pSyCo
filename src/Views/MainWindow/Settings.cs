@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -37,18 +38,38 @@ public sealed partial class MainWindow
         ApplyListFormats(preferences);
         ApplyKeyBar();
         FileIcons.SetShown(preferences.ShowIcons);
+        ApplyUpdateSetting(preferences);
     }
 
+    /// <summary>The language of the relative dates' words on screen; null while the lists show no relative dates.</summary>
+    private string? _relativeDatesLanguage;
+
+    /// <summary>Applies the list formats again once a minute while the lists show relative dates, so their words follow the local day.</summary>
+    private DispatcherQueueTimer? _dayTimer;
+
     /// <summary>
-    /// The panels and Search show a changed format at once. Synchronize folders and Multi-Rename show it in their
-    /// next list.
+    /// The panels and Search show a changed format at once, and relative dates a changed day or language.
+    /// Synchronize folders and Multi-Rename show it in their next list.
     /// </summary>
     private void ApplyListFormats(Preferences preferences)
     {
-        if (ListFormats.Sizes == preferences.SizeFormat && ListFormats.Dates == preferences.DateFormat)
+        var relative = preferences.DateFormat == DateFormat.Relative;
+        var today = relative ? DateOnly.FromDateTime(DateTime.Now) : default;
+        var language = relative ? Strings.Language : null;
+        if (ListFormats.Sizes == preferences.SizeFormat && ListFormats.Dates == preferences.DateFormat &&
+            ListFormats.Today == today && _relativeDatesLanguage == language)
             return;
         ListFormats.Sizes = preferences.SizeFormat;
         ListFormats.Dates = preferences.DateFormat;
+        ListFormats.Today = today;
+        _relativeDatesLanguage = language;
+        if (relative)
+        {
+            _dayTimer ??= CreateDayTimer();
+            _dayTimer.Start();
+        }
+        else
+            _dayTimer?.Stop();
         foreach (var side in new[] { Side.Left, Side.Right })
         {
             foreach (var tab in _model.Commander.Tabs(side).All)
@@ -62,6 +83,18 @@ public sealed partial class MainWindow
             foreach (var row in search.Rows)
                 row.PublishFormats();
         }
+    }
+
+    private DispatcherQueueTimer CreateDayTimer()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMinutes(1);
+        timer.Tick += (sender, args) =>
+        {
+            if (!_isClosing)
+                ApplyListFormats(_preferences.Current);
+        };
+        return timer;
     }
 
     /// <summary>The View menu's key bar item, which changes the setting, as the theme button does.</summary>

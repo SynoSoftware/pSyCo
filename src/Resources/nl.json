@@ -351,7 +351,11 @@
     "compare_needs_two": "Op inhoud vergelijken heeft twee bestanden nodig. Selecteer twee bestanden, of zet de cursor op een bestand dat ook in de map van het andere paneel staat.",
     "compare_tool_failed": "Kan het vergelijkingsprogramma “{0}” niet starten. {1}",
     "unpack_folder": "{0} bestanden",
-    "format_tar_gzip": "TGZ (TAR met gzip)"
+    "format_tar_gzip": "TGZ (TAR met gzip)",
+    "index_values_missing_one": "{0:N0} item toont geen waarde uit de index. {1}",
+    "index_values_missing_other": "{0:N0} items tonen geen waarde uit de index. {1}",
+    "index_values_not_indexed": "De index dekt ze niet.",
+    "index_values_pending": "De index heeft ze nog niet gelezen."
   },
   "tabs": {
     "left_strip": "Maptabbladen links",
@@ -432,7 +436,10 @@
     "size": "Grootte",
     "modified": "Gewijzigd op",
     "attributes": "Kenmerken",
-    "folder_size": "Map"
+    "folder_size": "Map",
+    "date_today": "Vandaag {0}",
+    "date_yesterday": "Gisteren {0}",
+    "date_tomorrow": "Morgen {0}"
   },
   "operations": {
     "pause": "Pauzeren",
@@ -620,7 +627,10 @@
     "archive_needs_password": "“{0}” blijft gesloten zonder wachtwoord.",
     "not_an_archive": "“{0}” is geen archief dat pSyCo kan lezen.",
     "archive_read_failed": "Kan “{0}” niet lezen: {1}",
-    "archive_unreadable": "Kan “{0}” niet lezen."
+    "archive_unreadable": "Kan “{0}” niet lezen.",
+    "interrupted_filter": "Alleen bestanden van dit type: {0}",
+    "left_source_after_comparison_one": "{0:N0} vermeld item stond niet meer in de bron en is daarom niet gekopieerd",
+    "left_source_after_comparison_other": "{0:N0} vermelde items stonden niet meer in de bron en zijn daarom niet gekopieerd"
   },
   "outcomes": {
     "replacement": "Er bestaat een bestand met deze naam",
@@ -768,7 +778,7 @@
     "filter_key": "A",
     "filter_placeholder": "Alle bestanden",
     "filter_placeholder_last": "Alle bestanden · Pijl-omlaag: {0}",
-    "filter_tip": "Scheid namen met een puntkomma. Namen na | worden weggelaten, en een naam die eindigt op \\ is een map: *.*|*.bak;obj\\",
+    "filter_tip": "Scheid namen met een puntkomma. Namen na | worden weggelaten, en een naam die eindigt op \\ is een map: *.*|*.bak;obj\\ Eindig met |**\\ om mappen weg te laten die leeg zouden blijven.",
     "keep_folders": "Mappen behouden",
     "keep_folders_key": "M",
     "keep_folders_tip": "De mappen van elk item onder {0} opnieuw opbouwen in het doel, in plaats van alle items in één map te zetten.",
@@ -944,8 +954,6 @@
     "clear_tip": "Filters wissen",
     "location": "Locatie",
     "location_key": "L",
-    "location_placeholder": "Overal",
-    "location_tip": "De map waarin wordt gezocht; leeg zoekt overal (Alt+L)",
     "browse_tip": "De map kiezen waarin wordt gezocht",
     "direct_children": "Alleen rechtstreeks in deze map",
     "direct_children_key": "D",
@@ -997,17 +1005,11 @@
     "attributes_key": "K",
     "attribute_any": "Alle",
     "attribute_hidden": "Verborgen",
-    "attribute_not_hidden": "Niet verborgen",
     "attribute_system": "Systeem",
-    "attribute_not_system": "Geen systeem",
     "attribute_read_only": "Alleen-lezen",
-    "attribute_not_read_only": "Niet alleen-lezen",
     "attribute_link": "Koppeling",
-    "attribute_not_link": "Geen koppeling",
     "attribute_compressed": "Gecomprimeerd",
-    "attribute_not_compressed": "Niet gecomprimeerd",
     "attribute_encrypted": "Versleuteld",
-    "attribute_not_encrypted": "Niet versleuteld",
     "results_name": "Zoekresultaten",
     "column_name": "Naam",
     "column_path": "Pad",
@@ -1072,7 +1074,15 @@
     "totals_folders_one": "{0:N0} map",
     "totals_folders_other": "{0:N0} mappen",
     "totals_unread": "{0:N0} nog niet gelezen",
-    "totals_gone": "{0:N0} verdwenen"
+    "totals_gone": "{0:N0} verdwenen",
+    "everywhere": "Overal",
+    "location_indexing": "{0} (wordt geïndexeerd)",
+    "location_not_updating": "{0} (wordt niet bijgewerkt)",
+    "location_not_indexed": "{0} (niet geïndexeerd)",
+    "attribute_only": "Alleen",
+    "attribute_exclude": "Uitsluiten",
+    "close_inspector": "Inspector sluiten",
+    "copy_path_tip": "Het volledige pad van elk geselecteerd item kopiëren"
   },
   "export": {
     "csv": "Door komma's gescheiden waarden",
@@ -1326,7 +1336,29 @@
     "undone_one": "Naamwijziging van {0:N0} item ongedaan gemaakt.",
     "undone_other": "Naamwijzigingen van {0:N0} items ongedaan gemaakt.",
     "not_undone_one": "{0:N0} kon niet ongedaan worden gemaakt.",
-    "not_undone_other": "{0:N0} konden niet ongedaan worden gemaakt."
+    "not_undone_other": "{0:N0} konden niet ongedaan worden gemaakt.",
+    "rules": "Regels",
+    "rules_key": "R",
+    "rules_tip": "De regels weergeven of verbergen",
+    "regex_help": "Reguliere expressies",
+    "regex_help_tip": "De syntaxis van Zoeken naar en Vervangen door weergeven terwijl Reguliere expressie aan staat",
+    "regex_title": "Reguliere expressies",
+    "regex_any_character": "Een willekeurig teken.",
+    "regex_any_times": "Het teken ervoor, willekeurig vaak.",
+    "regex_once_or_more": "Het teken ervoor, een of meer keren.",
+    "regex_optional": "Het teken ervoor, of geen.",
+    "regex_set": "Een van a, b en c; een van a tot en met z.",
+    "regex_classes": "Een cijfer; een spatie of tab; een letter, cijfer of _.",
+    "regex_anchors": "Het begin van de naam; het einde ervan.",
+    "regex_either": "a of b.",
+    "regex_group": "Een groep, waarvan Vervangen door de tekst kan invoegen.",
+    "regex_named_group": "Een groep met een naam.",
+    "regex_group_text": "De tekst van groep 1 tot en met 9.",
+    "regex_named_group_text": "De tekst van de groep met deze naam.",
+    "regex_case": "De volgende groep in HOOFDLETTERS, in kleine letters of met een hoofdletter aan het begin.",
+    "regex_case_unchanged": "De volgende groep zoals hij is.",
+    "regex_dollar": "Een dollarteken.",
+    "regex_unsupported": "Lookaround en terugverwijzingen werken niet, net als bij regex: in Zoeken."
   },
   "synchronize": {
     "source": "Bron",
@@ -1443,7 +1475,9 @@
     "detail_changed": "Het is gewijzigd tijdens het vergelijken. Vergelijk opnieuw.",
     "row_name": "{0} {1}",
     "row_name_detail": "{0} {1}. {2}",
-    "folder": "Map"
+    "folder": "Map",
+    "content_compared_one": "inhoud van {1:N0} van {0:N0} bestand vergeleken ({2} van {3})",
+    "content_compared_other": "inhoud van {1:N0} van {0:N0} bestanden vergeleken ({2} van {3})"
   },
   "viewer": {
     "title": "{0} – Weergeven",
@@ -1553,7 +1587,7 @@
     "save_left_as": "Links opslaan als…",
     "save_right": "Rechts opslaan",
     "save_right_as": "Rechts opslaan als…",
-    "find_tip": "Tekst zoeken in een van beide bestanden",
+    "find_tip": "Tekst of bytes zoeken in een van beide bestanden",
     "options_tip": "Hoe de bestanden worden vergeleken, hun coderingen, en Kanten omwisselen",
     "case_sensitive": "Hoofdlettergevoelig",
     "ignore_repeated_spaces": "Herhaalde spaties negeren",
@@ -1602,7 +1636,6 @@
     "copy_failed": "Kan niet naar {0} kopiëren. {1}",
     "undid": "De laatste wijziging is ongedaan gemaakt",
     "redid": "De laatste ongedaan gemaakte wijziging is opnieuw uitgevoerd",
-    "find_needs_text": "Zoeken werkt op tekst. Deze bestanden worden als hex vergeleken.",
     "left": "links",
     "right": "rechts",
     "left_start": "Links",
@@ -1624,7 +1657,19 @@
     "read_only_size": "{0} is groter dan {1:N0} MB, dus het is alleen-lezen.",
     "read_only_encoding": "{0} zou in zijn codering niet naar dezelfde bytes worden teruggeschreven, dus het is alleen-lezen.",
     "read_only_line_break": "{0} bevat een teken dat een regel afbreekt, zoals een formulierinvoer, dus het is alleen-lezen.",
-    "names_and": "{0} en {1}"
+    "names_and": "{0} en {1}",
+    "resync": "Vanaf hier uitlijnen",
+    "resync_tip": "Deze regel kiezen en daarna een regel aan de andere kant, zodat de twee regels in één rij staan",
+    "clear_resync": "Uitlijning wissen",
+    "resync_needs_text": "Uitlijnen werkt op tekst. Deze bestanden worden als hex vergeleken.",
+    "no_left_line": "Deze rij heeft geen linkerregel om te kiezen.",
+    "no_right_line": "Deze rij heeft geen rechterregel om te kiezen.",
+    "left_line_chosen": "Linkerregel {0} is gekozen. Kies nu Vanaf hier uitlijnen op een rechterregel.",
+    "right_line_chosen": "Rechterregel {0} is gekozen. Kies nu Vanaf hier uitlijnen op een linkerregel.",
+    "lines_paired": "Linkerregel {0} en rechterregel {1} staan nu in één rij.",
+    "paired_lines_one": "{0:N0} regelpaar is vastgelegd met Uitlijnen.",
+    "paired_lines_other": "{0:N0} regelparen zijn vastgelegd met Uitlijnen.",
+    "find_failed": "Kan de bestanden niet doorzoeken. {0}"
   },
   "settings": {
     "general": "Algemeen",
@@ -1652,7 +1697,7 @@
     "sign_in_unreadable": "pSyCo kon de instelling voor starten bij aanmelden niet lezen. {0}",
     "global_shortcuts": "Sneltoetsen vanuit elk programma",
     "check_for_updates": "Automatisch controleren op updates",
-    "check_for_updates_description": "Eén keer per dag, bij het starten, vraagt pSyCo GitHub naar een nieuwere release en toont die in de statusbalk.",
+    "check_for_updates_description": "Eén keer per dag, bij het starten en wanneer je dit inschakelt, vraagt pSyCo GitHub naar een nieuwere release en toont die in de statusbalk.",
     "context_menu": "Snelmenu",
     "editor": "Editor",
     "viewer": "Viewer",
@@ -1672,7 +1717,10 @@
     "deletes_per_device": "Verwijderingen per apparaat",
     "per_device": "Voer een getal van 1 tot en met {0} in.",
     "drives_and_service": "Stations en service",
-    "index_service": "Indexservice"
+    "index_service": "Indexservice",
+    "date_relative": "Vandaag en Gisteren als woord",
+    "verify_copies": "Kopieën verifiëren",
+    "verify_copies_description": "Kopiëren en Verplaatsen beginnen met Verifiëren aan; dat leest elke kopie terug en duurt ongeveer twee keer zo lang."
   },
   "shortcuts": {
     "filter_placeholder": "Filteren op naam of toets",

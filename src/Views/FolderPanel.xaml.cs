@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Syno.Files;
+using Syno.Index;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
@@ -53,7 +54,12 @@ public sealed partial class FolderPanel : UserControl
             .SortKey(ColumnOf(EntryColumn.Extension), EntrySort.Extension, EntrySort.TextOrder)
             .SortKey(ColumnOf(EntryColumn.Size), EntrySort.Size)
             .SortKey(ColumnOf(EntryColumn.Modified), EntrySort.Modified)
-            .SortKey(GroupColumn, EntrySort.Group);
+            .SortKey(CreatedColumn, EntrySort.Created)
+            .SortKey(GroupColumn, EntrySort.Group)
+            .SortKey(FilesColumn, EntrySort.Files, emptyLast: true)
+            .SortKey(FoldersColumn, EntrySort.Folders, emptyLast: true)
+            .SortKey(WritesColumn, EntrySort.Writes, emptyLast: true)
+            .SortKey(WrittenColumn, EntrySort.Written, emptyLast: true);
         if (tab.Columns is { } columns)
             Listing.Layout = new ColumnLayout(columns.Order, columns.Shown, tab.Sort?.Column.ToString(),
                 tab.Sort is { Descending: true } ? SortDirection.Descending : SortDirection.Ascending);
@@ -65,6 +71,8 @@ public sealed partial class FolderPanel : UserControl
             tab.Sort = Listing.Sort is { } shown && Enum.TryParse<EntryColumn>(shown.Column.Id, out var column)
                 ? new EntrySort(column, shown.Direction == SortDirection.Descending) : null;
             tab.Columns = SavedColumns(Listing.Layout);
+            // A shown Writes column asks about the files on screen too.
+            ObserveVisibleRows(Listing.RealizedItems);
         };
         tab.QuickSearch.Changed += (_, _) => ShowSummary();
         ListingFrame.PreviewKeyDown += OnTypingKey;
@@ -79,6 +87,7 @@ public sealed partial class FolderPanel : UserControl
         tab.PropertyChanged += OnTabChanged;
         tab.HistoryChanged += (_, _) => ShowDrive();
         tab.SizesChanged += OnSizesChanged;
+        tab.ValuesChanged += OnValuesChanged;
         tab.RevealRequested += OnRevealRequested;
         tab.MarksRequested += (_, marks) => Listing.Selection = new(marks, Listing.Selection.Current);
         tab.SortRequested += (_, sort) => SortBy(sort);
@@ -158,6 +167,11 @@ public sealed partial class FolderPanel : UserControl
         SizeColumn.DisplayName = Strings.Get("columns", "size");
         ModifiedColumn.DisplayName = Strings.Get("columns", "modified");
         AttributesColumn.DisplayName = Strings.Get("columns", "attributes");
+        CreatedColumn.DisplayName = Strings.Get("search", "column_created");
+        FilesColumn.DisplayName = Strings.Get("search", "column_files");
+        FoldersColumn.DisplayName = Strings.Get("search", "column_folders");
+        WritesColumn.DisplayName = Strings.Get("search", "column_writes");
+        WrittenColumn.DisplayName = Strings.Get("search", "column_written");
         Listing.Strings = Strings.Table;
         ShowSideNames();
         ShowActive(_isActive);
@@ -666,12 +680,13 @@ public sealed partial class FolderPanel : UserControl
             case nameof(Tab.Search):
                 ShowSearch();
                 ShowSummary();
+                ShowStatus();
                 ShowPathArea(editing: PathBox.Visibility == Visibility.Visible);
                 break;
             case nameof(Tab.FreeBytes):
                 ShowFreeSpace();
                 break;
-            case nameof(Tab.Message):
+            case nameof(Tab.Message) or nameof(Tab.IndexGap):
                 ShowStatus();
                 break;
             case nameof(Tab.IsMeasuring):
@@ -685,12 +700,26 @@ public sealed partial class FolderPanel : UserControl
     private void ShowFreeSpace() =>
         FreeSpace.Text = _tab.FreeBytes is { } free ? Strings.Format("panel", "free", ByteSize.Format(free)) : string.Empty;
 
+    /// <summary>The tab's message; without one, how many entries the index left without a value in a shown column, and why.</summary>
     private void ShowStatus()
     {
-        var message = _tab.Message;
+        var message = _tab.Message ?? (_tab.IndexGap is { } gap ? Describe(gap) : null);
         Status.Text = message ?? string.Empty;
         Status.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    private static string Describe(IndexGap gap) => Strings.FormatCount("panel", "index_values_missing", gap.Entries,
+        gap switch
+        {
+            { Failure: null, IsPending: true } => Strings.Get("panel", "index_values_pending"),
+            { Failure: null or { Kind: IndexFailureKind.Refused } } => Strings.Get("panel", "index_values_not_indexed"),
+            { Failure.Kind: IndexFailureKind.Unavailable } => Strings.Get("search", "index_unavailable"),
+            { Failure.Kind: IndexFailureKind.TimedOut } => Strings.Get("search", "index_timed_out"),
+            { Failure.Kind: IndexFailureKind.Untrusted } => Strings.Get("search", "index_untrusted"),
+            { Failure.Kind: IndexFailureKind.Incompatible or IndexFailureKind.UnknownRequest } =>
+                Strings.Get("search", "index_incompatible"),
+            { Failure: { } failure } => Strings.Format("search", "index_failed", failure.Message)
+        });
 
     private void OnRevealRequested(object? sender, EntryRow row)
     {
@@ -837,10 +866,11 @@ public sealed partial class FolderPanel : UserControl
             _tab.SetVisibleFolders([]);
             return;
         }
+        var files = (_tab.Needs & ColumnNeeds.Writes) != 0;
         var names = new List<string>(Math.Min(rows.Count, Folders.VisibleSizeLimit));
         foreach (var item in rows)
         {
-            if (item is EntryRow { Entry.IsDirectory: true } row)
+            if (item is EntryRow row && (files || row.Entry.IsDirectory))
                 names.Add(row.Name);
             if (names.Count == Folders.VisibleSizeLimit)
                 break;
@@ -876,6 +906,14 @@ public sealed partial class FolderPanel : UserControl
                 ShowSummary();
             });
         if (ReferenceEquals(Listing.Sort?.Column, ColumnOf(EntryColumn.Size)))
+            Listing.RefreshView(rows);
+    }
+
+    /// <summary>Counts and writes fill in place; only a sort by one of their columns places the changed rows again.</summary>
+    private void OnValuesChanged(object? sender, IReadOnlyList<EntryRow> rows)
+    {
+        if (Listing.Sort?.Column is { } sorted && (ReferenceEquals(sorted, FilesColumn) || ReferenceEquals(sorted, FoldersColumn) ||
+            ReferenceEquals(sorted, WritesColumn) || ReferenceEquals(sorted, WrittenColumn)))
             Listing.RefreshView(rows);
     }
 }

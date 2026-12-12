@@ -3,6 +3,7 @@ using Syno.Index;
 using Syno.SyCo;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 
 /// <summary>Search's lasting rules, driven through a fake index so no gozlerd runs.</summary>
@@ -87,6 +88,7 @@ static class SearchChecks
 
         await CheckSelectionAsync(token);
         await CheckFiltersAsync(token);
+        await CheckSavedFiltersAsync(token);
         await CheckRefreshAsync(token);
         await CheckDeleteAsync(token);
         await CheckInspectorAsync(token);
@@ -272,6 +274,58 @@ static class SearchChecks
         finally
         {
             await disk.CloseAsync();
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>The filter pane kept across a restart searches with the same query, several attributes combine,
+    /// Clear filters keeps the latest folders, and a start request's filters are not kept.</summary>
+    private static async Task CheckSavedFiltersAsync(CancellationToken token)
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-SearchSavedFilters-");
+        var index = new FakeIndex(total: 10);
+        var search = new Search(index, _ => Task.CompletedTask);
+        Search? restored = null;
+        try
+        {
+            search.ShowFilterPane(true);
+            foreach (var number in Enumerable.Range(1, 6))
+                await search.ChooseFolderAsync($@"C:\Work{number}").WaitAsync(token);
+            await search.SetFiltersAsync(search.Filters with
+            {
+                DirectChildren = true,
+                Kind = KindFilter.Pictures,
+                Size = SizeFilter.Custom,
+                MinimumSize = 2,
+                SizeUnit = SizeUnit.Gigabytes,
+                Attributes = search.Filters.Attributes.With(FileAttributes.Hidden, AttributeChoice.Only)
+                    .With(FileAttributes.System, AttributeChoice.Exclude)
+            }).WaitAsync(token);
+            var query = search.FilterText;
+            Check(query == @"parent:C:\Work6 pic: size:>=2gb attrib:h !attrib:s",
+                "Two attribute choices did not each add their clause: " + query);
+            Check(search.SavedFilterPane.LatestFolders.SequenceEqual([@"C:\Work2", @"C:\Work3", @"C:\Work4", @"C:\Work5", @"C:\Work6"]),
+                "The Location list did not keep the 5 latest chosen folders, oldest leaving first.");
+
+            await search.TakeRequestAsync(new StartAction.Search("report", @"D:\Elsewhere")).WaitAsync(token);
+            var file = new ViewStateFile(root.FullName);
+            await file.SaveAsync(new ViewState { SearchFilterPane = search.SavedFilterPane }).WaitAsync(token);
+            var load = await file.LoadAsync().WaitAsync(token);
+            restored = new Search(index, _ => Task.CompletedTask, filterPane: load.State.SearchFilterPane);
+            Check(load.Error is null && restored.FilterText == query && restored.IsFilterPaneOpen &&
+                  restored.SavedFilterPane.LatestFolders.SequenceEqual(search.SavedFilterPane.LatestFolders),
+                "The filter pane kept across a restart restored another query, or a start request's filters were kept: " +
+                restored.FilterText);
+
+            await restored.ClearFiltersAsync().WaitAsync(token);
+            Check(!restored.HasFilters && restored.Locations.Count(location => location.Folder is not null) == 5,
+                "Clear filters removed the latest chosen folders from the Location list.");
+        }
+        finally
+        {
+            await search.CloseAsync();
+            if (restored is not null)
+                await restored.CloseAsync();
             root.Delete(recursive: true);
         }
     }

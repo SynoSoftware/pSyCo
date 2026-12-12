@@ -44,6 +44,7 @@ public sealed class Synchronize : INotifyPropertyChanged
     private long _items;
     private long _contentFiles;
     private ulong _contentBytes;
+    private ContentTotal? _contentTotal;
     private FileMatch _match = s_match;
     private bool _isSameListed;
     private bool _stopped;
@@ -244,6 +245,7 @@ public sealed class Synchronize : INotifyPropertyChanged
                     _items = page.Items;
                     _contentFiles = page.ContentFiles;
                     _contentBytes = page.ContentBytes;
+                    _contentTotal = page.ContentTotal;
                     Append(page.Entries);
                     if (_isBusyShown)
                         Raise(nameof(Summary));
@@ -389,6 +391,7 @@ public sealed class Synchronize : INotifyPropertyChanged
         _items = 0;
         _contentFiles = 0;
         _contentBytes = 0;
+        _contentTotal = null;
         _stopped = false;
         ListVersion++;
         _rows = [];
@@ -423,14 +426,21 @@ public sealed class Synchronize : INotifyPropertyChanged
         _ => _showChanged
     };
 
-    // By content reads each file pair to its end or its first difference, so its count has no total in advance.
+    // By content's total arrives when its count beside the comparison ends; until then the progress has none.
     private string Busy()
     {
         if (_items == 0)
             return Strings.Get("synchronize", "comparing");
         var compared = Strings.FormatCount("synchronize", "comparing_items", _items);
-        return _contentFiles == 0 ? compared
-            : Join(compared, Strings.FormatCount("synchronize", "content_read", _contentFiles, ByteSize.Format(_contentBytes)));
+        if (_contentFiles == 0)
+            return compared;
+        if (_contentTotal is not { } total)
+            return Join(compared, Strings.FormatCount("synchronize", "content_read", _contentFiles, ByteSize.Format(_contentBytes)));
+        // Files that grow or appear during the comparison can make the work larger than the count.
+        var files = Math.Max(total.Files, _contentFiles);
+        var bytes = Math.Max(total.Bytes, _contentBytes);
+        return Join(compared, Strings.FormatCount("synchronize", "content_compared", files, _contentFiles,
+            ByteSize.Format(_contentBytes), ByteSize.Format(bytes)));
     }
 
     private string Describe(TreeTotals totals)

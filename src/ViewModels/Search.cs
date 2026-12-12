@@ -69,15 +69,24 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     private bool _isShown = true;
     private bool _isClosed;
 
-    internal Search(FileSearch files, Func<string, Task> showInCommander, Operations? operations = null)
-        : this(new FileSearchSource(files), showInCommander, operations) { }
+    internal Search(FileSearch files, Func<string, Task> showInCommander, Operations? operations = null,
+        SearchFilterPane? filterPane = null)
+        : this(new FileSearchSource(files), showInCommander, operations, filterPane) { }
 
     /// <param name="operations">The window's file operations; null leaves Copy to folder, Move to folder and Delete out.</param>
-    internal Search(IResultSource source, Func<string, Task> showInCommander, Operations? operations = null)
+    /// <param name="filterPane">The filter pane as the last run kept it; null starts it hidden and clear.</param>
+    internal Search(IResultSource source, Func<string, Task> showInCommander, Operations? operations = null,
+        SearchFilterPane? filterPane = null)
     {
         _source = source;
         _showInCommander = showInCommander;
         _operations = operations;
+        if (filterPane is not null)
+        {
+            _filters = _savedFilters = filterPane.Filters;
+            _latestFolders = filterPane.LatestFolders;
+            _isFilterPaneOpen = filterPane.IsOpen;
+        }
         Strings.Changed += ApplyText;
         if (operations is null)
             return;
@@ -361,6 +370,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         StartTicks();
         _ = Work.ObserveAsync(CatchUpAsync());
         _ = Work.ObserveAsync(ReadWindowsAsync());
+        _ = Work.ObserveAsync(ReadVolumesAsync());
     }
 
     /// <summary>Cancels every search, read and export, and stops observing file operations. Nothing is
@@ -400,6 +410,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         request?.Cancel();
         _ticks?.Cancel();
         _ticks = null;
+        StopVolumeRead();
         _answer?.StopReading();
         if (_isSearching)
         {

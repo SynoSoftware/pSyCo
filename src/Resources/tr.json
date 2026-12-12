@@ -351,7 +351,11 @@
     "compare_needs_two": "İçeriğe göre karşılaştır iki dosya gerektirir. İki dosya seçin veya imleci, diğer panelin klasöründe de bulunan bir dosyaya getirin.",
     "compare_tool_failed": "Karşılaştırma aracı “{0}” başlatılamadı. {1}",
     "unpack_folder": "{0} dosyaları",
-    "format_tar_gzip": "TGZ (gzip ile TAR)"
+    "format_tar_gzip": "TGZ (gzip ile TAR)",
+    "index_values_missing_one": "{0:N0} girdi dizinden bir değer göstermiyor. {1}",
+    "index_values_missing_other": "{0:N0} girdi dizinden bir değer göstermiyor. {1}",
+    "index_values_not_indexed": "Dizin bunları kapsamıyor.",
+    "index_values_pending": "Dizin bunları henüz okumadı."
   },
   "tabs": {
     "left_strip": "Sol klasör sekmeleri",
@@ -432,7 +436,10 @@
     "size": "Boyut",
     "modified": "Değiştirme tarihi",
     "attributes": "Öznitelikler",
-    "folder_size": "Klasör"
+    "folder_size": "Klasör",
+    "date_today": "Bugün {0}",
+    "date_yesterday": "Dün {0}",
+    "date_tomorrow": "Yarın {0}"
   },
   "operations": {
     "pause": "Duraklat",
@@ -620,7 +627,10 @@
     "archive_needs_password": "“{0}” parolası olmadan kapalı kalır.",
     "not_an_archive": "“{0}”, pSyCo’nun okuyabildiği bir arşiv değil.",
     "archive_read_failed": "“{0}” okunamadı: {1}",
-    "archive_unreadable": "“{0}” okunamadı."
+    "archive_unreadable": "“{0}” okunamadı.",
+    "interrupted_filter": "Yalnızca bu türdeki dosyalar: {0}",
+    "left_source_after_comparison_one": "Listelenen {0:N0} öğe artık kaynakta yoktu, bu yüzden kopyalanmadı",
+    "left_source_after_comparison_other": "Listelenen {0:N0} öğe artık kaynakta yoktu, bu yüzden kopyalanmadı"
   },
   "outcomes": {
     "replacement": "Bu adda bir dosya var",
@@ -768,7 +778,7 @@
     "filter_key": "Y",
     "filter_placeholder": "Tüm dosyalar",
     "filter_placeholder_last": "Tüm dosyalar · Aşağı: {0}",
-    "filter_tip": "Adları noktalı virgülle ayırın. | işaretinden sonraki adlar dışarıda bırakılır ve \\ ile biten bir ad klasördür: *.*|*.bak;obj\\",
+    "filter_tip": "Adları noktalı virgülle ayırın. | işaretinden sonraki adlar dışarıda bırakılır ve \\ ile biten bir ad klasördür: *.*|*.bak;obj\\ Boş kalacak klasörleri dışarıda bırakmak için sonuna |**\\ ekleyin.",
     "keep_folders": "Klasörleri koru",
     "keep_folders_key": "K",
     "keep_folders_tip": "Her öğeyi tek bir klasöre koymak yerine, her öğenin {0} altındaki klasörlerini hedefte yeniden oluştur.",
@@ -944,8 +954,6 @@
     "clear_tip": "Filtreleri temizle",
     "location": "Konum",
     "location_key": "K",
-    "location_placeholder": "Her yer",
-    "location_tip": "Aranacak klasör; boşsa her yerde arar (Alt+K)",
     "browse_tip": "Aranacak klasörü seç",
     "direct_children": "Yalnızca doğrudan bu klasörde",
     "direct_children_key": "A",
@@ -997,17 +1005,11 @@
     "attributes_key": "Z",
     "attribute_any": "Herhangi",
     "attribute_hidden": "Gizli",
-    "attribute_not_hidden": "Gizli değil",
     "attribute_system": "Sistem",
-    "attribute_not_system": "Sistem değil",
     "attribute_read_only": "Salt okunur",
-    "attribute_not_read_only": "Salt okunur değil",
     "attribute_link": "Bağlantı",
-    "attribute_not_link": "Bağlantı değil",
     "attribute_compressed": "Sıkıştırılmış",
-    "attribute_not_compressed": "Sıkıştırılmamış",
     "attribute_encrypted": "Şifrelenmiş",
-    "attribute_not_encrypted": "Şifrelenmemiş",
     "results_name": "Arama sonuçları",
     "column_name": "Ad",
     "column_path": "Yol",
@@ -1072,7 +1074,15 @@
     "totals_folders_one": "{0:N0} klasör",
     "totals_folders_other": "{0:N0} klasör",
     "totals_unread": "{0:N0} henüz okunmadı",
-    "totals_gone": "{0:N0} artık yok"
+    "totals_gone": "{0:N0} artık yok",
+    "everywhere": "Her yer",
+    "location_indexing": "{0} (dizinleniyor)",
+    "location_not_updating": "{0} (güncellenmiyor)",
+    "location_not_indexed": "{0} (dizinlenmedi)",
+    "attribute_only": "Yalnızca",
+    "attribute_exclude": "Hariç tut",
+    "close_inspector": "Denetçiyi kapat",
+    "copy_path_tip": "Seçili her girdinin tam yolunu kopyala"
   },
   "export": {
     "csv": "Virgülle ayrılmış değerler",
@@ -1326,7 +1336,29 @@
     "undone_one": "{0:N0} girdinin yeniden adlandırılması geri alındı.",
     "undone_other": "{0:N0} girdinin yeniden adlandırılması geri alındı.",
     "not_undone_one": "{0:N0} tanesi geri alınamadı.",
-    "not_undone_other": "{0:N0} tanesi geri alınamadı."
+    "not_undone_other": "{0:N0} tanesi geri alınamadı.",
+    "rules": "Kurallar",
+    "rules_key": "K",
+    "rules_tip": "Kuralları göster veya gizle",
+    "regex_help": "Normal ifadeler",
+    "regex_help_tip": "Normal ifade açıkken Ara ve Değiştir alanlarının söz dizimini göster",
+    "regex_title": "Normal ifadeler",
+    "regex_any_character": "Herhangi bir karakter.",
+    "regex_any_times": "Önündeki karakter, herhangi bir sayıda.",
+    "regex_once_or_more": "Önündeki karakter, bir veya daha fazla kez.",
+    "regex_optional": "Önündeki karakter, bir kez ya da hiç.",
+    "regex_set": "a, b ve c harflerinden biri; a ile z arasındaki harflerden biri.",
+    "regex_classes": "Bir rakam; bir boşluk veya sekme; bir harf, rakam veya _.",
+    "regex_anchors": "Adın başı; adın sonu.",
+    "regex_either": "a veya b.",
+    "regex_group": "Metnini Değiştir alanının ekleyebileceği bir grup.",
+    "regex_named_group": "Adı olan bir grup.",
+    "regex_group_text": "1 ile 9 arasındaki grubun metni.",
+    "regex_named_group_text": "Bu adı taşıyan grubun metni.",
+    "regex_case": "Sonraki grup BÜYÜK HARFLE, küçük harfle ya da ilk harfi büyük olarak.",
+    "regex_case_unchanged": "Sonraki grup olduğu gibi.",
+    "regex_dollar": "Bir dolar işareti.",
+    "regex_unsupported": "Arama’daki regex: ile olduğu gibi, ileri/geri bakma (lookaround) ve geri başvurular çalışmaz."
   },
   "synchronize": {
     "source": "Kaynak",
@@ -1443,7 +1475,9 @@
     "detail_changed": "Karşılaştırılırken değişti. Yeniden karşılaştırın.",
     "row_name": "{0} {1}",
     "row_name_detail": "{0} {1}. {2}",
-    "folder": "Klasör"
+    "folder": "Klasör",
+    "content_compared_one": "{0:N0} dosyanın {1:N0} tanesinin içeriği karşılaştırıldı ({2} / {3})",
+    "content_compared_other": "{0:N0} dosyanın {1:N0} tanesinin içeriği karşılaştırıldı ({2} / {3})"
   },
   "viewer": {
     "title": "{0} – Görüntüle",
@@ -1553,7 +1587,7 @@
     "save_left_as": "Solu farklı kaydet…",
     "save_right": "Sağı kaydet",
     "save_right_as": "Sağı farklı kaydet…",
-    "find_tip": "İki dosyadan birinde metin bul",
+    "find_tip": "İki dosyadan birinde metin veya bayt bul",
     "options_tip": "Dosyaların nasıl karşılaştırılacağı, kodlamaları ve Tarafları değiş tokuş et",
     "case_sensitive": "Büyük/küçük harf duyarlı",
     "ignore_repeated_spaces": "Yinelenen boşlukları yok say",
@@ -1602,7 +1636,6 @@
     "copy_failed": "{0} tarafa kopyalanamadı. {1}",
     "undid": "Son değişiklik geri alındı",
     "redid": "Son geri alınan değişiklik yinelendi",
-    "find_needs_text": "Bul metin üzerinde çalışır. Bu dosyalar onaltılık olarak karşılaştırılıyor.",
     "left": "sol",
     "right": "sağ",
     "left_start": "Sol",
@@ -1624,7 +1657,19 @@
     "read_only_size": "{0}, {1:N0} MB sınırını aşıyor, bu yüzden salt okunur.",
     "read_only_encoding": "{0} kendi kodlamasında aynı baytlara geri kaydedilemez, bu yüzden salt okunur.",
     "read_only_line_break": "{0}, form besleme gibi satır kıran bir karakter içeriyor, bu yüzden salt okunur.",
-    "names_and": "{0} ve {1}"
+    "names_and": "{0} ve {1}",
+    "resync": "Buradan hizala",
+    "resync_tip": "Bu satırı, sonra diğer taraftaki bir satırı seç; iki satır yan yana gösterilir",
+    "clear_resync": "Hizalamayı temizle",
+    "resync_needs_text": "Hizala metin üzerinde çalışır. Bu dosyalar onaltılık olarak karşılaştırılıyor.",
+    "no_left_line": "Bu satırın sol tarafında seçilecek bir satır yok.",
+    "no_right_line": "Bu satırın sağ tarafında seçilecek bir satır yok.",
+    "left_line_chosen": "Sol satır {0} seçildi. Şimdi sağdaki bir satırda Buradan hizala komutunu seçin.",
+    "right_line_chosen": "Sağ satır {0} seçildi. Şimdi soldaki bir satırda Buradan hizala komutunu seçin.",
+    "lines_paired": "Sol satır {0} ve sağ satır {1} artık yan yana gösteriliyor.",
+    "paired_lines_one": "{0:N0} satır çifti Hizala ile belirlendi.",
+    "paired_lines_other": "{0:N0} satır çifti Hizala ile belirlendi.",
+    "find_failed": "Dosyalarda arama yapılamadı. {0}"
   },
   "settings": {
     "general": "Genel",
@@ -1652,7 +1697,7 @@
     "sign_in_unreadable": "pSyCo oturum açma girdisini okuyamadı. {0}",
     "global_shortcuts": "Herhangi bir programdan kısayollar",
     "check_for_updates": "Güncelleştirmeleri otomatik olarak denetle",
-    "check_for_updates_description": "pSyCo günde bir kez, başlangıçta GitHub’a daha yeni bir sürüm olup olmadığını sorar ve varsa durum çubuğunda gösterir.",
+    "check_for_updates_description": "pSyCo günde bir kez, başlangıçta ve bu ayarı açtığınızda GitHub’a daha yeni bir sürüm olup olmadığını sorar ve varsa durum çubuğunda gösterir.",
     "context_menu": "Bağlam menüsü",
     "editor": "Düzenleyici",
     "viewer": "Görüntüleyici",
@@ -1672,7 +1717,10 @@
     "deletes_per_device": "Aygıt başına silme",
     "per_device": "1 ile {0} arasında bir sayı girin.",
     "drives_and_service": "Sürücüler ve hizmet",
-    "index_service": "Dizin hizmeti"
+    "index_service": "Dizin hizmeti",
+    "date_relative": "Bugün ve Dün yazıyla",
+    "verify_copies": "Kopyaları doğrula",
+    "verify_copies_description": "Kopyala ve Taşı, Doğrula açık olarak başlar; Doğrula her kopyayı geri okur ve iş yaklaşık iki kat uzun sürer."
   },
   "shortcuts": {
     "filter_placeholder": "Ada veya tuşa göre filtrele",

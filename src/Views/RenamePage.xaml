@@ -7,15 +7,15 @@
     xmlns:local="using:Syno.SyCo.Views"
     xmlns:table="using:Syno.TableView"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
-    <!-- The rules stand in the left pane; the entries with their new names
-         take the rest, with the status and the commands under them. -->
+    <!-- The rules stand in the left pane, which Rules hides; the entries with
+         their new names take the rest, with the status and the commands under them. -->
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="320" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <Border Background="{ThemeResource LayerFillColorDefaultBrush}"
+        <Border x:Name="RulesBorder" Width="320" Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource OverlayCornerRadius}">
             <ScrollViewer x:Name="RulesPane" VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="16" Spacing="24">
@@ -81,11 +81,21 @@
                         <TextBlock Text="{x:Bind Catalogue.Text.Get('rename', 'search_replace'), Mode=OneWay}"
                                    Style="{StaticResource GroupTitleTextStyle}"
                                    AutomationProperties.HeadingLevel="Level2" />
-                        <ComboBox x:Name="SearchBox" IsEditable="True" IsTextSearchEnabled="False"
-                                  HorizontalAlignment="Stretch"
-                                  Header="{x:Bind Catalogue.Text.Get('rename', 'search'), Mode=OneWay}"
-                                  AccessKey="{x:Bind Catalogue.Text.Get('rename', 'search_key'), Mode=OneWay}"
-                                  ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'search_tip'), Mode=OneWay}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="SearchBox" IsEditable="True" IsTextSearchEnabled="False"
+                                      HorizontalAlignment="Stretch"
+                                      Header="{x:Bind Catalogue.Text.Get('rename', 'search'), Mode=OneWay}"
+                                      AccessKey="{x:Bind Catalogue.Text.Get('rename', 'search_key'), Mode=OneWay}"
+                                      ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'search_tip'), Mode=OneWay}" />
+                            <controls:ActionButton x:Name="ExpressionsButton" Grid.Column="1" IconOnly="True" VerticalAlignment="Bottom"
+                                                   Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
+                                                   Text="{x:Bind Catalogue.Text.Get('rename', 'regex_help'), Mode=OneWay}"
+                                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'regex_help_tip'), Mode=OneWay}" />
+                        </Grid>
                         <ComboBox x:Name="ReplaceBox" IsEditable="True" IsTextSearchEnabled="False"
                                   HorizontalAlignment="Stretch"
                                   Header="{x:Bind Catalogue.Text.Get('rename', 'replace'), Mode=OneWay}"
@@ -261,10 +271,15 @@
 
             <Grid Grid.Row="1" ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Grid ColumnSpacing="8" VerticalAlignment="Center">
+                <!-- ApplyText gives the tooltip its key. -->
+                <ToggleButton x:Name="RulesToggle" IsChecked="True" VerticalAlignment="Center"
+                              Content="{x:Bind Catalogue.Text.Get('rename', 'rules'), Mode=OneWay}"
+                              AccessKey="{x:Bind Catalogue.Text.Get('rename', 'rules_key'), Mode=OneWay}" />
+                <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -274,7 +289,7 @@
                     <TextBlock Grid.Column="1" Text="{x:Bind Model.Status, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
                 </Grid>
-                <controls:ButtonRow Grid.Column="1">
+                <controls:ButtonRow Grid.Column="2">
                     <controls:ActionButton Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}"
                                            Text="{x:Bind Catalogue.Text.Get('rename', 'next_step'), Mode=OneWay}"
                                            AccessKey="{x:Bind Catalogue.Text.Get('rename', 'next_step_key'), Mode=OneWay}"

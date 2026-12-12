@@ -80,15 +80,32 @@ internal sealed class CompareSession : IAsyncDisposable
     internal Task<bool> ResyncAsync(TextComparison displayed, TextLinePair pair) =>
         ChangeAsync((revision, token) => revision.ResyncAsync(pair, token), displayed);
 
+    internal Task<bool> ClearPairsAsync(TextComparison displayed) =>
+        ChangeAsync((revision, token) => revision.ClearPairsAsync(token), displayed);
+
     internal Task UndoAsync() => ChangeAsync((revision, token) => revision.UndoAsync(token));
 
     internal Task RedoAsync() => ChangeAsync((revision, token) => revision.RedoAsync(token));
 
-    internal async Task<ComparisonTextMatch?> FindAsync(TextComparison displayed, TextFindQuery query,
-        ComparisonCaret caret, ViewerFindDirection direction)
+    internal Task<ComparisonTextMatch?> FindAsync(TextComparison displayed, TextFindQuery query,
+        ComparisonCaret caret, ViewerFindDirection direction) =>
+        FindAsync(displayed, token => displayed.FindAsync(query, caret, direction, token));
+
+    /// <summary>Finds in a Hex comparison; <paramref name="find"/> runs one of its Find overloads.</summary>
+    internal Task<BinaryComparisonMatch?> FindAsync(BinaryComparison displayed,
+        Func<BinaryComparison, CancellationToken, Task<BinaryComparisonMatch?>> find) =>
+        FindAsync(displayed, token => find(displayed, token));
+
+    private async Task<T> FindAsync<T>(object displayed, Func<CancellationToken, Task<T>> find)
     {
         ObjectDisposedException.ThrowIf(_closed, this);
-        if (!ReferenceEquals(displayed, Text()))
+        var shown = Result switch
+        {
+            ContentComparison.Text text => (object)text.Result,
+            ContentComparison.Binary binary => binary.Result,
+            _ => null
+        };
+        if (!ReferenceEquals(displayed, shown))
             throw new OperationCanceledException();
 
         await using var request = new ReadCancellation();
@@ -96,7 +113,7 @@ internal sealed class CompareSession : IAsyncDisposable
         _find = request;
         try
         {
-            var match = await displayed.FindAsync(query, caret, direction, request.Token);
+            var match = await find(request.Token);
             request.Token.ThrowIfCancellationRequested();
             return match;
         }

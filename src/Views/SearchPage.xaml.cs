@@ -43,6 +43,10 @@ public sealed partial class SearchPage : UserControl
     private readonly QuickViewPane _inspectorPane;
     private readonly ColumnFacts[] _columns;
     private readonly MenuFlyout _rowMenu = new();
+    // In the order of AttributeFilters.Listed.
+    private readonly ComboBox[] _attributeBoxes;
+    // The Location list's items as it shows them, so a selected position names the item the person saw.
+    private IReadOnlyList<SearchLocation> _locations = [];
     private long _shownList;
     private bool _isPicking;
     private bool _isShown;
@@ -57,7 +61,14 @@ public sealed partial class SearchPage : UserControl
         InitializeComponent();
         _inspectorPane = new QuickViewPane(_inspector, Strings.Caption(CommandId.Inspector), Strings.Get("search", "inspector_keys"));
         _inspectorPane.PreviewKeyDown += OnInspectorKey;
+        _inspectorPane.ShowActions(new PaneActions(
+            Close: shell.ToggleSearchInspector,
+            Open: () => Act(Results.Selection.Current as ResultRow, locate: false),
+            Locate: () => Act(Results.Selection.Current as ResultRow, locate: true),
+            Copy: () => _ = Work.ObserveAsync(model.CopyPathsAsync())));
+        _inspectorPane.EnableActions(model.CanAct, model.CanCopy);
         InspectorHost.Children.Add(_inspectorPane);
+        _attributeBoxes = [HiddenBox, SystemBox, ReadOnlyBox, LinkBox, CompressedBox, EncryptedBox];
         ApplyText();
         shell.PropertyChanged += (_, args) =>
         {
@@ -89,7 +100,12 @@ public sealed partial class SearchPage : UserControl
         Results.ItemsSource = model.Rows;
         MatchMode.SelectedIndex = Array.IndexOf(MatchModes, model.Match);
         ShowFilters();
+        ShowFilterPane(moveFocus: false);
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
+        // Filters kept from the last run search at once, and a pane kept open lists the volumes, as when the page shows again.
+        if (model.HasFilters)
+            _ = Work.ObserveAsync(model.RefreshAsync());
+        _ = Work.ObserveAsync(model.ReadVolumesAsync());
 
         AddMenuItem(() => Strings.Get("search", "open"), Segoe.ExternalLink, new(VirtualKey.Enter), () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: false));
@@ -144,16 +160,12 @@ public sealed partial class SearchPage : UserControl
         RetryButton.Click += (_, _) => _ = Work.ObserveAsync(model.RetryAsync());
 
         // Each control changes only its own filter, so showing the model's filters in them changes nothing.
-        FiltersToggle.Click += (_, _) => ShowFilterPane(FiltersToggle.IsChecked == true);
+        FiltersToggle.Click += (_, _) => model.ShowFilterPane(FiltersToggle.IsChecked == true);
         ClearFiltersButton.Click += (_, _) => _ = Work.ObserveAsync(model.ClearFiltersAsync());
-        LocationBox.LostFocus += (_, _) => CommitLocation();
-        LocationBox.KeyDown += (_, args) =>
+        LocationList.SelectionChanged += (_, _) =>
         {
-            if (args.Key == VirtualKey.Enter)
-            {
-                args.Handled = true;
-                CommitLocation();
-            }
+            if (LocationList.SelectedIndex is var index and >= 0 && index < _locations.Count)
+                SetFilters(model.Filters with { Location = _locations[index].Folder });
         };
         BrowseButton.Click += (_, _) => _ = Work.ObserveAsync(BrowseAsync());
         DirectChildrenBox.Click += (_, _) => SetFilters(model.Filters with { DirectChildren = DirectChildrenBox.IsChecked == true });
@@ -167,8 +179,15 @@ public sealed partial class SearchPage : UserControl
         MaximumSizeBox.ValueChanged += (_, args) => SetFilters(model.Filters with { MaximumSize = AmountOf(args.NewValue) });
         SizeUnitBox.SelectionChanged += (_, _) =>
             SetFilters(model.Filters with { SizeUnit = (SizeUnit)Math.Max(0, SizeUnitBox.SelectedIndex) });
-        AttributeBox.SelectionChanged += (_, _) =>
-            SetFilters(model.Filters with { Attribute = (AttributeFilter)Math.Max(0, AttributeBox.SelectedIndex) });
+        for (var position = 0; position < _attributeBoxes.Length; position++)
+        {
+            var box = _attributeBoxes[position];
+            var attribute = AttributeFilters.Listed[position].Attribute;
+            box.SelectionChanged += (_, _) => SetFilters(model.Filters with
+            {
+                Attributes = model.Filters.Attributes.With(attribute, (AttributeChoice)Math.Max(0, box.SelectedIndex))
+            });
+        }
 
         Loaded += (sender, args) =>
         {
@@ -204,6 +223,7 @@ public sealed partial class SearchPage : UserControl
         WrittenColumn.DisplayName = Strings.Get("search", "column_written");
         AutomationProperties.SetName(_inspectorPane, Strings.Caption(CommandId.Inspector));
         _inspectorPane.ShowCaption(Strings.Caption(CommandId.Inspector), Strings.Get("search", "inspector_keys"));
+        ShowLocations();
     }
 
     /// <summary>Puts the caret in the search box with its text selected, so typing replaces it.</summary>
@@ -296,6 +316,15 @@ public sealed partial class SearchPage : UserControl
             case nameof(Search.Filters):
                 ShowFilters();
                 return;
+            case nameof(Search.Locations):
+                ShowLocations();
+                return;
+            case nameof(Search.IsFilterPaneOpen):
+                ShowFilterPane(moveFocus: true);
+                return;
+            case nameof(Search.CanAct) or nameof(Search.CanCopy):
+                _inspectorPane.EnableActions(Model.CanAct, Model.CanCopy);
+                return;
             case nameof(Search.Match) or nameof(Search.MatchCase) or nameof(Search.MatchPath):
                 // The toggles first, so the list's change reads the new options.
                 MatchCaseToggle.IsChecked = Model.MatchCase;
@@ -357,7 +386,7 @@ public sealed partial class SearchPage : UserControl
     private void ShowFilters()
     {
         var filters = Model.Filters;
-        LocationBox.Text = filters.Location ?? string.Empty;
+        SelectLocation();
         DirectChildrenBox.IsChecked = filters.DirectChildren;
         DirectChildrenBox.IsEnabled = filters.Location is not null;
         KindBox.SelectedIndex = (int)filters.Kind;
@@ -372,8 +401,35 @@ public sealed partial class SearchPage : UserControl
         MinimumSizeBox.Value = filters.MinimumSize ?? double.NaN;
         MaximumSizeBox.Value = filters.MaximumSize ?? double.NaN;
         SizeUnitBox.SelectedIndex = (int)filters.SizeUnit;
-        AttributeBox.SelectedIndex = (int)filters.Attribute;
+        for (var position = 0; position < _attributeBoxes.Length; position++)
+            _attributeBoxes[position].SelectedIndex = (int)filters.Attributes[AttributeFilters.Listed[position].Attribute];
     }
+
+    /// <summary>Gives the Location list the model's items in the current language and selects the Location.</summary>
+    private void ShowLocations()
+    {
+        _locations = Model.Locations;
+        LocationList.ItemsSource = _locations.Select(TextOf).ToArray();
+        SelectLocation();
+    }
+
+    private void SelectLocation()
+    {
+        var location = Model.Filters.Location;
+        LocationList.SelectedIndex = _locations.ToList().FindIndex(item =>
+            string.Equals(item.Folder, location, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>An item of the Location list: a volume names its index's state when the index is not complete, as
+    /// "D:\ (indexing)".</summary>
+    private static string TextOf(SearchLocation location) => location switch
+    {
+        { Folder: { } folder, Volume: IndexDriveState.Indexing } => Strings.Format("search", "location_indexing", folder),
+        { Folder: { } folder, Volume: IndexDriveState.NotUpdating } => Strings.Format("search", "location_not_updating", folder),
+        { Folder: { } folder, Volume: IndexDriveState.NotIndexed } => Strings.Format("search", "location_not_indexed", folder),
+        { Folder: { } folder } => folder,
+        _ => Strings.Get("search", "everywhere")
+    };
 
     private static DateTimeOffset? DateOf(DateOnly? day) =>
         day is { } date ? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue)) : null;
@@ -382,14 +438,8 @@ public sealed partial class SearchPage : UserControl
 
     private static ulong? AmountOf(double value) => double.IsNaN(value) || value < 0 ? null : (ulong)Math.Round(value);
 
-    /// <summary>Takes the typed folder when the person leaves the box or presses Enter, not on each key,
-    /// so a half-typed path never runs a search.</summary>
-    private void CommitLocation()
-    {
-        var folder = LocationBox.Text.Trim();
-        SetFilters(Model.Filters with { Location = folder.Length == 0 ? null : folder });
-    }
-
+    /// <summary>Asks for a folder to search in, which joins the Location list's latest folders; Cancel keeps the
+    /// Location.</summary>
     private async Task BrowseAsync()
     {
         if (_isPicking)
@@ -409,17 +459,20 @@ public sealed partial class SearchPage : UserControl
         }
         // A library or another shell folder has no path to search in.
         if (!string.IsNullOrEmpty(folder))
-            await Model.SetFiltersAsync(Model.Filters with { Location = folder });
+            await Model.ChooseFolderAsync(folder);
     }
 
-    /// <summary>Shows or hides the filter pane. Hidden with the focus in it, the focus goes to the search box.</summary>
-    private void ShowFilterPane(bool show)
+    /// <summary>Shows the filter pane as the model holds it. With <paramref name="moveFocus"/>, a pane that opens takes
+    /// the focus, and one that hides with the focus in it gives it to the search box.</summary>
+    private void ShowFilterPane(bool moveFocus)
     {
-        var focusInPane = FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInside(focused, FilterPane);
+        var show = Model.IsFilterPaneOpen;
+        var focusInPane = moveFocus && XamlRoot is { } root &&
+            FocusManager.GetFocusedElement(root) is DependencyObject focused && IsInside(focused, FilterPane);
         FilterPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         FiltersToggle.IsChecked = show;
-        if (show)
-            LocationBox.Focus(FocusState.Keyboard);
+        if (show && moveFocus)
+            LocationList.Focus(FocusState.Keyboard);
         else if (focusInPane)
             Query.Focus(FocusState.Keyboard);
     }
@@ -503,7 +556,7 @@ public sealed partial class SearchPage : UserControl
         if (args.Key == VirtualKey.F && control && IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu))
         {
             args.Handled = true;
-            ShowFilterPane(FilterPane.Visibility != Visibility.Visible);
+            Model.ShowFilterPane(!Model.IsFilterPaneOpen);
             return;
         }
         if (IsDown(VirtualKey.Menu) || IsDown(VirtualKey.Shift))

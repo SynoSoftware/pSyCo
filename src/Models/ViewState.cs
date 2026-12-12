@@ -50,6 +50,38 @@ public sealed record ViewState
 
     /// <summary>The inspector pane below the Search results; a file saved before the pane existed has it hidden.</summary>
     public InspectorLayout SearchInspector { get; init; } = InspectorLayout.Default;
+
+    /// <summary>The filter pane beside the Search results; a file saved before it was kept has it hidden and clear.</summary>
+    public SearchFilterPane SearchFilterPane { get; init; } = SearchFilterPane.Default;
+
+    /// <summary>The choices the next Compare window starts with; a file saved before Compare kept them has the defaults.</summary>
+    public CompareChoices Compare { get; init; } = CompareChoices.Default;
+}
+
+/// <summary>
+/// The Compare choices that hold for any two files, as Total Commander keeps them. Compare as Hex and the encodings
+/// belong to one pair of files, so they are not kept.
+/// </summary>
+/// <param name="Context">The rows shown around each difference while only differences show.</param>
+public sealed record CompareChoices(bool CaseSensitive, bool IgnoreRepeatedSpaces, bool OnlyDifferences, int Context)
+{
+    internal const int MaxContext = 999;
+    internal static readonly CompareChoices Default = new(false, true, false, 2);
+}
+
+/// <summary>
+/// The Search page's filter pane as gozler-ui keeps it across restarts: whether it shows, the choices the person made in
+/// it, and the latest folders chosen for Location, oldest first.
+/// </summary>
+public sealed record SearchFilterPane
+{
+    /// <summary>As many latest folders as the Location list keeps, gozler-ui's 5.</summary>
+    internal const int LatestFolderLimit = 5;
+    internal static readonly SearchFilterPane Default = new();
+
+    internal bool IsOpen { get; init; }
+    internal SearchFilters Filters { get; init; } = SearchFilters.None;
+    internal ImmutableArray<string> LatestFolders { get; init; } = [];
 }
 
 /// <summary>Whether an inspector pane shows, and the height the person gave it, in effective pixels.</summary>

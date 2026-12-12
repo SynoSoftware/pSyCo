@@ -125,6 +125,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="FindBox" IsSpellCheckEnabled="False"
                      PlaceholderText="{x:Bind Catalogue.Text.Get('viewer', 'find'), Mode=OneWay}"
@@ -141,12 +142,20 @@
             <CheckBox Grid.Column="3" VerticalAlignment="Center"
                       Content="{x:Bind Catalogue.Text.Get('viewer', 'match_case'), Mode=OneWay}"
                       AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'match_case_key'), Mode=OneWay}"
-                      IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}" />
+                      IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Model.CanUseTextFindOptions, Mode=OneWay}" />
             <CheckBox Grid.Column="4" VerticalAlignment="Center"
                       Content="{x:Bind Catalogue.Text.Get('viewer', 'whole_words'), Mode=OneWay}"
                       AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'whole_words_key'), Mode=OneWay}"
-                      IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}" />
-            <controls:ActionButton x:Name="CloseFindButton" Grid.Column="5" IconOnly="True"
+                      IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Model.CanUseTextFindOptions, Mode=OneWay}" />
+            <CheckBox Grid.Column="5" VerticalAlignment="Center"
+                      Content="{x:Bind Catalogue.Text.Get('viewer', 'hex_bytes'), Mode=OneWay}"
+                      AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'hex_bytes_key'), Mode=OneWay}"
+                      IsChecked="{x:Bind Model.HexBytes, Mode=TwoWay}"
+                      Visibility="{x:Bind Model.IsHex, Mode=OneWay}"
+                      ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('viewer', 'hex_bytes_tip'), Mode=OneWay}" />
+            <controls:ActionButton x:Name="CloseFindButton" Grid.Column="6" IconOnly="True"
                                    Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
                                    Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
                                    AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'close_find'), Mode=OneWay}" />

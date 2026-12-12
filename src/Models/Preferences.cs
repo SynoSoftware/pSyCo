@@ -24,6 +24,12 @@ public sealed record Preferences
     /// <summary>The choice the Copy and Move question first shows for files that already exist.</summary>
     public ExistingFiles ExistingFiles { get; init; } = ExistingFiles.UpdateChanged;
 
+    /// <summary>
+    /// The Copy and Move question first shows Verify on. The question still changes it for one operation, and an
+    /// interrupted operation that continues keeps the choice it started with.
+    /// </summary>
+    public bool VerifyCopies { get; init; }
+
     public int TransfersPerDevice { get; init; } = 1;
     public int DeletesPerDevice { get; init; } = 1;
 

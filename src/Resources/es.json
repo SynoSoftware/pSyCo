@@ -351,7 +351,11 @@
     "compare_needs_two": "Comparar por contenido necesita dos archivos. Selecciona dos archivos o coloca el cursor sobre un archivo que también esté en la carpeta del otro panel.",
     "compare_tool_failed": "No se pudo iniciar la herramienta de comparación «{0}». {1}",
     "unpack_folder": "Archivos de {0}",
-    "format_tar_gzip": "TGZ (TAR con gzip)"
+    "format_tar_gzip": "TGZ (TAR con gzip)",
+    "index_values_missing_one": "{0:N0} entrada no muestra ningún valor del índice. {1}",
+    "index_values_missing_other": "{0:N0} entradas no muestran ningún valor del índice. {1}",
+    "index_values_not_indexed": "El índice no las abarca.",
+    "index_values_pending": "El índice aún no las ha leído."
   },
   "tabs": {
     "left_strip": "Pestañas del panel izquierdo",
@@ -432,7 +436,10 @@
     "size": "Tamaño",
     "modified": "Fecha de modificación",
     "attributes": "Atributos",
-    "folder_size": "Carpeta"
+    "folder_size": "Carpeta",
+    "date_today": "Hoy {0}",
+    "date_yesterday": "Ayer {0}",
+    "date_tomorrow": "Mañana {0}"
   },
   "operations": {
     "pause": "Pausar",
@@ -620,7 +627,10 @@
     "archive_needs_password": "«{0}» sigue cerrado sin su contraseña.",
     "not_an_archive": "«{0}» no es un archivo comprimido que pSyCo pueda leer.",
     "archive_read_failed": "No se pudo leer «{0}»: {1}",
-    "archive_unreadable": "No se pudo leer «{0}»."
+    "archive_unreadable": "No se pudo leer «{0}».",
+    "interrupted_filter": "Solo archivos de este tipo: {0}",
+    "left_source_after_comparison_one": "{0:N0} elemento de la lista ya no estaba en el origen, así que no se copió",
+    "left_source_after_comparison_other": "{0:N0} elementos de la lista ya no estaban en el origen, así que no se copiaron"
   },
   "outcomes": {
     "replacement": "Ya existe un archivo con este nombre",
@@ -768,7 +778,7 @@
     "filter_key": "O",
     "filter_placeholder": "Todos los archivos",
     "filter_placeholder_last": "Todos los archivos · Abajo: {0}",
-    "filter_tip": "Separa los nombres con punto y coma. Los nombres después de | se excluyen, y un nombre que termina en \\ es una carpeta: *.*|*.bak;obj\\",
+    "filter_tip": "Separa los nombres con punto y coma. Los nombres después de | se excluyen, y un nombre que termina en \\ es una carpeta: *.*|*.bak;obj\\ Termina con |**\\ para excluir las carpetas que quedarían vacías.",
     "keep_folders": "Conservar carpetas",
     "keep_folders_key": "C",
     "keep_folders_tip": "Reconstruir en el destino las carpetas de cada elemento por debajo de {0}, en lugar de poner todos los elementos en una carpeta.",
@@ -944,8 +954,6 @@
     "clear_tip": "Borrar filtros",
     "location": "Ubicación",
     "location_key": "B",
-    "location_placeholder": "En todo el equipo",
-    "location_tip": "La carpeta en la que buscar; si está vacía, se busca en todo el equipo (Alt+B)",
     "browse_tip": "Elegir la carpeta en la que buscar",
     "direct_children": "Solo directamente en esta carpeta",
     "direct_children_key": "S",
@@ -997,17 +1005,11 @@
     "attributes_key": "R",
     "attribute_any": "Cualquiera",
     "attribute_hidden": "Oculto",
-    "attribute_not_hidden": "No oculto",
     "attribute_system": "Sistema",
-    "attribute_not_system": "No del sistema",
     "attribute_read_only": "Solo lectura",
-    "attribute_not_read_only": "No de solo lectura",
     "attribute_link": "Vínculo",
-    "attribute_not_link": "No es un vínculo",
     "attribute_compressed": "Comprimido",
-    "attribute_not_compressed": "No comprimido",
     "attribute_encrypted": "Cifrado",
-    "attribute_not_encrypted": "No cifrado",
     "results_name": "Resultados de la búsqueda",
     "column_name": "Nombre",
     "column_path": "Ruta",
@@ -1072,7 +1074,15 @@
     "totals_folders_one": "{0:N0} carpeta",
     "totals_folders_other": "{0:N0} carpetas",
     "totals_unread": "{0:N0} sin leer aún",
-    "totals_gone": "{0:N0} ya no existen"
+    "totals_gone": "{0:N0} ya no existen",
+    "everywhere": "En todo el equipo",
+    "location_indexing": "{0} (indexando)",
+    "location_not_updating": "{0} (no se actualiza)",
+    "location_not_indexed": "{0} (sin indexar)",
+    "attribute_only": "Solo",
+    "attribute_exclude": "Excluir",
+    "close_inspector": "Cerrar el inspector",
+    "copy_path_tip": "Copiar la ruta completa de cada entrada seleccionada"
   },
   "export": {
     "csv": "Valores separados por comas",
@@ -1326,7 +1336,29 @@
     "undone_one": "Se deshizo el cambio de nombre de {0:N0} entrada.",
     "undone_other": "Se deshicieron los cambios de nombre de {0:N0} entradas.",
     "not_undone_one": "No se pudo deshacer {0:N0}.",
-    "not_undone_other": "No se pudieron deshacer {0:N0}."
+    "not_undone_other": "No se pudieron deshacer {0:N0}.",
+    "rules": "Reglas",
+    "rules_key": "R",
+    "rules_tip": "Mostrar u ocultar las reglas",
+    "regex_help": "Expresiones regulares",
+    "regex_help_tip": "Mostrar la sintaxis de Buscar y Reemplazar por mientras Expresión regular está activado",
+    "regex_title": "Expresiones regulares",
+    "regex_any_character": "Cualquier carácter.",
+    "regex_any_times": "El carácter anterior, cualquier número de veces.",
+    "regex_once_or_more": "El carácter anterior, una o más veces.",
+    "regex_optional": "El carácter anterior, o ninguno.",
+    "regex_set": "Una de a, b y c; una de la a a la z.",
+    "regex_classes": "Un dígito; un espacio o una tabulación; una letra, un dígito o _.",
+    "regex_anchors": "El inicio del nombre; su final.",
+    "regex_either": "a o b.",
+    "regex_group": "Un grupo, cuyo texto puede insertar Reemplazar por.",
+    "regex_named_group": "Un grupo con nombre.",
+    "regex_group_text": "El texto del grupo 1 al 9.",
+    "regex_named_group_text": "El texto del grupo con este nombre.",
+    "regex_case": "El grupo siguiente en MAYÚSCULAS, en minúsculas o con la primera letra en mayúscula.",
+    "regex_case_unchanged": "El grupo siguiente tal como está.",
+    "regex_dollar": "Un signo de dólar.",
+    "regex_unsupported": "Las aserciones de búsqueda alrededor (lookaround) y las referencias inversas no funcionan, igual que en regex: de Búsqueda."
   },
   "synchronize": {
     "source": "Origen",
@@ -1443,7 +1475,9 @@
     "detail_changed": "Cambió mientras se comparaba. Vuelve a comparar.",
     "row_name": "{0} {1}",
     "row_name_detail": "{0} {1}. {2}",
-    "folder": "Carpeta"
+    "folder": "Carpeta",
+    "content_compared_one": "contenido de {1:N0} de {0:N0} archivo comparado ({2} de {3})",
+    "content_compared_other": "contenido de {1:N0} de {0:N0} archivos comparado ({2} de {3})"
   },
   "viewer": {
     "title": "{0} – Ver",
@@ -1553,7 +1587,7 @@
     "save_left_as": "Guardar izquierdo como…",
     "save_right": "Guardar derecho",
     "save_right_as": "Guardar derecho como…",
-    "find_tip": "Buscar texto en cualquiera de los archivos",
+    "find_tip": "Buscar texto o bytes en cualquiera de los archivos",
     "options_tip": "Cómo se comparan los archivos, sus codificaciones e Intercambiar lados",
     "case_sensitive": "Distinguir mayúsculas",
     "ignore_repeated_spaces": "Ignorar espacios repetidos",
@@ -1602,7 +1636,6 @@
     "copy_failed": "No se pudo copiar al {0}. {1}",
     "undid": "Se deshizo el último cambio",
     "redid": "Se rehízo el último cambio deshecho",
-    "find_needs_text": "Buscar funciona con texto. Estos archivos se comparan como Hex.",
     "left": "archivo izquierdo",
     "right": "archivo derecho",
     "left_start": "El archivo izquierdo",
@@ -1624,7 +1657,19 @@
     "read_only_size": "{0} tiene más de {1:N0} MB, así que es de solo lectura.",
     "read_only_encoding": "{0} no se volvería a guardar con los mismos bytes en su codificación, así que es de solo lectura.",
     "read_only_line_break": "{0} contiene un carácter que rompe una línea, como un salto de página, así que es de solo lectura.",
-    "names_and": "{0} y {1}"
+    "names_and": "{0} y {1}",
+    "resync": "Alinear desde aquí",
+    "resync_tip": "Elegir esta línea y luego una línea del otro lado, para que las dos líneas se muestren en una fila",
+    "clear_resync": "Quitar alineación",
+    "resync_needs_text": "Alinear funciona con texto. Estos archivos se comparan como Hex.",
+    "no_left_line": "Esta fila no tiene ninguna línea izquierda que elegir.",
+    "no_right_line": "Esta fila no tiene ninguna línea derecha que elegir.",
+    "left_line_chosen": "Se eligió la línea izquierda {0}. Ahora elige Alinear desde aquí en una línea derecha.",
+    "right_line_chosen": "Se eligió la línea derecha {0}. Ahora elige Alinear desde aquí en una línea izquierda.",
+    "lines_paired": "La línea izquierda {0} y la línea derecha {1} se muestran ahora en una fila.",
+    "paired_lines_one": "{0:N0} par de líneas está fijado por Alinear.",
+    "paired_lines_other": "{0:N0} pares de líneas están fijados por Alinear.",
+    "find_failed": "No se pudo buscar en los archivos. {0}"
   },
   "settings": {
     "general": "General",
@@ -1652,7 +1697,7 @@
     "sign_in_unreadable": "pSyCo no pudo leer su entrada de inicio de sesión. {0}",
     "global_shortcuts": "Métodos abreviados desde cualquier programa",
     "check_for_updates": "Buscar actualizaciones automáticamente",
-    "check_for_updates_description": "Una vez al día, al iniciarse, pSyCo pregunta a GitHub si hay una versión más reciente y la muestra en la barra de estado.",
+    "check_for_updates_description": "Una vez al día, al iniciarse y cuando activas esta opción, pSyCo pregunta a GitHub si hay una versión más reciente y la muestra en la barra de estado.",
     "context_menu": "Menú contextual",
     "editor": "Editor",
     "viewer": "Visor",
@@ -1672,7 +1717,10 @@
     "deletes_per_device": "Eliminaciones por dispositivo",
     "per_device": "Escribe un número de 1 a {0}.",
     "drives_and_service": "Unidades y servicio",
-    "index_service": "Servicio de indexación"
+    "index_service": "Servicio de indexación",
+    "date_relative": "Hoy y Ayer por su nombre",
+    "verify_copies": "Verificar copias",
+    "verify_copies_description": "Copiar y Mover empiezan con Verificar activado, que vuelve a leer cada copia y tarda aproximadamente el doble."
   },
   "shortcuts": {
     "filter_placeholder": "Filtrar por nombre o tecla",

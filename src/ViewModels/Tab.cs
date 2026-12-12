@@ -33,6 +33,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private PanelStatus? _listingMessage;
     private PanelStatus? _editMessage;
     private PanelStatus? _sizeMessage;
+    private EntrySort? _sort;
+    private PanelColumns? _columns;
     private bool _isClosed;
     private int _freeSpaceRead;
     // The visit whose folder watch stopped when the tab became inactive; its rows show until a new read is accepted.
@@ -47,11 +49,47 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private IReadOnlyList<EntryRow> Listed => ListedFor(showHiddenFiles());
     internal RowFilter? Filter => _filter;
     internal int HiddenCount => _shown is null ? 0 : Listed.Count - _shown.Count;
-    internal EntrySort? Sort { get; set; }
+
+    internal EntrySort? Sort
+    {
+        get => _sort;
+        set
+        {
+            var before = Needs;
+            _sort = value;
+            AskForNeeds(before);
+        }
+    }
 
     /// <summary>The order kept across restarts and given to a new tab. Group order belongs to the results of Find duplicates, so it is not kept.</summary>
     internal EntrySort? SavedSort => Sort is { Column: EntryColumn.Group } ? null : Sort;
-    internal PanelColumns? Columns { get; set; }
+
+    internal PanelColumns? Columns
+    {
+        get => _columns;
+        set
+        {
+            var before = Needs;
+            _columns = value;
+            AskForNeeds(before);
+        }
+    }
+
+    /// <summary>What the shown columns and the sort need beyond the listing and its folder sizes.</summary>
+    internal ColumnNeeds Needs =>
+        Need(EntryColumn.Created, ColumnNeeds.Created) | Need(EntryColumn.Files, ColumnNeeds.Counts) |
+        Need(EntryColumn.Folders, ColumnNeeds.Counts) | Need(EntryColumn.Writes, ColumnNeeds.Writes) |
+        Need(EntryColumn.Written, ColumnNeeds.Writes);
+
+    private ColumnNeeds Need(EntryColumn column, ColumnNeeds need) =>
+        Sort?.Column == column || _columns?.Shown.TryGetValue(column.ToString(), out var shown) == true && shown
+            ? need : ColumnNeeds.None;
+
+    /// <summary>
+    /// The shown entries that lack a value in a shown column the index fills, as the last answer for the whole folder
+    /// left them; null when none lacks one, and while the panel shows search results, whose rows the index is not asked for.
+    /// </summary>
+    internal IndexGap? IndexGap => _search is null && (Needs & ColumnNeeds.FromIndex) != 0 ? _visit?.Gap : null;
 
     /// <summary>
     /// The search whose rows the panel shows instead of its folder, Find in folder's results or the branch view; null
@@ -131,6 +169,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler? HistoryChanged;
     internal event EventHandler<IReadOnlyList<EntryRow>>? SizesChanged;
+
+    /// <summary>The rows whose counts or writes changed, which a sort by those columns places again.</summary>
+    internal event EventHandler<IReadOnlyList<EntryRow>>? ValuesChanged;
     internal event EventHandler<EntryRow>? RevealRequested;
     internal event EventHandler<IReadOnlyList<EntryRow>>? MarksRequested;
     /// <summary>The panel's table is to sort as asked; the table then sets <see cref="Sort"/>.</summary>
@@ -749,8 +790,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
         void Apply(EntryRow entry, FolderTally tally, FolderSizeSource source)
         {
-            if (entry.ApplySize(new FolderTotals(tally.Bytes, tally.Files, tally.Folders, source)) && IsCurrent())
+            var sized = entry.ApplySize(new FolderTotals(tally.Bytes, tally.Files, tally.Folders, source), out var counted);
+            if (sized && IsCurrent())
                 SizesChanged?.Invoke(this, [entry]);
+            if (counted && IsCurrent())
+                ValuesChanged?.Invoke(this, [entry]);
         }
     }
 
@@ -879,7 +923,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         while (true)
         {
-            var read = await engine.ReadPlaceAsync(requested, _visit?.Folder, changedOnDisk: false, request.Token);
+            var read = await engine.ReadPlaceAsync(requested with { ReadsCreated = (Needs & ColumnNeeds.Created) != 0 },
+                _visit?.Folder, changedOnDisk: false, request.Token);
             if (_request != request)
             {
                 if (read is FolderRead.Listed stale)
@@ -998,7 +1043,29 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         visit?.Stop.Cancel();
     }
 
+    /// <summary>
+    /// The names of the entries on screen that the index is asked about again every few seconds: the folders, and the
+    /// files too while <see cref="Needs"/> holds the writes.
+    /// </summary>
     internal void SetVisibleFolders(IReadOnlyList<string> names) => _visibleFolders = _search is null ? names : [];
+
+    /// <summary>
+    /// A column that now shows, or a sort, can need what the folder was read without: Date created reads the folder
+    /// again from the disk when the index listed it, and a change of the index's columns asks the index again for the
+    /// whole folder, so the values fill in and the count of missing ones is right.
+    /// </summary>
+    private void AskForNeeds(ColumnNeeds before)
+    {
+        var needs = Needs;
+        if (needs == before || _visit is not { } visit || visit == _unwatched)
+            return;
+        if ((needs & ~before & ColumnNeeds.Created) != 0 && visit.Folder.Listing.Source == ListingSource.Index)
+            visit.RequestRefresh();
+        else if (((needs ^ before) & ColumnNeeds.FromIndex) != 0)
+            visit.QueueAllSizes();
+        if (((needs ^ before) & ColumnNeeds.FromIndex) != 0)
+            PropertyChanged?.Invoke(this, new(nameof(IndexGap)));
+    }
 
     internal string? ChildPath(EntryRow row) =>
         row.Entry.IsDirectory && CanAddress(row) ? System.IO.Path.Join(row.Folder, row.Name) : null;
@@ -1022,6 +1089,12 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var location = view.Folder.Listing.Folder;
         var left = Path;
         var pathChanged = !StringComparer.Ordinal.Equals(Path, location);
+        // A new read of the same folder keeps the rows' values from the index until it answers again.
+        if (!pathChanged && previous is not null)
+        {
+            visit.Written.UnionWith(previous.Written);
+            visit.Gap = previous.Gap;
+        }
         Path = location;
         var historyChanged = RecordVisit(location, historyIndex);
         var search = _search;
@@ -1049,6 +1122,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             SetStatus(ref _sizeMessage, null);
             if (_visit == visit && previous?.Measurement is not null)
                 PropertyChanged?.Invoke(this, new(nameof(IsMeasuring)));
+            if (_visit == visit && !Equals(previous?.Gap, visit.Gap))
+                PropertyChanged?.Invoke(this, new(nameof(IndexGap)));
         }
         if (pathChanged && _visit == visit)
             PropertyChanged?.Invoke(this, new(nameof(Path)));
@@ -1289,7 +1364,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     private async Task UpdateSizesAsync(Visit visit)
     {
-        if (visit.Folder.FoldedNames.Count > 0)
+        // A folder of files alone has writes to ask for, but no size.
+        if (visit.Folder.FoldedNames.Count > 0 || (Needs & ColumnNeeds.Writes) != 0)
             await ApplySizesAsync(visit, names: null);
 
         var token = visit.Stop.Token;
@@ -1305,11 +1381,20 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
     }
 
+    /// <summary>
+    /// Asks the index once for the folder, or for the named entries, and puts the values in place. The rows, their
+    /// order and the selection stay; a sort by a column that changed places its rows again.
+    /// </summary>
     private async Task ApplySizesAsync(Visit visit, IReadOnlyList<string>? names)
     {
         var folder = visit.Folder;
-        var changes = await engine.ReadSizesAsync(folder, names, visit.Stop.Token);
+        var needs = Needs;
+        var writes = (needs & ColumnNeeds.Writes) != 0;
+        var answer = await engine.ReadSizesAsync(folder, names, needs, showHiddenFiles(), visit.Stop.Token);
+        var changes = answer.Changes;
         List<EntryRow>? resized = null;
+        List<EntryRow>? changed = null;
+        HashSet<string>? written = writes && answer.IsAnswered ? new(StringComparer.Ordinal) : null;
         for (var start = 0; start < changes.Count; start += SizeBatch)
         {
             if (_visit != visit)
@@ -1322,14 +1407,50 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 if (folder != visit.Folder &&
                     !ReferenceEquals(visit.Folder.Find(change.Row.Name), change.Row))
                     continue;
-                if (change.Row.ApplySize(change.Totals))
+                var counted = false;
+                if (change.Totals is { } totals && change.Row.ApplySize(totals, out counted))
                     (resized ??= []).Add(change.Row);
+                var rewritten = writes && change.Row.ApplyWrites(change.Writes);
+                if (counted || rewritten)
+                    (changed ??= []).Add(change.Row);
+                if (change.Row.Writes is not null)
+                    written?.Add(change.Row.Name);
             }
             if (end < changes.Count)
                 await Task.Yield();
         }
-        if (_visit == visit && resized is not null)
+        if (_visit != visit)
+            return;
+        if (written is not null)
+            ClearWrites(visit, names, written, ref changed);
+        if (names is null && !Equals(visit.Gap, answer.Gap))
+        {
+            visit.Gap = answer.Gap;
+            PropertyChanged?.Invoke(this, new(nameof(IndexGap)));
+        }
+        if (resized is not null)
             SizesChanged?.Invoke(this, resized);
+        if (changed is not null)
+            ValuesChanged?.Invoke(this, changed);
+    }
+
+    /// <summary>
+    /// An entry the answer left out was not written in the last hour, so the writes it showed go; an entry the request
+    /// did not name keeps them.
+    /// </summary>
+    private static void ClearWrites(Visit visit, IReadOnlyList<string>? names, HashSet<string> written,
+        ref List<EntryRow>? changed)
+    {
+        HashSet<string>? asked = names is null ? null : new(names, StringComparer.Ordinal);
+        foreach (var name in visit.Written)
+        {
+            if (written.Contains(name) || asked?.Contains(name) == false)
+                continue;
+            if (visit.Folder.Find(name) is { } row && row.ApplyWrites(null))
+                (changed ??= []).Add(row);
+        }
+        visit.Written.RemoveWhere(name => !written.Contains(name) && asked?.Contains(name) != false);
+        visit.Written.UnionWith(written);
     }
 
     private void SetStatus(ref PanelStatus? message, PanelStatus? value)
@@ -1359,6 +1480,12 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         internal ReadCancellation? Measurement { get; set; }
         internal ReadCancellation Stop { get; } = new();
         internal SemaphoreSlim SizesRequested { get; } = new(0, 1);
+
+        /// <summary>What the last answer of the index for the whole folder left without a value.</summary>
+        internal IndexGap? Gap { get; set; }
+
+        /// <summary>The names of the rows that show writes, so an answer that leaves one out takes its writes away.</summary>
+        internal HashSet<string> Written { get; } = new(StringComparer.Ordinal);
         internal long RefreshVersion { get; private set; }
 
         internal void RequestRefresh()

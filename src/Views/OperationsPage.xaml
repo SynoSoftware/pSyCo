@@ -79,7 +79,8 @@
             <ItemsControl x:Name="InterruptedList" ItemsSource="{x:Bind Model.Interrupted, Mode=OneTime}" IsTabStop="False">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="viewmodels:InterruptedRow">
-                        <controls:SettingsRow Header="{x:Bind Title, Mode=OneWay}">
+                        <controls:SettingsRow Header="{x:Bind Title, Mode=OneWay}"
+                                              Description="{x:Bind Description, Mode=OneWay}">
                             <controls:ButtonRow>
                                 <controls:ActionButton Text="{x:Bind ContinueText, Mode=OneWay}"
                                                        Glyph="{x:Bind icons:Segoe.Play, Mode=OneTime}" Click="OnContinue"

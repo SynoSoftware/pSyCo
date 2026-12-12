@@ -1,4 +1,5 @@
 using System.Globalization;
+using Syno.SyCo.ViewModels;
 
 namespace Syno.SyCo.Models;
 
@@ -33,14 +34,15 @@ internal sealed record SearchFilters
 
     internal ulong? MaximumSize { get; init; }
     internal SizeUnit SizeUnit { get; init; } = SizeUnit.Megabytes;
-    internal AttributeFilter Attribute { get; init; }
+    internal AttributeFilters Attributes { get; init; }
 
     internal bool IsDirectChildren => Location is not null && DirectChildren;
 
     internal bool IsClear => Location is null && Clauses.Length == 0;
 
-    /// <summary>The filters other than Location, as search text, such as "folder: dm:today size:large".</summary>
-    internal string Clauses => string.Join(' ', new[] { KindClause, ModifiedClause, SizeClause, AttributeClause }.OfType<string>());
+    /// <summary>The filters other than Location, as search text, such as "folder: dm:today size:large attrib:h".</summary>
+    internal string Clauses =>
+        string.Join(' ', new[] { KindClause, ModifiedClause, SizeClause }.OfType<string>().Concat(Attributes.Clauses));
 
     /// <summary>Every filter as search text that a person could type, Location first.</summary>
     internal string Text
@@ -53,6 +55,32 @@ internal sealed record SearchFilters
             var location = (IsDirectChildren ? "parent:" : "ancestor:") + quoted;
             return Clauses.Length == 0 ? location : $"{location} {Clauses}";
         }
+    }
+
+    /// <summary>
+    /// The filters to keep across restarts after the person changed the shown filters from <paramref name="shown"/>
+    /// to these: each group the change touched takes its new choice, and every other group keeps its choice in
+    /// <paramref name="saved"/>. So filters that a start request set stay out of the saved state until the person
+    /// changes one, as in gozler-ui.
+    /// </summary>
+    internal SearchFilters SavedOver(SearchFilters shown, SearchFilters saved)
+    {
+        var modified = (Modified, ModifiedFrom, ModifiedTo) != (shown.Modified, shown.ModifiedFrom, shown.ModifiedTo);
+        var size = (Size, MinimumSize, MaximumSize, SizeUnit) != (shown.Size, shown.MinimumSize, shown.MaximumSize, shown.SizeUnit);
+        return new SearchFilters
+        {
+            Location = Location != shown.Location ? Location : saved.Location,
+            DirectChildren = DirectChildren != shown.DirectChildren ? DirectChildren : saved.DirectChildren,
+            Kind = Kind != shown.Kind ? Kind : saved.Kind,
+            Modified = modified ? Modified : saved.Modified,
+            ModifiedFrom = modified ? ModifiedFrom : saved.ModifiedFrom,
+            ModifiedTo = modified ? ModifiedTo : saved.ModifiedTo,
+            Size = size ? Size : saved.Size,
+            MinimumSize = size ? MinimumSize : saved.MinimumSize,
+            MaximumSize = size ? MaximumSize : saved.MaximumSize,
+            SizeUnit = size ? SizeUnit : saved.SizeUnit,
+            Attributes = Attributes != shown.Attributes ? Attributes : saved.Attributes
+        };
     }
 
     private string? KindClause => Kind switch
@@ -86,23 +114,6 @@ internal sealed record SearchFilters
         _ => "size:" + Size.ToString().ToLowerInvariant()
     };
 
-    private string? AttributeClause => Attribute switch
-    {
-        AttributeFilter.Hidden => "attrib:h",
-        AttributeFilter.NotHidden => "!attrib:h",
-        AttributeFilter.System => "attrib:s",
-        AttributeFilter.NotSystem => "!attrib:s",
-        AttributeFilter.ReadOnly => "attrib:r",
-        AttributeFilter.NotReadOnly => "!attrib:r",
-        AttributeFilter.Link => "attrib:l",
-        AttributeFilter.NotLink => "!attrib:l",
-        AttributeFilter.Compressed => "attrib:c",
-        AttributeFilter.NotCompressed => "!attrib:c",
-        AttributeFilter.Encrypted => "attrib:e",
-        AttributeFilter.NotEncrypted => "!attrib:e",
-        _ => null
-    };
-
     private static string? Range(string function, string? first, string? last) => (first, last) switch
     {
         (null, null) => null,
@@ -122,3 +133,57 @@ internal sealed record SearchFilters
         }
         : null;
 }
+
+/// <summary>
+/// The Attributes group: each attribute of <see cref="Listed"/> is Any, Only or Exclude, as gozler-ui's six lists,
+/// and each choice other than Any is one clause, so several attributes combine with AND.
+/// </summary>
+internal readonly record struct AttributeFilters
+{
+    /// <summary>The attributes the filter pane lists, in its order, with the letter that <c>attrib:</c> takes for each.</summary>
+    internal static readonly (FileAttributes Attribute, char Letter)[] Listed =
+    [
+        (FileAttributes.Hidden, 'h'), (FileAttributes.System, 's'), (FileAttributes.ReadOnly, 'r'),
+        (FileAttributes.ReparsePoint, 'l'), (FileAttributes.Compressed, 'c'), (FileAttributes.Encrypted, 'e')
+    ];
+
+    // Never share an attribute: With is the only way to set either.
+    private readonly FileAttributes _only;
+    private readonly FileAttributes _excluded;
+
+    private AttributeFilters(FileAttributes only, FileAttributes excluded)
+    {
+        _only = only;
+        _excluded = excluded;
+    }
+
+    internal AttributeChoice this[FileAttributes attribute] =>
+        (_only & attribute) != 0 ? AttributeChoice.Only
+        : (_excluded & attribute) != 0 ? AttributeChoice.Exclude
+        : AttributeChoice.Any;
+
+    internal AttributeFilters With(FileAttributes attribute, AttributeChoice choice) => new(
+        choice == AttributeChoice.Only ? _only | attribute : _only & ~attribute,
+        choice == AttributeChoice.Exclude ? _excluded | attribute : _excluded & ~attribute);
+
+    /// <summary>One clause per attribute that is not Any, such as "attrib:h" and "!attrib:s".</summary>
+    internal IEnumerable<string> Clauses
+    {
+        get
+        {
+            foreach (var (attribute, letter) in Listed)
+            {
+                var choice = this[attribute];
+                if (choice != AttributeChoice.Any)
+                    yield return (choice == AttributeChoice.Exclude ? "!attrib:" : "attrib:") + letter;
+            }
+        }
+    }
+}
+
+/// <summary>
+/// An item of the Location list: Everywhere when <paramref name="Folder"/> is null, an indexed volume by its mount, or
+/// a folder the person chose.
+/// </summary>
+/// <param name="Volume">The state of the volume's index; null for Everywhere and for a chosen folder.</param>
+internal sealed record SearchLocation(string? Folder, IndexDriveState? Volume = null);

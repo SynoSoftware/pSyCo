@@ -100,11 +100,21 @@
                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}">
             <StackPanel Spacing="12" Padding="0,0,12,0">
                 <TextBlock Text="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}" Style="{StaticResource GroupTitleTextStyle}" />
-                <TextBox x:Name="LocationBox" IsSpellCheckEnabled="False"
-                         Header="{x:Bind Catalogue.Text.Get('search', 'location'), Mode=OneWay}"
-                         AccessKey="{x:Bind Catalogue.Text.Get('search', 'location_key'), Mode=OneWay}"
-                         PlaceholderText="{x:Bind Catalogue.Text.Get('search', 'location_placeholder'), Mode=OneWay}"
-                         ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'location_tip'), Mode=OneWay}" />
+                <!-- Everywhere, the indexed volumes and the latest chosen folders; the items are set in ShowLocations. -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{x:Bind Catalogue.Text.Get('search', 'location'), Mode=OneWay}" />
+                    <ListView x:Name="LocationList" SelectionMode="Single"
+                              BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                              CornerRadius="{ThemeResource ControlCornerRadius}"
+                              AccessKey="{x:Bind Catalogue.Text.Get('search', 'location_key'), Mode=OneWay}"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'location'), Mode=OneWay}">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                                <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </StackPanel>
                 <controls:ActionButton x:Name="BrowseButton" Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}"
                                        Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
                                        HorizontalAlignment="Stretch"
@@ -181,23 +191,67 @@
                         <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'unit_gb'), Mode=OneWay}" />
                     </ComboBox>
                 </Grid>
-                <ComboBox x:Name="AttributeBox" HorizontalAlignment="Stretch"
-                          Header="{x:Bind Catalogue.Text.Get('search', 'attributes'), Mode=OneWay}"
-                          AccessKey="{x:Bind Catalogue.Text.Get('search', 'attributes_key'), Mode=OneWay}">
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_hidden'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_hidden'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_system'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_system'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_read_only'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_read_only'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_link'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_link'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_compressed'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_compressed'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_encrypted'), Mode=OneWay}" />
-                    <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_not_encrypted'), Mode=OneWay}" />
-                </ComboBox>
+                <!-- One list per attribute, in AttributeFilters.Listed's order, each with the choices in AttributeChoice's
+                     order. The group's access key reaches the first. -->
+                <Grid ColumnSpacing="8" RowSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.ColumnSpan="2" Text="{x:Bind Catalogue.Text.Get('search', 'attributes'), Mode=OneWay}" />
+                    <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_hidden'), Mode=OneWay}" />
+                    <ComboBox x:Name="HiddenBox" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AccessKey="{x:Bind Catalogue.Text.Get('search', 'attributes_key'), Mode=OneWay}"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_hidden'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                    <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_system'), Mode=OneWay}" />
+                    <ComboBox x:Name="SystemBox" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_system'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                    <TextBlock Grid.Row="3" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_read_only'), Mode=OneWay}" />
+                    <ComboBox x:Name="ReadOnlyBox" Grid.Row="3" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_read_only'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                    <TextBlock Grid.Row="4" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_link'), Mode=OneWay}" />
+                    <ComboBox x:Name="LinkBox" Grid.Row="4" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_link'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                    <TextBlock Grid.Row="5" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_compressed'), Mode=OneWay}" />
+                    <ComboBox x:Name="CompressedBox" Grid.Row="5" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_compressed'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                    <TextBlock Grid.Row="6" VerticalAlignment="Center" Text="{x:Bind Catalogue.Text.Get('search', 'attribute_encrypted'), Mode=OneWay}" />
+                    <ComboBox x:Name="EncryptedBox" Grid.Row="6" Grid.Column="1" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'attribute_encrypted'), Mode=OneWay}">
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_any'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_only'), Mode=OneWay}" />
+                        <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'attribute_exclude'), Mode=OneWay}" />
+                    </ComboBox>
+                </Grid>
             </StackPanel>
         </ScrollViewer>
         <Border Grid.Column="1" Margin="0,8,0,0" BorderThickness="1"

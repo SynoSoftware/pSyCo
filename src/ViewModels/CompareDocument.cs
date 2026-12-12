@@ -10,11 +10,12 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>The rows on screen of both sides, one line of text per row, the parts that differ and the found text.</summary>
 /// <param name="Top">The first row on screen, counted in the rows that show.</param>
 /// <param name="DifferingRows">The rows, counted from the page's first row, that differ.</param>
+/// <param name="LeftChosen">The rows, counted from the page's first row, whose left line Resync chose or paired.</param>
 public sealed record ComparePage(long Top, string Left, string Right, IReadOnlyList<ViewerSpan> LeftMarks,
     IReadOnlyList<ViewerSpan> RightMarks, IReadOnlyList<int> DifferingRows, IReadOnlyList<ViewerSpan> LeftFound,
-    IReadOnlyList<ViewerSpan> RightFound)
+    IReadOnlyList<ViewerSpan> RightFound, IReadOnlyList<int> LeftChosen, IReadOnlyList<int> RightChosen)
 {
-    internal static readonly ComparePage Empty = new(0, string.Empty, string.Empty, [], [], [], [], []);
+    internal static readonly ComparePage Empty = new(0, string.Empty, string.Empty, [], [], [], [], [], [], []);
 }
 
 /// <summary>A line that the person types in: the revision it shows, its side and row, and the text it starts with.</summary>
@@ -43,13 +44,6 @@ public sealed class CompareDocument : INotifyPropertyChanged
     private const char Replacement = (char)0xFFFD;
     // Rows above a difference that Next and Previous show, so the difference shows where it starts.
     private const int ContextRows = 3;
-    private const int MaxContext = 999;
-
-    // The choices that the next Compare window of this process starts with, as the person last set them.
-    private static bool s_caseSensitive;
-    private static bool s_ignoreRepeatedSpaces = true;
-    private static bool s_onlyDifferences;
-    private static int s_context = 2;
 
     private readonly string? _startNotice;
     private readonly Dictionary<(CompareSide, ViewerEncoding), OperationCommand> _encodingCommands = [];
@@ -74,17 +68,18 @@ public sealed class CompareDocument : INotifyPropertyChanged
     private CompareSide _caretSide;
     private Reveal _reveal;
     private bool _isEditing;
-    private bool _caseSensitive = s_caseSensitive;
-    private bool _ignoreRepeatedSpaces = s_ignoreRepeatedSpaces;
+    private CompareChoices _choices = Choices;
     private bool _binary;
-    private bool _onlyDifferences = s_onlyDifferences;
-    private int _context = s_context;
     private ViewerEncoding? _leftEncoding;
     private ViewerEncoding? _rightEncoding;
     private string _findText = string.Empty;
     private bool _matchCase;
     private bool _wholeWords;
+    private bool _hexBytes;
     private ComparisonTextMatch? _found;
+    private BinaryComparisonMatch? _foundBytes;
+    // The line that the first Resync chose, until Resync on the other side pairs it; any new revision forgets it.
+    private ChosenLine? _chosen;
     private bool _isClosed;
 
     /// <param name="startNotice">What the start of pSyCo could not use, for a window that a command line opened.</param>
@@ -102,7 +97,15 @@ public sealed class CompareDocument : INotifyPropertyChanged
         Swap = new(SwapSides, () => CanChangeComparison);
         FindNext = new(() => _ = Work.ObserveAsync(FindAsync(backward: false)), () => IsShown && _findText.Length > 0);
         FindPrevious = new(() => _ = Work.ObserveAsync(FindAsync(backward: true)), () => IsShown && _findText.Length > 0);
+        ClearResync = new(() => _ = Work.ObserveAsync(ClearResyncAsync()),
+            () => IsShown && !IsSaving && (_chosen is not null || Text?.Pairs.IsEmpty == false));
     }
+
+    /// <summary>
+    /// The choices that the next Compare window of this process starts with, as the person last set them. The main
+    /// window reads them from the view state and saves them with it; a <c>--compare</c> process only reads them.
+    /// </summary>
+    internal static CompareChoices Choices { get; set; } = CompareChoices.Default;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -186,7 +189,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                 // The rules decide which lines differ, so the person reads them beside the result.
                 if (Session.Result is ContentComparison.Text)
                 {
-                    var rule = (_caseSensitive, _ignoreRepeatedSpaces) switch
+                    var rule = (_choices.CaseSensitive, _choices.IgnoreRepeatedSpaces) switch
                     {
                         (false, true) => Strings.Get("compare", "ignores_case_and_spaces"),
                         (false, false) => Strings.Get("compare", "ignores_case"),
@@ -196,6 +199,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
                     if (rule is not null)
                         parts.Add(rule);
                 }
+                // A pair that Resync made overrides the match, so the person sees that it holds.
+                if (Text is { Pairs.IsEmpty: false } paired)
+                    parts.Add(Strings.FormatCount("compare", "paired_lines", paired.Pairs.Length));
             }
             return string.Join(" ", parts);
         }
@@ -263,12 +269,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public bool CaseSensitive
     {
-        get => _caseSensitive;
+        get => _choices.CaseSensitive;
         set
         {
-            if (value != _caseSensitive && CanUseTextOptions)
+            if (value != _choices.CaseSensitive && CanUseTextOptions)
             {
-                _caseSensitive = s_caseSensitive = value;
+                Choose(choices => choices with { CaseSensitive = value });
                 CompareAgain();
             }
             Raise(nameof(CaseSensitive));
@@ -277,12 +283,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public bool IgnoreRepeatedSpaces
     {
-        get => _ignoreRepeatedSpaces;
+        get => _choices.IgnoreRepeatedSpaces;
         set
         {
-            if (value != _ignoreRepeatedSpaces && CanUseTextOptions)
+            if (value != _choices.IgnoreRepeatedSpaces && CanUseTextOptions)
             {
-                _ignoreRepeatedSpaces = s_ignoreRepeatedSpaces = value;
+                Choose(choices => choices with { IgnoreRepeatedSpaces = value });
                 CompareAgain();
             }
             Raise(nameof(IgnoreRepeatedSpaces));
@@ -322,12 +328,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public bool OnlyDifferences
     {
-        get => _onlyDifferences;
+        get => _choices.OnlyDifferences;
         set
         {
-            if (value == _onlyDifferences)
+            if (value == _choices.OnlyDifferences)
                 return;
-            _onlyDifferences = s_onlyDifferences = value;
+            Choose(choices => choices with { OnlyDifferences = value });
             Raise(nameof(OnlyDifferences));
             ShowPage(Reveal.Match);
         }
@@ -336,14 +342,15 @@ public sealed class CompareDocument : INotifyPropertyChanged
     /// <summary>The rows that show around each difference while only differences show.</summary>
     public double Context
     {
-        get => _context;
+        get => _choices.Context;
         set
         {
-            var context = double.IsNaN(value) ? _context : (int)Math.Clamp(Math.Round(value), 0, MaxContext);
-            if (context != _context)
+            var context = double.IsNaN(value) ? _choices.Context
+                : (int)Math.Clamp(Math.Round(value), 0, CompareChoices.MaxContext);
+            if (context != _choices.Context)
             {
-                _context = s_context = context;
-                if (_onlyDifferences)
+                Choose(choices => choices with { Context = context });
+                if (_choices.OnlyDifferences)
                     ShowPage(Reveal.Match);
             }
             Raise(nameof(Context));
@@ -359,6 +366,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                 return;
             _findText = value;
             _found = null;
+            _foundBytes = null;
             Raise(nameof(FindText));
             FindNext.Refresh();
             FindPrevious.Refresh();
@@ -385,6 +393,22 @@ public sealed class CompareDocument : INotifyPropertyChanged
         }
     }
 
+    /// <summary>In a Hex comparison, Find looks for bytes typed as hex pairs, such as 4D 5A, as the Viewer's Find does.</summary>
+    public bool HexBytes
+    {
+        get => _hexBytes;
+        set
+        {
+            _hexBytes = value;
+            _foundBytes = null;
+            Raise(nameof(HexBytes));
+            Raise(nameof(CanUseTextFindOptions));
+        }
+    }
+
+    /// <summary>Match case and Whole words apply, because Find looks for text.</summary>
+    public bool CanUseTextFindOptions => !(_hexBytes && IsHex);
+
     internal bool HasFindQuery => _findText.Length > 0;
 
     public OperationCommand Next { get; }
@@ -407,6 +431,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public OperationCommand FindPrevious { get; }
 
+    /// <summary>Forgets the line that Resync chose and the lines it paired, and aligns the files again.</summary>
+    public OperationCommand ClearResync { get; }
+
     private CompareSession Session => _session ?? throw new InvalidOperationException("No comparison shows.");
 
     private TextComparison? Text => _session?.Result is ContentComparison.Text text ? text.Result : null;
@@ -418,7 +445,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
         _ => 0
     };
 
-    private long ShownCount => !IsShown ? 0 : _onlyDifferences ? _shown?.Count ?? 0 : RowCount;
+    private long ShownCount => !IsShown ? 0 : _choices.OnlyDifferences ? _shown?.Count ?? 0 : RowCount;
 
     private long DifferenceCount => Session.Result switch
     {
@@ -481,7 +508,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
         {
             if (old is not null)
                 await old.DisposeAsync();
-            var options = new TextComparisonOptions(_leftEncoding, _rightEncoding, _caseSensitive, _ignoreRepeatedSpaces);
+            var options = new TextComparisonOptions(_leftEncoding, _rightEncoding, _choices.CaseSensitive,
+                _choices.IgnoreRepeatedSpaces);
             opened = await CompareSession.OpenAsync(_pair, options, _binary, request.Token);
             if (_open != request)
                 return;
@@ -613,6 +641,80 @@ public sealed class CompareDocument : INotifyPropertyChanged
             Undo.Execute(null);
     }
 
+    /// <summary>
+    /// Ctrl+R: chooses the caret's line on its side. With a line chosen on the other side, pairs the two lines, so they
+    /// share a row and the lines before and after them are aligned again; the pairs hold until the text changes.
+    /// </summary>
+    internal void Resync()
+    {
+        if (!IsShown)
+            return;
+        if (Text is not { } text)
+        {
+            SetNotice(new Note.ResyncNeedsText(), ViewerNoticeKind.Warning);
+            return;
+        }
+        var row = (int)Math.Min(_caret, text.RowCount);
+        var line = text.LineAt(_caretSide, row);
+        if (row >= text.RowCount || text.LineAt(_caretSide, row + 1) == line)
+        {
+            SetNotice(new Note.NoLine(_caretSide), ViewerNoticeKind.Warning);
+            return;
+        }
+        if (_chosen is not { } chosen || chosen.Side == _caretSide || !ReferenceEquals(chosen.Revision, text))
+        {
+            _chosen = new(text, _caretSide, line + 1);
+            SetNotice(new Note.LineChosen(_caretSide, line + 1), ViewerNoticeKind.None);
+            ClearResync.Refresh();
+            ShowPage();
+            return;
+        }
+        _chosen = null;
+        var pair = _caretSide == CompareSide.Left ? new TextLinePair(line + 1, chosen.Number) : new(chosen.Number, line + 1);
+        _ = Work.ObserveAsync(PairAsync(text, pair));
+    }
+
+    private async Task PairAsync(TextComparison text, TextLinePair pair)
+    {
+        var session = Session;
+        try
+        {
+            if (await session.ResyncAsync(text, pair))
+            {
+                SetNotice(new Note.Paired(pair), ViewerNoticeKind.None);
+                // A pair that holds already gives no new revision, so the page is read again to drop the chosen mark.
+                ShowPage();
+            }
+            else if (_session == session)
+                SetNotice(new Note.RowsChanged(), ViewerNoticeKind.Warning);
+        }
+        catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task ClearResyncAsync()
+    {
+        var hadChosen = _chosen is not null;
+        _chosen = null;
+        ClearResync.Refresh();
+        if (Text is not { Pairs.IsEmpty: false } text)
+        {
+            if (hadChosen)
+                ShowPage();
+            return;
+        }
+        var session = Session;
+        try
+        {
+            if (!await session.ClearPairsAsync(text) && _session == session)
+                SetNotice(new Note.RowsChanged(), ViewerNoticeKind.Warning);
+        }
+        catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
     /// <summary>Starts typing in the caret's row, or says why that side takes no typing.</summary>
     internal CompareRowEdit? BeginEdit()
     {
@@ -735,6 +837,13 @@ public sealed class CompareDocument : INotifyPropertyChanged
         return session?.DisposeAsync().AsTask() ?? Task.CompletedTask;
     }
 
+    /// <summary>Changes one choice here and for the next window; another open window keeps its own choices.</summary>
+    private void Choose(Func<CompareChoices, CompareChoices> change)
+    {
+        _choices = change(_choices);
+        Choices = change(Choices);
+    }
+
     private void CompareAgain()
     {
         if (!CanChangeComparison)
@@ -811,11 +920,13 @@ public sealed class CompareDocument : INotifyPropertyChanged
     {
         if (!IsShown || _findText.Length == 0)
             return;
-        if (Text is not { } text)
+        if (Session.Result is ContentComparison.Binary binary)
         {
-            SetNotice(new Note.FindNeedsText(), ViewerNoticeKind.Warning);
+            await FindBytesAsync(binary.Result, backward);
             return;
         }
+        if (Text is not { } text)
+            return;
         if (_findText.Length > ViewerFile.MaxFindTextLength)
         {
             SetNotice(new Note.FindLimit(), ViewerNoticeKind.Warning);
@@ -863,6 +974,72 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
         ComparisonCaret After(ComparisonTextMatch match) =>
             new(match.Side, match.Row, backward ? match.Mark.Start : match.Mark.Start + match.Mark.Length);
+    }
+
+    /// <summary>
+    /// Find in a Hex comparison: hex pairs, or text in each file's own encoding, from the caret's row, then in the
+    /// other side. The engine reads the files a block at a time on a worker, so a file of any size never loads whole.
+    /// </summary>
+    private async Task FindBytesAsync(BinaryComparison binary, bool backward)
+    {
+        ViewerHexPattern? pattern = null;
+        if (_hexBytes && !ViewerHexPattern.TryParse(_findText, out pattern))
+        {
+            SetNotice(new Note.HexPairs(), ViewerNoticeKind.Warning);
+            return;
+        }
+        if (pattern is null && _findText.Length > ViewerFile.MaxFindTextLength)
+        {
+            SetNotice(new Note.FindLimit(), ViewerNoticeKind.Warning);
+            return;
+        }
+        var session = Session;
+        var query = new TextFindQuery(_findText, _matchCase, _wholeWords);
+        var direction = backward ? ViewerFindDirection.Backward : ViewerFindDirection.Forward;
+        // Backward includes the caret's row, as text Find includes the caret's line.
+        var (side, offset) = _foundBytes is { } last && last.Row == _caret && last.Side == _caretSide
+            ? (last.Side, backward ? last.Start : last.End)
+            : (_caretSide, (_caret + (backward ? 1 : 0)) * ViewerHexRow.Width);
+        var seen = new HashSet<BinaryComparisonMatch>();
+        try
+        {
+            while (true)
+            {
+                var (from, at) = (side, offset);
+                var match = await session.FindAsync(binary, (shown, token) => pattern is not null
+                    ? shown.FindAsync(pattern, from, at, direction, token)
+                    : shown.FindAsync(query, from, at, direction, token));
+                if (_session != session || _isClosed)
+                    return;
+                if (match is not { } found || (!IsRowShown(found.Row) && !seen.Add(found)))
+                {
+                    SetNotice(new Note.NotFound(_findText), ViewerNoticeKind.Warning);
+                    return;
+                }
+                if (!IsRowShown(found.Row))
+                {
+                    (side, offset) = (found.Side, backward ? found.Start : found.End);
+                    continue;
+                }
+                _foundBytes = found;
+                SetNotice(null, ViewerNoticeKind.None);
+                SetCaret(found.Row, found.Side);
+                ShowPage(Reveal.Match);
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer search or another comparison replaced this one.
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (_session == session)
+                SetNotice(new Note.FindFailed(error.Message), ViewerNoticeKind.Error);
+        }
     }
 
     private void GoToDifference(int index)
@@ -917,11 +1094,11 @@ public sealed class CompareDocument : INotifyPropertyChanged
         return row < first + count ? index : -1;
     }
 
-    private long RowOf(long view) => _onlyDifferences && _shown is { } shown ? shown.RowAt(view) : view;
+    private long RowOf(long view) => _choices.OnlyDifferences && _shown is { } shown ? shown.RowAt(view) : view;
 
-    private long ViewOf(long row) => _onlyDifferences && _shown is { } shown ? shown.NearestView(row) : row;
+    private long ViewOf(long row) => _choices.OnlyDifferences && _shown is { } shown ? shown.NearestView(row) : row;
 
-    private bool IsRowShown(long row) => !_onlyDifferences || _shown is not { } shown || shown.ViewOf(row) >= 0;
+    private bool IsRowShown(long row) => !_choices.OnlyDifferences || _shown is not { } shown || shown.ViewOf(row) >= 0;
 
     private void ShowPage(Reveal reveal = Reveal.None)
     {
@@ -940,11 +1117,14 @@ public sealed class CompareDocument : INotifyPropertyChanged
         previous?.Cancel();
         var result = session.Result;
         var found = _found;
+        var foundBytes = _foundBytes;
+        var chosen = _chosen;
         try
         {
-            var shown = !_onlyDifferences ? _shown
-                : _shown is { } known && known.Matches(result, _context) ? known
-                : await ShownRows.ReadAsync(result, _context, request.Token);
+            var context = _choices.Context;
+            var shown = !_choices.OnlyDifferences ? _shown
+                : _shown is { } known && known.Matches(result, context) ? known
+                : await ShownRows.ReadAsync(result, context, request.Token);
             if (_read != request)
                 return;
             _shown = shown;
@@ -953,8 +1133,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
             var segments = Segments(_top, _rows);
             var read = result switch
             {
-                ContentComparison.Text text => await TextPageAsync(text.Result, segments, found, request.Token),
-                ContentComparison.Binary binary => await HexPageAsync(binary.Result, segments, request.Token),
+                ContentComparison.Text text => await TextPageAsync(text.Result, segments, found, chosen, request.Token),
+                ContentComparison.Binary binary => await HexPageAsync(binary.Result, segments, foundBytes, request.Token),
                 _ => new PageRead(ComparePage.Empty, [], [])
             };
             if (_read != request)
@@ -1007,7 +1187,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
         var end = Math.Min(ShownCount, top + rows);
         for (var view = top; view < end;)
         {
-            var run = _onlyDifferences && _shown is { } shown ? shown.RunFrom(view) : end - view;
+            var run = _choices.OnlyDifferences && _shown is { } shown ? shown.RunFrom(view) : end - view;
             var count = (int)Math.Min(run, end - view);
             segments.Add((RowOf(view), count));
             view += count;
@@ -1016,7 +1196,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
     }
 
     private static async Task<PageRead> TextPageAsync(TextComparison text, List<(long First, int Count)> segments,
-        ComparisonTextMatch? found, CancellationToken token)
+        ComparisonTextMatch? found, ChosenLine? chosen, CancellationToken token)
     {
         List<TextComparisonRow> lines = [];
         List<long> rows = [];
@@ -1031,20 +1211,35 @@ public sealed class CompareDocument : INotifyPropertyChanged
         var left = new SidePage();
         var right = new SidePage();
         List<int> differing = [];
+        List<int> leftChosen = [];
+        List<int> rightChosen = [];
+        // Resync makes few pairs, so a set of them costs nothing per row.
+        var pairs = text.Pairs.IsEmpty ? null : text.Pairs.ToHashSet();
+        var chosenLine = chosen is { } line && ReferenceEquals(line.Revision, text) ? line : null;
         for (var row = 0; row < lines.Count; row++)
         {
             token.ThrowIfCancellationRequested();
+            var (leftLine, rightLine) = (lines[row].Left, lines[row].Right);
             if (lines[row].Differs)
                 differing.Add(row);
+            if (leftLine is { } a && rightLine is { } b && pairs?.Contains(new(a.Number, b.Number)) == true)
+            {
+                leftChosen.Add(row);
+                rightChosen.Add(row);
+            }
+            else if (chosenLine is { } choice &&
+                     (choice.Side == CompareSide.Left ? leftLine : rightLine)?.Number == choice.Number)
+                (choice.Side == CompareSide.Left ? leftChosen : rightChosen).Add(row);
             var match = found is { } at && at.Row == rows[row] ? at : (ComparisonTextMatch?)null;
-            left.AddLine(lines[row].Left, width, match is { Side: CompareSide.Left } ? match.Value.Mark : null);
-            right.AddLine(lines[row].Right, width, match is { Side: CompareSide.Right } ? match.Value.Mark : null);
+            left.AddLine(leftLine, width, match is { Side: CompareSide.Left } ? match.Value.Mark : null);
+            right.AddLine(rightLine, width, match is { Side: CompareSide.Right } ? match.Value.Mark : null);
         }
-        return new(new(0, left.Text, right.Text, left.Marks, right.Marks, differing, left.Found, right.Found), [.. rows], lines);
+        return new(new(0, left.Text, right.Text, left.Marks, right.Marks, differing, left.Found, right.Found, leftChosen,
+            rightChosen), [.. rows], lines);
     }
 
     private static async Task<PageRead> HexPageAsync(BinaryComparison binary, List<(long First, int Count)> segments,
-        CancellationToken token)
+        BinaryComparisonMatch? found, CancellationToken token)
     {
         var left = new SidePage();
         var right = new SidePage();
@@ -1058,11 +1253,12 @@ public sealed class CompareDocument : INotifyPropertyChanged
                 if (page[row].ChangedBytes != 0)
                     differing.Add(rows.Count);
                 rows.Add(first + row);
-                left.AddHex(page[row].Left, page[row].ChangedBytes);
-                right.AddHex(page[row].Right, page[row].ChangedBytes);
+                left.AddHex(page[row].Left, page[row].ChangedBytes, found is { Side: CompareSide.Left } ? found : null);
+                right.AddHex(page[row].Right, page[row].ChangedBytes, found is { Side: CompareSide.Right } ? found : null);
             }
         }
-        return new(new(0, left.Text, right.Text, left.Marks, right.Marks, differing, [], []), [.. rows], []);
+        return new(new(0, left.Text, right.Text, left.Marks, right.Marks, differing, left.Found, right.Found, [], []),
+            [.. rows], []);
     }
 
     private void OnSessionChanged(object? sender, EventArgs args)
@@ -1084,6 +1280,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
         if (!ReferenceEquals(_session!.Result, _shownResult))
         {
             _found = null;
+            _chosen = null;
+            ClearResync.Refresh();
             ShowPage();
         }
     }
@@ -1096,6 +1294,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
         _shownResult = null;
         _shown = null;
         _found = null;
+        _foundBytes = null;
+        _chosen = null;
         _pageRows = [];
         _pageLines = [];
     }
@@ -1120,7 +1320,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
                      nameof(CanSaveLeft), nameof(CanSaveRight), nameof(CanUndo), nameof(CanRedo), nameof(CanEdit), nameof(IsEditing),
                      nameof(CanChangeComparison), nameof(CanUseTextOptions), nameof(IsHex), nameof(CanChooseHex),
                      nameof(CompareAsHex), nameof(CanChooseEncoding), nameof(LeftEncoding), nameof(RightEncoding),
-                     nameof(CaretPageRow),
+                     nameof(CaretPageRow), nameof(CanUseTextFindOptions),
                  })
             Raise(name);
         RefreshCommands();
@@ -1128,7 +1328,10 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     private void RefreshCommands()
     {
-        foreach (var command in new[] { Next, Previous, Retry, CopyToLeft, CopyToRight, Undo, Redo, Swap, FindNext, FindPrevious })
+        foreach (var command in new[]
+                 {
+                     Next, Previous, Retry, CopyToLeft, CopyToRight, Undo, Redo, Swap, FindNext, FindPrevious, ClearResync,
+                 })
             command.Refresh();
         foreach (var command in _encodingCommands.Values)
             command.Refresh();
@@ -1186,9 +1389,16 @@ public sealed class CompareDocument : INotifyPropertyChanged
         Note.CopyFailed failed => Strings.Format("compare", "copy_failed", SideName(failed.Target), failed.Detail),
         Note.Undid => Strings.Get("compare", "undid"),
         Note.Redid => Strings.Get("compare", "redid"),
-        Note.FindNeedsText => Strings.Get("compare", "find_needs_text"),
         Note.FindLimit => Strings.Format("viewer", "find_limit", ViewerFile.MaxFindTextLength),
         Note.NotFound missing => Strings.Format("viewer", "not_found", missing.Text),
+        Note.HexPairs => Strings.Get("viewer", "hex_pairs"),
+        Note.FindFailed failed => Strings.Format("compare", "find_failed", failed.Detail),
+        Note.ResyncNeedsText => Strings.Get("compare", "resync_needs_text"),
+        Note.NoLine { Side: CompareSide.Left } => Strings.Get("compare", "no_left_line"),
+        Note.NoLine => Strings.Get("compare", "no_right_line"),
+        Note.LineChosen { Side: CompareSide.Left } chosen => Strings.Format("compare", "left_line_chosen", chosen.Number),
+        Note.LineChosen chosen => Strings.Format("compare", "right_line_chosen", chosen.Number),
+        Note.Paired paired => Strings.Format("compare", "lines_paired", paired.Pair.Left, paired.Pair.Right),
         _ => string.Empty
     };
 
@@ -1257,10 +1467,21 @@ public sealed class CompareDocument : INotifyPropertyChanged
         internal sealed record CopyFailed(CompareSide Target, string Detail) : Note;
         internal sealed record Undid : Note;
         internal sealed record Redid : Note;
-        internal sealed record FindNeedsText : Note;
         internal sealed record FindLimit : Note;
         internal sealed record NotFound(string Text) : Note;
+        internal sealed record HexPairs : Note;
+        /// <param name="Detail">Windows' own words.</param>
+        internal sealed record FindFailed(string Detail) : Note;
+        internal sealed record ResyncNeedsText : Note;
+        /// <summary>The caret's row has no line on its side, so Resync has nothing to choose.</summary>
+        internal sealed record NoLine(CompareSide Side) : Note;
+        /// <param name="Number">The line's number, from one.</param>
+        internal sealed record LineChosen(CompareSide Side, int Number) : Note;
+        internal sealed record Paired(TextLinePair Pair) : Note;
     }
+
+    /// <summary>The line that Resync chose on one side of a revision, numbered from one.</summary>
+    private sealed record ChosenLine(TextComparison Revision, CompareSide Side, int Number);
 
     private enum Reveal
     {
@@ -1425,7 +1646,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
         }
 
         /// <param name="changed">Bit zero stands for the row's first byte.</param>
-        internal void AddHex(ViewerHexRow? row, ushort changed)
+        /// <param name="found">The bytes that Find found in this side, in this row or beyond it.</param>
+        internal void AddHex(ViewerHexRow? row, ushort changed, BinaryComparisonMatch? found)
         {
             StartRow();
             if (row is not { } present)
@@ -1437,9 +1659,19 @@ public sealed class CompareDocument : INotifyPropertyChanged
             {
                 if ((changed & (1 << column)) == 0)
                     continue;
-                _marks.Add(new(start + address + 2 + 3 * column + column / 8, 2));
+                _marks.Add(new(HexColumn(column), 2));
                 _marks.Add(new(start + address + HexTail + column, 1));
             }
+            if (found is not { } match)
+                return;
+            var first = Math.Max(match.Start, present.Offset) - present.Offset;
+            var last = Math.Min(match.End, present.Offset + present.ByteCount) - present.Offset - 1;
+            if (first > last)
+                return;
+            _found.Add(new(HexColumn((int)first), HexColumn((int)last) + 2 - HexColumn((int)first)));
+            _found.Add(new(start + address + HexTail + (int)first, (int)(last - first) + 1));
+
+            int HexColumn(int column) => start + address + 2 + 3 * column + column / 8;
         }
 
         private void StartRow()

@@ -102,11 +102,51 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
+                    <table:Column x:Name="CreatedColumn" Id="Created" Width="128" CanShrink="False" CanGrow="False"
+                                  IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="models:EntryRow">
+                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
                     <table:Column x:Name="AttributesColumn" Id="Attributes" Width="88" CanShrink="False" CanGrow="False"
                                   IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
                                 <TextBlock Text="{x:Bind AttributesText}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="FilesColumn" Id="Files" Width="72" CellAlignment="Right" CanShrink="False"
+                                  CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="models:EntryRow">
+                                <TextBlock Text="{x:Bind FilesText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="FoldersColumn" Id="Folders" Width="72" CellAlignment="Right" CanShrink="False"
+                                  CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="models:EntryRow">
+                                <TextBlock Text="{x:Bind FoldersText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="WritesColumn" Id="Writes" Width="72" CellAlignment="Right" CanShrink="False"
+                                  CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="models:EntryRow">
+                                <TextBlock Text="{x:Bind WritesText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="WrittenColumn" Id="Written" Width="88" CellAlignment="Right" CanShrink="False"
+                                  CanGrow="False" IsVisible="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="models:EntryRow">
+                                <TextBlock Text="{x:Bind WrittenText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>

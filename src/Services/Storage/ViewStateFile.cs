@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Syno.SyCo.Models;
@@ -10,6 +11,7 @@ public sealed class ViewStateFile(string directory)
     private const int MaxFileBytes = 8 * 1024 * 1024;
     private const int MaxPathChars = 32_767;
     private const int ColumnIdLimit = 64;
+    private const string DayFormat = "yyyy-MM-dd";
     private readonly string _path = Path.Combine(directory, "view-state.json");
     private readonly Work _work = new();
 
@@ -65,7 +67,9 @@ public sealed class ViewStateFile(string directory)
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
                 Splitter = splitter.ValueKind == JsonValueKind.Number &&
                     splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5,
-                SearchInspector = ReadInspector(Read(root, "searchInspector"))
+                SearchInspector = ReadInspector(Read(root, "searchInspector")),
+                Compare = ReadCompare(Read(root, "compare")),
+                SearchFilterPane = ReadSearchFilterPane(Read(root, "searchFilterPane"))
             });
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -106,6 +110,24 @@ public sealed class ViewStateFile(string directory)
     }
 
     /// <summary>A missing pane reads as hidden, and an unreadable height as the default one, so the open state still loads.</summary>
+    /// <summary>A missing or unreadable choice keeps its default, and the others still load.</summary>
+    private static CompareChoices ReadCompare(JsonElement value)
+    {
+        var defaults = CompareChoices.Default;
+        if (value.ValueKind != JsonValueKind.Object)
+            return defaults;
+        return new(Flag("caseSensitive", defaults.CaseSensitive), Flag("ignoreRepeatedSpaces", defaults.IgnoreRepeatedSpaces),
+            Flag("onlyDifferences", defaults.OnlyDifferences),
+            ReadInt(value, "context") is int context && context is >= 0 and <= CompareChoices.MaxContext ? context : defaults.Context);
+
+        bool Flag(string name, bool fallback) => Read(value, name).ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => fallback
+        };
+    }
+
     private static InspectorLayout ReadInspector(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object)
@@ -115,6 +137,56 @@ public sealed class ViewStateFile(string directory)
             height.ValueKind == JsonValueKind.Number && height.TryGetDouble(out var pixels) &&
             pixels is > 0 and <= InspectorLayout.MaxHeight ? pixels : InspectorLayout.DefaultHeight);
     }
+
+    /// <summary>A missing or damaged choice reads as its first choice, so the other choices still load.</summary>
+    private static SearchFilterPane ReadSearchFilterPane(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return SearchFilterPane.Default;
+        var attributes = default(AttributeFilters);
+        var choices = Read(value, "attributes");
+        if (choices.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var (attribute, letter) in AttributeFilters.Listed)
+                attributes = attributes.With(attribute, ReadName(Read(choices, letter.ToString()), AttributeChoice.Any));
+        }
+        var location = ReadFolder(Read(value, "location")) is { } folder && Path.IsPathFullyQualified(folder) ? folder : null;
+        return new SearchFilterPane
+        {
+            IsOpen = Read(value, "open").ValueKind == JsonValueKind.True,
+            Filters = new SearchFilters
+            {
+                Location = location,
+                DirectChildren = location is not null && Read(value, "directChildren").ValueKind == JsonValueKind.True,
+                Kind = ReadName(Read(value, "kind"), KindFilter.All),
+                Modified = ReadName(Read(value, "modified"), ModifiedFilter.AnyTime),
+                ModifiedFrom = ReadDay(Read(value, "modifiedFrom")),
+                ModifiedTo = ReadDay(Read(value, "modifiedTo")),
+                Size = ReadName(Read(value, "size"), SizeFilter.AnySize),
+                MinimumSize = ReadSize(Read(value, "minimumSize")),
+                MaximumSize = ReadSize(Read(value, "maximumSize")),
+                SizeUnit = ReadName(Read(value, "sizeUnit"), SizeUnit.Megabytes),
+                Attributes = attributes
+            },
+            LatestFolders = ReadFolders(Read(value, "latestFolders"), SearchFilterPane.LatestFolderLimit)
+        };
+    }
+
+    private static T ReadName<T>(JsonElement value, T fallback) where T : struct, Enum
+    {
+        foreach (var known in Enum.GetValues<T>())
+        {
+            if (value.ValueKind == JsonValueKind.String && value.ValueEquals(known.ToString()))
+                return known;
+        }
+        return fallback;
+    }
+
+    private static DateOnly? ReadDay(JsonElement value) => value.ValueKind == JsonValueKind.String &&
+        DateOnly.TryParseExact(value.GetString(), DayFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+
+    private static ulong? ReadSize(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out var size) ? size : null;
 
     /// <summary>A missing or unknown sort reads as the listing's own order, so the panel still opens.</summary>
     private static EntrySort? ReadSort(JsonElement value)
@@ -280,8 +352,45 @@ public sealed class ViewStateFile(string directory)
         writer.WriteBoolean("open", state.SearchInspector.IsOpen);
         writer.WriteNumber("height", state.SearchInspector.Height);
         writer.WriteEndObject();
+        WriteSearchFilterPane(writer, state.SearchFilterPane);
+        writer.WriteStartObject("compare");
+        writer.WriteBoolean("caseSensitive", state.Compare.CaseSensitive);
+        writer.WriteBoolean("ignoreRepeatedSpaces", state.Compare.IgnoreRepeatedSpaces);
+        writer.WriteBoolean("onlyDifferences", state.Compare.OnlyDifferences);
+        writer.WriteNumber("context", state.Compare.Context);
+        writer.WriteEndObject();
         WritePlacement(writer, "placement", state.Placement);
         WritePlacement(writer, "viewerPlacement", state.ViewerPlacement);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSearchFilterPane(Utf8JsonWriter writer, SearchFilterPane pane)
+    {
+        var filters = pane.Filters;
+        writer.WriteStartObject("searchFilterPane");
+        writer.WriteBoolean("open", pane.IsOpen);
+        WriteFolder(writer, "location", filters.Location);
+        writer.WriteBoolean("directChildren", filters.DirectChildren);
+        writer.WriteString("kind", filters.Kind.ToString());
+        writer.WriteString("modified", filters.Modified.ToString());
+        if (filters.ModifiedFrom is { } firstDay)
+            writer.WriteString("modifiedFrom", firstDay.ToString(DayFormat, CultureInfo.InvariantCulture));
+        if (filters.ModifiedTo is { } lastDay)
+            writer.WriteString("modifiedTo", lastDay.ToString(DayFormat, CultureInfo.InvariantCulture));
+        writer.WriteString("size", filters.Size.ToString());
+        if (filters.MinimumSize is { } minimum)
+            writer.WriteNumber("minimumSize", minimum);
+        if (filters.MaximumSize is { } maximum)
+            writer.WriteNumber("maximumSize", maximum);
+        writer.WriteString("sizeUnit", filters.SizeUnit.ToString());
+        writer.WriteStartObject("attributes");
+        foreach (var (attribute, letter) in AttributeFilters.Listed)
+        {
+            if (filters.Attributes[attribute] is var choice and not AttributeChoice.Any)
+                writer.WriteString(letter.ToString(), choice.ToString());
+        }
+        writer.WriteEndObject();
+        WriteFolders(writer, "latestFolders", pane.LatestFolders);
         writer.WriteEndObject();
     }
 

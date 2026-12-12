@@ -125,6 +125,13 @@ public sealed partial class RenamePage : UserControl
                 _rowMenu.ShowAt(request.Target);
         };
         RulesPane.KeyDown += OnRulesKeyDown;
+        PreviewKeyDown += OnPageKeyDown;
+        RulesToggle.Click += (_, _) => ShowRules(RulesToggle.IsChecked == true);
+        ExpressionsButton.Click += (_, _) =>
+        {
+            if (!_dialogs.IsOpen)
+                _ = Work.ObserveAsync(_dialogs.ShowRenameExpressionsAsync());
+        };
 
         NameInsert.Flyout = InsertMenu(_historyBoxes[0], NamePlaceholders);
         ExtensionInsert.Flyout = InsertMenu(_historyBoxes[1], ExtensionPlaceholders);
@@ -179,6 +186,8 @@ public sealed partial class RenamePage : UserControl
         _remove.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Delete);
         _editNames.Text = Strings.Get("rename", "edit_names_item");
         _loadNames.Text = Strings.Get("rename", "load_names_item");
+        ToolTipService.SetToolTip(RulesToggle, Strings.WithShortcut(Strings.Get("rename", "rules_tip"),
+            Strings.ShortcutText(VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)));
         ShowChoices(CaseBox, [Strings.Get("rename", "case_unchanged"), Strings.Get("rename", "case_lower"),
             Strings.Get("rename", "case_upper"), Strings.Get("rename", "case_first_letter"),
             Strings.Get("rename", "case_each_word"), Strings.Get("rename", "case_title")], Model.CaseIndex);
@@ -212,9 +221,12 @@ public sealed partial class RenamePage : UserControl
             box.Box.IsDropDownOpen = false;
     }
 
-    /// <summary>Puts the caret in the name mask with its text selected, as Total Commander's tool opens.</summary>
+    /// <summary>Puts the caret in the name mask with its text selected, as Total Commander's tool opens; the list takes
+    /// the focus while the rules are hidden.</summary>
     internal bool FocusContent()
     {
+        if (RulesBorder.Visibility != Visibility.Visible)
+            return Entries.FocusRows(FocusState.Keyboard) || Entries.Focus(FocusState.Keyboard);
         if (!NameBox.Focus(FocusState.Keyboard))
             return false;
         _historyBoxes[0].Editor?.SelectAll();
@@ -310,6 +322,28 @@ public sealed partial class RenamePage : UserControl
                     SavedBox.IsDropDownOpen = true;
                 break;
         }
+    }
+
+    // Ctrl+Shift+F shows and hides the rules from anywhere on the page, as it does the Search page's filters.
+    private void OnPageKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.F || !IsDown(VirtualKey.Control) || !IsDown(VirtualKey.Shift) || IsDown(VirtualKey.Menu))
+            return;
+        args.Handled = true;
+        ShowRules(RulesBorder.Visibility != Visibility.Visible);
+    }
+
+    /// <summary>Shows or hides the rules. Hidden with the focus in them, the focus goes to the list.</summary>
+    private void ShowRules(bool show)
+    {
+        var focusInRules = false;
+        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element is not null && !focusInRules;
+             element = VisualTreeHelper.GetParent(element))
+            focusInRules = element == RulesBorder;
+        RulesBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        RulesToggle.IsChecked = show;
+        if (show || focusInRules)
+            FocusContent();
     }
 
     /// <summary>F5 is Next step and F10 opens the names menu from the rules and the list, as in Total Commander's tool.</summary>

@@ -36,6 +36,8 @@ public sealed partial class MainWindow : Window
     private readonly IndexHealth _indexHealth;
     private SearchPage? _search;
     private Search? _searchModel;
+    // The Search filter pane as the last run kept it, saved again unchanged when the Search page never opens.
+    private readonly SearchFilterPane _searchFilterPane;
     private OperationsPage? _operationsPage;
     private RenamePage? _renamePage;
     private readonly RenameRulesFile _renameRules;
@@ -48,6 +50,7 @@ public sealed partial class MainWindow : Window
         _store = store;
         _renameRules = renameRules;
         _index = index;
+        _searchFilterPane = state.SearchFilterPane;
         _preferences = preferences;
         _opening = opening;
         InitializeComponent();
@@ -58,7 +61,11 @@ public sealed partial class MainWindow : Window
             ViewFolder = viewFolder,
             RequestPassword = prompt => _dialogs.RequestPasswordAsync(prompt),
         });
-        _dialogs = new Dialogs(Root) { DefaultPolicy = () => preferences.Current.ExistingFiles };
+        _dialogs = new Dialogs(Root)
+        {
+            DefaultPolicy = () => preferences.Current.ExistingFiles,
+            DefaultVerify = () => preferences.Current.VerifyCopies,
+        };
         _operations = new Operations(commander, opening, _dialogs.ConfirmDeleteAsync, ShowNoticeAsync,
             _dialogs.ConfirmTransferAsync)
         {
@@ -144,6 +151,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Changed += OnWindowChanged;
         RestorePlacement(state.Placement);
         ViewerWindow.Placement = state.ViewerPlacement;
+        ViewModels.CompareDocument.Choices = state.Compare;
         AppWindow.Closing += OnClosing;
     }
 
@@ -160,7 +168,7 @@ public sealed partial class MainWindow : Window
 #endif
         _ = Work.ObserveAsync(_commander.LoadFoldersAsync());
         _ = Work.ObserveAsync(_operations.RestoreAsync());
-        _ = Work.ObserveAsync(CheckForUpdatesAfterStartAsync());
+        _ = Work.ObserveAsync(CheckForUpdatesWhenDueAsync());
     }
 
     private Task ShowNoticeAsync(string message)
@@ -631,7 +639,10 @@ public sealed partial class MainWindow : Window
         // A page is created when it first shows and then stays loaded, so returning keeps its focus and scroll.
         if (page == PageId.Search && _search is null)
         {
-            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations);
+            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations, _searchFilterPane)
+            {
+                ReadIndexStatus = token => _index.ReadStatusAsync(TimeSpan.FromSeconds(2), token)
+            };
             PageHost.Children.Add(_search = new SearchPage(_searchModel, _model, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
             _search.ShowRepairs(_indexHealth);
         }

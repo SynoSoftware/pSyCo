@@ -54,6 +54,8 @@ internal sealed class SettingsCatalog
             tool => ProgramPath(tool.Program.Trim()));
         var existingFiles = Bind("existingFiles", static current => current.ExistingFiles,
             static (current, policy) => current with { ExistingFiles = policy });
+        var verifyCopies = Bind("verifyCopies", static current => current.VerifyCopies,
+            static (current, verify) => current with { VerifyCopies = verify });
         var transfers = Bind("transfersPerDevice", static current => current.TransfersPerDevice,
             static (current, count) => current with { TransfersPerDevice = count }, PerDevice);
         var deletes = Bind("deletesPerDevice", static current => current.DeletesPerDevice,
@@ -103,6 +105,7 @@ internal sealed class SettingsCatalog
                         new(Strings.Get("settings", "date_short_date_time"), DateFormat.ShortDateTime),
                         new(Strings.Get("settings", "date_short_date"), DateFormat.ShortDate),
                         new(Strings.Get("settings", "date_iso"), DateFormat.Iso),
+                        new(Strings.Get("settings", "date_relative"), DateFormat.Relative),
                     ]),
                 ]),
                 new Card("general.keyBar", Segoe.PanelBottom, new Toggle(KeyBar, Strings.Get("menu", "key_bar"))
@@ -166,6 +169,11 @@ internal sealed class SettingsCatalog
                 new Card("fileOperations.existingFiles", Segoe.Copy,
                     new Choice<ExistingFiles>(existingFiles, Strings.Get("settings", "existing_files"),
                         [.. Dialogs.Policies.Select(static item => new Option<ExistingFiles>(item.Name, item.Policy))])),
+                new Card("fileOperations.verifyCopies", Segoe.CircleCheck,
+                    new Toggle(verifyCopies, Strings.Get("settings", "verify_copies"))
+                    {
+                        Description = Strings.Get("settings", "verify_copies_description"),
+                    }),
                 new Group("fileOperations.perDevice", Strings.Get("settings", "at_the_same_time"),
                 [
                     new Number(transfers, Strings.Get("settings", "transfers_per_device")),

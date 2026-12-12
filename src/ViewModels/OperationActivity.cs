@@ -318,9 +318,20 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
     internal AttributeProgress Progress { get; private set; }
     internal AttributeReport? Report { get; private set; }
     protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
-        ? OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Items, (UInt128)total) : null;
+        ? OperationAmount.Read(ProgressUnit.Items, (UInt128)Progress.Items, total) : null;
     protected override string Running => Strings.Get("operations", "changing_attributes");
-    protected override string? ProgressText => Progress.Items == 0 ? null : Strings.Format("operations", "changed", Progress.Items);
+    /// <summary>The count changed, and the percent once the total is known.</summary>
+    protected override string? ProgressText
+    {
+        get
+        {
+            if (Progress.Items == 0)
+                return null;
+            var count = Strings.Format("operations", "changed", Progress.Items);
+            return Amount is { } amount
+                ? OperationText.Join(count, Strings.Format("status", "percent", Math.Floor(amount.Fraction * 100))) : count;
+        }
+    }
     protected override string Outcome
     {
         get
@@ -521,6 +532,11 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             {
                 message = OperationText.Join(message,
                     Strings.FormatCount("operations", "changed_after_comparison", report.ChangedAfterComparison));
+            }
+            if (report.LeftSourceAfterComparison != 0)
+            {
+                message = OperationText.Join(message,
+                    Strings.FormatCount("operations", "left_source_after_comparison", report.LeftSourceAfterComparison));
             }
             if (report.Mirror is { } mirror)
             {

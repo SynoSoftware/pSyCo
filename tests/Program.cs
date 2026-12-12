@@ -63,6 +63,10 @@ PreferencesChecks.CheckShortcutTable(window.Commands);
 Console.WriteLine("PASS: changed shortcuts, editor keys, and restoration of defaults.");
 await PreferencesChecks.CheckAsync();
 Console.WriteLine("PASS: settings file from an earlier version, a changed shortcut after a restart, and a refused conflict.");
+ListFormatsChecks.Check();
+Console.WriteLine("PASS: relative dates name today, yesterday and tomorrow by the calendar day, and other days by their date.");
+await VerifyDefaultChecks.CheckAsync();
+Console.WriteLine("PASS: the Verify default is off in an earlier settings file, falls back alone, and survives a restart.");
 CheckSortKeys(window);
 Console.WriteLine("PASS: sort keys reverse on the second press, as the column header does.");
 await CheckViewStateAsync();
@@ -76,6 +80,9 @@ Console.WriteLine("PASS: independent folder sizes, live refresh, stale replies, 
 await Task.Factory.StartNew(CheckFolderCommandsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: folder visibility, refresh, panel swap, and comparison marks.");
+await Task.Factory.StartNew(IndexColumnChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: index columns ask nothing while hidden, fill in place, count missing values, and drop a late answer.");
 await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: panel filters, Show only selected, hidden marks, quick search order, restored marks, the copied listing and saved sort.");
@@ -823,6 +830,12 @@ static async Task CheckRenameAsync()
     }
 }
 
+// An index whose folder-size answers come from read; a null answer is an index that does not answer.
+static Engine.ReadSizes Answering(Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> read) =>
+    async (folder, names, _, token) => await read(folder, names, token) is { } sizes
+        ? new IndexOutcome<IndexedFolderSizes>.Available(sizes)
+        : (IndexOutcome<IndexedFolderSizes>)new IndexOutcome<IndexedFolderSizes>.Failed(new(IndexFailureKind.Unavailable, "No index."));
+
 static async Task CheckFolderMeasurementAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Measure-");
@@ -831,8 +844,8 @@ static async Task CheckFolderMeasurementAsync()
     var marked = root.CreateSubdirectory("marked").CreateSubdirectory("nested");
     var unread = root.CreateSubdirectory("unread");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    var engine = new Engine(new Folders(index: null), (_, _, _) => Task.FromResult<IndexedFolderSizes?>(
-        new([new("indexed", 90, 1, 0)], 1, true, false)));
+    var engine = new Engine(new Folders(index: null), Answering((_, _, _) => Task.FromResult<IndexedFolderSizes?>(
+        new([new("indexed", 90, 1, 0)], 1, true, false))));
     var commander = new Commander(new ViewState(), engine);
     var tab = commander.Left;
     var model = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
@@ -923,7 +936,7 @@ static async Task CheckLiveFoldersAsync()
     var cancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var holdNext = false;
     using var registration = deadline.Token.Register(() => late.TrySetCanceled(deadline.Token));
-    var engine = new Engine(new Folders(index: null), (path, names, token) =>
+    var engine = new Engine(new Folders(index: null), Answering((path, names, token) =>
     {
         if (path == first.FullName)
         {
@@ -947,7 +960,7 @@ static async Task CheckLiveFoldersAsync()
         }
         var otherSize = names?.Contains("other") == true && File.Exists(nestedFile) ? 12UL : 9UL;
         return Task.FromResult<IndexedFolderSizes?>(new([new("other", otherSize, 1, 1)], 1, true, false));
-    });
+    }));
     var commander = new Commander(new ViewState { LeftFolder = first.FullName, RightFolder = second.FullName }, engine);
     var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
     var left = commander.Left;
@@ -1075,13 +1088,13 @@ static async Task CheckFolderCommandsAsync()
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var leftRequests = 0;
     var rightRequests = 0;
-    var engine = new Engine(new Folders(index: null), (folder, names, _) =>
+    var engine = new Engine(new Folders(index: null), Answering((folder, names, _) =>
     {
         if (names is not null)
             return Task.FromResult<IndexedFolderSizes?>(null);
         var bytes = folder == first.FullName ? Interlocked.Increment(ref leftRequests) : Interlocked.Increment(ref rightRequests);
         return Task.FromResult<IndexedFolderSizes?>(new([new("visible", (ulong)bytes, 1, 0)], 1, true, false));
-    });
+    }));
     var commander = new Commander(new ViewState(), engine);
     var left = commander.Left;
     var right = commander.Right;

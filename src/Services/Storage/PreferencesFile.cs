@@ -129,6 +129,9 @@ internal sealed class PreferencesFile
                 case "existingFiles":
                     preferences = preferences with { ExistingFiles = ReadEnum(value, preferences.ExistingFiles) };
                     break;
+                case "verifyCopies" when value is JsonValue verify && verify.TryGetValue(out bool verifyCopies):
+                    preferences = preferences with { VerifyCopies = verifyCopies };
+                    break;
                 case "transfersPerDevice":
                     preferences = preferences with { TransfersPerDevice = ReadPerDevice(value) ?? preferences.TransfersPerDevice };
                     break;
@@ -175,7 +178,7 @@ internal sealed class PreferencesFile
                     break;
                 case "checkForUpdates" or "lastUpdateCheck" or "hasShownRunningNotice":
                     break;
-                case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "transfersPerDevice"
+                case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "verifyCopies" or "transfersPerDevice"
                     or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
                 default:
@@ -281,6 +284,7 @@ internal sealed class PreferencesFile
             writer.WriteString("arguments", preferences.Comparison.Arguments);
             writer.WriteEndObject();
             writer.WriteString("existingFiles", preferences.ExistingFiles.ToString());
+            writer.WriteBoolean("verifyCopies", preferences.VerifyCopies);
             writer.WriteNumber("transfersPerDevice", preferences.TransfersPerDevice);
             writer.WriteNumber("deletesPerDevice", preferences.DeletesPerDevice);
             writer.WriteStartObject("shortcuts");

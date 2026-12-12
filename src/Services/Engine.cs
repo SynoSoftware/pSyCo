@@ -10,13 +10,16 @@ public sealed class Engine
 {
     private readonly Folders _folders;
     private readonly Archives _archives = new();
-    private readonly Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> _readSizes;
+    private readonly ReadSizes _readSizes;
+
+    /// <summary>Reads the index's sizes and counts of a folder's subfolders, and with <c>writes</c> its entries' writes.</summary>
+    internal delegate Task<IndexOutcome<IndexedFolderSizes>> ReadSizes(
+        string folder, IReadOnlyList<string>? names, bool writes, CancellationToken cancellationToken);
 
     /// <param name="search">Opens a panel's branch view; without one the branch view reads the disk.</param>
     public Engine(Folders folders, FileSearch? search = null) : this(folders, folders.ReadSizesAsync, search) { }
 
-    internal Engine(Folders folders, Func<string, IReadOnlyList<string>?, CancellationToken, Task<IndexedFolderSizes?>> readSizes,
-        FileSearch? search = null)
+    internal Engine(Folders folders, ReadSizes readSizes, FileSearch? search = null)
     {
         _folders = folders;
         _readSizes = readSizes;
@@ -73,7 +76,7 @@ public sealed class Engine
         if (location.OpensArchive != ArchiveRequest.None)
             return await OpenArchiveAsync(path, string.Empty, location.Password, cancellationToken).ConfigureAwait(false);
 
-        var listing = await (changedOnDisk ? _folders.RefreshAsync(path, cancellationToken)
+        var listing = await (changedOnDisk || location.ReadsCreated ? _folders.RefreshAsync(path, cancellationToken)
             : _folders.OpenAsync(path, cancellationToken)).ConfigureAwait(false);
         try
         {
@@ -205,9 +208,10 @@ public sealed class Engine
                     continue;
                 var entry = row.Entry;
                 var old = previous?.Find(entry.Name);
+                // A changed entry keeps the index's values until the index answers again, so its cells do not blank.
                 var item = old is not null && old.Entry == entry ? old
                     : new EntryRow(entry, listing.Folder, entry.IsDirectory && old?.Totals is { Source: FolderSizeSource.Index } indexed
-                        ? indexed : null);
+                        ? indexed : null, old?.Writes);
                 rows.Add(item);
                 if (entry.IsDirectory)
                 {
@@ -290,16 +294,73 @@ public sealed class Engine
         }
     }
 
-    /// <remarks>The index holds no archive, so the rows of an archive folder get no sizes.</remarks>
-    internal Task<List<SizeChange>> ReadSizesAsync(
-        FolderRows rows, IReadOnlyList<string>? names, CancellationToken cancellationToken) =>
-        Task.Run<List<SizeChange>>(async () =>
+    /// <summary>
+    /// One request to the index for the folder of <paramref name="rows"/>: the folder sizes and counts, and the writes
+    /// when <paramref name="needs"/> holds them. <paramref name="names"/> limits it to those entries; null asks for the
+    /// whole folder, and that answer also counts the shown entries it leaves without a value.
+    /// </summary>
+    /// <remarks>The index holds no archive, so the rows of an archive folder get no values, and none is missing.</remarks>
+    internal Task<SizeAnswer> ReadSizesAsync(FolderRows rows, IReadOnlyList<string>? names, ColumnNeeds needs,
+        bool showHiddenFiles, CancellationToken cancellationToken) =>
+        Task.Run(async () =>
         {
             if (rows.Archive is not null)
-                return [];
-            var reply = await _readSizes(rows.Listing.Folder, names, cancellationToken).ConfigureAwait(false);
-            return reply is null ? [] : MatchSizes(rows, reply.Entries, cancellationToken);
+                return SizeAnswer.None;
+            var writes = (needs & ColumnNeeds.Writes) != 0;
+            var reply = await _readSizes(rows.Listing.Folder, names, writes, cancellationToken).ConfigureAwait(false);
+            if (reply is not IndexOutcome<IndexedFolderSizes>.Available { Value: var sizes })
+            {
+                var failure = ((IndexOutcome<IndexedFolderSizes>.Failed)reply).Failure;
+                return new SizeAnswer([], IsAnswered: false,
+                    names is null ? FindGap(rows, needs, showHiddenFiles, answered: null, failure, cancellationToken) : null);
+            }
+            var changes = MatchSizes(rows, sizes.Entries, writes, cancellationToken);
+            var gap = names is null ? FindGap(rows, needs, showHiddenFiles, changes, failure: null, cancellationToken) : null;
+            return new SizeAnswer(changes, IsAnswered: true,
+                gap is not null && sizes.MetadataPending ? gap with { IsPending = true } : gap);
         }, cancellationToken);
+
+    /// <summary>
+    /// Counts the shown entries that keep no value in a shown column the index fills. A folder lacks counts when the
+    /// answer and every earlier value leave them unknown, and lacks writes when the answer leaves it out. A file the
+    /// answer leaves out has no writes, because the request asks for every file written in the last hour.
+    /// </summary>
+    /// <param name="answered">The entries the index answered for; null when it gave no answer.</param>
+    /// <returns>Null when no entry lacks a value, or no shown column needs the index.</returns>
+    private static IndexGap? FindGap(FolderRows rows, ColumnNeeds needs, bool showHiddenFiles, List<SizeChange>? answered,
+        IndexFailure? failure, CancellationToken cancellationToken)
+    {
+        var counts = (needs & ColumnNeeds.Counts) != 0;
+        var writes = (needs & ColumnNeeds.Writes) != 0;
+        if (!counts && !writes)
+            return null;
+
+        HashSet<EntryRow>? present = null;
+        HashSet<EntryRow>? counted = null;
+        if (answered is not null)
+        {
+            present = new(answered.Count);
+            counted = [];
+            foreach (var change in answered)
+            {
+                present.Add(change.Row);
+                if (change.Totals?.Files is not null)
+                    counted.Add(change.Row);
+            }
+        }
+        var missing = 0;
+        foreach (var row in showHiddenFiles ? rows.Entries : rows.OrdinaryEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var lacks = row.Entry.IsDirectory
+                ? (counts && row.Totals?.Files is null && counted?.Contains(row) != true) ||
+                  (writes && present?.Contains(row) != true)
+                : writes && present is null;
+            if (lacks)
+                missing++;
+        }
+        return missing == 0 ? null : new IndexGap(missing, failure, IsPending: false);
+    }
 
     internal async IAsyncEnumerable<MeasuredFolder> MeasureSizesAsync(FolderView view, IReadOnlyList<object> targets,
         bool showHiddenFiles, [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -334,37 +395,43 @@ public sealed class Engine
         return candidates;
     }
 
+    /// <param name="writes">The request asked for writes, so each file in the answer was written in the last hour, and a
+    /// folder in it that carries no writes had none.</param>
     private static List<SizeChange> MatchSizes(
-        FolderRows rows, IReadOnlyList<IndexedFolderSize> entries, CancellationToken cancellationToken)
+        FolderRows rows, IReadOnlyList<IndexedFolderSize> entries, bool writes, CancellationToken cancellationToken)
     {
         var matched = new List<SizeChange>(entries.Count);
-        Dictionary<EntryRow, FolderTotals?>? folded = null;
+        Dictionary<EntryRow, SizeChange?>? folded = null;
         foreach (var entry in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry is { Bytes: null, Files: null, Folders: null })
+            var totals = entry is { Bytes: null, Files: null, Folders: null } ? null
+                : new FolderTotals(entry.Bytes, entry.Files, entry.Folders, FolderSizeSource.Index);
+            if (totals is null && !writes)
                 continue;
 
-            var totals = new FolderTotals(entry.Bytes, entry.Files, entry.Folders, FolderSizeSource.Index);
             if (rows.Find(entry.Name) is { } row)
             {
+                // A file's size is the listing's, so a file takes only its writes.
                 if (row.Entry.IsDirectory)
-                    matched.Add(new SizeChange(row, totals));
+                    matched.Add(new SizeChange(row, totals, entry.Writes));
+                else if (writes)
+                    matched.Add(new SizeChange(row, Totals: null, entry.Writes));
             }
             else if (rows.FoldedNames.TryGetValue(entry.Name, out row) && row is not null)
             {
                 folded ??= [];
-                if (!folded.TryAdd(row, totals))
+                if (!folded.TryAdd(row, new SizeChange(row, totals, entry.Writes)))
                     folded[row] = null;
             }
         }
         if (folded is not null)
         {
             var exact = matched.Select(change => change.Row).ToHashSet();
-            foreach (var (row, totals) in folded)
+            foreach (var (row, change) in folded)
             {
-                if (totals is not null && !exact.Contains(row))
-                    matched.Add(new SizeChange(row, totals));
+                if (change is { } unique && !exact.Contains(row))
+                    matched.Add(unique);
             }
         }
         return matched;

@@ -18,6 +18,9 @@ internal sealed partial class Dialogs
     /// <summary>Reads the choice for existing files that the question first shows.</summary>
     internal Func<ExistingFiles> DefaultPolicy { get; init; } = () => new Preferences().ExistingFiles;
 
+    /// <summary>Reads whether the question first shows Verify on.</summary>
+    internal Func<bool> DefaultVerify { get; init; } = () => new Preferences().VerifyCopies;
+
     /// <summary>The choices for existing files, in the order the lists show them, with their words in the current language.</summary>
     internal static (ExistingFiles Policy, string Name, string Effect)[] Policies =>
     [
@@ -104,7 +107,12 @@ internal sealed partial class Dialogs
         ToolTipService.SetToolTip(keepFolders, Strings.Format("transfer", "keep_folders_tip", prompt.RelativeBase));
         AutomationProperties.SetAutomationId(keepFolders, "TransferKeepFolders");
         lines.Children.Add(keepFolders);
-        var verify = new CheckBox { Content = Strings.Get("transfer", "verify"), AccessKey = Strings.Get("transfer", "verify_key") };
+        var verify = new CheckBox
+        {
+            Content = Strings.Get("transfer", "verify"),
+            AccessKey = Strings.Get("transfer", "verify_key"),
+            IsChecked = DefaultVerify(),
+        };
         ToolTipService.SetToolTip(verify, Strings.Get("transfer", "verify_tip"));
         AutomationProperties.SetAutomationId(verify, "TransferVerify");
         lines.Children.Add(verify);

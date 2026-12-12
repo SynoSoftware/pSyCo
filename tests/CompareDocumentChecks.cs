@@ -36,6 +36,8 @@ static class CompareDocumentChecks
             Check(!compare.IsShown && compare.Summary.Length == 0, "A closed Compare still showed its comparison.");
 
             await CheckChangesAsync(folder.FullName, token);
+            await CheckResyncAsync(folder.FullName, token);
+            CheckChoicesKept();
         }
         finally
         {
@@ -90,6 +92,62 @@ static class CompareDocumentChecks
         finally
         {
             await compare.CloseAsync().WaitAsync(token);
+        }
+    }
+
+    /// <summary>Resync chooses a line on one side, then pairs it with a line on the other side; Clear forgets the pair.</summary>
+    private static async Task CheckResyncAsync(string folder, CancellationToken token)
+    {
+        var left = Path.Combine(folder, "resync-left.txt");
+        var right = Path.Combine(folder, "resync-right.txt");
+        await File.WriteAllTextAsync(left, "one\r\ntwo\r\nthree\r\n", token);
+        await File.WriteAllTextAsync(right, "zero\r\none\r\ntwo\r\nthree\r\n", token);
+
+        var compare = new CompareDocument(new(left, right));
+        try
+        {
+            compare.Resize(10);
+            await compare.OpenAsync().WaitAsync(token);
+            // The right file's first line has no partner, so the left "one" shows in the second row.
+            await WaitUntilAsync(() => compare.Page.Left.Contains("1: one", StringComparison.Ordinal), token);
+            compare.PlaceCaret(Syno.Files.CompareSide.Left, 1);
+            compare.Resync();
+            await WaitUntilAsync(() => compare.Page.LeftChosen is [1], token);
+            Check(compare.Page.RightChosen.Count == 0 && compare.ClearResync.CanExecute(null),
+                "Resync did not mark the chosen left line, or offered nothing to clear.");
+
+            compare.PlaceCaret(Syno.Files.CompareSide.Right, 0);
+            compare.Resync();
+            await WaitUntilAsync(() => compare.Page.LeftChosen is [0] && compare.Page.RightChosen is [0], token);
+            Check(compare.Page.Left.StartsWith("1: one", StringComparison.Ordinal) &&
+                  compare.Page.Right.StartsWith("1: zero", StringComparison.Ordinal),
+                "Resync did not show the two chosen lines in one row.");
+
+            compare.ClearResync.Execute(null);
+            await WaitUntilAsync(() => compare.Page.LeftChosen.Count == 0 && compare.Page.Right.StartsWith("1: zero", StringComparison.Ordinal) &&
+                !compare.Page.Left.StartsWith("1: one", StringComparison.Ordinal), token);
+            Check(!compare.ClearResync.CanExecute(null), "Clear resync stayed on after it forgot the pair.");
+        }
+        finally
+        {
+            await compare.CloseAsync().WaitAsync(token);
+        }
+    }
+
+    /// <summary>The next Compare window starts with the choices the person set in the last one.</summary>
+    private static void CheckChoicesKept()
+    {
+        var saved = CompareDocument.Choices;
+        try
+        {
+            _ = new CompareDocument(new("a.txt", "b.txt")) { OnlyDifferences = true, Context = 5 };
+            var next = new CompareDocument(new("c.txt", "d.txt"));
+            Check(next.OnlyDifferences && next.Context == 5 && CompareDocument.Choices.Context == 5,
+                "A new Compare window did not start with the choices set in the last one.");
+        }
+        finally
+        {
+            CompareDocument.Choices = saved;
         }
     }
 

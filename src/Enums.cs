@@ -167,7 +167,33 @@ public enum EntryColumn
     Size,
     Modified,
     /// <summary>The groups of copies in the results of Find duplicates.</summary>
-    Group
+    Group,
+    Created,
+
+    /// <summary>A folder's files and folders below it, from the index.</summary>
+    Files,
+    Folders,
+
+    /// <summary>The writes of the last hour, and the bytes they put on the disk, from the index.</summary>
+    Writes,
+    Written
+}
+
+/// <summary>What a panel's shown or sorted columns need beyond the listing and its folder sizes.</summary>
+[Flags]
+internal enum ColumnNeeds
+{
+    None = 0,
+
+    /// <summary>The date each entry was created, which the folder's read from the disk gives.</summary>
+    Created = 1,
+
+    /// <summary>The folders' counts, which come with the folder sizes the panel asks the index for anyway.</summary>
+    Counts = 2,
+
+    /// <summary>The entries' writes of the last hour, which the folder-size request asks the index for too.</summary>
+    Writes = 4,
+    FromIndex = Counts | Writes
 }
 
 /// <summary>What typing in a panel does: nothing yet, move the focus to a name, or narrow the listing.</summary>
@@ -287,22 +313,12 @@ internal enum SizeUnit
     Gigabytes
 }
 
-/// <summary>The Search filter's attribute choices, in the order its list shows them.</summary>
-internal enum AttributeFilter
+/// <summary>What the Search filter asks of one attribute, in the order each attribute's list shows the choices.</summary>
+internal enum AttributeChoice
 {
     Any,
-    Hidden,
-    NotHidden,
-    System,
-    NotSystem,
-    ReadOnly,
-    NotReadOnly,
-    Link,
-    NotLink,
-    Compressed,
-    NotCompressed,
-    Encrypted,
-    NotEncrypted
+    Only,
+    Exclude
 }
 
 /// <summary>What Multi-Rename does with one entry of its list.</summary>
@@ -428,7 +444,9 @@ public enum DateFormat
     /// <summary>Windows' short date.</summary>
     ShortDate,
     /// <summary>2026-12-11 17:44, the same in every region.</summary>
-    Iso
+    Iso,
+    /// <summary>"Today 17:44", "Yesterday 17:44" or "Tomorrow 17:44" in Windows' short time; other days as <see cref="ShortDateTime"/>.</summary>
+    Relative
 }
 
 /// <summary>What decides an entry's icon. Windows gives one icon per folder, per file without an extension and per extension.</summary>
