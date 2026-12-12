@@ -293,8 +293,20 @@ public sealed class FileOperations
     /// <remarks>Pass the folder reference captured with the selection. It never enters a link to a folder.</remarks>
     public Operation<AttributeProgress, AttributeReport> StartChangeAttributes(FolderReference folder,
         ImmutableArray<FolderEntry> entries, AttributeChange change, CancellationToken cancellationToken = default) =>
-        Submit(() => _attributes.Start(new(folder, entries, change), cancellationToken, _transferStop.Token),
-            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Attributes, folder.Path, null));
+        StartChangeAttributes([new SourceFolder(folder, entries)], change, cancellationToken);
+
+    /// <summary>Changes the entries of several folders as one operation: one turn that holds every volume and one report.
+    /// A folder that cannot be opened is reported and the others change.</summary>
+    /// <remarks>Name each folder once, with the reference captured with its entries.</remarks>
+    public Operation<AttributeProgress, AttributeReport> StartChangeAttributes(ImmutableArray<SourceFolder> folders,
+        AttributeChange change, CancellationToken cancellationToken = default)
+    {
+        if (folders.IsDefaultOrEmpty)
+            throw new ArgumentException("Attributes requires a folder.", nameof(folders));
+        var source = SourceFolder.CommonFolder(folders.Select(static folder => folder.Folder.Path));
+        return Submit(() => _attributes.Start(new(folders, change), cancellationToken, _transferStop.Token),
+            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Attributes, source, null));
+    }
 
     /// <remarks>Call after confirming permanent Delete with the selected rows from the captured folder.</remarks>
     public Operation<DeleteProgress, DeleteReport> StartDelete(string folder, ImmutableArray<FolderEntry> entries,

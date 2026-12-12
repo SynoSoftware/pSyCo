@@ -20,6 +20,7 @@ internal static class AttributeChecks
             await CheckFolderContentsAsync(root.FullName, deadline.Token);
             await CheckStopAsync(root.FullName, deadline.Token);
             await CheckRefusalAsync(root.FullName, deadline.Token);
+            await CheckSeveralFoldersAsync(root.FullName, deadline.Token);
         }
         finally
         {
@@ -29,7 +30,40 @@ internal static class AttributeChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: Attributes sets and clears each attribute, dates a read-only file, walks folder contents " +
-            "without entering links, stops while queued, and reports an entry that refuses.");
+            "without entering links, stops while queued, reports an entry that refuses, and changes the entries of several " +
+            "folders in one operation.");
+    }
+
+    /// <summary>Attributes of search results change each file in its own folder, never the file of the same name in
+    /// another folder, and a folder that is gone does not stop the others.</summary>
+    private static async Task CheckSeveralFoldersAsync(string root, CancellationToken token)
+    {
+        var first = Directory.CreateDirectory(Path.Join(root, "several", "first")).FullName;
+        var second = Directory.CreateDirectory(Path.Join(root, "several", "second")).FullName;
+        var untouched = Directory.CreateDirectory(Path.Join(root, "several", "untouched")).FullName;
+        var gone = Path.Join(root, "several", "gone");
+        var paths = new[] { Path.Join(first, "same.txt"), Path.Join(second, "same.txt"), Path.Join(untouched, "same.txt") };
+        foreach (var path in paths)
+        {
+            File.WriteAllText(path, "same");
+            File.SetAttributes(path, FileAttributes.Normal);
+        }
+        var operations = new FileOperations();
+        try
+        {
+            var report = await operations.StartChangeAttributes(
+                [new(new(first), [Row(paths[0])]), new(new(gone), [new("lost.txt", FileAttributes.Normal, null, null)]),
+                    new(new(second), [Row(paths[1])])],
+                new(FileAttributes.Hidden, 0, null, false), token).Completion.WaitAsync(token);
+            Require(report is { Items: 2, Stopped: false, Issues: [{ Path: var refused, Failure: AttributeFailure.Failed }] } &&
+                refused == gone && (File.GetAttributes(paths[0]) & FileAttributes.Hidden) != 0 &&
+                (File.GetAttributes(paths[1]) & FileAttributes.Hidden) != 0 && (File.GetAttributes(paths[2]) & FileAttributes.Hidden) == 0,
+                "Attributes of entries in several folders missed a folder, changed another folder's entry, or stopped at a folder that is gone.");
+        }
+        finally
+        {
+            await operations.ShutdownAsync();
+        }
     }
 
     /// <summary>A wrong bit leaves a file hidden, writable or unarchived against the person's choice.</summary>

@@ -12,7 +12,8 @@ public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extrac
 
 public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination)
 {
-    /// <summary>The copy filter of a Copy or Move, as the person wrote it, which Continue applies again; null without one.</summary>
+    /// <summary>The copy filter of a Copy or Move, or the "Files to unpack" mask of a copy out, as the person wrote it,
+    /// which Continue applies again; null without one.</summary>
     public string? Filter { get; init; }
 }
 
@@ -45,6 +46,8 @@ internal sealed class OperationRecovery(string directory)
     // A Sync or Mirror that compares by content or ignores dates; a record without it compares sizes and dates. Its runs
     // append the outputs they leave cut off, then an end marker when every such output is named.
     private const int MatchedSyncFormat = 12;
+    // A copy out with a "Files to unpack" mask, which follows the selected names; a copy out without one keeps format 7.
+    private const int MaskedExtractFormat = 13;
     private const byte VerifiesCopies = 1;
     private const byte KeepsFolderPaths = 2;
     private const byte ComparesContent = 1;
@@ -205,7 +208,12 @@ internal sealed class OperationRecovery(string directory)
                     _ => null
                 })
                 {
-                    Filter = (saved as Saved.Transfer)?.Filter?.Text
+                    Filter = saved switch
+                    {
+                        Saved.Transfer transfer => transfer.Filter?.Text,
+                        Saved.Extract extract => extract.Mask?.Text,
+                        _ => null
+                    }
                 });
             }
             catch (FileNotFoundException)
@@ -284,7 +292,8 @@ internal sealed class OperationRecovery(string directory)
     private static Saved? ReadRestorable(FileStream stream, CancellationToken token)
     {
         Span<byte> format = stackalloc byte[sizeof(int)];
-        if (stream.Read(format) != format.Length || BinaryPrimitives.ReadInt32LittleEndian(format) is not (RenameFormat or ExtractFormat))
+        if (stream.Read(format) != format.Length ||
+            BinaryPrimitives.ReadInt32LittleEndian(format) is not (RenameFormat or ExtractFormat or MaskedExtractFormat))
             return null;
         stream.Position = 0;
         try
@@ -311,7 +320,7 @@ internal sealed class OperationRecovery(string directory)
         var format = reader.ReadInt32();
         if (format is not (LegacyFormat or Format or HeldDeleteFormat or HeldChildrenFormat or NamedTransferFormat or RenameFormat
             or ExtractFormat or FilteredTransferFormat or FoldersTransferFormat or FoldersDeleteFormat or OptionsTransferFormat
-            or MatchedSyncFormat))
+            or MatchedSyncFormat or MaskedExtractFormat))
             throw new InvalidDataException("Unknown operation recovery format.");
         var kind = (FileOperationKind)reader.ReadByte();
         if (!Enum.IsDefined(kind) || kind is FileOperationKind.Attributes or FileOperationKind.Test ||
@@ -320,12 +329,12 @@ internal sealed class OperationRecovery(string directory)
             kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
             format == MatchedSyncFormat && kind is not (FileOperationKind.Sync or FileOperationKind.Mirror) ||
             (format == RenameFormat) != (kind == FileOperationKind.Rename) ||
-            (format == ExtractFormat) != (kind == FileOperationKind.Extract))
+            (format is ExtractFormat or MaskedExtractFormat) != (kind == FileOperationKind.Extract))
             throw new InvalidDataException("Unknown operation kind.");
         var source = ReadRoot(reader, stream);
         var volume = new VolumeId(ReadText(reader, stream));
         if (kind == FileOperationKind.Extract)
-            return ReadExtract(reader, stream, source, volume, token);
+            return ReadExtract(reader, stream, source, volume, masked: format == MaskedExtractFormat, token);
         if (kind == FileOperationKind.Rename)
         {
             var rename = new Saved.Rename(source, volume);
@@ -702,7 +711,7 @@ internal sealed class OperationRecovery(string directory)
 
     /// <remarks>The record lists no temporary files: their names carry the record's id, so recovery finds them.</remarks>
     private static Saved.Extract ReadExtract(BinaryReader reader, FileStream stream, TransferRoot archive, VolumeId volume,
-        CancellationToken token)
+        bool masked, CancellationToken token)
     {
         var destination = ReadRoot(reader, stream);
         var destinationVolume = new VolumeId(ReadText(reader, stream));
@@ -720,8 +729,13 @@ internal sealed class OperationRecovery(string directory)
                 throw new InvalidDataException("Invalid selected name in the copy out record.");
             names.Add(name);
         }
+        var mask = masked ? NameMask.Parse(ReadText(reader, stream))
+            ?? throw new InvalidDataException("Invalid Files to unpack mask in the copy out record.") : null;
         RequireEnd(stream);
-        return new Saved.Extract(archive, volume, destination, destinationVolume, folder, names.MoveToImmutable(), policy);
+        return new Saved.Extract(archive, volume, destination, destinationVolume, folder, names.MoveToImmutable(), policy)
+        {
+            Mask = mask
+        };
     }
 
     private static FragmentEntry ReadFragmentEntry(BinaryReader reader, FileStream stream)
@@ -895,7 +909,11 @@ internal sealed class OperationRecovery(string directory)
         /// <summary>A copy out. <see cref="Saved.Source"/> is the archive file.</summary>
         /// <param name="Folder">The archive folder the names were selected in; empty for the archive's root.</param>
         internal sealed record Extract(TransferRoot Source, VolumeId SourceVolume, TransferRoot Destination, VolumeId DestinationVolume,
-            string Folder, ImmutableArray<string> Names, ExistingFiles Policy) : Saved(FileOperationKind.Extract, Source, SourceVolume);
+            string Folder, ImmutableArray<string> Names, ExistingFiles Policy) : Saved(FileOperationKind.Extract, Source, SourceVolume)
+        {
+            /// <summary>See <see cref="ExtractSelection.Mask"/>.</summary>
+            internal NameMask? Mask { get; init; }
+        }
 
         /// <summary>A Multi-Rename batch. <see cref="Saved.Source"/> is the folder of its first temporary name.</summary>
         internal sealed record Rename(TransferRoot Source, VolumeId SourceVolume) : Saved(FileOperationKind.Rename, Source, SourceVolume)
@@ -1086,6 +1104,7 @@ internal sealed class OperationRecovery(string directory)
                             Saved.Transfer { Filter: not null } => FilteredTransferFormat,
                             Saved.Transfer { DestinationName: not null } => NamedTransferFormat,
                             Saved.Rename => RenameFormat,
+                            Saved.Extract { Mask: not null } => MaskedExtractFormat,
                             Saved.Extract => ExtractFormat,
                             _ => Format
                         });
@@ -1154,6 +1173,8 @@ internal sealed class OperationRecovery(string directory)
                 writer.Write(extract.Names.Length);
                 foreach (var name in extract.Names)
                     WriteText(writer, name);
+                if (extract.Mask is { } mask)
+                    WriteText(writer, mask.Text);
             }
             else if (saved is Saved.Transfer transfer)
             {

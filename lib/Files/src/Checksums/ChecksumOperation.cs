@@ -29,12 +29,17 @@ public abstract record ChecksumLayout
 }
 
 /// <summary>Create checksums for the captured selection. Selected folders are read with all their files.</summary>
-/// <param name="ReplaceExisting">The person confirmed replacing checksum files that exist.</param>
-public sealed record ChecksumCreation(FolderReference Folder, ImmutableArray<FolderEntry> Entries, ChecksumKind Kind,
-    ChecksumLayout Layout)
+/// <param name="Folders">The selected entries by the folder that holds them, each folder once.</param>
+public sealed record ChecksumCreation(ImmutableArray<SourceFolder> Folders, ChecksumKind Kind, ChecksumLayout Layout)
 {
+    public ChecksumCreation(FolderReference folder, ImmutableArray<FolderEntry> entries, ChecksumKind kind, ChecksumLayout layout)
+        : this([new SourceFolder(folder, entries)], kind, layout)
+    {
+    }
+
     public bool AlwaysUtf8 { get; init; }
     public bool UnixFormat { get; init; }
+    /// <summary>The person confirmed replacing checksum files that exist.</summary>
     public bool ReplaceExisting { get; init; }
 }
 
@@ -106,7 +111,9 @@ internal sealed class ChecksumOperation(OperationQueue queue)
         ArgumentNullException.ThrowIfNull(request);
         if (!request.Kind.IsSupported())
             throw new ArgumentOutOfRangeException(nameof(request), "This checksum kind is not available on this system.");
-        return new((operation, stop) => RunAsync(request.Folder.Path, operation, stop,
+        if (request.Folders.IsDefaultOrEmpty)
+            throw new ArgumentException("A Create needs at least one folder.", nameof(request));
+        return new((operation, stop) => RunAsync([.. request.Folders.Select(static folder => folder.Folder.Path)], operation, stop,
             (reader, turnStop) => new Creation(request, reader).Run(turnStop),
             static (path, error) => new ChecksumCreateReport(0, 0, [new(path, null, error)], [], Stopped: false),
             static () => new ChecksumCreateReport(0, 0, [], [], Stopped: true)), token, laneToken);
@@ -117,14 +124,14 @@ internal sealed class ChecksumOperation(OperationQueue queue)
     {
         if (sources.IsDefaultOrEmpty)
             throw new ArgumentException("A verification needs at least one source.", nameof(sources));
-        var folder = Path.GetDirectoryName(sources[0] switch
+        string[] folders = [.. sources.Select(static source => Path.GetDirectoryName(source switch
         {
             ChecksumSource.Listed listed => listed.ChecksumFile,
             ChecksumSource.Typed typed => typed.Path,
             ChecksumSource.InName named => named.Path,
             _ => throw new ArgumentOutOfRangeException(nameof(sources))
-        }) ?? throw new ArgumentException("A source needs a full path.", nameof(sources));
-        return new((operation, stop) => RunAsync(folder, operation, stop,
+        }) ?? throw new ArgumentException("A source needs a full path.", nameof(sources)))];
+        return new((operation, stop) => RunAsync(folders, operation, stop,
             (reader, turnStop) => new Verification(sources, reader,
                 check => operation.Update(check, static (progress, found) => progress with { FoundChecks = progress.Checks.Add(found) }))
                 .Run(turnStop),
@@ -132,23 +139,37 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             static () => new ChecksumVerifyReport([], Stopped: true)), token, laneToken);
     }
 
-    /// <summary>Admits the work on the devices of <paramref name="folder"/> and gives it a reader that holds the turn.</summary>
-    private async Task<TReport> RunAsync<TReport>(string folder, Operation<ChecksumProgress, TReport> operation,
+    /// <summary>Admits the work on the devices of every one of <paramref name="folders"/> and gives it a reader that holds
+    /// the turn. A folder that cannot be opened leaves its files to the run, which reports each; only when none opens does
+    /// the work end at once, with the first folder's reason.</summary>
+    private async Task<TReport> RunAsync<TReport>(IReadOnlyList<string> folders, Operation<ChecksumProgress, TReport> operation,
         CancellationToken token, Func<FileReader, CancellationToken, TReport> run,
         Func<string, ChecksumOutcome, TReport> unavailable, Func<TReport> stopped)
     {
         if (token.IsCancellationRequested)
             return stopped();
-        OperationVolume? volume;
-        var opened = EntryHandle.OpenParent(folder);
-        if (opened is EntryOpen.Failed failure)
-            return unavailable(folder, Outcome(failure.WindowsError));
-        using (var handle = ((EntryOpen.Opened)opened).Entry)
-            volume = OperationVolume.Read(handle);
-        if (volume is null)
-            return unavailable(folder, new ChecksumOutcome.ReadFailed(unchecked((int)0x80070002)));
+        List<DeviceId> devices = [];
+        (string Folder, ChecksumOutcome Outcome)? refused = null;
+        foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            OperationVolume? volume;
+            var opened = EntryHandle.OpenParent(folder);
+            if (opened is EntryOpen.Failed failure)
+            {
+                refused ??= (folder, Outcome(failure.WindowsError));
+                continue;
+            }
+            using (var handle = ((EntryOpen.Opened)opened).Entry)
+                volume = OperationVolume.Read(handle);
+            if (volume is null)
+                refused ??= (folder, new ChecksumOutcome.ReadFailed(unchecked((int)0x80070002)));
+            else
+                devices.AddRange(volume.Devices);
+        }
+        if (devices.Count == 0)
+            return unavailable(refused!.Value.Folder, refused.Value.Outcome);
 
-        var id = queue.Enqueue(OperationLane.Transfers, volume.Devices, operation.Id);
+        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
         void Publish(int files, long bytes) => operation.Update((files, bytes),
             static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes });
         // Each run returns its own report on a stop, keeping what it already checked.
@@ -394,13 +415,14 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             return new(_files, _bytes, _issues.ToImmutable(), _outputs.ToImmutable(), stopped);
         }
 
-        /// <summary>Lists the selected files and the files below the selected folders, in name order, before reading any.</summary>
+        /// <summary>Lists the selected files and the files below the selected folders, folder by folder in name order,
+        /// before reading any.</summary>
         private List<string> Collect(CancellationToken stop)
         {
             var target = request.Layout is ChecksumLayout.Single single ? Path.GetFullPath(single.Path) : null;
             var skipOwnKind = request.Layout is not ChecksumLayout.Single;
-            var items = SelectionWalk.List(request.Folder.Path, request.Entries,
-                (folder, error) => _issues.Add(new(folder, null, Outcome(error))), stop);
+            var items = request.Folders.SelectMany(source => SelectionWalk.List(source.Folder.Path, source.Entries,
+                (folder, error) => _issues.Add(new(folder, null, Outcome(error))), stop));
             return [.. items.Where(item => !item.IsDirectory &&
                 !string.Equals(item.Path, target, StringComparison.OrdinalIgnoreCase) &&
                 !(skipOwnKind && string.Equals(Path.GetExtension(item.Path), Extension, StringComparison.OrdinalIgnoreCase)))

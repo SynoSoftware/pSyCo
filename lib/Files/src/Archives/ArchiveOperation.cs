@@ -54,7 +54,12 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         CancellationToken laneToken)
     {
         ArgumentNullException.ThrowIfNull(archive);
-        return new((operation, stop) => TestAsync(archive, operation, stop), token, laneToken);
+        var kept = archive.Keep();
+        return new(async (operation, stop) =>
+        {
+            using (kept)
+                return await TestAsync(archive, operation, stop).ConfigureAwait(false);
+        }, token, laneToken);
     }
 
     /// <summary>Copies out of each selected archive in turn, in one turn on the devices of every archive and destination.
@@ -66,7 +71,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         if (selections.Any(static selection => selection.Names.IsDefaultOrEmpty))
             throw new ArgumentException("A copy out needs at least one selected name.", nameof(selections));
         var answers = new TransferAnswers();
-        return new ExtractRun(answers, (operation, stop) => ExtractAsync(selections, answers, operation, stop), token, laneToken);
+        var kept = selections.Select(static selection => selection.Archive.Keep()).ToArray();
+        return new ExtractRun(answers, (operation, stop) => ExtractAsync(selections, kept, answers, operation, stop), token, laneToken);
     }
 
     /// <summary>Claims the saved copy out and runs it again from the start of the archive.</summary>
@@ -135,7 +141,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     {
         if (token.IsCancellationRequested)
             return new(0, 0, 0, [], Stopped: true, Failure: null);
-        var devices = ReadDevices(Path.GetDirectoryName(archive.Path) ?? archive.Path, out var error);
+        var devices = ReadDevices(Path.GetDirectoryName(archive.FilePath) ?? archive.FilePath, out var error);
         if (devices is null)
             return new(0, 0, 0, [], Stopped: false, Marshal.GetExceptionForHR(error));
 
@@ -159,7 +165,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     /// <remarks>Each archive gets its own recovery record, written before its first change and finished when it ends, so
     /// the record format holds one archive. Exit keeps the record of the archive in progress; the archives after it have
     /// none, as they have changed nothing.</remarks>
-    private async Task<ImmutableArray<ExtractedArchive>> ExtractAsync(ImmutableArray<ExtractSelection> selections,
+    /// <param name="kept">Keeps each archive's copy until the run ends.</param>
+    private async Task<ImmutableArray<ExtractedArchive>> ExtractAsync(ImmutableArray<ExtractSelection> selections, IDisposable[] kept,
         TransferAnswers answers, Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation, CancellationToken token)
     {
         var reports = new ExtractReport?[selections.Length];
@@ -170,7 +177,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             for (var index = 0; index < selections.Length && !token.IsCancellationRequested; index++)
             {
                 var selection = selections[index];
-                var places = Places.Open(selection.Archive.Path, selection.Destination, out var failure);
+                var places = Places.Open(selection.Archive.FilePath, selection.Destination, out var failure);
                 if (places is null)
                 {
                     reports[index] = new([], Stopped: false, failure);
@@ -182,12 +189,14 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                     reports[index] = new([], Stopped: false, Failure: null) { RecoveryFailure = overlap };
                     continue;
                 }
+                // The record names the archive where the person sees it. An archive inside another names no file on disk, so
+                // its Continue reports that the archive cannot be opened, and Dismiss still removes what the run left.
                 var job = new OperationRecovery.Saved.Extract(new(selection.Archive.Path, places.ArchiveIdentity),
                     places.ArchiveVolume.Id, new(selection.Destination, places.DestinationIdentity), places.DestinationVolume.Id,
-                    selection.Folder.Trim('\\'), selection.Names, selection.Policy);
-                var record = selection.Mask is null ? recovery?.PrepareExtract(job, closing) : null;
+                    selection.Folder.Trim('\\'), selection.Names, selection.Policy) { Mask = selection.Mask };
+                var record = recovery?.PrepareExtract(job, closing);
                 record?.ObserveRecord(PublishRecord);
-                parts.Add(new(index, job, places, record, _ => new ArchiveOpening.Opened(selection.Archive)) { Mask = selection.Mask });
+                parts.Add(new(index, job, places, record, _ => new ArchiveOpening.Opened(selection.Archive)));
             }
             if (parts.Count != 0)
             {
@@ -203,6 +212,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 part.Places.Dispose();
                 part.Record?.Dispose();
             }
+            foreach (var hold in kept)
+                hold.Dispose();
         }
         // An archive that Stop reached before its start wrote nothing.
         return [.. selections.Select((selection, index) => new ExtractedArchive(selection.Archive.Path, selection.Destination,
@@ -284,7 +295,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes }),
             (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(
                 Path.Join(job.Source.Path, job.Folder, relative), Path.Join(job.Destination.Path, relative),
-                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues) { Mask = part.Mask };
+                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues) { Mask = job.Mask };
         try
         {
             var opening = part.Open(stop);
@@ -315,10 +326,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     /// <param name="Index">The archive's place in the request.</param>
     /// <param name="Open">Gives the opened archive inside the turn.</param>
     private sealed record Part(int Index, OperationRecovery.Saved.Extract Job, Places Places, OperationRecovery.Lease? Record,
-        Func<CancellationToken, ArchiveOpening> Open)
-    {
-        internal NameMask? Mask { get; init; }
-    }
+        Func<CancellationToken, ArchiveOpening> Open);
 
     private static Exception OpeningFailure(ArchiveOpening opening) => opening switch
     {

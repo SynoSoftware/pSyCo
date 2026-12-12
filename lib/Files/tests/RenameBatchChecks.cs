@@ -104,8 +104,17 @@ internal static class RenameBatchChecks
                 "and the changed entry must keep its name.");
             Require(!Directory.EnumerateFiles(storage).Any(),
                 "A finished batch must remove the record of its temporary names.");
+            // A list of the entries follows them through the renames in order, as a panel of search results does.
+            string[] before = [.. rows.Select(static row => Path.Join(row.Parent, row.Entry.Name))];
+            var after = Follow(before, batch.Renames);
+            Require(after[0] == Path.Join(work, "b.txt") && after[1] == Path.Join(work, "a.txt") &&
+                after[4] == Path.Join(work, "G", "g.txt") && after[5] == Path.Join(work, "G", "x.txt") &&
+                after[6] == Path.Join(work, "New", "Sub", "y.txt") && after[7] == before[7],
+                "Following the batch's renames in order must lead to each entry's new path, through a swap and a renamed folder.");
 
             var undo = await operations.UndoRename(batch).Completion.WaitAsync(token);
+            Require(Follow(after, undo.Renames).SequenceEqual(before),
+                "Following the renames of Undo must lead each entry back to its old path, through a swap and a renamed folder.");
             Require(undo is { Stopped: false, HoldsTemporary: false } &&
                 undo.Outcomes.Take(7).All(static result => result is RenameOutcome.Renamed) &&
                 undo.Outcomes[7] is RenameOutcome.Unchanged && undo.Outcomes[8] is RenameOutcome.Unchanged,
@@ -120,6 +129,24 @@ internal static class RenameBatchChecks
         {
             await operations.ShutdownAsync();
         }
+    }
+
+    /// <returns>Each path after the renames: a renamed entry takes its new path, and an entry below a renamed folder
+    /// keeps its place below it.</returns>
+    private static string[] Follow(string[] paths, IEnumerable<RenamedPath> renames)
+    {
+        var current = paths.ToArray();
+        foreach (var rename in renames)
+        {
+            for (var index = 0; index < current.Length; index++)
+            {
+                if (string.Equals(current[index], rename.From, StringComparison.OrdinalIgnoreCase))
+                    current[index] = rename.To;
+                else if (rename.IsDirectory && current[index].StartsWith(rename.From + "\\", StringComparison.OrdinalIgnoreCase))
+                    current[index] = rename.To + current[index][rename.From.Length..];
+            }
+        }
+        return current;
     }
 
     /// <summary>Writes the record that a batch leaves when the process ends during a swap.</summary>

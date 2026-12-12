@@ -14,8 +14,7 @@ public sealed record ExtractSelection(OpenedArchive Archive, string Folder, Immu
     ExistingFiles Policy)
 {
     /// <summary>Total Commander's "Files to unpack": only the files it takes are written, with the folders that hold them.
-    /// Null takes every entry, empty folders too.</summary>
-    /// <remarks>The recovery record cannot hold a mask, so a copy out with one runs without a record.</remarks>
+    /// Null takes every entry, empty folders too. The recovery record keeps it, so Continue writes the same files.</summary>
     public NameMask? Mask { get; init; }
 }
 

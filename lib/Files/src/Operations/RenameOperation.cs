@@ -34,10 +34,17 @@ public sealed record RenameReport(ImmutableArray<RenameOutcome> Outcomes, bool S
 {
     internal ImmutableArray<RenameMove> Moves { get; init; } = [];
     public bool CanUndo => !Moves.IsEmpty;
+
+    /// <summary>Each rename the batch made on the disk, temporary names included, in the order it made them, so a list
+    /// of entries can follow each entry to the name it has now. Each path is the entry's real path at that moment.</summary>
+    public IEnumerable<RenamedPath> Renames => Moves.Select(static move => new RenamedPath(move.From, move.To, move.IsDirectory));
     /// <summary>An entry still has a temporary name, so the recovery record stays.</summary>
     public bool HoldsTemporary { get; init; }
     public EntryEditOutcome? RecoveryFailure { get; init; }
 }
+
+/// <summary>One rename on the disk: the entry's path before and after it.</summary>
+public readonly record struct RenamedPath(string From, string To, bool IsDirectory);
 
 internal enum RenameMoveKind : byte { Direct, ToTemporary, FromTemporary }
 

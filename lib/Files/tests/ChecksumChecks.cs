@@ -45,6 +45,7 @@ internal static class ChecksumChecks
             await CheckCreateAndVerifyAsync(operations, root.FullName, deadline.Token);
             await CheckSingleSourcesAsync(operations, root.FullName, deadline.Token);
             await CheckUtf8WithoutMarkAsync(operations, root.FullName, deadline.Token);
+            await CheckSeveralFoldersAsync(operations, root.FullName, deadline.Token);
         }
         finally
         {
@@ -211,6 +212,34 @@ internal static class ChecksumChecks
         var verified = await operations.StartVerifyChecksums([new ChecksumSource.Listed(listed)], token).Completion;
         Require(verified is { Matched: 1, Checks: [{ Outcome: ChecksumOutcome.Match }] },
             "Verify must read a checksum file without a byte order mark as UTF-8 when all of it is valid UTF-8.");
+    }
+
+    /// <summary>Checksums of search results in several folders list each file by its path below the checksum file's folder,
+    /// so files of one name in two folders both get a line, and Verify reads checksum files of several folders at once.</summary>
+    private static async Task CheckSeveralFoldersAsync(FileOperations operations, string root, CancellationToken token)
+    {
+        var work = Directory.CreateDirectory(Path.Join(root, "several")).FullName;
+        var one = Directory.CreateDirectory(Path.Join(work, "one")).FullName;
+        var deep = Directory.CreateDirectory(Path.Join(work, "two", "deep")).FullName;
+        File.WriteAllText(Path.Join(one, "a.txt"), "alpha");
+        File.WriteAllText(Path.Join(deep, "a.txt"), "beta");
+        ImmutableArray<FolderEntry> file = [new("a.txt", FileAttributes.Normal, null, null)];
+        ImmutableArray<SourceFolder> folders = [new(new(one), file), new(new(deep), file)];
+        var target = Path.Join(work, "several.sha256");
+
+        var created = await operations.StartCreateChecksums(new(folders, ChecksumKind.Sha256, new ChecksumLayout.Single(target)),
+            token).Completion;
+        Require(created is { Files: 2, Issues.IsEmpty: true, Outputs: [{ Write: ChecksumWrite.Written }] } &&
+            File.ReadAllLines(target) is [var first, var second] &&
+            first == $@"{Sha256("alpha")} *one\a.txt" && second == $@"{Sha256("beta")} *two\deep\a.txt",
+            "Checksums of files in several folders must list each file by its path below the checksum file's folder.");
+
+        var each = await operations.StartCreateChecksums(new(folders, ChecksumKind.Sha256, new ChecksumLayout.EachFolder()),
+            token).Completion;
+        Require(each.Outputs.Length == 2, "A checksum file for each folder must be written in each folder of the selection.");
+        var verified = await operations.StartVerifyChecksums(
+            [.. each.Outputs.Select(static output => new ChecksumSource.Listed(output.Path))], token).Completion;
+        Require(verified is { Matched: 2, Checks.Length: 2 }, "Verify of checksum files in several folders must check each.");
     }
 
     private static string Hex(ChecksumKind kind, ReadOnlySpan<byte> data)

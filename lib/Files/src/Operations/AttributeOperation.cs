@@ -36,7 +36,8 @@ public sealed record AttributeIssue(string Path, AttributeFailure Failure);
 /// <param name="Items">The entries that now have the requested attributes and date.</param>
 public sealed record AttributeReport(int Items, ImmutableArray<AttributeIssue> Issues, bool Stopped);
 
-internal sealed record AttributeSelection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, AttributeChange Change);
+/// <param name="Folders">The selected entries by the folder that holds them, each folder once.</param>
+internal sealed record AttributeSelection(ImmutableArray<SourceFolder> Folders, AttributeChange Change);
 
 /// <summary>Changes the attributes and the modified time of a captured selection as one turn in the Transfers lane.</summary>
 [SupportedOSPlatform("windows")]
@@ -60,96 +61,147 @@ internal sealed class AttributeOperation(OperationQueue queue, IndexClient? inde
     private async Task<AttributeReport> RunAsync(AttributeSelection selection,
         Operation<AttributeProgress, AttributeReport> operation, CancellationToken token)
     {
-        var (folder, entries, change) = selection;
-        if (token.IsCancellationRequested || entries.IsDefaultOrEmpty)
+        var (folders, change) = selection;
+        if (token.IsCancellationRequested || folders.All(static folder => folder.Entries.IsDefaultOrEmpty))
             return new(0, [], token.IsCancellationRequested);
 
-        var opened = EntryHandle.OpenParent(folder.Path);
+        // A folder that cannot be opened, or that is no longer the captured one, is reported, and the others still change.
+        List<AttributeIssue> refused = [];
+        List<OpenedFolder> opened = [];
+        try
+        {
+            foreach (var source in folders)
+            {
+                if (!source.Entries.IsDefaultOrEmpty && Open(source, refused) is { } folder)
+                    opened.Add(folder);
+            }
+            if (opened.Count == 0)
+                return new(0, [.. refused], Stopped: false);
+
+            Estimate(opened, change.IncludeContents, operation, token);
+            var id = queue.Enqueue(OperationLane.Transfers, opened.SelectMany(static folder => folder.Volume.Devices), operation.Id);
+            return await queue.RunAsync(id, (work, stop) =>
+                Task.FromResult(new Walk(work, change, operation, refused).Run(opened, stop)), token).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var folder in opened)
+                folder.Parent.Dispose();
+        }
+    }
+
+    /// <returns>The folder opened and checked against its captured identity; null after adding the reason to
+    /// <paramref name="refused"/>.</returns>
+    private static OpenedFolder? Open(SourceFolder source, List<AttributeIssue> refused)
+    {
+        var path = source.Folder.Path;
+        var opened = EntryHandle.OpenParent(path);
         if (opened is EntryOpen.Failed failure)
-            return Refused(folder.Path, new AttributeFailure.Failed(failure.WindowsError));
-        using var parent = ((EntryOpen.Opened)opened).Entry;
+        {
+            refused.Add(new(path, new AttributeFailure.Failed(failure.WindowsError)));
+            return null;
+        }
+        var parent = ((EntryOpen.Opened)opened).Entry;
         var volume = OperationVolume.Read(parent);
-        if (volume is null)
-            return Refused(folder.Path, VolumeUnavailable);
-        if (folder.Identity is { } expected)
+        var problem = volume is null ? VolumeUnavailable : null;
+        if (volume is not null && source.Folder.Identity is { } expected)
         {
             var error = parent.ReadIdentity(out var actual);
-            if (error != 0)
-                return Refused(folder.Path, new AttributeFailure.Failed(error));
-            if (volume.VolumeGuid != expected.Volume || actual.FileId != expected.FileId)
-                return Refused(folder.Path, Changed);
+            problem = error != 0 ? new AttributeFailure.Failed(error)
+                : volume.VolumeGuid != expected.Volume || actual.FileId != expected.FileId ? Changed : null;
         }
-
-        Estimate(folder.Path, entries, change.IncludeContents, operation, token);
-        var id = queue.Enqueue(OperationLane.Transfers, volume.Devices, operation.Id);
-        return await queue.RunAsync(id, (work, stop) =>
-            Task.FromResult(new Walk(work, change, volume.VolumeGuid, operation).Run(parent, folder.Path, entries, stop)), token)
-            .ConfigureAwait(false);
+        if (problem is null)
+            return new(source, parent, volume!);
+        parent.Dispose();
+        refused.Add(new(path, problem));
+        return null;
     }
 
     /// <summary>Publishes the planned item count: the marked entries and, with their contents, what the index holds
     /// inside the marked folders, so the walk itself never counts ahead.</summary>
     /// <remarks>A marked folder that is a reparse point gives no total: the walk enters some of them, such as cloud
-    /// placeholders, and not links, which the listing does not tell apart.</remarks>
-    private void Estimate(string folder, ImmutableArray<FolderEntry> entries, bool includeContents,
+    /// placeholders, and not links, which the listing does not tell apart. Without a count for every folder, the change
+    /// shows no planned count.</remarks>
+    private void Estimate(List<OpenedFolder> folders, bool includeContents,
         Operation<AttributeProgress, AttributeReport> operation, CancellationToken token)
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        List<string> folders = [];
-        foreach (var entry in entries)
+        ulong selected = 0;
+        List<(string Folder, List<string> Names)> lookups = [];
+        foreach (var folder in folders)
         {
-            if (!names.Add(entry.Name) || !includeContents || !entry.IsDirectory)
-                continue;
-            if (index is null || folders.Count == IndexClient.FolderSizeNameLimit || !WindowsPath.IsLeaf(entry.Name) ||
-                (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                return;
-            folders.Add(entry.Name);
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            List<string> inside = [];
+            foreach (var entry in folder.Source.Entries)
+            {
+                if (!names.Add(entry.Name) || !includeContents || !entry.IsDirectory)
+                    continue;
+                if (index is null || inside.Count == IndexClient.FolderSizeNameLimit || !WindowsPath.IsLeaf(entry.Name) ||
+                    (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return;
+                inside.Add(entry.Name);
+            }
+            selected += (ulong)names.Count;
+            if (inside.Count != 0)
+                lookups.Add((folder.Source.Folder.Path, inside));
         }
 
-        var selected = (ulong)names.Count;
-        if (folders.Count == 0)
+        if (lookups.Count == 0)
             operation.Update(selected, static (progress, total) => progress with { EstimatedItems = total });
         else
             operation.UpdateInBackground<ulong>(async stop =>
             {
-                var result = await index!.ReadTreeTotalsAsync(folder, folders, EstimateTimeout, stop).ConfigureAwait(false);
-                return result is IndexOutcome<IndexedTreeTotals>.Available { Value.Items: var descendants } &&
-                    descendants <= ulong.MaxValue - selected ? selected + descendants : null;
+                var total = selected;
+                foreach (var (folder, inside) in lookups)
+                {
+                    var result = await index!.ReadTreeTotalsAsync(folder, inside, EstimateTimeout, stop).ConfigureAwait(false);
+                    if (result is not IndexOutcome<IndexedTreeTotals>.Available { Value.Items: var descendants } ||
+                        descendants > ulong.MaxValue - total)
+                        return null;
+                    total += descendants;
+                }
+                return total;
             }, static (progress, total) => progress with { EstimatedItems = total }, token);
     }
 
-    private static AttributeReport Refused(string path, AttributeFailure failure) => new(0, [new(path, failure)], Stopped: false);
+    private sealed record OpenedFolder(SourceFolder Source, EntryHandle Parent, OperationVolume Volume);
 
     /// <summary>Changes the marked entries, and with <see cref="AttributeChange.IncludeContents"/> the entries below
     /// each marked folder, depth first. Each step holds the turn, so a pause or a yield waits between entries.</summary>
-    private sealed class Walk(OperationWork work, AttributeChange change, Guid? volume,
-        Operation<AttributeProgress, AttributeReport> operation)
+    /// <param name="refused">The folders that could not be opened, reported first.</param>
+    private sealed class Walk(OperationWork work, AttributeChange change,
+        Operation<AttributeProgress, AttributeReport> operation, IEnumerable<AttributeIssue> refused)
     {
         private readonly ImmutableArray<AttributeIssue>.Builder _issues = ImmutableArray.CreateBuilder<AttributeIssue>();
         private readonly Stack<Folder> _folders = new();
         private int _items;
+        // The volume of the folder whose marked entries are changing, which their listed identities name.
+        private Guid? _volume;
 
-        internal AttributeReport Run(EntryHandle parent, string parentPath, ImmutableArray<FolderEntry> entries,
-            CancellationToken stop)
+        internal AttributeReport Run(IReadOnlyList<OpenedFolder> folders, CancellationToken stop)
         {
+            _issues.AddRange(refused);
             var stopped = false;
             try
             {
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var entry in entries)
+                foreach (var folder in folders)
                 {
-                    if (!names.Add(entry.Name))
-                        continue;
-                    Enter(stop);
-                    try
+                    _volume = folder.Volume.VolumeGuid;
+                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var entry in folder.Source.Entries)
                     {
-                        Change(parent, Path.Join(parentPath, entry.Name), entry.Name, entry.Identity);
+                        if (!names.Add(entry.Name))
+                            continue;
+                        Enter(stop);
+                        try
+                        {
+                            Change(folder.Parent, Path.Join(folder.Source.Folder.Path, entry.Name), entry.Name, entry.Identity);
+                        }
+                        finally
+                        {
+                            work.Queue.LeaveWork(work.Turn);
+                        }
+                        ChangeContents(stop);
                     }
-                    finally
-                    {
-                        work.Queue.LeaveWork(work.Turn);
-                    }
-                    ChangeContents(stop);
                 }
             }
             catch (OperationCanceledException)
@@ -234,7 +286,7 @@ internal sealed class AttributeOperation(OperationQueue queue, IndexClient? inde
 
         private AttributeFailure? CheckIdentity(EntryHandle entry, FileIdentity listed)
         {
-            if (volume is not { } local)
+            if (_volume is not { } local)
                 return VolumeUnavailable;
             if (local != listed.Volume)
                 return Changed;

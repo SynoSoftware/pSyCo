@@ -53,6 +53,8 @@ internal sealed class ArchiveCatalog
     internal List<FolderEntry>? ReadFolder(string path) =>
         _folders.TryGetValue(path, out var entries) ? [.. entries.Values] : null;
 
+    internal bool HasFolder(string path) => _folders.ContainsKey(path);
+
     internal FolderEntry? Find(string folder, string name) =>
         _folders.TryGetValue(folder, out var entries) && entries.TryGetValue(name, out var entry) ? entry : null;
 

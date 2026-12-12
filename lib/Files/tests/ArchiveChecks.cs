@@ -48,6 +48,8 @@ internal static class ArchiveChecks
             await CheckMaskAsync(operations, opened, root.FullName, deadline.Token);
             await CheckViewCopyAsync(opened, root.FullName, deadline.Token);
             await CheckExtractRecoveryAsync(opened, root.FullName, deadline.Token);
+            await CheckMaskedRecoveryAsync(opened, root.FullName, deadline.Token);
+            await CheckNestedAsync(operations, archives, tar, root.FullName, deadline.Token);
 
             var tgz = Path.Join(root.FullName, "sample.tgz");
             await using (var output = File.Create(tgz))
@@ -95,7 +97,7 @@ internal static class ArchiveChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: TAR and TGZ catalogs, safe stored paths, archive folder listings, copy out with existing-file policies, questions and recovery, " +
-            "copy out by mask, view copies, damaged archives, " +
+            "copy out by mask and its recovery record, view copies, archives inside archives with their depth limit and copies, damaged archives, " +
             "ZIP, 7z and RAR reading with passwords and the stored CRC, ZIP, 7z, TAR and TGZ creation, separate archives and " +
             "several archives unpacked in one operation, a ZIP opened by its content, TAR and RAR links as " +
             "copies or text files, Stop inside a large TGZ entry, and Test of a good and a damaged ZIP and of a TGZ whose checksum differs.");
@@ -466,6 +468,7 @@ internal static class ArchiveChecks
         Check(await run.Completion is [{ Report.Stopped: true }] && File.ReadAllText(plain) == "kept" &&
               !Directory.EnumerateFiles(target, "~syco-*", SearchOption.AllDirectories).Any(),
             "Exit with an open question changed the file or left a temporary file.");
+        Check(RecordFormat(records) == 7, "A copy out without a mask no longer writes the record format that earlier versions read.");
 
         var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
         session = reopened.Operations;
@@ -506,6 +509,190 @@ internal static class ArchiveChecks
             await session.ShutdownAsync();
         }
     }
+
+    /// <summary>A masked copy out that Exit stops keeps a record with its mask, and Continue writes only the files the mask
+    /// takes. Guards a Continue that unpacks what the person left out. A record of a newer format is still refused.</summary>
+    private static async Task CheckMaskedRecoveryAsync(OpenedArchive archive, string root, CancellationToken token)
+    {
+        var records = Path.Join(root, "masked-records");
+        var target = Directory.CreateDirectory(Path.Join(root, "masked-recovered")).FullName;
+        var plain = Path.Join(target, "b.txt");
+        File.WriteAllText(plain, "kept");
+
+        var session = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        var run = session.StartExtract([new(archive, "", ["docs", "deep", "b.txt"], target, ExistingFiles.Ask)
+        {
+            Mask = NameMask.Parse("a*;b*")
+        }], token);
+        await QuestionsAsync(run, 1, token);
+        await session.ShutdownAsync();
+        Check(await run.Completion is [{ Report.Stopped: true }] && RecordFormat(records) == 13,
+            "A masked copy out that Exit stopped kept no record that holds its mask.");
+
+        var newer = Path.Join(records, $"{Guid.NewGuid():N}.transfer");
+        File.WriteAllBytes(newer, [14, 0, 0, 0, (byte)FileOperationKind.Extract]);
+        var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
+        session = reopened.Operations;
+        try
+        {
+            Check(reopened.Interrupted.Issues is [{ Id: var refused }] && refused.ToString("N") == Path.GetFileNameWithoutExtension(newer),
+                "A recovery record of an unknown newer format was not refused.");
+            Check(reopened.Interrupted.Operations is [{ Kind: FileOperationKind.Extract, Filter: "a*;b*" }],
+                "The interrupted masked copy out was not listed with its mask.");
+            var continued = session.ContinueExtract(reopened.Interrupted.Operations[0], cancellationToken: token);
+            var questions = await QuestionsAsync(continued, 1, token);
+            Check(continued.Answer(questions.Keys.Single(), TransferDecision.Skip), "Continue refused an answer to its question.");
+            var report = (await continued.Completion).Single().Report;
+            Check(report is { Stopped: false, Failure: null, RecoveryFailure: null, LeftOut: 1, Items.Length: 2 } &&
+                  report.Items.Single(item => item.Path == @"docs\a.txt").Outcome is ExtractOutcome.AlreadyCurrent &&
+                  report.Items.Single(item => item.Path == "b.txt").Outcome is ExtractOutcome.Skipped &&
+                  !Directory.Exists(Path.Join(target, "deep")) && File.ReadAllText(plain) == "kept",
+                "Continue of a masked copy out wrote a file the mask leaves out, or lost a file it takes.");
+        }
+        finally
+        {
+            await session.ShutdownAsync();
+            File.Delete(newer);
+        }
+    }
+
+    /// <summary>
+    /// An archive inside an archive opens from one copy in the view folder: its entries list, copy out and view under the
+    /// outer archive's path, and the copy goes when its last holder lets it go. Guards a nested archive that shows wrong
+    /// entries, leaves copies behind, opens without end, or makes a damaged inner archive break the outer one.
+    /// </summary>
+    private static async Task CheckNestedAsync(FileOperations operations, Archives archives, string tar, string root,
+        CancellationToken token)
+    {
+        var tarBytes = await File.ReadAllBytesAsync(tar, token);
+        var outerPath = Path.Join(root, "outer.zip");
+        await using (var output = File.Create(outerPath))
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            foreach (var (name, level) in new[] { ("sub/inner.tar", CompressionLevel.Optimal), ("bad.tar", CompressionLevel.NoCompression) })
+            {
+                await using var data = zip.CreateEntry(name, level).Open();
+                await data.WriteAsync(tarBytes, token);
+            }
+        }
+        // The stored bad.tar is the zip's last copy of the text; one changed byte breaks its CRC.
+        var zipBytes = await File.ReadAllBytesAsync(outerPath, token);
+        var at = zipBytes.AsSpan().LastIndexOf("alpha"u8);
+        Check(at > 0, "The test ZIP does not hold bad.tar's bytes as they are.");
+        zipBytes[at] ^= 0x20;
+        await File.WriteAllBytesAsync(outerPath, zipBytes, token);
+
+        var views = Path.Join(root, "nested-views");
+        var outer = await OpenAsync(archives, outerPath, token);
+        Check(outer.FindFileOnPath(@"sub\inner.tar\docs") == @"sub\inner.tar" && outer.FindFileOnPath("sub") is null &&
+              outer.FindFileOnPath(@"gone\x") is null && outer.NearestFolder(@"sub\gone\x") == "sub",
+            "The path through an archive inside an archive was not found, or a folder counted as one.");
+
+        if (await outer.OpenInnerAsync(@"sub\inner.tar", views, cancellationToken: token) is not ArchiveOpening.Opened { Archive: var inner })
+            throw new InvalidOperationException("The archive inside the ZIP did not open.");
+        var kept = inner.TakeOpening();
+        Check(inner is { Depth: 1, Format: ArchiveFormat.Tar, Count: 9 } && inner.Outer == outer &&
+              inner.Path == Path.Join(outerPath, @"sub\inner.tar") && inner.DiskPath == outerPath,
+            "The archive inside an archive lost its entries, its level or the path the person sees.");
+        await using (var docs = await inner.ListAsync("docs", token))
+            Check(docs.Folder == Path.Join(outerPath, @"sub\inner.tar\docs") && Names(docs.ReadPage(0, 10)).SequenceEqual(["a.txt"]),
+                "A folder of the archive inside an archive did not list under the outer archive's path.");
+
+        var target = Directory.CreateDirectory(Path.Join(root, "nested-out")).FullName;
+        var parts = await operations.StartExtract([new(inner, "", ["docs", "b.txt"], target, ExistingFiles.Skip)], token).Completion;
+        Check(parts is [{ Report: { Stopped: false, Failure: null } }] && parts[0].Archive == inner.Path &&
+              File.ReadAllText(Path.Join(target, @"docs\a.txt")) == "alpha" && File.ReadAllText(Path.Join(target, "b.txt")) == "bb",
+            "Copy out of an archive inside an archive did not write its entries.");
+        var view = await inner.ExtractForViewAsync(@"deep\x\y.txt", views, cancellationToken: token);
+        Check(view.File is { } viewed && File.ReadAllText(viewed) == "y", "A file of an archive inside an archive was not written for the Viewer.");
+        view.Remove();
+
+        // The outer archive changes on disk; a re-read given up before a listing keeps it, as a panel that moves on during
+        // the refresh gives it up, leaves no second copy.
+        await File.WriteAllBytesAsync(outerPath, zipBytes, token);
+        if (await inner.ReopenAsync(token) is not ArchiveOpening.Opened { Archive: var reread } || reread == inner)
+            throw new InvalidOperationException("The archive inside did not open again after the outer archive changed.");
+        Check(Directory.EnumerateFileSystemEntries(views).Count() == 2, "A re-read of the archive inside wrote no new copy.");
+        using (var stopped = new CancellationTokenSource())
+        using (reread.TakeOpening())
+        {
+            stopped.Cancel();
+            try
+            {
+                await (await reread.ListAsync("", stopped.Token)).DisposeAsync();
+                Check(false, "A cancelled listing of the re-read archive ran.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+        Check(await EventuallyAsync(() => Directory.EnumerateFileSystemEntries(views).Count() == 1, token),
+            "A re-read of an archive inside an archive, given up before a listing kept it, left its copy behind.");
+
+        var listing = await inner.ListAsync("", token);
+        kept.Dispose();
+        Check(Directory.EnumerateFileSystemEntries(views).Count() == 1, "The inner archive's copy went while a listing still showed it.");
+        await listing.DisposeAsync();
+        Check(await EventuallyAsync(() => !Directory.EnumerateFileSystemEntries(views).Any(), token),
+            "The inner archive's copy stayed after nothing showed it any more.");
+
+        Check(await outer.OpenInnerAsync("bad.tar", views, cancellationToken: token) is ArchiveOpening.Failed { Error: InvalidDataException } &&
+              !Directory.EnumerateFileSystemEntries(views).Any(),
+            "A damaged archive inside an archive opened without its reason, or left its copy.");
+        await using (var still = await outer.ListAsync("", token))
+            Check(Names(still.ReadPage(0, 10)).SequenceEqual(["sub", "bad.tar"]), "A damaged inner archive broke the outer archive's listing.");
+        var again = Directory.CreateDirectory(Path.Join(root, "nested-again")).FullName;
+        Check(await operations.StartExtract([new(outer, "sub", ["inner.tar"], again, ExistingFiles.Skip)], token).Completion
+                  is [{ Report: { Failure: null, Items: [{ Outcome: ExtractOutcome.Written }] } }] &&
+              File.ReadAllBytes(Path.Join(again, "inner.tar")).AsSpan().SequenceEqual(tarBytes),
+            "A damaged inner archive left the outer archive unable to copy out.");
+
+        // Each TAR holds the next as n.tar, one level more than the limit opens.
+        var chained = tarBytes;
+        for (var level = 0; level <= OpenedArchive.NestingLimit; level++)
+            chained = WrapInTar("n.tar", chained);
+        var chainPath = Path.Join(root, "chain.tar");
+        await File.WriteAllBytesAsync(chainPath, chained, token);
+        var current = await OpenAsync(archives, chainPath, token);
+        List<IDisposable> holds = [];
+        ArchiveOpening deeper;
+        while ((deeper = await current.OpenInnerAsync("n.tar", views, cancellationToken: token)) is ArchiveOpening.Opened { Archive: var next })
+        {
+            holds.Add(next.TakeOpening());
+            current = next;
+        }
+        Check(deeper is ArchiveOpening.TooDeep { Limit: OpenedArchive.NestingLimit } && current.Depth == OpenedArchive.NestingLimit &&
+              current.Path == Path.Join([chainPath, .. Enumerable.Repeat("n.tar", OpenedArchive.NestingLimit)]),
+            "Archives inside archives opened past the depth limit, or stopped before it.");
+        foreach (var hold in holds)
+            hold.Dispose();
+        Check(await EventuallyAsync(() => !Directory.EnumerateFileSystemEntries(views).Any(), token),
+            "The copies of a chain of archives stayed after nothing showed them.");
+    }
+
+    private static byte[] WrapInTar(string name, byte[] data)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new TarWriter(buffer, TarEntryFormat.Pax, leaveOpen: true))
+            writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, name) { DataStream = new MemoryStream(data) });
+        return buffer.ToArray();
+    }
+
+    /// <summary>Waits for work that runs off the caller's thread, such as removing a copy, until the condition holds.</summary>
+    private static async Task<bool> EventuallyAsync(Func<bool> condition, CancellationToken token)
+    {
+        while (!condition())
+        {
+            if (token.IsCancellationRequested)
+                return false;
+            await Task.Delay(10, CancellationToken.None);
+        }
+        return true;
+    }
+
+    /// <returns>The format number of the one recovery record in <paramref name="records"/>.</returns>
+    private static int RecordFormat(string records) =>
+        BitConverter.ToInt32(File.ReadAllBytes(Directory.EnumerateFiles(records, "*.transfer").Single()));
 
     private static async Task<ImmutableDictionary<TransferQuestionId, TransferQuestion>> QuestionsAsync(ExtractRun run, int count,
         CancellationToken token)

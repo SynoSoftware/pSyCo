@@ -32,13 +32,16 @@ public sealed class FolderListing : IAsyncDisposable
     private List<FolderEntry>? _entries;
     private readonly FolderWatch _watch;
     private readonly FolderReference _reference;
+    private readonly IDisposable? _kept;
     private ResolvedFolder? _resolved;
 
-    internal FolderListing(string folder, FolderContents contents, FolderWatch watch)
+    /// <param name="kept">What the listing keeps until it is disposed, such as the copy of an archive inside another.</param>
+    internal FolderListing(string folder, FolderContents contents, FolderWatch watch, IDisposable? kept = null)
     {
         _reference = new(folder, contents.Identity) { ResolvedPath = contents.ResolvedPath };
         _entries = contents.Entries;
         _watch = watch;
+        _kept = kept;
         Source = contents.Source;
         Failure = contents.Failure;
         Completeness = Failure is null ? ListingCompleteness.Complete
@@ -116,6 +119,7 @@ public sealed class FolderListing : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         Interlocked.Exchange(ref _entries, null);
+        _kept?.Dispose();
         return _watch.DisposeAsync();
     }
 
