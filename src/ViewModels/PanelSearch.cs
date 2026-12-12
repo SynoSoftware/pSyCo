@@ -10,8 +10,8 @@ namespace Syno.SyCo.ViewModels;
 
 /// <summary>
 /// The entries below a panel's folder that the panel shows instead of the folder: the results of Find in folder, the
-/// branch view's every file, or the groups of duplicate files. Find and the branch view add rows in batches while
-/// they read; the duplicates arrive when the engine's search ends or stops.
+/// branch view's every file, or the groups of duplicate files. Each adds rows in batches while it reads; a group of
+/// duplicates arrives whole once the engine confirms it.
 /// </summary>
 /// <remarks>
 /// Find in folder walks the disk without the index, so it also searches a drive or a share that gozler does not
@@ -23,8 +23,10 @@ internal sealed class PanelSearch
     internal const int RowLimit = 100_000;
     private const string BranchQuery = "file:";
     private static readonly TimeSpan PublishInterval = TimeSpan.FromMilliseconds(250);
+    // The created date comes with the directory record of a disk walk, so asking for it adds no read.
+    private const SearchFields Fields = SearchFields.Basic | SearchFields.DateCreated;
     private readonly FileSearch? _files;
-    private readonly Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>>? _findDuplicates;
+    private readonly Func<CancellationToken, Task<DuplicateFinding?>>? _findDuplicates;
     private readonly ReadCancellation _stop = new();
     private readonly List<EntryRow> _found = [];
     private readonly List<EntryRow> _ordinary = [];
@@ -41,12 +43,16 @@ internal sealed class PanelSearch
     private ulong _unfollowedLinks;
     private FolderReadFailure? _firstFailure;
     private Problem? _problem;
+    private bool _rowsChanged;
     private DuplicateProgress _duplicateProgress;
     private DuplicateReport? _duplicateReport;
+    // Groups read from the engine, and of those the groups shown; the row limit stops the second count.
+    private int _readGroups;
     private int _duplicateGroups;
+    private bool _groupsLimited;
 
     private PanelSearch(string text, string folder, string? returnTo, PanelSearchKind kind, FileSearch? files,
-        Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>>? findDuplicates = null)
+        Func<CancellationToken, Task<DuplicateFinding?>>? findDuplicates = null)
     {
         Text = text;
         Folder = folder;
@@ -64,12 +70,14 @@ internal sealed class PanelSearch
     internal static PanelSearch Branch(string folder, string? returnTo, FileSearch files) =>
         new(BranchQuery, folder, returnTo, PanelSearchKind.Branch, files);
 
-    /// <summary>The duplicate files below <paramref name="folder"/>, the copies of one file together, as Total
-    /// Commander's Find duplicate files feeds them to a list.</summary>
+    /// <summary>The duplicate files below <paramref name="folders"/>, the copies of one file together, as Total
+    /// Commander's Find duplicate files feeds them to a list. The rows name their folders from the deepest folder
+    /// that holds every one of <paramref name="folders"/>.</summary>
     /// <param name="start">Starts the engine's search with the stop token; null when file operations can't start.</param>
-    internal static PanelSearch Duplicates(string folder, string? returnTo,
-        Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>> start) =>
-        new(string.Empty, folder, returnTo, PanelSearchKind.Duplicates, files: null, start);
+    internal static PanelSearch Duplicates(IReadOnlyList<string> folders, string? returnTo,
+        Func<CancellationToken, Task<DuplicateFinding?>> start) =>
+        new(string.Empty, SourceFolder.CommonFolder(folders.Select(static folder => Path.TrimEndingDirectorySeparator(folder))), returnTo,
+            PanelSearchKind.Duplicates, files: null, start);
 
     internal string Text { get; }
     internal PanelSearchKind Kind { get; }
@@ -83,8 +91,9 @@ internal sealed class PanelSearch
     internal PanelSearchState State { get; private set; }
 
     /// <summary>Raised on the window's thread, at most every 250 ms while the search reads, once when it ends, and
-    /// after each change of the rows.</summary>
-    internal event Action? Changed;
+    /// after each change of the rows. The argument is true when the rows changed; otherwise only the state or the
+    /// progress did, and <see cref="Rows"/> returns the lists it returned before.</summary>
+    internal event Action<bool>? Changed;
 
     /// <summary>The rows published so far; without hidden and system entries unless the panel shows them.</summary>
     internal IReadOnlyList<EntryRow> Rows(bool showHiddenFiles) => showHiddenFiles ? _shown : _shownOrdinary;
@@ -115,6 +124,7 @@ internal sealed class PanelSearch
 
         Reindex();
         _ordinary.RemoveAll(row => !_held.Contains(row));
+        _rowsChanged = true;
         Publish();
     }
 
@@ -154,6 +164,7 @@ internal sealed class PanelSearch
         foreach (var replacement in replaced.Values)
             _paths.Add(Path.Join(replacement.Folder, replacement.Name));
         Reindex();
+        _rowsChanged = true;
         Publish();
         return renamed;
     }
@@ -194,7 +205,7 @@ internal sealed class PanelSearch
                 return;
             }
 
-            var opening = await _files!.OpenAsync(query, default, cancellationToken: token);
+            var opening = await _files!.OpenAsync(query, default, fields: Fields, cancellationToken: token);
             while (true)
             {
                 if (opening is SearchOpening.Filesystem late && token.IsCancellationRequested)
@@ -296,7 +307,8 @@ internal sealed class PanelSearch
                 Publish();
                 published = Stopwatch.GetTimestamp();
             }
-            var read = await _files!.ReadAsync(current, new SearchRange((uint)next, SearchRange.Limit), cancellationToken: token);
+            var read = await _files!.ReadAsync(current, new SearchRange((uint)next, SearchRange.Limit), fields: Fields,
+                cancellationToken: token);
             if (read is not SearchOpening.Indexed indexed)
                 return read;
             // A new snapshot can order the matches differently, so a window may skip some.
@@ -306,17 +318,18 @@ internal sealed class PanelSearch
         }
     }
 
-    /// <summary>Runs the engine's duplicate search and shows its groups when it ends, the groups found so far when it
-    /// stops. Its progress shows in the status line meanwhile.</summary>
-    private async Task FindDuplicatesAsync(
-        Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>> start, CancellationToken token)
+    /// <summary>Runs the engine's duplicate search and shows each group the engine confirms, at most once per interval,
+    /// with the search's progress in the status line. A stop keeps the groups confirmed so far.</summary>
+    /// <remarks>Groups are numbered in the order they arrive and only ever added, so a shown group keeps its number and
+    /// its place: a new group sorts after it in group order.</remarks>
+    private async Task FindDuplicatesAsync(Func<CancellationToken, Task<DuplicateFinding?>> start, CancellationToken token)
     {
-        if (await start(token) is not { } operation)
+        if (await start(token) is not { } finding)
         {
             End(PanelSearchState.Failed, new Problem.NoOperations());
             return;
         }
-        var seen = operation.ReadProgress();
+        var seen = finding.ReadProgress();
         try
         {
             while (!seen.Ended)
@@ -325,34 +338,39 @@ internal sealed class PanelSearch
                 // The engine updates on every read; the window's thread wakes once per interval.
                 seen = await Task.Run(async () =>
                 {
-                    await operation.WaitForProgressAsync(observed, token).ConfigureAwait(false);
+                    await finding.WaitForProgressAsync(observed, token).ConfigureAwait(false);
                     await Task.Delay(PublishInterval, token).ConfigureAwait(false);
-                    return operation.ReadProgress();
+                    return finding.ReadProgress();
                 }, token);
                 _duplicateProgress = seen.Progress;
+                AddGroups(finding.ReadGroups(_readGroups));
                 Publish();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // The stop token also stops the operation, which reports the groups it confirmed.
+            // The stop token also stops the operation, which keeps the groups it confirmed.
         }
-        var report = await operation.Completion;
-        _duplicateProgress = operation.ReadProgress().Progress;
+        var report = await finding.Completion;
+        _duplicateProgress = finding.ReadProgress().Progress;
         _duplicateReport = report;
         _firstFailure = report.FolderFailure;
-        var limited = AddGroups(report.Groups);
-        End(report.Stopped ? PanelSearchState.Stopped : limited ? PanelSearchState.Limited : PanelSearchState.Finished);
+        AddGroups(finding.ReadGroups(_readGroups));
+        End(report.Stopped ? PanelSearchState.Stopped : _groupsLimited ? PanelSearchState.Limited : PanelSearchState.Finished);
     }
 
-    /// <summary>Adds whole groups, in the report's order, up to the row limit.</summary>
-    /// <returns>True when the limit left groups out.</returns>
-    private bool AddGroups(ImmutableArray<DuplicateGroup> groups)
+    /// <summary>Adds the groups the engine confirmed since the last read, whole, until the first group that the row
+    /// limit leaves out; no later group follows it, so the shown groups stay the first ones found.</summary>
+    private void AddGroups(ImmutableArray<DuplicateGroup> groups)
     {
+        _readGroups += groups.Length;
         foreach (var group in groups)
         {
-            if (_found.Count + group.Files.Length > RowLimit)
-                return true;
+            if (_groupsLimited || _found.Count + group.Files.Length > RowLimit)
+            {
+                _groupsLimited = true;
+                return;
+            }
             _duplicateGroups++;
             foreach (var file in group.Files)
             {
@@ -366,8 +384,8 @@ internal sealed class PanelSearch
                 if (!row.IsHiddenOrSystem)
                     _ordinary.Add(row);
             }
+            _rowsChanged = true;
         }
-        return false;
     }
 
     /// <param name="counts">What the panel's status line counts of the shown rows, such as "120 items · 4.2 GB".</param>
@@ -389,7 +407,8 @@ internal sealed class PanelSearch
         return string.Join(Strings.Get("panel", "separator"), parts);
     }
 
-    /// <summary>The progress while the search reads; afterwards the groups, and what the groups may lack.</summary>
+    /// <summary>The progress while the search reads, with the groups shown so far, which more may join; afterwards the
+    /// groups, and what the groups may lack.</summary>
     private string DescribeDuplicates(string counts)
     {
         var progress = _duplicateProgress;
@@ -398,14 +417,14 @@ internal sealed class PanelSearch
             PanelSearchState.Searching when progress is { Candidates: 0, Compared: 0 } =>
                 Strings.Format("panel", "duplicates_listing", progress.Listed),
             PanelSearchState.Searching =>
-                Strings.FormatCount("panel", "duplicates_comparing", progress.Groups, progress.Compared, progress.Candidates),
+                Strings.FormatCount("panel", "duplicates_so_far", progress.Groups, progress.Compared, progress.Candidates),
             PanelSearchState.Finished => Strings.FormatCount("panel", "duplicates_found", _duplicateGroups),
             PanelSearchState.Stopped => Strings.FormatCount("panel", "duplicates_stopped", _duplicateGroups),
             PanelSearchState.Limited =>
                 Strings.FormatCount("panel", "duplicates_limited", _duplicateGroups, _duplicateReport!.Groups.Length),
             _ => Strings.Format("panel", "duplicates_failed", ProblemText())
         }];
-        if (State != PanelSearchState.Searching && _found.Count > 0)
+        if (_found.Count > 0)
             parts.Add(counts);
         if (_duplicateReport is { } report)
         {
@@ -459,11 +478,17 @@ internal sealed class PanelSearch
         _ => string.Empty
     };
 
-    /// <returns>The folder below the searched folder that <paramref name="parent"/> names; empty for the searched folder.</returns>
+    /// <returns>The folder below the searched folder that <paramref name="parent"/> names; empty for the searched folder,
+    /// and the whole path of a folder outside it, as another drive of a duplicate search is.</returns>
     private string LocationOf(string parent)
     {
-        var below = Folder.EndsWith('\\') ? Folder.Length : Folder.Length + 1;
-        return parent.Length > below ? parent[below..] : string.Empty;
+        if (!parent.StartsWith(Folder, StringComparison.OrdinalIgnoreCase))
+            return parent;
+        if (parent.Length == Folder.Length)
+            return string.Empty;
+        if (Folder.EndsWith('\\'))
+            return parent[Folder.Length..];
+        return parent[Folder.Length] == '\\' ? parent[(Folder.Length + 1)..] : parent;
     }
 
     private void Add(IReadOnlyList<SearchRow> rows)
@@ -477,13 +502,14 @@ internal sealed class PanelSearch
             var parent = Path.GetDirectoryName(path) ?? Folder;
             var attributes = result.Attributes ?? (result.IsDirectory ? FileAttributes.Directory : FileAttributes.Normal);
             var entry = new FolderEntry(Path.GetFileName(path), attributes, result.Bytes is { } bytes ? (long)bytes : null,
-                result.Modified);
+                result.Modified, Created: result.Details?.Created);
             var row = new FoundRow(entry, parent, LocationOf(parent));
             _found.Add(row);
             _held.Add(row);
             _folders.Add(parent);
             if (!row.IsHiddenOrSystem)
                 _ordinary.Add(row);
+            _rowsChanged = true;
         }
     }
 
@@ -494,12 +520,18 @@ internal sealed class PanelSearch
         Publish();
     }
 
-    // Each publication is a new list, because the panel's table takes a membership change as a new source.
+    // A publication with new rows is a new list, because the panel's table takes a membership change as a new source.
+    // One with only new progress copies nothing, so a long comparison costs no work per row while it reads.
     private void Publish()
     {
-        _shown = _found.ToArray();
-        _shownOrdinary = _ordinary.Count == _found.Count ? _shown : _ordinary.ToArray();
-        Changed?.Invoke();
+        var rowsChanged = _rowsChanged;
+        if (rowsChanged)
+        {
+            _shown = _found.ToArray();
+            _shownOrdinary = _ordinary.Count == _found.Count ? _shown : _ordinary.ToArray();
+            _rowsChanged = false;
+        }
+        Changed?.Invoke(rowsChanged);
     }
 
     private static Problem ProblemOf(SearchOpening opening) => (opening as SearchOpening.Unavailable)?.Fallback switch

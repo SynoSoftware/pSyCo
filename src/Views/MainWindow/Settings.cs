@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     private readonly SettingsCatalog _settings;
     private SettingsView? _settingsView;
 
-    /// <summary>Gives the saved settings to their owners: the language, the window's theme, the commands' keys, the engine's limits and the window's presence in Windows.</summary>
+    /// <summary>Gives the saved settings to their owners: the language, the window's theme, the commands' keys, the engine's limits, the window's presence in Windows, Search's box and Select by mask.</summary>
     private void ApplyPreferences()
     {
         var preferences = _preferences.Current;
@@ -39,12 +39,24 @@ public sealed partial class MainWindow
         ApplyKeyBar();
         FileIcons.SetShown(preferences.ShowIcons);
         ApplyUpdateSetting(preferences);
+        Search.SearchesAsYouType = preferences.SearchAsYouType;
+        SearchPage.SelectsQueryOnClick = preferences.SelectQueryOnClick;
+        if (Search.ListsEverythingWhenEmpty != preferences.ShowEverythingWhenEmpty)
+        {
+            Search.ListsEverythingWhenEmpty = preferences.ShowEverythingWhenEmpty;
+            if (_searchModel is { } search)
+                _ = Work.ObserveAsync(search.ApplyEmptyBoxAsync());
+        }
+        Tab.MaskSelectsFolders = preferences.MaskSelectsFolders;
     }
 
     /// <summary>The language of the relative dates' words on screen; null while the lists show no relative dates.</summary>
     private string? _relativeDatesLanguage;
 
-    /// <summary>Applies the list formats again once a minute while the lists show relative dates, so their words follow the local day.</summary>
+    /// <summary>
+    /// Once a minute while the lists show relative dates: applies the list formats again, so their words follow the local
+    /// day, and rewords the narrow date cells' "5 min ago". The other formats' short texts do not change with the clock.
+    /// </summary>
     private DispatcherQueueTimer? _dayTimer;
 
     /// <summary>
@@ -91,8 +103,10 @@ public sealed partial class MainWindow
         timer.Interval = TimeSpan.FromMinutes(1);
         timer.Tick += (sender, args) =>
         {
-            if (!_isClosing)
-                ApplyListFormats(_preferences.Current);
+            if (_isClosing)
+                return;
+            ApplyListFormats(_preferences.Current);
+            DateCell.Reword();
         };
         return timer;
     }

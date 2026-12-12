@@ -13,7 +13,9 @@ namespace Syno.SyCo.Views;
 /// <summary>
 /// Starts a file drag from a table's rows, as File Explorer does: a mouse or pen press on a row that
 /// moves past the Windows drag distance drags the files that the rows' commands act on. A press beside
-/// the rows still draws the table's selection rectangle.
+/// the rows still draws the table's selection rectangle. The right button drags too, so the target can
+/// ask what to do; a right-button drag from a row outside the selection selects that row first, as the
+/// table's right-click does.
 /// </summary>
 /// <remarks>
 /// The table has no drag of its rows to other programs, only its reorder. A press it cannot reorder
@@ -27,6 +29,7 @@ internal sealed class FileDragSource
     private uint? _pointer;
     private Point _origin;
     private object? _row;
+    private bool _isRightButton;
     private bool _wasMarqueeEnabled;
 
     private FileDragSource(Table table, Func<object, IReadOnlyList<string>> pathsFor)
@@ -50,13 +53,15 @@ internal sealed class FileDragSource
     {
         End();
         var point = args.GetCurrentPoint(_table);
-        if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch || !point.Properties.IsLeftButtonPressed ||
-            RowAt(args.OriginalSource) is not { } row)
+        var buttons = point.Properties;
+        if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch ||
+            buttons.IsLeftButtonPressed == buttons.IsRightButtonPressed || RowAt(args.OriginalSource) is not { } row)
             return;
 
         _pointer = args.Pointer.PointerId;
         _origin = point.Position;
         _row = row;
+        _isRightButton = buttons.IsRightButtonPressed;
         _wasMarqueeEnabled = _table.IsMarqueeEnabled;
         _table.IsMarqueeEnabled = false;
     }
@@ -66,7 +71,7 @@ internal sealed class FileDragSource
         if (args.Pointer.PointerId != _pointer || _row is not { } row)
             return;
         var point = args.GetCurrentPoint(_table);
-        if (!point.Properties.IsLeftButtonPressed)
+        if (!(_isRightButton ? point.Properties.IsRightButtonPressed : point.Properties.IsLeftButtonPressed))
         {
             End();
             return;
@@ -76,6 +81,8 @@ internal sealed class FileDragSource
 
         _pointer = null;
         _row = null;
+        if (_isRightButton && !_table.Selection.Items.Contains(row))
+            _table.Selection = new Selection([row], row);
         var paths = _pathsFor(row);
         if (paths.Count == 0 || _table.XamlRoot?.ContentIslandEnvironment is not { } environment)
         {

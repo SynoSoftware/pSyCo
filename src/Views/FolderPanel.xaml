@@ -98,7 +98,8 @@
                     <table:Column x:Name="ModifiedColumn" Id="Modified" Width="128" CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
-                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                <views:DateCell xmlns:views="using:Syno.SyCo.Views"
+                                                Date="{x:Bind Modified, Mode=OneWay}" Text="{x:Bind ModifiedText, Mode=OneWay}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -106,7 +107,8 @@
                                   IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="models:EntryRow">
-                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                <views:DateCell xmlns:views="using:Syno.SyCo.Views"
+                                                Date="{x:Bind Created, Mode=OneWay}" Text="{x:Bind CreatedText, Mode=OneWay}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>

@@ -42,8 +42,8 @@ public sealed record ViewState
     /// <summary>The name the person gave the tab each side shows; null, as in a file saved before tabs had names, shows the folder's name.</summary>
     public string? LeftTabName { get; init; }
     public string? RightTabName { get; init; }
-    public bool LeftTabLocked { get; init; }
-    public bool RightTabLocked { get; init; }
+    public TabLock LeftTabLock { get; init; }
+    public TabLock RightTabLock { get; init; }
     public ImmutableArray<string> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     public double Splitter { get; init; } = 0.5;
@@ -101,8 +101,17 @@ public sealed record PanelColumns(ImmutableArray<string> Order, ImmutableDiction
     internal const int Limit = 64;
 }
 
-/// <summary>A folder tab that a side keeps but does not show; <paramref name="Name"/> is the name the person gave it.</summary>
-public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns, string? Name = null, bool IsLocked = false);
+/// <summary>
+/// A folder tab as the view state and a tab file keep it; <paramref name="Name"/> is the name the person gave it. A tab
+/// locked with folder changes allowed is kept at its locked folder, where it returns when it shows again.
+/// </summary>
+public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns, string? Name = null, TabLock Lock = TabLock.None);
+
+/// <summary>The tabs of both sides as a tab file keeps them; a side the file holds no readable tab for is null.</summary>
+internal sealed record TabSet(SideTabs? Left, SideTabs? Right);
+
+/// <summary>A side's tabs in their order, and the index of the one it shows.</summary>
+internal sealed record SideTabs(ImmutableArray<SavedTab> Tabs, int ActiveIndex);
 
 public sealed record WindowPlacement
 {

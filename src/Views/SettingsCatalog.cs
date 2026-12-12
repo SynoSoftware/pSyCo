@@ -72,6 +72,16 @@ internal sealed class SettingsCatalog
             static (current, shown) => current with { ShowKeyBar = shown });
         var showIcons = Bind("showIcons", static current => current.ShowIcons,
             static (current, shown) => current with { ShowIcons = shown });
+        var searchAsYouType = Bind("searchAsYouType", static current => current.SearchAsYouType,
+            static (current, on) => current with { SearchAsYouType = on });
+        var showEverythingWhenEmpty = Bind("showEverythingWhenEmpty", static current => current.ShowEverythingWhenEmpty,
+            static (current, on) => current with { ShowEverythingWhenEmpty = on });
+        var selectQueryOnClick = Bind("selectQueryOnClick", static current => current.SelectQueryOnClick,
+            static (current, on) => current with { SelectQueryOnClick = on });
+        var selectQueryOnActivation = Bind("selectQueryOnActivation", static current => current.SelectQueryOnActivation,
+            static (current, on) => current with { SelectQueryOnActivation = on });
+        var maskSelectsFolders = Bind("maskSelectsFolders", static current => current.MaskSelectsFolders,
+            static (current, on) => current with { MaskSelectsFolders = on });
         // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
         var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync)
         {
@@ -116,6 +126,11 @@ internal sealed class SettingsCatalog
                 {
                     Description = Strings.Get("settings", "file_icons_description"),
                 }),
+                new Card("general.maskSelectsFolders", Segoe.ListChecks,
+                    new Toggle(maskSelectsFolders, Strings.Get("settings", "mask_selects_folders"))
+                    {
+                        Description = Strings.Get("settings", "mask_selects_folders_description"),
+                    }),
                 new Group("general.startAndClose", Strings.Get("settings", "start_and_close"),
                 [
                     new Toggle(keepRunning, Strings.Get("settings", "keep_running"))
@@ -134,6 +149,19 @@ internal sealed class SettingsCatalog
                     {
                         Description = Strings.Get("settings", "check_for_updates_description"),
                     }),
+            ]),
+            new Category("search", Strings.Get("settings", "search"), Segoe.Search, "ms-appx:///Assets/Settings/general.png", [],
+            [
+                new Group("search.box", Strings.Get("settings", "search_box"),
+                [
+                    new Toggle(searchAsYouType, Strings.Get("settings", "search_as_you_type"))
+                    {
+                        Description = Strings.Get("settings", "search_as_you_type_description"),
+                    },
+                    new Toggle(showEverythingWhenEmpty, Strings.Get("settings", "show_everything_when_empty")),
+                    new Toggle(selectQueryOnClick, Strings.Get("settings", "select_query_on_click")),
+                    new Toggle(selectQueryOnActivation, Strings.Get("settings", "select_query_on_activation")),
+                ]),
             ]),
             new Category("contextMenu", Strings.Get("settings", "context_menu"), Segoe.AppWindow,
                 "ms-appx:///Assets/Settings/appearance.png", [],

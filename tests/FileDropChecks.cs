@@ -1,5 +1,6 @@
 using Syno.Files;
 using Syno.SyCo.Models;
+using Syno.SyCo.Views;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.ApplicationModel.DataTransfer.DragDrop;
 
@@ -56,6 +57,60 @@ static class FileDropChecks
         var mixed = DroppedFiles.From([null, @"D:\Work\a.txt"]);
         Check(mixed is not null && mixed.Paths is [@"D:\Work\a.txt"],
             "One item without a path dropped the items that have one.");
+
+        CheckRightButtonMenu(reports);
+        CheckScrollBand();
+    }
+
+    /// <summary>The menu of a right-button drop offers what a left-button drop allows, and its bold default is
+    /// the operation a left-button drop starts, so both run the one transfer rule.</summary>
+    private static void CheckRightButtonMenu(DroppedFiles reports)
+    {
+        const DragDropModifiers right = DragDropModifiers.RightButton;
+        Check(reports.ChoicesFor(@"D:\Archive", Any, right) == new DropChoices(FileOperationKind.Move, true, true),
+            "The menu of a drop on the files' own volume did not offer both with Move as its default.");
+        Check(reports.ChoicesFor(@"E:\Backup", Any, right) == new DropChoices(FileOperationKind.Copy, true, true),
+            "The menu of a drop on another volume did not offer both with Copy as its default.");
+        Check(Files(@"\\server\share\a.txt").ChoicesFor(@"\\server\share\Done", Any, right)?.Default
+              == FileOperationKind.Move, "The menu of a drop within one share did not default to Move.");
+        Check(reports.ChoicesFor(@"D:\Archive", Any, right | DragDropModifiers.Control)?.Default == FileOperationKind.Copy,
+            "Ctrl held at a right-button drop did not make Copy the default.");
+        Check(reports.ChoicesFor(@"D:\Work\Reports", Any, right | DragDropModifiers.Control)
+              == new DropChoices(FileOperationKind.Copy, true, false),
+            "The menu offered a move into the files' own folder.");
+        Check(reports.ChoicesFor(@"E:\Backup", DataPackageOperation.Copy, right)
+              == new DropChoices(FileOperationKind.Copy, true, false),
+            "The menu offered a move the source does not allow.");
+        Check(reports.ChoicesFor(@"D:\Work\Reports\Old", Any, right) is null &&
+              reports.ChoicesFor(@"D:\Work\Reports", Any, right) is null,
+            "A right-button drop showed a menu where a left-button drop does nothing.");
+
+        foreach (var destination in new[] { @"D:\Archive", @"E:\Backup", @"D:\", @"D:\Work\Reports" })
+        {
+            foreach (var keys in new[] { DragDropModifiers.None, DragDropModifiers.Control, DragDropModifiers.Shift })
+            {
+                Check(reports.ChoicesFor(destination, Any, keys | right)?.Default == reports.KindFor(destination, Any, keys),
+                    $"The menu's default into {destination} with {keys} differed from a left-button drop's operation.");
+            }
+        }
+    }
+
+    /// <summary>A drag scrolls the rows only in the band at their top or bottom edge, faster nearer the edge,
+    /// and stops between the bands.</summary>
+    private static void CheckScrollBand()
+    {
+        const double height = 400;
+        Check(FolderDropTarget.ScrollStep(200, height) == 0 && FolderDropTarget.ScrollStep(24, height) == 0 &&
+              FolderDropTarget.ScrollStep(376, height) == 0,
+            "A drag outside the edge bands scrolled the rows.");
+        Check(FolderDropTarget.ScrollStep(12, height) < 0 && FolderDropTarget.ScrollStep(388, height) > 0,
+            "A drag in the top band did not scroll up, or in the bottom band down.");
+        Check(FolderDropTarget.ScrollStep(2, height) < FolderDropTarget.ScrollStep(20, height) &&
+              FolderDropTarget.ScrollStep(398, height) > FolderDropTarget.ScrollStep(380, height),
+            "A drag nearer the edge did not scroll faster.");
+        Check(FolderDropTarget.ScrollStep(-30, height) == FolderDropTarget.ScrollStep(0, height) &&
+              FolderDropTarget.ScrollStep(430, height) == FolderDropTarget.ScrollStep(400, height),
+            "A drag past the edge, over the header, scrolled faster than at the edge.");
     }
 
     private static DroppedFiles Files(params string[] paths) =>

@@ -61,6 +61,21 @@ public sealed record Preferences
     /// </summary>
     public bool CheckForUpdates { get; init; }
 
+    /// <summary>Search searches once typing pauses; off, only Enter in the search box searches.</summary>
+    public bool SearchAsYouType { get; init; } = true;
+
+    /// <summary>An empty search box with no filter lists every indexed file and folder; off, it lists nothing.</summary>
+    public bool ShowEverythingWhenEmpty { get; init; }
+
+    /// <summary>The click that puts the caret in Search's box selects its text.</summary>
+    public bool SelectQueryOnClick { get; init; }
+
+    /// <summary>Switching to the window while Search shows selects the text of its box.</summary>
+    public bool SelectQueryOnActivation { get; init; }
+
+    /// <summary>Select by mask also selects the folders whose names match; off, it leaves folders as they are.</summary>
+    public bool MaskSelectsFolders { get; init; } = true;
+
     // The two facts below are not settings the page shows. They live in this file because it saves each change at
     // once; the view state is saved only at Exit, and a session that ends without Exit would lose them.
 

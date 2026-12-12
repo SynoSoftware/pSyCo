@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
@@ -10,9 +11,9 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>A run of characters in <see cref="ViewerDocument.PageText"/> that shows as selected.</summary>
 public readonly record struct ViewerSpan(int Start, int Length);
 
-/// <summary>A file inside an archive. The Viewer first writes it into a folder of its own below <paramref name="ViewFolder"/>.</summary>
-/// <param name="Entry">The file's path in the archive, such as "docs\a.txt".</param>
-internal sealed record ArchiveFile(OpenedArchive Archive, string Entry, string ViewFolder);
+/// <summary>The archive that the Viewer's files lie in. The Viewer writes the file it shows into a folder of its own below
+/// <paramref name="ViewFolder"/>, and removes it when it shows another file or closes.</summary>
+internal sealed record ViewedArchive(OpenedArchive Archive, string ViewFolder);
 
 /// <summary>
 /// One Viewer window's document: the open file, the mode and encoding the page shows in, the page
@@ -34,9 +35,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private readonly ImmutableArray<string> _files;
     private int _fileIndex;
     private string _path;
-    private readonly ArchiveFile? _archiveFile;
-    // The copy of the archive's file that the Viewer reads; removed when the Viewer closes.
-    private ViewCopy? _copy;
+    private readonly ViewedArchive? _archive;
+    // The copy of the archive's file that _file reads, and that file's index in _files.
+    private (ViewCopy Copy, int Index)? _copy;
     private long? _unpacked;
     private readonly Func<string, Task<bool>> _putOnClipboard;
     private readonly Dictionary<ViewerEncoding, OperationCommand> _encodingCommands = [];
@@ -77,20 +78,19 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private bool _wholeWords;
     private bool _hexBytes;
 
-    /// <param name="path">The file; for <paramref name="archiveFile"/>, its path below the archive file, which names it.</param>
-    internal ViewerDocument(string path, Func<string, Task<bool>> putOnClipboard, ArchiveFile? archiveFile = null)
-        : this([path], 0, putOnClipboard, archiveFile)
+    internal ViewerDocument(string path, Func<string, Task<bool>> putOnClipboard) : this([path], 0, putOnClipboard)
     {
     }
 
-    /// <param name="files">The files Next file and Previous file move through; <paramref name="index"/> is the one shown first.</param>
+    /// <param name="files">The files Next file and Previous file move through; <paramref name="index"/> is the one shown first.
+    /// In <paramref name="archive"/>, each is its path below the archive file, such as C:\a.zip\docs\b.txt.</param>
     internal ViewerDocument(ImmutableArray<string> files, int index, Func<string, Task<bool>> putOnClipboard,
-        ArchiveFile? archiveFile = null)
+        ViewedArchive? archive = null)
     {
         _files = files;
         _fileIndex = Math.Clamp(index, 0, files.Length - 1);
         _path = files[_fileIndex];
-        _archiveFile = archiveFile;
+        _archive = archive;
         _putOnClipboard = putOnClipboard;
         Name = FileNameOf(_path);
         _findText = s_lastFind;
@@ -337,14 +337,20 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         previous?.Cancel();
         _pendingRows = 0;
         _ = Work.ObserveAsync(ShowReadingAsync(request));
+        var index = _fileIndex;
         ViewerFile? opened = null;
+        // A copy written for this request; it replaces _copy only together with the file opened on it.
+        ViewCopy? unpacked = null;
         var step = Step.Open;
         try
         {
-            if (_archiveFile is { } packed && _copy is null)
+            var path = _path;
+            if (_archive is not null && _copy is { } current && current.Index == index)
+                path = current.Copy.File!;
+            else if (_archive is { } packed)
             {
                 step = Step.Unpack;
-                if (await UnpackAsync(packed, request) is not { } copy)
+                if (await UnpackAsync(packed, _path, request) is not { } copy)
                     return;
                 if (copy.File is not { } copied)
                 {
@@ -355,18 +361,23 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                         : new Failure(step, Name, FailureReason.NotWritten));
                     return;
                 }
-                _copy = copy;
-                _path = copied;
+                unpacked = copy;
+                path = copied;
                 step = Step.Open;
             }
-            opened = await ViewerFile.OpenAsync(_path, request.Token);
+            opened = await ViewerFile.OpenAsync(path, request.Token);
             if (_read != request)
                 return;
             var old = _file;
             var file = _file = opened;
             opened = null;
-            if (old is not null)
-                _ = Work.ObserveAsync(old.DisposeAsync().AsTask());
+            // The file before is closed first, because its copy cannot be removed while it is open.
+            var oldCopy = unpacked is null ? null : _copy?.Copy;
+            if (unpacked is not null)
+                _copy = (unpacked, index);
+            unpacked = null;
+            if (old is not null || oldCopy is not null)
+                _ = Work.ObserveAsync(CloseFileAsync(old, oldCopy));
 
             step = Step.Read;
             if (!hadShown)
@@ -391,6 +402,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         {
             if (opened is not null)
                 await opened.DisposeAsync();
+            if (unpacked is not null)
+                _ = Work.ObserveAsync(Task.Run(unpacked.Remove));
             if (_read == request)
             {
                 _read = null;
@@ -631,7 +644,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _pendingRows = 0;
         var file = _file;
         _file = null;
-        var copy = _copy;
+        var copy = _copy?.Copy;
         _copy = null;
         return CloseFileAsync(file, copy);
     }
@@ -674,9 +687,10 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             await Task.Run(copy.Remove);
     }
 
-    /// <summary>Writes the archive's file into a folder of its own, showing the bytes written while it works.</summary>
+    /// <summary>Writes the archive's file at <paramref name="path"/> into a folder of its own, showing the bytes written
+    /// while it works.</summary>
     /// <returns>Null when a newer request or Close replaced this one; the copy is then removed.</returns>
-    private async Task<ViewCopy?> UnpackAsync(ArchiveFile packed, ReadCancellation request)
+    private async Task<ViewCopy?> UnpackAsync(ViewedArchive packed, string path, ReadCancellation request)
     {
         SetUnpacked(0);
         try
@@ -686,7 +700,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 if (_read == request)
                     SetUnpacked(bytes);
             });
-            var copy = await packed.Archive.ExtractForViewAsync(packed.Entry, packed.ViewFolder, progress, request.Token);
+            var entry = FolderRows.InnerPath(packed.Archive.Path, path) ?? string.Empty;
+            var copy = await packed.Archive.ExtractForViewAsync(entry, packed.ViewFolder, progress, request.Token);
             if (_read == request)
                 return copy;
             _ = Work.ObserveAsync(Task.Run(copy.Remove));

@@ -9,6 +9,10 @@ namespace Syno.SyCo.Services.Desktop;
 /// so the target chooses by its own rules and keys. Call it on the window's thread.
 /// </summary>
 /// <remarks>
+/// The shell's drop source ends the drag when the button that started it goes up, left or right. During
+/// a right-button drag the target sees the right button held, so File Explorer shows its menu at the drop.
+/// </remarks>
+/// <remarks>
 /// The data holds only the path list, built from the names the rows already hold, so starting a drag
 /// reads nothing from the disk however many entries it carries. After the drop nothing is done here:
 /// a target that moved the files has moved them, and the listings follow the disk.
@@ -30,7 +34,7 @@ internal static class FileDrag
     internal static int Start(nint window, IReadOnlyList<string> paths)
     {
         // A drag begun after the button went up would drop at once wherever the pointer is.
-        if (GetKeyState(LeftButton) >= 0)
+        if (GetKeyState(LeftButton) >= 0 && GetKeyState(RightButton) >= 0)
             return 0;
         var ole = OleInitialize(0);
         if (ole < 0)
@@ -80,8 +84,13 @@ internal static class FileDrag
         }
     }
 
+    /// <summary>Brings the window to the front, so the menu of a drop from another program takes the keys.
+    /// Call it while the drop is handled, as File Explorer does before its drop menu.</summary>
+    internal static void Activate(nint window) => SetForegroundWindow(window);
+
     private const short CfHdrop = 15;
     private const int LeftButton = 0x01;
+    private const int RightButton = 0x02;
     private const uint DropEffectCopy = 1;
     private const uint DropEffectMove = 2;
     private const uint DropEffectLink = 4;
@@ -92,6 +101,10 @@ internal static class FileDrag
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern short GetKeyState(int nVirtKey);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hWnd);
 
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int OleInitialize(nint pvReserved);

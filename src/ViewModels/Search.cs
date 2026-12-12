@@ -88,6 +88,8 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             _isFilterPaneOpen = filterPane.IsOpen;
         }
         Strings.Changed += ApplyText;
+        if (ListsEverythingWhenEmpty && _filters.IsClear)
+            _ = Work.ObserveAsync(CatchUpAsync());
         if (operations is null)
             return;
         operations.EntriesTaken += OnEntriesTaken;
@@ -202,14 +204,36 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     /// <summary>The selected rows, or the current row when none is selected and no operation took it.</summary>
     private ResultRow[] Targets => _selected.Length > 0 || _current is null || _current.IsTaken ? _selected : [_current];
 
-    /// <summary>Searches for <paramref name="text"/> once typing pauses.</summary>
+    /// <summary>
+    /// Typing searches once it pauses; off, the typed text waits for Enter, and a change of the match options, the
+    /// order or the filters still searches for it, as in gozler-ui. The window sets it from the settings.
+    /// </summary>
+    internal static bool SearchesAsYouType { get; set; } = true;
+
+    /// <summary>
+    /// An empty box with no filter lists every indexed file and folder, as Everything does; off, it lists nothing. The
+    /// window sets it from the settings and then calls <see cref="ApplyEmptyBoxAsync"/>.
+    /// </summary>
+    internal static bool ListsEverythingWhenEmpty { get; set; }
+
+    /// <summary>Takes the typed text, and searches for it once typing pauses when <see cref="SearchesAsYouType"/>.</summary>
     /// <returns>Completes when the text's outcome shows, or when a newer request replaced it.</returns>
     internal Task FindAsync(string text)
     {
         if (_isClosed || text == _text)
             return Task.CompletedTask;
         _text = text;
-        return RunAsync(text, delay: text.Length > 0);
+        return SearchesAsYouType ? RunAsync(text, delay: text.Length > 0) : Task.CompletedTask;
+    }
+
+    /// <summary>Shows what an empty box now lists, after <see cref="ListsEverythingWhenEmpty"/> changed. A hidden page
+    /// shows it when it shows again.</summary>
+    internal Task ApplyEmptyBoxAsync()
+    {
+        if (_isClosed || !string.IsNullOrWhiteSpace(_text) || !_filters.IsClear)
+            return Task.CompletedTask;
+        _settledOptions = null;
+        return CatchUpAsync();
     }
 
     /// <summary>Searches again with these match options when they differ from the current ones.</summary>
@@ -449,7 +473,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             var query = reorder?.Query;
             if (reorder is null)
             {
-                if (string.IsNullOrWhiteSpace(text) && filters.IsClear)
+                if (string.IsNullOrWhiteSpace(text) && filters.IsClear && !ListsEverythingWhenEmpty)
                 {
                     SettleText(text, options, filters, null);
                     ShowAnswer(null);

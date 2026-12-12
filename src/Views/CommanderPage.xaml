@@ -20,11 +20,11 @@
             <TabView x:Name="LeftTabs" Visibility="Collapsed"
                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('tabs', 'left_strip'), Mode=OneWay}"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
-                     CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
+                     CanReorderTabs="True" CanDragTabs="True" AllowDropTabs="True" />
             <TabView x:Name="RightTabs" Grid.Column="2" Visibility="Collapsed"
                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('tabs', 'right_strip'), Mode=OneWay}"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
-                     CanReorderTabs="True" CanDragTabs="False" AllowDropTabs="True" />
+                     CanReorderTabs="True" CanDragTabs="True" AllowDropTabs="True" />
             <Border x:Name="TreePane" Grid.RowSpan="2" Visibility="Collapsed" Padding="4" BorderThickness="1"
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"

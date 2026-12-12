@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.IO.Compression;
 using Syno.Files;
 using Syno.SyCo;
 using Syno.SyCo.Models;
@@ -124,12 +126,57 @@ static class ViewerWindowChecks
             marked.PreviousFile.Execute(null);
             await WaitUntilAsync(() => marked.PageText.StartsWith("first file", StringComparison.Ordinal), token);
             await marked.CloseAsync().WaitAsync(token);
+
+            await CheckArchiveFilesAsync(folder.FullName, token);
         }
         finally
         {
             folder.Delete(recursive: true);
         }
         CheckPlacement();
+    }
+
+    /// <summary>Marked files inside an archive: N and P walk them in order, each is written out only when it shows and
+    /// removed when the Viewer leaves it or closes, and one that cannot be written says why while N still moves on.</summary>
+    private static async Task CheckArchiveFilesAsync(string folder, CancellationToken token)
+    {
+        var zip = Path.Combine(folder, "files.zip");
+        using (var output = File.Create(zip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            foreach (var (name, text) in new[] { ("docs/a.txt", "first file\r\n"), ("docs/b.txt", "second file\r\n") })
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                await writer.WriteAsync(text);
+            }
+        }
+        var opened = await new Archives().OpenAsync(zip, cancellationToken: token) as ArchiveOpening.Opened;
+        Check(opened is not null, "The Viewer's sample ZIP did not open.");
+        var views = Directory.CreateDirectory(Path.Combine(folder, "views")).FullName;
+        ImmutableArray<string> files = [.. new[] { "a.txt", "missing.txt", "b.txt" }.Select(name => Path.Join(zip, "docs", name))];
+        var viewer = new ViewerDocument(files, 0, _ => Task.FromResult(true), new ViewedArchive(opened!.Archive, views));
+        viewer.Resize(10, 80);
+        await viewer.OpenAsync().WaitAsync(token);
+        Check(viewer.PageText.StartsWith("first file", StringComparison.Ordinal) && viewer.Title == "a.txt (1 of 3) – View" &&
+              Directory.GetDirectories(views).Length == 1,
+            "The first file of an archive did not show, or more than the shown file was written out.");
+
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.State == ViewerState.Failed, token);
+        Check(viewer.CanRetry && viewer.EmptyDetail.Length > 0 && viewer.NextFile.CanExecute(null),
+            "A file of the archive that could not be written did not say why, or Next file stopped there.");
+
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.IsPageShown && viewer.PageText.StartsWith("second file", StringComparison.Ordinal), token);
+        await WaitUntilAsync(() => Directory.GetDirectories(views).Length == 1, token);
+        Check(viewer.Title == "b.txt (3 of 3) – View" &&
+              File.Exists(Path.Combine(Directory.GetDirectories(views)[0], "b.txt")),
+            "Next file did not show the next file of the archive, or kept the copy of the file before.");
+
+        viewer.PreviousFile.Execute(null);
+        await WaitUntilAsync(() => viewer.Title == "missing.txt (2 of 3) – View" && viewer.State == ViewerState.Failed, token);
+        await viewer.CloseAsync().WaitAsync(token);
+        await WaitUntilAsync(() => Directory.GetDirectories(views).Length == 0, token);
     }
 
     /// <summary>A saved Viewer place opens on the screen it overlaps, and a place on a removed screen falls back to the default.</summary>

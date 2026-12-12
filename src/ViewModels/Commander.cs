@@ -31,10 +31,10 @@ public sealed class Commander : INotifyPropertyChanged
         Favorites = state.Favorites;
         var left = NewTab(state.LeftFolder ?? string.Empty, state.LeftRecent, state.LeftSort, state.LeftColumns);
         left.SetName(state.LeftTabName);
-        left.SetLocked(state.LeftTabLocked);
+        left.SetLock(state.LeftTabLock);
         var right = NewTab(state.RightFolder ?? string.Empty, state.RightRecent, state.RightSort, state.RightColumns);
         right.SetName(state.RightTabName);
-        right.SetLocked(state.RightTabLocked);
+        right.SetLock(state.RightTabLock);
         _left = RestoreTabs(left, state.LeftInactiveTabs, state.LeftActiveTabIndex);
         _right = RestoreTabs(right, state.RightInactiveTabs, state.RightActiveTabIndex);
     }
@@ -46,8 +46,9 @@ public sealed class Commander : INotifyPropertyChanged
 
     /// <summary>The tab that the right side shows.</summary>
     public Tab Right => _right.Active;
-    public string LeftFolder => Left.Path;
-    public string RightFolder => Right.Path;
+    /// <summary>The folder the view state keeps for the tab the left side shows: a tab's saved folder.</summary>
+    public string LeftFolder => Left.SavedFolder;
+    public string RightFolder => Right.SavedFolder;
     internal Tab ActiveTab => Tab(ActiveSide);
     internal bool ShowHiddenFiles { get; private set; }
     internal ImmutableArray<string> Favorites { get; private set; }
@@ -175,13 +176,62 @@ public sealed class Commander : INotifyPropertyChanged
 
     private Tab AddTab(Side side, Tab tab, int index, bool activate)
     {
+        Adopt(tab);
+        var tabs = Tabs(side);
+        SetTabs(side, new(tabs.All.Insert(Math.Clamp(index, 0, tabs.All.Length), tab), activate ? tab : tabs.Active));
+        return tab;
+    }
+
+    /// <summary>Makes a new tab known before a side holds it; it stays inactive, and reads nothing, until it shows.</summary>
+    private void Adopt(Tab tab)
+    {
         tab.SetActive(false);
         if (_operations is { } operations)
             tab.ObserveOperations(operations);
         TabOpened?.Invoke(this, tab);
-        var tabs = Tabs(side);
-        SetTabs(side, new(tabs.All.Insert(Math.Clamp(index, 0, tabs.All.Length), tab), activate ? tab : tabs.Active));
-        return tab;
+    }
+
+    internal bool CanMoveTabToOtherSide(Tab tab) => Tabs(SideOf(tab)).All.Length > 1;
+
+    /// <summary>
+    /// Moves the tab itself, with its folder, rows, marks, history, sort, columns, name and lock, to the other side, at
+    /// the place given or after the last tab, as Total Commander's drag of a tab to the other panel does. It shows there,
+    /// and the active side follows it, so the person keeps working in the folder that moved. A side always keeps one
+    /// tab, so a side's last tab does not move; Copy tab to other panel takes its folder over.
+    /// </summary>
+    internal void MoveTabToOtherSide(Tab tab, int? index = null)
+    {
+        var from = SideOf(tab);
+        var tabs = Tabs(from);
+        var position = tabs.All.IndexOf(tab);
+        if (position < 0 || !CanMoveTabToOtherSide(tab))
+            return;
+        var remaining = tabs.All.RemoveAt(position);
+        Assign(from, new(remaining, ReferenceEquals(tab, tabs.Active) ? remaining[Math.Min(position, remaining.Length - 1)] : tabs.Active));
+        var to = Opposite(from);
+        var target = Tabs(to);
+        // The active side follows the tab before SetTabs applies the activity, so a cover is already on the side the
+        // tab left. Applied in the other order, the moved tab would be covered for a moment, which stops its work.
+        var followed = ActiveSide != to;
+        ActiveSide = to;
+        // The side the tab left shows its next tab; SetTabs makes both sides' shown tabs active.
+        SetTabs(to, new(target.All.Insert(Math.Clamp(index ?? target.All.Length, 0, target.All.Length), tab), tab));
+        if (followed)
+            PropertyChanged?.Invoke(this, new(nameof(ActiveSide)));
+    }
+
+    /// <summary>
+    /// Opens a copy of the tab in the other side, at the place given or after the last tab, as Total Commander's "Copy tab
+    /// to other panel": its folder, sort, columns, name and lock. The copy shows there, and the active side stays with the
+    /// tab that was copied.
+    /// </summary>
+    internal void CopyTabToOtherSide(Tab tab, int? index = null)
+    {
+        var to = Opposite(SideOf(tab));
+        var copy = NewTab(tab.Path, tab.Recent, tab.SavedSort, tab.Columns);
+        copy.SetName(tab.Name);
+        copy.SetLock(tab.Lock, tab.LockedFolder);
+        AddTab(to, copy, index ?? Tabs(to).All.Length, activate: true);
     }
 
     /// <summary>A locked tab's move to another folder opens a tab in its side that shows, as in Total Commander.</summary>
@@ -211,9 +261,10 @@ public sealed class Commander : INotifyPropertyChanged
             SetTabs(side, tabs with { All = tabs.All.RemoveAt(from).Insert(index, tab) });
     }
 
-    internal void ToggleLock(Tab tab)
+    /// <summary>Gives the tab this lock, or removes it when the tab has it, as the checked items of Total Commander's tab menu do.</summary>
+    internal void ToggleLock(Tab tab, TabLock kind)
     {
-        tab.SetLocked(!tab.IsLocked);
+        tab.SetLock(tab.Lock == kind ? TabLock.None : kind);
         // Close and Close other tabs follow the lock.
         TabsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -324,14 +375,48 @@ public sealed class Commander : INotifyPropertyChanged
 
     internal int ActiveTabIndex(Side side) => Tabs(side).All.IndexOf(Tabs(side).Active);
 
-    private static SavedTab Save(Tab tab) => new(tab.Path, tab.SavedSort, tab.Columns, tab.Name, tab.IsLocked);
+    private static SavedTab Save(Tab tab) => new(tab.SavedFolder, tab.SavedSort, tab.Columns, tab.Name, tab.Lock);
 
     private Tab Restore(SavedTab saved, ImmutableArray<string> recent)
     {
         var tab = NewTab(saved.Folder, recent, saved.Sort, saved.Columns);
         tab.SetName(saved.Name);
-        tab.SetLocked(saved.IsLocked);
+        tab.SetLock(saved.Lock);
         return tab;
+    }
+
+    /// <summary>Both sides' tabs as Save tabs to file writes them.</summary>
+    internal TabSet CaptureTabs() => new(Capture(Side.Left), Capture(Side.Right));
+
+    private SideTabs Capture(Side side) => new([.. Tabs(side).All.Select(Save)], ActiveTabIndex(side));
+
+    /// <summary>
+    /// Replaces each side's tabs with that side's tabs from a tab file, as Total Commander's "Load tabs from file, replace
+    /// tabs" does; a side the set holds no tab for keeps its tabs. A tab whose folder no longer exists still opens and
+    /// shows why when it first shows. The replaced tabs, locked ones too, go to Reopen closed tab, and the active side
+    /// stays.
+    /// </summary>
+    internal void ReplaceTabs(TabSet set)
+    {
+        ReplaceTabs(Side.Left, set.Left);
+        ReplaceTabs(Side.Right, set.Right);
+    }
+
+    private void ReplaceTabs(Side side, SideTabs? saved)
+    {
+        if (saved is not { Tabs.IsEmpty: false })
+            return;
+        var replaced = Tabs(side).All;
+        var recent = Tabs(side).Active.Recent;
+        var tabs = saved.Tabs.Select(tab => Restore(tab, recent)).ToImmutableArray();
+        foreach (var tab in tabs)
+            Adopt(tab);
+        SetTabs(side, new(tabs, tabs[Math.Clamp(saved.ActiveIndex, 0, tabs.Length - 1)]));
+        for (var index = 0; index < replaced.Length; index++)
+        {
+            Remember(side, index, replaced[index]);
+            replaced[index].Close();
+        }
     }
 
     private Tab NewTab(string folder, ImmutableArray<string> recent, EntrySort? sort, PanelColumns? columns) =>
@@ -355,17 +440,26 @@ public sealed class Commander : INotifyPropertyChanged
     private void SetTabs(Side side, PanelTabs tabs)
     {
         var shown = Tabs(side).Active;
+        Assign(side, tabs);
+        if (!ReferenceEquals(shown, tabs.Active))
+        {
+            CancelComparison();
+            shown.Hide();
+            ApplyActivity();
+        }
+        TabsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Sets a side's tabs without the rule of <see cref="SetTabs"/>; only a move to the other side uses it, for the side
+    /// whose shown tab stays shown on the other side.
+    /// </summary>
+    private void Assign(Side side, PanelTabs tabs)
+    {
         if (side == Side.Left)
             _left = tabs;
         else
             _right = tabs;
-        if (!ReferenceEquals(shown, tabs.Active))
-        {
-            CancelComparison();
-            shown.SetActive(false);
-            ApplyActivity();
-        }
-        TabsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal Task<CompareTargets> CaptureCompareTargetsAsync(CancellationToken cancellationToken = default)
@@ -378,9 +472,10 @@ public sealed class Commander : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Shows in the panel at <paramref name="side"/> the folder under the active panel's cursor, or the folder that
-    /// holds the file under it with the file focused, as Total Commander's Ctrl+Left and Ctrl+Right do. The active
-    /// panel stays active.
+    /// Shows in the panel at <paramref name="side"/> the folder under the active panel's cursor, the content of the
+    /// archive under it, or the folder that holds the file under it with the file focused, as Total Commander's
+    /// Ctrl+Left and Ctrl+Right do. Inside an archive, a folder of the archive opens the same way. The active panel
+    /// stays active.
     /// </summary>
     internal Task ShowInPanelAsync(Side side)
     {
@@ -395,7 +490,11 @@ public sealed class Commander : INotifyPropertyChanged
             return ReferenceEquals(source, target) ? Task.CompletedTask : target.NavigateAsync(source.Path);
         if (source.ChildPath(row) is { } folder)
             return target.NavigateAsync(folder);
-        return ReferenceEquals(source, target) ? Task.CompletedTask : target.ShowEntryAsync(Path.Join(row.Folder, row.Name));
+        var entry = Path.Join(row.Folder, row.Name);
+        // An archive inside an archive does not open as a folder yet, so it shows as a file.
+        if (source.Archive is null && ArchiveNames.Opens(row.Name))
+            return target.OpenArchiveAsync(entry);
+        return ReferenceEquals(source, target) ? Task.CompletedTask : target.ShowEntryAsync(entry);
     }
 
     /// <summary>Marks the differences, as <see cref="MarkDifferencesAsync"/> does, and hides the equal entries in both panels.</summary>

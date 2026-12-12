@@ -58,10 +58,10 @@ public sealed partial class ViewerWindow : Window
     private WindowPlacement? _restoredPlacement;
     private bool _maximized;
 
-    private ViewerWindow(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
+    private ViewerWindow(ImmutableArray<string> files, int index, Window main, ViewedArchive? archive)
     {
         _main = main;
-        Model = new ViewerDocument(files, index, PutOnClipboardAsync, archiveFile);
+        Model = new ViewerDocument(files, index, PutOnClipboardAsync, archive);
         InitializeComponent();
         Title = Model.Title;
         BuildEncodingMenu();
@@ -131,25 +131,19 @@ public sealed partial class ViewerWindow : Window
         Model.RefreshText();
     }
 
-    /// <summary>Opens a new Viewer of a file, below and to the right of the last one, so the two never
-    /// cover each other exactly.</summary>
-    /// <param name="main">The window that activates when this Viewer closes.</param>
-    /// <param name="archiveFile">For a file inside an archive: the Viewer writes it out first and shows the progress.</param>
-    internal static ViewerWindow Open(string path, Window main, ArchiveFile? archiveFile = null) =>
-        Open([path], 0, main, archiveFile);
-
-    /// <summary>Opens a new Viewer of the file at the index in the files; Next file and Previous file show the others.</summary>
-    internal static ViewerWindow Open(ImmutableArray<string> files, int index, Window main) => Open(files, index, main, null);
-
     /// <summary>
     /// Where the last Viewer that closed was, in its restored size, and whether it was maximized. The first Viewer
     /// opens there while it lies on a screen; the main window loads and saves it with the view state.
     /// </summary>
     internal static WindowPlacement? Placement { get; set; }
 
-    private static ViewerWindow Open(ImmutableArray<string> files, int index, Window main, ArchiveFile? archiveFile)
+    /// <summary>Opens a new Viewer of the file at the index in the files, below and to the right of the last one, so the
+    /// two never cover each other exactly. Next file and Previous file show the others.</summary>
+    /// <param name="main">The window that activates when this Viewer closes.</param>
+    /// <param name="archive">For files inside an archive: the Viewer writes each one out when it shows it, with the progress.</param>
+    internal static ViewerWindow Open(ImmutableArray<string> files, int index, Window main, ViewedArchive? archive = null)
     {
-        var window = new ViewerWindow(files, index, main, archiveFile);
+        var window = new ViewerWindow(files, index, main, archive);
         ToolWindow.FollowTheme(window, main);
         if (s_open.Count == 0 && Placement?.FitIn(WorkAreas()) is { } saved)
         {
@@ -464,6 +458,8 @@ public sealed partial class ViewerWindow : Window
         var inFind = ReferenceEquals(focused, FindBox);
         var inGoTo = ReferenceEquals(focused, GoToBox);
         var onPage = ReferenceEquals(focused, Document);
+        // Retry holds the focus while a file failed, so the next file is still one key away.
+        var onRetry = ReferenceEquals(focused, RetryButton);
         var control = IsDown(VirtualKey.Control);
         var shift = IsDown(VirtualKey.Shift);
         var repeat = args.KeyStatus.WasKeyDown;
@@ -528,6 +524,12 @@ public sealed partial class ViewerWindow : Window
                 return;
             case VirtualKey.Number0 or VirtualKey.NumberPad0 when control && !shift:
                 Zoom(0);
+                return;
+            case VirtualKey.N when onRetry && !control && !shift:
+                Model.NextFile.Execute(null);
+                return;
+            case VirtualKey.P when onRetry && !control && !shift:
+                Model.PreviousFile.Execute(null);
                 return;
         }
         args.Handled = onPage && !control && !shift && PageKey(args.Key);

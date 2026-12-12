@@ -8,6 +8,8 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.ApplicationModel.DataTransfer.DragDrop;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -25,6 +27,9 @@ public sealed partial class CommanderPage : UserControl
     private readonly SeparateTree _separateTree;
     private readonly FolderTreeView _treeView;
     private bool _isShowingTabs;
+    // The tab a person drags out of a strip. While it is set, each side shows its strip, so the other side has a place
+    // to drop the tab even when it has one tab.
+    private Tab? _draggedTab;
     private double _splitter;
     private double _dragStart;
     private bool _isComposing;
@@ -177,7 +182,7 @@ public sealed partial class CommanderPage : UserControl
         {
             var tabs = _commander.Tabs(side);
             var isCovered = side == covered;
-            var hasStrip = tabs.All.Length > 1 && !isCovered;
+            var hasStrip = (tabs.All.Length > 1 || _draggedTab is not null) && !isCovered;
             var panel = PanelFor(tabs.Active);
             Grid.SetColumn(panel, side == Side.Left ? 0 : 2);
             Grid.SetRow(panel, hasStrip ? 1 : 0);
@@ -296,14 +301,33 @@ public sealed partial class CommanderPage : UserControl
         return item;
     }
 
-    /// <summary>A locked tab shows a lock before its name and has no close button, because it does not close.</summary>
+    /// <summary>
+    /// A locked tab shows its lock's glyph before its name and has no close button, because it does not close. The
+    /// tooltip of a tab locked with folder changes allowed names the folder it returns to, as Total Commander shows both.
+    /// </summary>
     private static void ShowItem(TabViewItem item, Tab tab)
     {
         item.Header = Title(tab);
         item.IsClosable = !tab.IsLocked;
-        item.IconSource = tab.IsLocked ? new FontIconSource { Glyph = Segoe.Lock } : null;
-        ToolTipService.SetToolTip(item, tab.IsLocked ? Strings.Format("tabs", "locked_tip", tab.Path) : tab.Path);
+        item.IconSource = LockGlyph(tab) is { } glyph ? new FontIconSource { Glyph = glyph } : null;
+        ToolTipService.SetToolTip(item, tab.Lock switch
+        {
+            TabLock.Locked => Strings.Format("tabs", "locked_tip", tab.Path),
+            TabLock.FolderChangesAllowed when tab.LockedFolder is { } folder &&
+                !string.Equals(folder, tab.Path, StringComparison.OrdinalIgnoreCase) =>
+                Strings.Format("tabs", "returns_away_tip", tab.Path, folder),
+            TabLock.FolderChangesAllowed => Strings.Format("tabs", "returns_tip", tab.Path),
+            _ => tab.Path,
+        });
     }
+
+    /// <summary>A lock for a tab that keeps its folder; a pin for a tab that returns to its folder.</summary>
+    private static string? LockGlyph(Tab tab) => tab.Lock switch
+    {
+        TabLock.Locked => Segoe.Lock,
+        TabLock.FolderChangesAllowed => Segoe.Pin,
+        _ => null,
+    };
 
     /// <summary>The name a tab shows: the one the person gave it, or its folder's name.</summary>
     private static string Title(Tab tab) => tab.Name ?? FolderName(tab.Path);
@@ -330,7 +354,7 @@ public sealed partial class CommanderPage : UserControl
                     Text = Title(tab),
                     GroupName = side.ToString(),
                     IsChecked = ReferenceEquals(tab, tabs.Active),
-                    Icon = tab.IsLocked ? new FontIcon { Glyph = Segoe.Lock } : null,
+                    Icon = LockGlyph(tab) is { } glyph ? new FontIcon { Glyph = glyph } : null,
                 };
                 ToolTipService.SetToolTip(item, tab.Path);
                 item.Click += (_, _) =>
@@ -378,6 +402,50 @@ public sealed partial class CommanderPage : UserControl
             });
         };
         strip.GotFocus += (_, _) => _commander.Activate(side);
+        // A tab dropped on the other side's strip moves there, or with Ctrl a copy opens there, through the commander's
+        // Move and Copy tab to other panel. A drop in the tab's own strip is the reorder above.
+        strip.TabDragStarting += (_, args) =>
+        {
+            if (args.Tab.Tag is not Tab tab)
+                return;
+            _draggedTab = tab;
+            args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy;
+            ShowTabs();
+        };
+        strip.TabDragCompleted += (_, _) =>
+        {
+            _draggedTab = null;
+            ShowTabs();
+        };
+        strip.TabStripDragOver += (_, args) =>
+        {
+            if (DraggedFromOtherSide(side) is not null)
+                args.AcceptedOperation = args.Modifiers.HasFlag(DragDropModifiers.Control)
+                    ? DataPackageOperation.Copy : DataPackageOperation.Move;
+        };
+        strip.TabStripDrop += (_, args) =>
+        {
+            if (DraggedFromOtherSide(side) is not { } tab)
+                return;
+            var index = DropIndex(strip, args);
+            var copies = args.Modifiers.HasFlag(DragDropModifiers.Control);
+            args.Handled = true;
+            // The source strip still holds the dragged item until its drag completes, so the tabs change after it.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var from = _commander.SideOf(tab);
+                if (from == side || !_commander.Tabs(from).All.Contains(tab))
+                    return;
+                if (copies)
+                {
+                    _commander.CopyTabToOtherSide(tab, index);
+                    return;
+                }
+                _commander.MoveTabToOtherSide(tab, index);
+                if (!PanelAt(side).FocusListing())
+                    FocusShownPanel();
+            });
+        };
         // A click on a tab leaves the keyboard in its listing, as a click on the panel does.
         strip.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) =>
         {
@@ -387,9 +455,23 @@ public sealed partial class CommanderPage : UserControl
         }), true);
     }
 
+    private Tab? DraggedFromOtherSide(Side side) =>
+        _draggedTab is { } tab && _commander.SideOf(tab) != side ? tab : null;
+
+    /// <summary>The place before the first tab of the strip whose middle lies right of the pointer, or after the last tab.</summary>
+    private static int DropIndex(TabView strip, DragEventArgs args)
+    {
+        for (var index = 0; index < strip.TabItems.Count; index++)
+        {
+            if (strip.TabItems[index] is TabViewItem item && args.GetPosition(item).X < item.ActualWidth / 2)
+                return index;
+        }
+        return strip.TabItems.Count;
+    }
+
     private void OnTabChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is not (nameof(Tab.Path) or nameof(Tab.Name) or nameof(Tab.IsLocked)) || sender is not Tab tab)
+        if (args.PropertyName is not (nameof(Tab.Path) or nameof(Tab.Name) or nameof(Tab.Lock)) || sender is not Tab tab)
             return;
         if (ReferenceEquals(tab, _commander.ActiveTab))
             WorkingFolder.Text = tab.Path;

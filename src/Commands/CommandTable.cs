@@ -99,7 +99,7 @@ internal sealed record CommandActions
     internal Func<Tab, Task>? CopyToSameFolder { get; init; }
 
     /// <summary>Opens the file at this path inside the archive in a Viewer window.</summary>
-    internal Action<OpenedArchive, string>? ViewArchiveFile { get; init; }
+    internal Action<OpenedArchive, ImmutableArray<string>, int>? ViewArchiveFiles { get; init; }
 
     /// <summary>Asks where the marked archives go, then starts one Unpack for each.</summary>
     internal Func<Tab, Task>? Unpack { get; init; }
@@ -118,6 +118,9 @@ internal sealed record CommandActions
 
     /// <summary>Shows the tabs of both sides as a menu, to show one of them.</summary>
     internal Action? ShowTabList { get; init; }
+
+    /// <summary>Save tabs to file and Load tabs from file.</summary>
+    internal TabFile? TabFile { get; init; }
 
     /// <summary>Shows the folder tree of the active panel's drive, to open a folder of it in the panel.</summary>
     internal Func<Task>? ShowFolderTree { get; init; }
@@ -464,10 +467,24 @@ public sealed class CommandTable
             },
             new(CommandId.CloseOtherTabs, () => commander.CloseOtherTabs(commander.ActiveTab),
                 () => IsCommander() && commander.CanCloseOtherTabs(commander.ActiveTab)),
-            // No default keys: Total Commander gives Lock and Rename none.
-            new(CommandId.LockTab, () => commander.ToggleLock(commander.ActiveTab), IsCommander),
+            // No default keys: Total Commander gives Lock, Rename, Copy to other panel and the tab files none.
+            new(CommandId.LockTab, () => commander.ToggleLock(commander.ActiveTab, TabLock.Locked), IsCommander),
+            new(CommandId.LockTabAllowingFolderChanges,
+                () => commander.ToggleLock(commander.ActiveTab, TabLock.FolderChangesAllowed), IsCommander),
             .. (actions.RequestTabName is not { } requestTabName ? Array.Empty<Command>() :
                 [new(CommandId.RenameTab, () => _ = Work.ObserveAsync(RenameTabAsync(requestTabName)), IsCommander)]),
+            // The drag of a tab to the other strip runs the same two acts; Ctrl during the drop copies.
+            new(CommandId.MoveTabToOtherPanel, () => commander.MoveTabToOtherSide(commander.ActiveTab),
+                () => IsCommander() && commander.CanMoveTabToOtherSide(commander.ActiveTab))
+            {
+                DefaultShortcuts = [new(VirtualKey.M, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
+            },
+            new(CommandId.CopyTabToOtherPanel, () => commander.CopyTabToOtherSide(commander.ActiveTab), IsCommander),
+            .. (actions.TabFile is not { } tabFile ? Array.Empty<Command>() :
+            [
+                new(CommandId.SaveTabs, () => _ = Work.ObserveAsync(tabFile.SaveAsync()), IsCommander),
+                new(CommandId.LoadTabs, () => _ = Work.ObserveAsync(tabFile.LoadAsync()), IsCommander),
+            ]),
             // Ctrl+Shift+T as in the browsers; Total Commander uses it for a new tab behind, which Ctrl+Up already gives.
             new(CommandId.ReopenClosedTab, commander.ReopenClosedTab, () => IsCommander() && commander.CanReopenTab)
             {
@@ -511,11 +528,6 @@ public sealed class CommandTable
             var tab = commander.ActiveTab;
             if (tab.Current is not { Entry.IsDirectory: false } row)
                 return;
-            if (tab.Archive is { } archive)
-            {
-                actions.ViewArchiveFile?.Invoke(archive, Path.Join(FolderRows.InnerPath(archive.Path, row.Folder), row.Name));
-                return;
-            }
             var cursor = Path.Join(row.Folder, row.Name);
             var marked = tab.HasMarks && tab.CaptureSelection() is { } snapshot
                 ? snapshot.Marks.OfType<EntryRow>().ToHashSet() : null;
@@ -524,9 +536,12 @@ public sealed class CommandTable
                 .Select(shown => Path.Join(shown.Folder, shown.Name))
                 .ToImmutableArray();
             if (files.IsEmpty)
-                showViewer([cursor], 0);
+                files = [cursor];
+            var index = Math.Max(0, files.IndexOf(cursor));
+            if (tab.Archive is { } archive)
+                actions.ViewArchiveFiles?.Invoke(archive, files, index);
             else
-                showViewer(files, Math.Max(0, files.IndexOf(cursor)));
+                showViewer(files, index);
         }, HasAnyFile)
         {
             DefaultShortcuts = [new(VirtualKey.F3)], RunsInEditor = true,

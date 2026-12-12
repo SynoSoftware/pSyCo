@@ -312,10 +312,10 @@
                                   CanShrink="False" CanGrow="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind ModifiedText, Mode=OneWay}"
-                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
-                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
-                                           Style="{StaticResource BodyTextStyle}" />
+                                <local:DateCell Date="{x:Bind Entry.Modified, Mode=OneWay}" Text="{x:Bind ModifiedText, Mode=OneWay}"
+                                                TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                                Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                                TextStyle="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -323,10 +323,10 @@
                                   CanShrink="False" CanGrow="False" IsVisible="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind CreatedText, Mode=OneWay}"
-                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
-                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
-                                           Style="{StaticResource BodyTextStyle}" />
+                                <local:DateCell Date="{x:Bind Entry.Details.Created, Mode=OneWay}" Text="{x:Bind CreatedText, Mode=OneWay}"
+                                                TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                                Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                                TextStyle="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>

@@ -178,6 +178,24 @@ internal sealed class PreferencesFile
                     break;
                 case "checkForUpdates" or "lastUpdateCheck" or "hasShownRunningNotice":
                     break;
+                case "searchAsYouType" when value is JsonValue typing && typing.TryGetValue(out bool searchAsYouType):
+                    preferences = preferences with { SearchAsYouType = searchAsYouType };
+                    break;
+                case "showEverythingWhenEmpty" when value is JsonValue empty && empty.TryGetValue(out bool showEverything):
+                    preferences = preferences with { ShowEverythingWhenEmpty = showEverything };
+                    break;
+                case "selectQueryOnClick" when value is JsonValue click && click.TryGetValue(out bool selectOnClick):
+                    preferences = preferences with { SelectQueryOnClick = selectOnClick };
+                    break;
+                case "selectQueryOnActivation" when value is JsonValue activation && activation.TryGetValue(out bool selectOnActivation):
+                    preferences = preferences with { SelectQueryOnActivation = selectOnActivation };
+                    break;
+                case "maskSelectsFolders" when value is JsonValue folders && folders.TryGetValue(out bool maskSelectsFolders):
+                    preferences = preferences with { MaskSelectsFolders = maskSelectsFolders };
+                    break;
+                case "searchAsYouType" or "showEverythingWhenEmpty" or "selectQueryOnClick" or "selectQueryOnActivation"
+                    or "maskSelectsFolders":
+                    break;
                 case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "verifyCopies" or "transfersPerDevice"
                     or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
@@ -310,6 +328,11 @@ internal sealed class PreferencesFile
             if (preferences.LastUpdateCheck is { } checkedAt)
                 writer.WriteString("lastUpdateCheck", checkedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
             writer.WriteBoolean("hasShownRunningNotice", preferences.HasShownRunningNotice);
+            writer.WriteBoolean("searchAsYouType", preferences.SearchAsYouType);
+            writer.WriteBoolean("showEverythingWhenEmpty", preferences.ShowEverythingWhenEmpty);
+            writer.WriteBoolean("selectQueryOnClick", preferences.SelectQueryOnClick);
+            writer.WriteBoolean("selectQueryOnActivation", preferences.SelectQueryOnActivation);
+            writer.WriteBoolean("maskSelectsFolders", preferences.MaskSelectsFolders);
             WriteMembers(writer, _unknown);
             writer.WriteEndObject();
         }

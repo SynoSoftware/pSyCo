@@ -17,7 +17,9 @@ internal sealed record UnpackPrompt(ImmutableArray<string> Archives, ImmutableAr
 }
 
 /// <param name="Destination">As typed. Empty unpacks next to each archive; a relative path is read from the folder offered.</param>
-internal sealed record UnpackOptions(string Destination, ExistingFiles Policy, bool EachIntoOwnFolder);
+/// <param name="Mask">Files to unpack, for whole archives and for entries of an open archive alike, as in Total Commander;
+/// null takes every entry.</param>
+internal sealed record UnpackOptions(string Destination, ExistingFiles Policy, bool EachIntoOwnFolder, NameMask? Mask);
 
 /// <summary>What Pack asks: the new archive's path and format.</summary>
 /// <param name="Target">The archive offered: in the other panel's folder, named after the single entry or the source folder.</param>
@@ -87,7 +89,7 @@ internal sealed partial class Operations
                         problems.Add(problem);
                         continue;
                     }
-                    selections.Add(new ExtractSelection(archive, string.Empty, names, destination, options.Policy));
+                    selections.Add(new ExtractSelection(archive, string.Empty, names, destination, options.Policy) { Mask = options.Mask });
                 }
                 if (selections.Count != 0 && !token.IsCancellationRequested)
                 {
@@ -169,7 +171,7 @@ internal sealed partial class Operations
                     await showFailure(problem);
                     return;
                 }
-                var selection = new ExtractSelection(archive, folder, prompt.Entries, destination, options.Policy);
+                var selection = new ExtractSelection(archive, folder, prompt.Entries, destination, options.Policy) { Mask = options.Mask };
                 observe(await Task.Run(() => new ExtractActivity(session.StartExtract([selection], token), destination)
                 {
                     Source = archive.Path

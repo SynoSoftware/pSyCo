@@ -41,6 +41,8 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
             var kept = items.Count(static item => item.Outcome is ExtractOutcome.Skipped or ExtractOutcome.AlreadyCurrent);
             if (kept != 0)
                 message = OperationText.Join(message, Strings.Format("operations", "skipped", kept));
+            if (parts.Sum(static part => part.Report.LeftOut) is var leftOut and not 0)
+                message = OperationText.Join(message, Strings.Format("operations", "left_out_by_mask", leftOut));
             if (items.Count(static item => NeedsAttention(item.Outcome)) is var attention and not 0)
                 message = OperationText.Join(message, NeedAttentionText(attention));
             return message;

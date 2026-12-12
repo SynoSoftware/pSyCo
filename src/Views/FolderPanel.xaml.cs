@@ -228,7 +228,7 @@ public sealed partial class FolderPanel : UserControl
         var pathBox = left ? Strings.Get("panel", "path_box_left") : Strings.Get("panel", "path_box_right");
         AutomationProperties.SetName(PathBox, pathBox);
         // The box copies its name to its inner text box once, so a swap of the panels renames that too.
-        if (Descendant<TextBox>(PathBox) is { } text)
+        if (VisualTree.Descendant<TextBox>(PathBox) is { } text)
             AutomationProperties.SetName(text, pathBox);
         AutomationProperties.SetName(Listing, left ? Strings.Get("panel", "listing_left") : Strings.Get("panel", "listing_right"));
         AutomationProperties.SetName(StopSizing,
@@ -253,7 +253,7 @@ public sealed partial class FolderPanel : UserControl
         ShowPathArea(editing: true);
         // The box was collapsed, so its template applies only at the next layout.
         PathBox.UpdateLayout();
-        if (PathBox.Focus(FocusState.Keyboard) && Descendant<TextBox>(PathBox) is { } text)
+        if (PathBox.Focus(FocusState.Keyboard) && VisualTree.Descendant<TextBox>(PathBox) is { } text)
             text.SelectAll();
         else
             ShowPathArea(editing: false);
@@ -272,7 +272,7 @@ public sealed partial class FolderPanel : UserControl
         if (PathBar.Visibility == Visibility.Collapsed)
             return false;
         PathBar.UpdateLayout();
-        return Descendant<ItemsRepeater>(PathBar) is { ItemsSourceView: { Count: > 0 } items } repeater &&
+        return VisualTree.Descendant<ItemsRepeater>(PathBar) is { ItemsSourceView: { Count: > 0 } items } repeater &&
             repeater.TryGetElement(items.Count - 1) is Control current && current.Focus(FocusState.Keyboard);
     }
 
@@ -297,17 +297,6 @@ public sealed partial class FolderPanel : UserControl
         _segments = [.. PathSegments.Split(_tab.Path)];
         PathBar.ItemsSource = _segments;
         ResultsFolder.Text = _tab.Path;
-    }
-
-    private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
-        {
-            var child = VisualTreeHelper.GetChild(root, index);
-            if ((child as T ?? Descendant<T>(child)) is { } found)
-                return found;
-        }
-        return null;
     }
 
     internal void SetShown(bool shown)

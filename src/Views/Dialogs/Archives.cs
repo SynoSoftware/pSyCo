@@ -29,6 +29,15 @@ internal sealed partial class Dialogs
         ToolTipService.SetToolTip(destination, Strings.Get("archives", "destination_tip"));
         AutomationProperties.SetAutomationId(destination, "UnpackDestination");
         var issue = new FieldIssue();
+        var mask = new TextBox
+        {
+            Header = Strings.Get("archives", "files_to_unpack"),
+            AccessKey = Strings.Get("archives", "files_to_unpack_key"),
+            Text = EveryFile,
+            IsSpellCheckEnabled = false,
+        };
+        ToolTipService.SetToolTip(mask, Strings.Get("archives", "files_to_unpack_tip"));
+        AutomationProperties.SetAutomationId(mask, "UnpackMask");
         var policies = Policies;
         var initialPolicy = Math.Max(Array.FindIndex(policies, item => item.Policy == DefaultPolicy()), 0);
         var policy = new ComboBox
@@ -60,7 +69,7 @@ internal sealed partial class Dialogs
                 : prompt.Archives is [var only] ? Strings.Format("archives", "unpack_named", Path.GetFileName(only))
                 : Strings.Format("archives", "unpack_archives", prompt.Archives.Length),
             Glyph = glyph,
-            Content = Lines(Fact(source), destination, issue.Line, policy, effect, ownFolders),
+            Content = Lines(Fact(source), destination, issue.Line, mask, policy, effect, ownFolders),
             PrimaryButtonText = Strings.Caption(CommandId.Unpack),
             PrimaryGlyph = glyph,
             PrimaryToolTip = Strings.Get("archives", "unpack_tip"),
@@ -68,6 +77,12 @@ internal sealed partial class Dialogs
         AutomationProperties.SetAutomationId(dialog, "UnpackDialog");
         destination.Loaded += (_, _) => destination.SelectAll();
         destination.TextChanged += (_, _) => issue.Show(null);
+        mask.TextChanged += (_, _) =>
+        {
+            var invalid = !TakesEveryFile() && NameMask.Parse(mask.Text) is null;
+            dialog.IsPrimaryButtonEnabled = !invalid;
+            dialog.Footer = invalid ? new DialogFooter.Detail(Strings.Get("transfer", "enter_filter")) : null;
+        };
         policy.SelectionChanged += (_, _) => effect.Text = policies[Math.Max(policy.SelectedIndex, 0)].Effect;
         dialog.PrimaryButtonClick += (_, args) =>
         {
@@ -80,8 +95,14 @@ internal sealed partial class Dialogs
         if (await ShowAsync(dialog) != ContentDialogResult.Primary)
             return null;
         return new UnpackOptions(destination.Text, policies[Math.Max(policy.SelectedIndex, 0)].Policy,
-            prompt.OffersOwnFolders && ownFolders.IsChecked == true);
+            prompt.OffersOwnFolders && ownFolders.IsChecked == true, TakesEveryFile() ? null : NameMask.Parse(mask.Text));
+
+        // The default and an empty field unpack as without a mask: empty folders too, and with a recovery record.
+        bool TakesEveryFile() => mask.Text.Trim() is "" or EveryFile;
     }
+
+    /// <summary>Total Commander's default for Files to unpack.</summary>
+    private const string EveryFile = "*.*";
 
     /// <summary>Asks for the new archive's path and format. Changing the format changes the name's extension.</summary>
     internal async Task<PackOptions?> ConfirmPackAsync(PackPrompt prompt)

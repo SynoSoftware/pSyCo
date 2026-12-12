@@ -65,6 +65,8 @@ await PreferencesChecks.CheckAsync();
 Console.WriteLine("PASS: settings file from an earlier version, a changed shortcut after a restart, and a refused conflict.");
 ListFormatsChecks.Check();
 Console.WriteLine("PASS: relative dates name today, yesterday and tomorrow by the calendar day, and other days by their date.");
+ListFormatsChecks.CheckShortDates();
+Console.WriteLine("PASS: a narrow date column shows Now, minutes, hours, Yesterday, Tomorrow or the short date, at their borders.");
 await VerifyDefaultChecks.CheckAsync();
 Console.WriteLine("PASS: the Verify default is off in an earlier settings file, falls back alone, and survives a restart.");
 CheckSortKeys(window);
@@ -91,7 +93,7 @@ await Task.Factory.StartNew(PanelSearchChecks.CheckAsync, CancellationToken.None
 Console.WriteLine("PASS: search in a panel, operations on results in their own folders, the branch view, leaving them, and saved panel columns.");
 await Task.Factory.StartNew(TabChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: folder tabs from an older state file, saved tabs, Swap, closing, and a closed tab's late listing.");
+Console.WriteLine("PASS: folder tabs from an older state file, saved tabs, Swap, closing, a closed tab's late listing, both locks, moving and copying a tab to the other side, and tab files.");
 await Task.Factory.StartNew(ArchiveFolderChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: an archive opens as a read-only folder, leaves to its folder, opens from a path inside it, and names Pack and Unpack outputs.");
@@ -101,6 +103,9 @@ Console.WriteLine("PASS: path bar segments of a drive, a share, a long path and 
 await Task.Factory.StartNew(SearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search paging, stale replies, query errors, match options, refresh, selection totals and the inspector below the results.");
+await Task.Factory.StartNew(SearchSettingsChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: search as you type, the empty box, Select by mask and folders, and an earlier settings file keeps today's behaviour.");
 await Task.Factory.StartNew(SynchronizeChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Synchronize folders compares, filters, drops late replies, stops and starts Sync or Mirror.");
@@ -1578,14 +1583,16 @@ static async Task CheckPanelFiltersAsync()
         var file = tab.Rows.Single(row => row.Name == "beta.txt");
         var folder = new EntryRow(new FolderEntry("docs", FileAttributes.Directory, null,
             new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero)), root.FullName);
-        var copied = PanelListing.Text([folder, file], fullPaths: false).Split("\r\n");
+        var shownColumns = PanelListing.ColumnsOf(new PanelColumns(["Name", "Modified", "Attributes", "Extension", "Size"],
+            System.Collections.Immutable.ImmutableDictionary<string, bool>.Empty.Add("Attributes", true).Add("Writes", true)));
+        var copied = PanelListing.Text([folder, file], shownColumns, fullPaths: false).Split("\r\n");
         static string Stamp(EntryRow row) =>
             row.Modified!.Value.ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-        Check(copied[0] == "Extension\tSize\tDate Modified\tAttributes\tFilename" &&
-            copied[1] == $"\t\t{Stamp(folder)}\t{(uint)FileAttributes.Directory}\tdocs" &&
-            copied[2] == $"txt\t{file.Size}\t{Stamp(file)}\t{(uint)file.Entry.Attributes}\tbeta.txt",
-            "Copy name with details did not give the columns in order for a folder and a file.");
-        Check(PanelListing.Text([file], fullPaths: true).Split("\r\n")[1].EndsWith("\t" + Path.Join(root.FullName, "beta.txt"), StringComparison.Ordinal),
+        Check(copied[0] == "Date Modified\tAttributes\tExtension\tSize\tWrites\tFilename" &&
+            copied[1] == $"{Stamp(folder)}\t{(uint)FileAttributes.Directory}\t\t\t\tdocs" &&
+            copied[2] == $"{Stamp(file)}\t{(uint)file.Entry.Attributes}\ttxt\t{file.Size}\t\tbeta.txt",
+            "Copy name with details did not give the panel's shown columns in its order for a folder and a file.");
+        Check(PanelListing.Text([file], PanelListing.ColumnsOf(null), fullPaths: true).Split("\r\n")[1].EndsWith("\t" + Path.Join(root.FullName, "beta.txt"), StringComparison.Ordinal),
             "Copy path with details did not end the line with the entry's full path.");
 
         var store = new ViewStateFile(root.CreateSubdirectory("state").FullName);

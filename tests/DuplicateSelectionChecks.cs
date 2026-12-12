@@ -29,6 +29,43 @@ static class DuplicateSelectionChecks
         var inFolder = DuplicateSelection.Choose(rows, new DuplicateKeep.InFolder(@"D:\b\"));
         Require(inFolder.Marks.ToHashSet().SetEquals([oldest, middle, firstTie, unknownTime]) && KeepsOneOfEach(rows, inFolder),
             "Keep the copies in a folder marked a copy in that folder, or a group with no copy there lost its newest.");
+
+        CheckMask();
+        CheckSize();
+    }
+
+    /// <summary>A mask that matches every copy of a group must still leave one of them.</summary>
+    private static void CheckMask()
+    {
+        var original = Row(@"D:\a", "photo.jpg", 1, Time, 100);
+        var numbered = Row(@"D:\b", "photo (1).jpg", 1, Time.AddDays(1), 100);
+        var olderMatch = Row(@"D:\a", "x (1).txt", 2, Time, 10);
+        var newerMatch = Row(@"D:\b", "x (1).txt", 2, Time.AddDays(1), 10);
+        var first = Row(@"D:\a", "doc.txt", 3, Time, 5);
+        var second = Row(@"D:\b", "doc.txt", 3, Time, 5);
+        EntryRow[] rows = [original, numbered, olderMatch, newerMatch, first, second];
+
+        var byMask = DuplicateSelection.Choose(rows, new DuplicateKeep.Unmatched(NameMask.Parse("*(1)*")!));
+        Require(byMask.Marks.ToHashSet().SetEquals([numbered, olderMatch]) && KeepsOneOfEach(rows, byMask),
+            "Select by mask did not mark the matching names, or marked a group whose every name matches whole.");
+    }
+
+    /// <summary>A search by name alone groups files of different sizes; equal sizes fall to the newest copy.</summary>
+    private static void CheckSize()
+    {
+        var small = Row(@"D:\a", "s.bin", 1, Time, 10);
+        var large = Row(@"D:\b", "s.bin", 1, Time, 30);
+        var medium = Row(@"D:\c", "s.bin", 1, Time, 20);
+        var older = Row(@"D:\a", "e.bin", 2, Time, 5);
+        var newer = Row(@"D:\b", "e.bin", 2, Time.AddDays(1), 5);
+        EntryRow[] rows = [small, large, medium, older, newer];
+
+        var byLargest = DuplicateSelection.Choose(rows, new DuplicateKeep.Largest());
+        Require(byLargest.Marks.ToHashSet().SetEquals([small, medium, older]) && KeepsOneOfEach(rows, byLargest),
+            "Keep the largest marked the largest copy, or did not keep the newest of copies of one size.");
+        var bySmallest = DuplicateSelection.Choose(rows, new DuplicateKeep.Smallest());
+        Require(bySmallest.Marks.ToHashSet().SetEquals([large, medium, older]) && KeepsOneOfEach(rows, bySmallest),
+            "Keep the smallest marked the smallest copy, or did not keep the newest of copies of one size.");
     }
 
     private static bool KeepsOneOfEach(EntryRow[] rows, DuplicateSelection selection)

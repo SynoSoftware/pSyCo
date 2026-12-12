@@ -49,8 +49,9 @@ internal static class ShellIcons
     private sealed class Reader
     {
         private readonly BlockingCollection<Request> _requests = [];
-        // The shell's image lists, smallest first, with their icon sizes; read on the reader's thread only.
-        private (IImageList List, int Size)[]? _lists;
+        // The shell's image lists, smallest first, with their icon sizes and the overlay that holds the link arrow
+        // (0 for none); read on the reader's thread only.
+        private (IImageList List, int Size, int LinkOverlay)[]? _lists;
         // Environment.TickCount64 when the read in progress started; 0 while the reader waits.
         private long _started;
         private volatile bool _abandoned;
@@ -117,8 +118,10 @@ internal static class ShellIcons
 
             // The smallest list whose icons are at least as large as the box, so the drawing only shrinks.
             var lists = _lists ??= ImageLists();
-            var list = lists.FirstOrDefault(candidate => candidate.Size >= pixels).List ?? lists[^1].List;
-            if (list.GetIcon(found, DrawTransparent, out var icon) < 0 || icon == 0)
+            var (list, _, linkOverlay) = lists.FirstOrDefault(candidate => candidate.Size >= pixels, lists[^1]);
+            // The list draws the link arrow into the icon it gives, so a link's icon is one image like any other.
+            var flags = DrawTransparent | (type.IsLink ? (uint)linkOverlay << 8 : 0);
+            if (list.GetIcon(found, flags, out var icon) < 0 || icon == 0)
                 return null;
             try
             {
@@ -130,18 +133,33 @@ internal static class ShellIcons
             }
         }
 
-        private static (IImageList List, int Size)[] ImageLists()
+        private static (IImageList List, int Size, int LinkOverlay)[] ImageLists()
         {
-            List<(IImageList, int)> lists = [];
+            var arrow = StockIndex(StockLink);
+            List<(IImageList, int, int)> lists = [];
             foreach (var kind in new[] { ImageListSmall, ImageListLarge, ImageListExtraLarge })
             {
                 if (SHGetImageList(kind, ImageListInterface, out var list) >= 0 && list.GetIconSize(out var width, out _) >= 0)
-                    lists.Add((list, width));
+                    lists.Add((list, width, arrow is { } image ? LinkOverlay(list, image) : 0));
             }
             if (lists.Count == 0)
                 throw new COMException("Windows gave no system image list.");
             lists.Sort(static (left, right) => left.Item2.CompareTo(right.Item2));
             return [.. lists];
+        }
+
+        /// <summary>The overlay of <paramref name="list"/> that shows the image <paramref name="arrow"/>; 0 when
+        /// Windows set none. Reads the list's overlays, because <c>SHGetIconOverlayIndexW</c> would load every
+        /// installed overlay handler into the process.</summary>
+        private static int LinkOverlay(IImageList list, int arrow)
+        {
+            // An image list has overlays 1 to 15.
+            for (var overlay = 1; overlay <= 15; overlay++)
+            {
+                if (list.GetOverlayImage(overlay, out var image) >= 0 && image == arrow)
+                    return overlay;
+            }
+            return 0;
         }
     }
 
@@ -228,6 +246,7 @@ internal static class ShellIcons
     private const uint StockSystemIconIndex = 0x4000;
     private const uint StockNoAssociation = 0;
     private const uint StockFolder = 3;
+    private const uint StockLink = 29;
     private const int ImageListLarge = 0;
     private const int ImageListSmall = 1;
     private const int ImageListExtraLarge = 2;
@@ -276,7 +295,8 @@ internal static class ShellIcons
         public uint ClrImportant;
     }
 
-    /// <summary>The methods before <see cref="GetIcon"/> and <see cref="GetIconSize"/> hold their places in the table; pSyCo never calls them.</summary>
+    /// <summary>The methods other than <see cref="GetIcon"/>, <see cref="GetIconSize"/> and <see cref="GetOverlayImage"/>
+    /// hold their places in the table; pSyCo never calls them.</summary>
     [ComImport, Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IImageList
     {
@@ -294,6 +314,21 @@ internal static class ShellIcons
         void Clone();
         void GetImageRect();
         [PreserveSig] int GetIconSize(out int width, out int height);
+        void SetIconSize();
+        void GetImageCount();
+        void SetImageCount();
+        void SetBkColor();
+        void GetBkColor();
+        void BeginDrag();
+        void EndDrag();
+        void DragEnter();
+        void DragLeave();
+        void DragMove();
+        void SetDragCursorImage();
+        void DragShowNolock();
+        void GetDragImage();
+        void GetItemFlags();
+        [PreserveSig] int GetOverlayImage(int overlay, out int index);
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

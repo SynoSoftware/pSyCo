@@ -1,3 +1,4 @@
+using Syno.Files;
 using Syno.SyCo.Models;
 
 namespace Syno.SyCo.ViewModels;
@@ -13,10 +14,21 @@ internal abstract record DuplicateKeep
     /// <summary>The copy with the earliest modified time; of equal ones, the first in the list.</summary>
     internal sealed record Oldest : DuplicateKeep;
 
+    /// <summary>The largest copy; of equal ones, the newest. Copies differ in size only where the search compared the
+    /// name alone.</summary>
+    internal sealed record Largest : DuplicateKeep;
+
+    /// <summary>The smallest copy; of equal ones, the newest.</summary>
+    internal sealed record Smallest : DuplicateKeep;
+
     internal sealed record FirstByPath : DuplicateKeep;
 
     /// <summary>Every copy in <paramref name="Folder"/> and its subfolders; a group with none there keeps its newest.</summary>
     internal sealed record InFolder(string Folder) : DuplicateKeep;
+
+    /// <summary>Every copy whose name <paramref name="Mask"/> does not match, so the matching names are marked; a group
+    /// whose every name matches keeps its newest.</summary>
+    internal sealed record Unmatched(NameMask Mask) : DuplicateKeep;
 }
 
 /// <summary>The marks of Select duplicates: in each group, every copy but the ones it keeps, so no group is ever
@@ -70,12 +82,17 @@ internal sealed record DuplicateSelection(IReadOnlyList<EntryRow> Marks, int Fil
     /// <returns>At least one of <paramref name="copies"/>.</returns>
     private static HashSet<DuplicateRow> Kept(List<DuplicateRow> copies, DuplicateKeep keep)
     {
-        if (keep is DuplicateKeep.InFolder inFolder)
+        Func<DuplicateRow, bool>? stays = keep switch
         {
-            var folder = Path.TrimEndingDirectorySeparator(inFolder.Folder);
-            HashSet<DuplicateRow> inside = [.. copies.Where(copy => IsAtOrBelow(folder, copy.Folder))];
-            if (inside.Count > 0)
-                return inside;
+            DuplicateKeep.InFolder inFolder => copy => IsAtOrBelow(Path.TrimEndingDirectorySeparator(inFolder.Folder), copy.Folder),
+            DuplicateKeep.Unmatched unmatched => copy => !unmatched.Mask.Matches(copy.Name),
+            _ => null
+        };
+        if (stays is not null)
+        {
+            HashSet<DuplicateRow> staying = [.. copies.Where(stays)];
+            if (staying.Count > 0)
+                return staying;
             keep = new DuplicateKeep.Newest();
         }
 
@@ -84,8 +101,10 @@ internal sealed record DuplicateSelection(IReadOnlyList<EntryRow> Marks, int Fil
         {
             var better = keep switch
             {
-                DuplicateKeep.Newest => copy.Modified is { } time && (best.Modified is not { } kept || time > kept),
+                DuplicateKeep.Newest => IsNewer(copy, best),
                 DuplicateKeep.Oldest => copy.Modified is { } time && (best.Modified is not { } kept || time < kept),
+                DuplicateKeep.Largest => copy.Size is { } size && (best.Size is not { } kept || size > kept || size == kept && IsNewer(copy, best)),
+                DuplicateKeep.Smallest => copy.Size is { } size && (best.Size is not { } kept || size < kept || size == kept && IsNewer(copy, best)),
                 _ => string.Compare(Path.Join(copy.Folder, copy.Name), Path.Join(best.Folder, best.Name),
                     StringComparison.OrdinalIgnoreCase) < 0
             };
@@ -94,6 +113,9 @@ internal sealed record DuplicateSelection(IReadOnlyList<EntryRow> Marks, int Fil
         }
         return [best];
     }
+
+    private static bool IsNewer(DuplicateRow copy, DuplicateRow than) =>
+        copy.Modified is { } time && (than.Modified is not { } kept || time > kept);
 
     private static bool IsAtOrBelow(string folder, string path) =>
         path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&

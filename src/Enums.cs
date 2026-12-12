@@ -6,6 +6,21 @@ public enum Side
     Right
 }
 
+/// <summary>
+/// How a folder tab is locked, as Total Commander's tab menu offers it. A locked tab of either kind does not close.
+/// The names are the values in the view-state and tab files.
+/// </summary>
+public enum TabLock
+{
+    None,
+
+    /// <summary>The tab keeps its folder: a move to another folder opens that folder in a new tab.</summary>
+    Locked,
+
+    /// <summary>The tab moves to other folders, and returns to its locked folder when it shows again after another tab.</summary>
+    FolderChangesAllowed
+}
+
 public enum PageId
 {
     Commander,
@@ -107,6 +122,11 @@ public enum CommandId
     RenameTab,
     ReopenClosedTab,
     TabList,
+    LockTabAllowingFolderChanges,
+    MoveTabToOtherPanel,
+    CopyTabToOtherPanel,
+    SaveTabs,
+    LoadTabs,
     FolderTree,
     SeparateTree,
     TreeInPanel,

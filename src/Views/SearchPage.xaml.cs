@@ -135,6 +135,9 @@ public sealed partial class SearchPage : UserControl
         model.SelectionReplaced += row => Results.Selection = row is null ? Selection.Empty : new Selection([row], row);
         Query.TextChanged += (_, _) => _ = Work.ObserveAsync(model.FindAsync(Query.Text));
         Query.PreviewKeyDown += OnQueryKeyDown;
+        Query.GotFocus += (_, _) => _selectsOnRelease = SelectsQueryOnClick && Query.FocusState == FocusState.Pointer;
+        // The box handles its own pointer events, so the release is taken with handled events too.
+        Query.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnQueryPointerReleased), handledEventsToo: true);
         PreviewKeyDown += OnPageKeyDown;
         MatchCaseToggle.Click += (_, _) => ApplyMatch();
         MatchPathToggle.Click += (_, _) => ApplyMatch();
@@ -233,6 +236,25 @@ public sealed partial class SearchPage : UserControl
             return false;
         Query.SelectAll();
         return true;
+    }
+
+    /// <summary>The click that puts the caret in the search box selects its text. The window sets it from the settings.</summary>
+    internal static bool SelectsQueryOnClick { get; set; }
+
+    /// <summary>The box took the focus from a press, so the release of that click selects its text.</summary>
+    private bool _selectsOnRelease;
+
+    /// <summary>
+    /// Selects the text once the click that gave the box the focus ends, because the press places the caret after the
+    /// focus arrives. A drag in that click that selected part of the text keeps its selection.
+    /// </summary>
+    private void OnQueryPointerReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (!_selectsOnRelease)
+            return;
+        _selectsOnRelease = false;
+        if (Query.SelectionLength == 0)
+            Query.SelectAll();
     }
 
     /// <summary>Shows a start request's text in the search box and searches at once, as Enter does. The model
@@ -521,9 +543,15 @@ public sealed partial class SearchPage : UserControl
     }
 
     /// <summary>Enter acts on the current result, or the first, as soon as the typed text's
-    /// results are listed, so a person types a name and presses Enter to reach it.</summary>
+    /// results are listed, so a person types a name and presses Enter to reach it. With search as
+    /// you type off, Enter only runs the search, as Refresh does.</summary>
     private async Task SubmitAsync(bool locate)
     {
+        if (!Search.SearchesAsYouType)
+        {
+            await Model.RefreshAsync();
+            return;
+        }
         if (!await Model.SubmitAsync())
             return;
         var row = Results.Selection.Current is ResultRow current && Model.Holds(current) ? current : Model.Rows[0];

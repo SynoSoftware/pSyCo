@@ -11,11 +11,10 @@ internal sealed partial class Operations
     {
         if (await ask(tab.Path) is not { } request)
             return;
-        await tab.FindDuplicatesAsync(request.Folders[0], token => StartFindDuplicatesAsync(request, token));
+        await tab.FindDuplicatesAsync(request.Folders, token => StartFindDuplicatesAsync(request, token));
     }
 
-    private async Task<Operation<DuplicateProgress, DuplicateReport>?> StartFindDuplicatesAsync(DuplicateSearch request,
-        CancellationToken token)
+    private async Task<DuplicateFinding?> StartFindDuplicatesAsync(DuplicateSearch request, CancellationToken token)
     {
         if (_closing.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
             return null;

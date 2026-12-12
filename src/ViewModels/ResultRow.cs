@@ -62,8 +62,10 @@ public sealed class ResultRow : INotifyPropertyChanged
 
     public string Extension => Entry is { IsDirectory: false, Path: { } path } ? Path.GetExtension(path).TrimStart('.') : string.Empty;
 
-    /// <summary>Read by the Name cell when it shows the row; null, with no icon, until the entry is read and when it is gone.</summary>
-    public FileType? FileType => Entry is { IsGone: false, Path: { } path } ? FileType.Of(NameOf(path), Entry.IsDirectory) : null;
+    /// <summary>Read by the Name cell when it shows the row; null, with no icon, until the entry is read and when it is
+    /// gone. A link shows the plain icon: the index keeps the reparse-point attribute but not the reparse tag, so it
+    /// cannot tell a junction or a symbolic link from a cloud, compressed or deduplicated file.</summary>
+    public FileType? FileType => Entry is { IsGone: false, Path: { } path } ? FileType.Of(NameOf(path), Entry.IsDirectory, isLink: false) : null;
 
     /// <summary>The attribute letters in es's order, as gozler prints them.</summary>
     public string AttributesText => Entry is { IsGone: false, Attributes: { } attributes }
@@ -76,9 +78,9 @@ public sealed class ResultRow : INotifyPropertyChanged
     /// <summary>The writes of the last hour; empty for none or unknown ones.</summary>
     public string WritesText => Entry is { IsGone: false, Details.Writes: { Count: > 0 } writes } ? writes.Count.ToString("N0") : string.Empty;
 
-    /// <summary>The bytes the writes are known to have put on the disk, after "≥ " when that is only the least.</summary>
-    public string WrittenText => Entry is { IsGone: false, Details.Writes: { Count: > 0, Bytes: { } bytes } writes }
-        ? (writes.BytesAtLeast ? "≥ " : string.Empty) + bytes.ToString("N0") : string.Empty;
+    /// <summary>The bytes the writes are known to have put on the disk, in the panel's unit.</summary>
+    public string WrittenText => Entry is { IsGone: false, Details.Writes: { Count: > 0 } writes }
+        ? ListFormats.Written(writes) : string.Empty;
 
     // A list row's accessible name is its item's text, so a screen reader reads the name.
     public override string ToString() => Name;

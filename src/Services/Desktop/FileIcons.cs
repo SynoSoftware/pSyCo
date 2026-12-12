@@ -14,7 +14,9 @@ internal readonly record struct IconKey(FileType Type, int Pixels)
     /// <summary>The icon box's size in effective pixels at 100 %.</summary>
     internal const int BoxSize = 16;
 
-    internal static IconKey For(FileType type, double scale) => new(type, (int)Math.Round(BoxSize * scale));
+    internal static IconKey For(FileType type, double scale) => new(type, PixelsAt(scale));
+
+    internal static int PixelsAt(double scale) => (int)Math.Round(BoxSize * scale);
 }
 
 /// <summary>
@@ -50,6 +52,21 @@ internal sealed class IconCache<TImage>(int capacity) where TImage : class
             _entries.Remove(oldest.Value.Key);
         }
         _entries[key] = _recent.AddFirst((key, image));
+    }
+
+    /// <summary>Drops the icons of <paramref name="pixels"/> by <paramref name="pixels"/>.</summary>
+    internal void RemoveSize(int pixels)
+    {
+        for (var node = _recent.First; node is not null;)
+        {
+            var next = node.Next;
+            if (node.Value.Key.Pixels == pixels)
+            {
+                _recent.Remove(node);
+                _entries.Remove(node.Value.Key);
+            }
+            node = next;
+        }
     }
 }
 
@@ -89,12 +106,43 @@ public static class FileIcons
 
     public static void SetFileType(DependencyObject element, object? value) => element.SetValue(FileTypeProperty, value);
 
-    /// <summary>Icons follow the scale of <paramref name="root"/>, the main window's. After a change of scale, each cell
-    /// reads its icon at the new size when it next shows a row.</summary>
+    /// <summary>Icons follow the scale of <paramref name="root"/>, the main window's, which changes when the window moves
+    /// to a monitor of another scale or the scale setting changes.</summary>
     internal static void Follow(XamlRoot root)
     {
         _scale = root.RasterizationScale;
-        root.Changed += (sender, _) => _scale = sender.RasterizationScale;
+        root.Changed += (sender, _) => ChangeScale(sender.RasterizationScale);
+    }
+
+    /// <summary>Drops the icons of the old size and shows each loaded cell's icon at the new size. A cell the list
+    /// holds for later rows is not loaded; it asks for its icon when it is loaded again.</summary>
+    /// <remarks>The collapsed panels of hidden tabs stay loaded, so their cells ask too: one shell read per type the
+    /// cache does not hold yet, never one per row. Nothing else tells such a cell that its panel shows again.</remarks>
+    private static void ChangeScale(double scale)
+    {
+        var previous = IconKey.PixelsAt(_scale);
+        _scale = scale;
+        if (IconKey.PixelsAt(scale) == previous)
+            return;
+        Cache.RemoveSize(previous);
+        foreach (var (cell, _) in Cells)
+        {
+            if (cell.IsLoaded)
+            {
+                Show(cell, request: true);
+                continue;
+            }
+            cell.Source = null;
+            cell.Loaded -= ShowWhenLoaded;
+            cell.Loaded += ShowWhenLoaded;
+        }
+    }
+
+    private static void ShowWhenLoaded(object sender, RoutedEventArgs args)
+    {
+        var cell = (Image)sender;
+        cell.Loaded -= ShowWhenLoaded;
+        Show(cell, request: true);
     }
 
     /// <summary>Shows or hides the icons of every cell; hidden, a cell has no icon box at all.</summary>
@@ -162,7 +210,8 @@ public static class FileIcons
         }
         finally
         {
-            if (pixels is not null)
+            // An icon read at the size before a change of scale would only take a place in the cache.
+            if (pixels is not null && key.Pixels == IconKey.PixelsAt(_scale))
                 Cache.Add(key, ToImage(pixels));
             if (Waiting.Remove(key, out var cells))
             {

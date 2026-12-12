@@ -97,7 +97,12 @@
     "find_duplicates": "Find duplicates",
     "select_duplicates": "Select duplicates",
     "check_for_updates": "Check for updates",
-    "inspector": "Inspector"
+    "inspector": "Inspector",
+    "lock_tab_allowing_folder_changes": "Lock tab, allow folder changes",
+    "move_tab_to_other_panel": "Move tab to other panel",
+    "copy_tab_to_other_panel": "Copy tab to other panel",
+    "save_tabs": "Save tabs to file",
+    "load_tabs": "Load tabs from file"
   },
   "menu": {
     "file": "File",
@@ -298,8 +303,6 @@
     "esc_shows_folder": "Esc shows the folder",
     "esc_shows_folder_branch": "Esc or Ctrl+B shows the folder",
     "duplicates_listing": "Finding duplicates, {0:N0} files listed",
-    "duplicates_comparing_one": "Comparing {1:N0} of {2:N0} files · {0:N0} group found",
-    "duplicates_comparing_other": "Comparing {1:N0} of {2:N0} files · {0:N0} groups found",
     "duplicates_found_one": "Duplicates: {0:N0} group",
     "duplicates_found_other": "Duplicates: {0:N0} groups",
     "duplicates_stopped_one": "Duplicates, stopped: {0:N0} group found",
@@ -355,7 +358,11 @@
     "index_values_missing_one": "{0:N0} entry shows no value from the index. {1}",
     "index_values_missing_other": "{0:N0} entries show no value from the index. {1}",
     "index_values_not_indexed": "The index doesn't cover them.",
-    "index_values_pending": "The index hasn't read them yet."
+    "index_values_pending": "The index hasn't read them yet.",
+    "drop_menu_copy": "Copy here",
+    "drop_menu_move": "Move here",
+    "duplicates_so_far_one": "{0:N0} group so far, more may come · compared {1:N0} of {2:N0} files",
+    "duplicates_so_far_other": "{0:N0} groups so far, more may come · compared {1:N0} of {2:N0} files"
   },
   "tabs": {
     "left_strip": "Left folder tabs",
@@ -363,7 +370,17 @@
     "locked_tip": "{0} (locked)",
     "name": "Name",
     "name_key": "N",
-    "rename_tip": "Show this name on the tab. With no name, the tab shows its folder’s name."
+    "rename_tip": "Show this name on the tab. With no name, the tab shows its folder’s name.",
+    "returns_tip": "{0} (returns to this folder when shown again)",
+    "returns_away_tip": "{0} (returns to {1} when shown again)",
+    "file_name": "Folder tabs",
+    "file_type": "Folder tabs",
+    "save_failed": "Couldn’t save the tabs to {0}: {1}",
+    "load_failed": "Couldn’t read {0}: {1} No tab changed.",
+    "load_too_large": "{0} is too large to be a tab file. No tab changed.",
+    "load_no_tabs": "{0} holds no folder tabs that pSyCo can read. No tab changed.",
+    "load_left_out_one": "{0:N0} tab in {1} couldn’t be read and was left out.",
+    "load_left_out_other": "{0:N0} tabs in {1} couldn’t be read and were left out."
   },
   "folder_tree": {
     "filter": "Filter",
@@ -439,7 +456,14 @@
     "folder_size": "Folder",
     "date_today": "Today {0}",
     "date_yesterday": "Yesterday {0}",
-    "date_tomorrow": "Tomorrow {0}"
+    "date_tomorrow": "Tomorrow {0}",
+    "date_now": "Now",
+    "date_minutes_ago": "{0} min ago",
+    "date_in_minutes": "In {0} min",
+    "date_hours_ago": "{0} hr ago",
+    "date_in_hours": "In {0} hr",
+    "date_yesterday_short": "Yesterday",
+    "date_tomorrow_short": "Tomorrow"
   },
   "operations": {
     "pause": "Pause",
@@ -630,7 +654,8 @@
     "archive_unreadable": "Couldn’t read “{0}”.",
     "interrupted_filter": "Only files of this type: {0}",
     "left_source_after_comparison_one": "{0:N0} listed item was no longer in the source, so it was not copied",
-    "left_source_after_comparison_other": "{0:N0} listed items were no longer in the source, so they were not copied"
+    "left_source_after_comparison_other": "{0:N0} listed items were no longer in the source, so they were not copied",
+    "left_out_by_mask": "{0:N0} left out by Files to unpack"
   },
   "outcomes": {
     "replacement": "A file with this name exists",
@@ -817,7 +842,10 @@
     "encrypted": "The archive is encrypted. pSyCo keeps the password only while the archive is open.",
     "wrong_password": "This password doesn’t open the archive. Try again.",
     "open_tip": "Open the archive with this password",
-    "enter_password": "Enter the password."
+    "enter_password": "Enter the password.",
+    "files_to_unpack": "Files to unpack",
+    "files_to_unpack_key": "F",
+    "files_to_unpack_tip": "Separate names with a semicolon. Names after | are left out, and a name ending in \\ is a folder: *.txt;*.md|draft*;old\\ Only the folders that receive a file are created."
   },
   "attributes": {
     "title_named": "Attributes of “{0}”",
@@ -889,7 +917,7 @@
     "same_content": "Same content",
     "same_content_key": "C",
     "same_content_tip": "Reads the files that share a size, so the copies are certainly the same. Empty files are left out.",
-    "find_tip": "Show the files of this folder and its subfolders that have a copy, the copies of each file together",
+    "find_tip": "Show the files of the chosen folders and their subfolders that have a copy, the copies of each file together",
     "enter_folder": "Enter a folder’s full path.",
     "choose_shared": "Choose what the copies share.",
     "select_detail": "Marks the other copies of each group. Nothing is deleted until you press Delete.",
@@ -901,7 +929,17 @@
     "keep_in_folder": "The copies in a folder",
     "keep_folder_tip": "Copies in this folder and its subfolders stay. A group with no copy here keeps its newest.",
     "select": "Select",
-    "select_tip": "Mark every copy but the kept ones in each group"
+    "select_tip": "Mark every copy but the kept ones in each group",
+    "search_in": "Search in",
+    "search_in_key": "I",
+    "search_in_tip": "The folders searched with their subfolders. Separate folders with a semicolon (;). A folder inside another one is searched once.",
+    "browse_folder": "Browse for a folder to search",
+    "browse_folder_tip": "Choose a folder and add it to the folders searched",
+    "not_full_path": "“{0}” isn’t a folder’s full path.",
+    "keep_largest": "The largest copy",
+    "keep_smallest": "The smallest copy",
+    "keep_unmatched": "The copies whose names don’t match",
+    "keep_unmatched_tip": "Copies whose names match are marked. A group whose every name matches keeps its newest copy. Separate names with a semicolon; names after | are left out."
   },
   "updates": {
     "checking": "Asking github.com for the latest release of pSyCo…",
@@ -1720,7 +1758,16 @@
     "index_service": "Index service",
     "date_relative": "Today and Yesterday by name",
     "verify_copies": "Verify copies",
-    "verify_copies_description": "Copy and Move start with Verify on, which reads each copy back and takes about twice as long."
+    "verify_copies_description": "Copy and Move start with Verify on, which reads each copy back and takes about twice as long.",
+    "search": "Search",
+    "search_box": "Search box",
+    "search_as_you_type": "Search as you type",
+    "search_as_you_type_description": "When it is off, Enter in the search box runs the search.",
+    "show_everything_when_empty": "Show every file and folder when the box is empty",
+    "select_query_on_click": "Select the text when the box is clicked",
+    "select_query_on_activation": "Select the text when switching to pSyCo",
+    "mask_selects_folders": "Select by mask includes folders",
+    "mask_selects_folders_description": "When it is off, Select leaves folders as they are. Unselect always clears matching folders."
   },
   "shortcuts": {
     "filter_placeholder": "Filter by name or key",

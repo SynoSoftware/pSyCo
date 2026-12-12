@@ -103,14 +103,15 @@ public sealed partial class MainWindow : Window
                             ChecksumWindow.Open(activity, file, tab, this, expected);
                     }),
                 CopyToSameFolder = _operations.CopyToSameFolderAsync,
-                ViewArchiveFile = (archive, entry) =>
-                    ViewerWindow.Open(Path.Join(archive.Path, entry), this, new ArchiveFile(archive, entry, viewFolder)),
+                ViewArchiveFiles = (archive, files, index) =>
+                    ViewerWindow.Open(files, index, this, new ViewedArchive(archive, viewFolder)),
                 Unpack = _operations.UnpackAsync,
                 Pack = _operations.PackAsync,
                 TestArchives = _operations.TestArchivesAsync,
                 FocusPathBar = FocusPathBar,
                 RequestTabName = _dialogs.EditTabNameAsync,
                 ShowTabList = () => _commander.ShowTabList(),
+                TabFile = new TabFile(commander, ShowNoticeAsync, PickTabFileAsync),
                 ShowFolderTree = ShowFolderTreeAsync,
                 FindDuplicates = tab => _operations.FindDuplicatesAsync(tab, _dialogs.EditDuplicateSearchAsync),
                 RequestDuplicateKeep = _dialogs.EditDuplicateKeepAsync,
@@ -153,6 +154,12 @@ public sealed partial class MainWindow : Window
         ViewerWindow.Placement = state.ViewerPlacement;
         ViewModels.CompareDocument.Choices = state.Compare;
         AppWindow.Closing += OnClosing;
+        Activated += (sender, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated && _model.Page == PageId.Search &&
+                _preferences.Current.SelectQueryOnActivation)
+                _search?.FocusQuery();
+        };
     }
 
     private void OnLoaded(object sender, RoutedEventArgs args)
@@ -268,6 +275,7 @@ public sealed partial class MainWindow : Window
                 // Only a folder tab's menu shows it, as in Total Commander.
                 case CommandId.CloseOtherTabs:
                 case CommandId.LockTab:
+                case CommandId.LockTabAllowingFolderChanges:
                 case CommandId.RenameTab:
                     break;
                 case CommandId.NewTab:
@@ -462,7 +470,7 @@ public sealed partial class MainWindow : Window
         or CommandId.OpenWith or CommandId.CopyToSameFolder
         or CommandId.CreateChecksums
         or CommandId.Pack or CommandId.Unpack
-        or CommandId.RenameTab
+        or CommandId.RenameTab or CommandId.SaveTabs or CommandId.LoadTabs
         or CommandId.FindDuplicates or CommandId.SelectDuplicates
         ? Strings.Caption(id) + "…" : Strings.Caption(id);
 
@@ -506,12 +514,12 @@ public sealed partial class MainWindow : Window
             FillLanguageItems(menu.Items, "Language");
     }
 
-    /// <summary>Lock tab with a check that shows whether the tab the menu acts on is locked.</summary>
-    private ToggleMenuFlyoutItem LockItem(Command command) => new()
+    /// <summary>A lock of the tab menu, checked when the tab the menu acts on has that lock, as in Total Commander.</summary>
+    private ToggleMenuFlyoutItem LockItem(Command command, TabLock kind) => new()
     {
         Command = command,
         Text = Strings.Caption(command.Id),
-        IsChecked = _model.Commander.ActiveTab.IsLocked,
+        IsChecked = _model.Commander.ActiveTab.Lock == kind,
     };
 
     /// <summary>The menu of a panel's rows.</summary>
@@ -528,7 +536,9 @@ public sealed partial class MainWindow : Window
     private void ShowTabMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
     [
         CommandId.NewTab, null,
-        CommandId.LockTab, CommandId.RenameTab, null,
+        CommandId.LockTab, CommandId.LockTabAllowingFolderChanges, CommandId.RenameTab, null,
+        CommandId.MoveTabToOtherPanel, CommandId.CopyTabToOtherPanel, null,
+        CommandId.SaveTabs, CommandId.LoadTabs, null,
         CommandId.CloseTab, CommandId.CloseOtherTabs, CommandId.ReopenClosedTab,
     ]);
 
@@ -562,7 +572,12 @@ public sealed partial class MainWindow : Window
             }
             if (shortcuts.All.FirstOrDefault(command => command.Id == known) is not { } command)
                 continue;
-            var item = known == CommandId.LockTab ? LockItem(command) : MenuItem(command);
+            MenuFlyoutItem item = known switch
+            {
+                CommandId.LockTab => LockItem(command, TabLock.Locked),
+                CommandId.LockTabAllowingFolderChanges => LockItem(command, TabLock.FolderChangesAllowed),
+                _ => MenuItem(command),
+            };
             item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(shortcuts.PrimaryShortcut(command));
             menu.Items.Add(item);
         }

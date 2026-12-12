@@ -97,7 +97,12 @@
     "find_duplicates": "Yinelenenleri bul",
     "select_duplicates": "Yinelenenleri seç",
     "check_for_updates": "Güncelleştirmeleri denetle",
-    "inspector": "Denetçi"
+    "inspector": "Denetçi",
+    "lock_tab_allowing_folder_changes": "Sekmeyi kilitle, klasör değişikliğine izin ver",
+    "move_tab_to_other_panel": "Sekmeyi diğer panele taşı",
+    "copy_tab_to_other_panel": "Sekmeyi diğer panele kopyala",
+    "save_tabs": "Sekmeleri dosyaya kaydet",
+    "load_tabs": "Sekmeleri dosyadan yükle"
   },
   "menu": {
     "file": "Dosya",
@@ -298,8 +303,6 @@
     "esc_shows_folder": "Esc klasörü gösterir",
     "esc_shows_folder_branch": "Esc veya Ctrl+B klasörü gösterir",
     "duplicates_listing": "Yinelenenler bulunuyor, {0:N0} dosya listelendi",
-    "duplicates_comparing_one": "{2:N0} dosyadan {1:N0} tanesi karşılaştırılıyor · {0:N0} grup bulundu",
-    "duplicates_comparing_other": "{2:N0} dosyadan {1:N0} tanesi karşılaştırılıyor · {0:N0} grup bulundu",
     "duplicates_found_one": "Yinelenenler: {0:N0} grup",
     "duplicates_found_other": "Yinelenenler: {0:N0} grup",
     "duplicates_stopped_one": "Yinelenenler, durduruldu: {0:N0} grup bulundu",
@@ -355,7 +358,11 @@
     "index_values_missing_one": "{0:N0} girdi dizinden bir değer göstermiyor. {1}",
     "index_values_missing_other": "{0:N0} girdi dizinden bir değer göstermiyor. {1}",
     "index_values_not_indexed": "Dizin bunları kapsamıyor.",
-    "index_values_pending": "Dizin bunları henüz okumadı."
+    "index_values_pending": "Dizin bunları henüz okumadı.",
+    "drop_menu_copy": "Buraya kopyala",
+    "drop_menu_move": "Buraya taşı",
+    "duplicates_so_far_one": "Şu ana kadar {0:N0} grup, daha fazlası gelebilir · {2:N0} dosyadan {1:N0} tanesi karşılaştırıldı",
+    "duplicates_so_far_other": "Şu ana kadar {0:N0} grup, daha fazlası gelebilir · {2:N0} dosyadan {1:N0} tanesi karşılaştırıldı"
   },
   "tabs": {
     "left_strip": "Sol klasör sekmeleri",
@@ -363,7 +370,17 @@
     "locked_tip": "{0} (kilitli)",
     "name": "Ad",
     "name_key": "A",
-    "rename_tip": "Bu adı sekmede göster. Ad yoksa sekme kendi klasörünün adını gösterir."
+    "rename_tip": "Bu adı sekmede göster. Ad yoksa sekme kendi klasörünün adını gösterir.",
+    "returns_tip": "{0} (yeniden gösterildiğinde bu klasöre döner)",
+    "returns_away_tip": "{0} (yeniden gösterildiğinde şu klasöre döner: {1})",
+    "file_name": "Klasör sekmeleri",
+    "file_type": "Klasör sekmeleri",
+    "save_failed": "Sekmeler {0} dosyasına kaydedilemedi: {1}",
+    "load_failed": "{0} okunamadı: {1} Hiçbir sekme değişmedi.",
+    "load_too_large": "{0} bir sekme dosyası olamayacak kadar büyük. Hiçbir sekme değişmedi.",
+    "load_no_tabs": "{0} dosyasında pSyCo’nun okuyabileceği klasör sekmesi yok. Hiçbir sekme değişmedi.",
+    "load_left_out_one": "{1} dosyasındaki {0:N0} sekme okunamadı ve dışarıda bırakıldı.",
+    "load_left_out_other": "{1} dosyasındaki {0:N0} sekme okunamadı ve dışarıda bırakıldı."
   },
   "folder_tree": {
     "filter": "Filtre",
@@ -439,7 +456,14 @@
     "folder_size": "Klasör",
     "date_today": "Bugün {0}",
     "date_yesterday": "Dün {0}",
-    "date_tomorrow": "Yarın {0}"
+    "date_tomorrow": "Yarın {0}",
+    "date_now": "Şimdi",
+    "date_minutes_ago": "{0} dk önce",
+    "date_in_minutes": "{0} dk sonra",
+    "date_hours_ago": "{0} sa önce",
+    "date_in_hours": "{0} sa sonra",
+    "date_yesterday_short": "Dün",
+    "date_tomorrow_short": "Yarın"
   },
   "operations": {
     "pause": "Duraklat",
@@ -630,7 +654,8 @@
     "archive_unreadable": "“{0}” okunamadı.",
     "interrupted_filter": "Yalnızca bu türdeki dosyalar: {0}",
     "left_source_after_comparison_one": "Listelenen {0:N0} öğe artık kaynakta yoktu, bu yüzden kopyalanmadı",
-    "left_source_after_comparison_other": "Listelenen {0:N0} öğe artık kaynakta yoktu, bu yüzden kopyalanmadı"
+    "left_source_after_comparison_other": "Listelenen {0:N0} öğe artık kaynakta yoktu, bu yüzden kopyalanmadı",
+    "left_out_by_mask": "{0:N0} öğe Ayıklanacak dosyalar alanıyla dışarıda bırakıldı"
   },
   "outcomes": {
     "replacement": "Bu adda bir dosya var",
@@ -817,7 +842,10 @@
     "encrypted": "Arşiv şifreli. pSyCo parolayı yalnızca arşiv açıkken tutar.",
     "wrong_password": "Bu parola arşivi açmıyor. Yeniden deneyin.",
     "open_tip": "Arşivi bu parolayla aç",
-    "enter_password": "Parolayı girin."
+    "enter_password": "Parolayı girin.",
+    "files_to_unpack": "Ayıklanacak dosyalar",
+    "files_to_unpack_key": "D",
+    "files_to_unpack_tip": "Adları noktalı virgülle ayırın. | işaretinden sonraki adlar dışarıda bırakılır ve \\ ile biten bir ad klasördür: *.txt;*.md|draft*;old\\ Yalnızca dosya alan klasörler oluşturulur."
   },
   "attributes": {
     "title_named": "“{0}” öğesinin öznitelikleri",
@@ -889,7 +917,7 @@
     "same_content": "Aynı içerik",
     "same_content_key": "E",
     "same_content_tip": "Boyutu aynı olan dosyaları okur; böylece kopyaların aynı olduğu kesinleşir. Boş dosyalar dışarıda bırakılır.",
-    "find_tip": "Bu klasördeki ve alt klasörlerindeki kopyası olan dosyaları, her dosyanın kopyaları bir arada olacak şekilde göster",
+    "find_tip": "Seçilen klasörlerdeki ve alt klasörlerindeki kopyası olan dosyaları, her dosyanın kopyaları bir arada olacak şekilde göster",
     "enter_folder": "Bir klasörün tam yolunu girin.",
     "choose_shared": "Kopyaların neyinin aynı olacağını seçin.",
     "select_detail": "Her grubun diğer kopyalarını işaretler. Delete tuşuna basana kadar hiçbir şey silinmez.",
@@ -901,7 +929,17 @@
     "keep_in_folder": "Bir klasördeki kopyalar",
     "keep_folder_tip": "Bu klasördeki ve alt klasörlerindeki kopyalar kalır. Burada kopyası olmayan bir grup en yenisini korur.",
     "select": "Seç",
-    "select_tip": "Her grupta korunanlar dışındaki her kopyayı işaretle"
+    "select_tip": "Her grupta korunanlar dışındaki her kopyayı işaretle",
+    "search_in": "Aranacak klasörler",
+    "search_in_key": "A",
+    "search_in_tip": "Alt klasörleriyle birlikte aranan klasörler. Klasörleri noktalı virgülle (;) ayırın. Başka bir klasörün içindeki klasör bir kez aranır.",
+    "browse_folder": "Aranacak klasör için gözat",
+    "browse_folder_tip": "Bir klasör seç ve aranan klasörlere ekle",
+    "not_full_path": "“{0}” bir klasörün tam yolu değil.",
+    "keep_largest": "En büyük kopya",
+    "keep_smallest": "En küçük kopya",
+    "keep_unmatched": "Adları eşleşmeyen kopyalar",
+    "keep_unmatched_tip": "Adları eşleşen kopyalar işaretlenir. Bütün adları eşleşen bir grup en yeni kopyasını korur. Adları noktalı virgülle ayırın; | işaretinden sonraki adlar dışarıda bırakılır."
   },
   "updates": {
     "checking": "En son pSyCo sürümü github.com üzerinden soruluyor…",
@@ -1720,7 +1758,16 @@
     "index_service": "Dizin hizmeti",
     "date_relative": "Bugün ve Dün yazıyla",
     "verify_copies": "Kopyaları doğrula",
-    "verify_copies_description": "Kopyala ve Taşı, Doğrula açık olarak başlar; Doğrula her kopyayı geri okur ve iş yaklaşık iki kat uzun sürer."
+    "verify_copies_description": "Kopyala ve Taşı, Doğrula açık olarak başlar; Doğrula her kopyayı geri okur ve iş yaklaşık iki kat uzun sürer.",
+    "search": "Arama",
+    "search_box": "Arama kutusu",
+    "search_as_you_type": "Yazarken ara",
+    "search_as_you_type_description": "Bu ayar kapalıyken arama kutusunda Enter aramayı başlatır.",
+    "show_everything_when_empty": "Kutu boşken tüm dosyaları ve klasörleri göster",
+    "select_query_on_click": "Kutuya tıklandığında metni seç",
+    "select_query_on_activation": "pSyCo’ya geçildiğinde metni seç",
+    "mask_selects_folders": "Maskeyle seçim klasörleri de kapsar",
+    "mask_selects_folders_description": "Bu ayar kapalıyken Seç klasörleri olduğu gibi bırakır. Seçimi kaldır, eşleşen klasörlerin seçimini her zaman kaldırır."
   },
   "shortcuts": {
     "filter_placeholder": "Ada veya tuşa göre filtrele",

@@ -97,7 +97,12 @@
     "find_duplicates": "Buscar duplicados",
     "select_duplicates": "Seleccionar duplicados",
     "check_for_updates": "Buscar actualizaciones",
-    "inspector": "Inspector"
+    "inspector": "Inspector",
+    "lock_tab_allowing_folder_changes": "Bloquear pestaña, permitir cambiar de carpeta",
+    "move_tab_to_other_panel": "Mover pestaña al otro panel",
+    "copy_tab_to_other_panel": "Copiar pestaña al otro panel",
+    "save_tabs": "Guardar pestañas en archivo",
+    "load_tabs": "Cargar pestañas desde archivo"
   },
   "menu": {
     "file": "Archivo",
@@ -298,8 +303,6 @@
     "esc_shows_folder": "Esc muestra la carpeta",
     "esc_shows_folder_branch": "Esc o Ctrl+B muestra la carpeta",
     "duplicates_listing": "Buscando duplicados, {0:N0} archivos listados",
-    "duplicates_comparing_one": "Comparando {1:N0} de {2:N0} archivos · {0:N0} grupo encontrado",
-    "duplicates_comparing_other": "Comparando {1:N0} de {2:N0} archivos · {0:N0} grupos encontrados",
     "duplicates_found_one": "Duplicados: {0:N0} grupo",
     "duplicates_found_other": "Duplicados: {0:N0} grupos",
     "duplicates_stopped_one": "Duplicados, detenido: {0:N0} grupo encontrado",
@@ -355,7 +358,11 @@
     "index_values_missing_one": "{0:N0} entrada no muestra ningún valor del índice. {1}",
     "index_values_missing_other": "{0:N0} entradas no muestran ningún valor del índice. {1}",
     "index_values_not_indexed": "El índice no las abarca.",
-    "index_values_pending": "El índice aún no las ha leído."
+    "index_values_pending": "El índice aún no las ha leído.",
+    "drop_menu_copy": "Copiar aquí",
+    "drop_menu_move": "Mover aquí",
+    "duplicates_so_far_one": "{0:N0} grupo hasta ahora, puede haber más · comparados {1:N0} de {2:N0} archivos",
+    "duplicates_so_far_other": "{0:N0} grupos hasta ahora, puede haber más · comparados {1:N0} de {2:N0} archivos"
   },
   "tabs": {
     "left_strip": "Pestañas del panel izquierdo",
@@ -363,7 +370,17 @@
     "locked_tip": "{0} (bloqueada)",
     "name": "Nombre",
     "name_key": "N",
-    "rename_tip": "Mostrar este nombre en la pestaña. Sin nombre, la pestaña muestra el nombre de su carpeta."
+    "rename_tip": "Mostrar este nombre en la pestaña. Sin nombre, la pestaña muestra el nombre de su carpeta.",
+    "returns_tip": "{0} (vuelve a esta carpeta cuando se muestra de nuevo)",
+    "returns_away_tip": "{0} (vuelve a {1} cuando se muestra de nuevo)",
+    "file_name": "Pestañas de carpetas",
+    "file_type": "Pestañas de carpetas",
+    "save_failed": "No se pudieron guardar las pestañas en {0}: {1}",
+    "load_failed": "No se pudo leer {0}: {1} No cambió ninguna pestaña.",
+    "load_too_large": "{0} es demasiado grande para ser un archivo de pestañas. No cambió ninguna pestaña.",
+    "load_no_tabs": "{0} no contiene pestañas de carpetas que pSyCo pueda leer. No cambió ninguna pestaña.",
+    "load_left_out_one": "No se pudo leer {0:N0} pestaña de {1} y se excluyó.",
+    "load_left_out_other": "No se pudieron leer {0:N0} pestañas de {1} y se excluyeron."
   },
   "folder_tree": {
     "filter": "Filtro",
@@ -439,7 +456,14 @@
     "folder_size": "Carpeta",
     "date_today": "Hoy {0}",
     "date_yesterday": "Ayer {0}",
-    "date_tomorrow": "Mañana {0}"
+    "date_tomorrow": "Mañana {0}",
+    "date_now": "Ahora",
+    "date_minutes_ago": "Hace {0} min",
+    "date_in_minutes": "En {0} min",
+    "date_hours_ago": "Hace {0} h",
+    "date_in_hours": "En {0} h",
+    "date_yesterday_short": "Ayer",
+    "date_tomorrow_short": "Mañana"
   },
   "operations": {
     "pause": "Pausar",
@@ -630,7 +654,8 @@
     "archive_unreadable": "No se pudo leer «{0}».",
     "interrupted_filter": "Solo archivos de este tipo: {0}",
     "left_source_after_comparison_one": "{0:N0} elemento de la lista ya no estaba en el origen, así que no se copió",
-    "left_source_after_comparison_other": "{0:N0} elementos de la lista ya no estaban en el origen, así que no se copiaron"
+    "left_source_after_comparison_other": "{0:N0} elementos de la lista ya no estaban en el origen, así que no se copiaron",
+    "left_out_by_mask": "{0:N0} excluidos por Archivos que extraer"
   },
   "outcomes": {
     "replacement": "Ya existe un archivo con este nombre",
@@ -817,7 +842,10 @@
     "encrypted": "El archivo comprimido está cifrado. pSyCo conserva la contraseña solo mientras el archivo comprimido está abierto.",
     "wrong_password": "Esta contraseña no abre el archivo comprimido. Vuelve a intentarlo.",
     "open_tip": "Abrir el archivo comprimido con esta contraseña",
-    "enter_password": "Escribe la contraseña."
+    "enter_password": "Escribe la contraseña.",
+    "files_to_unpack": "Archivos que extraer",
+    "files_to_unpack_key": "R",
+    "files_to_unpack_tip": "Separa los nombres con punto y coma. Los nombres después de | se excluyen, y un nombre que termina en \\ es una carpeta: *.txt;*.md|draft*;old\\ Solo se crean las carpetas que reciben un archivo."
   },
   "attributes": {
     "title_named": "Atributos de «{0}»",
@@ -889,7 +917,7 @@
     "same_content": "Mismo contenido",
     "same_content_key": "C",
     "same_content_tip": "Lee los archivos que comparten tamaño, así que las copias son con certeza iguales. Los archivos vacíos se excluyen.",
-    "find_tip": "Mostrar los archivos de esta carpeta y sus subcarpetas que tienen una copia, con las copias de cada archivo juntas",
+    "find_tip": "Mostrar los archivos de las carpetas elegidas y sus subcarpetas que tienen una copia, con las copias de cada archivo juntas",
     "enter_folder": "Escribe la ruta completa de una carpeta.",
     "choose_shared": "Elige qué comparten las copias.",
     "select_detail": "Marca las demás copias de cada grupo. No se elimina nada hasta que presiones Supr.",
@@ -901,7 +929,17 @@
     "keep_in_folder": "Las copias de una carpeta",
     "keep_folder_tip": "Las copias de esta carpeta y sus subcarpetas se quedan. Un grupo sin ninguna copia aquí conserva la más reciente.",
     "select": "Seleccionar",
-    "select_tip": "Marcar todas las copias de cada grupo menos las conservadas"
+    "select_tip": "Marcar todas las copias de cada grupo menos las conservadas",
+    "search_in": "Buscar en",
+    "search_in_key": "B",
+    "search_in_tip": "Las carpetas en las que se busca, con sus subcarpetas. Separa las carpetas con punto y coma (;). En una carpeta que está dentro de otra se busca una sola vez.",
+    "browse_folder": "Examinar una carpeta en la que buscar",
+    "browse_folder_tip": "Elegir una carpeta y agregarla a las carpetas en las que se busca",
+    "not_full_path": "«{0}» no es la ruta completa de una carpeta.",
+    "keep_largest": "La copia más grande",
+    "keep_smallest": "La copia más pequeña",
+    "keep_unmatched": "Las copias cuyos nombres no coinciden",
+    "keep_unmatched_tip": "Se marcan las copias cuyos nombres coinciden. Un grupo en el que coinciden todos los nombres conserva su copia más reciente. Separa los nombres con punto y coma; los nombres después de | se excluyen."
   },
   "updates": {
     "checking": "Preguntando a github.com por la última versión de pSyCo…",
@@ -1720,7 +1758,16 @@
     "index_service": "Servicio de indexación",
     "date_relative": "Hoy y Ayer por su nombre",
     "verify_copies": "Verificar copias",
-    "verify_copies_description": "Copiar y Mover empiezan con Verificar activado, que vuelve a leer cada copia y tarda aproximadamente el doble."
+    "verify_copies_description": "Copiar y Mover empiezan con Verificar activado, que vuelve a leer cada copia y tarda aproximadamente el doble.",
+    "search": "Búsqueda",
+    "search_box": "Cuadro de búsqueda",
+    "search_as_you_type": "Buscar mientras escribes",
+    "search_as_you_type_description": "Cuando está desactivado, Entrar en el cuadro de búsqueda inicia la búsqueda.",
+    "show_everything_when_empty": "Mostrar todos los archivos y carpetas cuando el cuadro está vacío",
+    "select_query_on_click": "Seleccionar el texto al hacer clic en el cuadro",
+    "select_query_on_activation": "Seleccionar el texto al cambiar a pSyCo",
+    "mask_selects_folders": "Seleccionar por máscara incluye carpetas",
+    "mask_selects_folders_description": "Cuando está desactivado, Seleccionar deja las carpetas como están. Deseleccionar siempre quita la selección de las carpetas que coinciden."
   },
   "shortcuts": {
     "filter_placeholder": "Filtrar por nombre o tecla",

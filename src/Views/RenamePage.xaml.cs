@@ -704,7 +704,7 @@ public sealed partial class RenamePage : UserControl
 
         private void FindEditor()
         {
-            if (Editor is not null || Descendant<TextBox>(Box) is not { } editor)
+            if (Editor is not null || VisualTree.Descendant<TextBox>(Box) is not { } editor)
                 return;
             Editor = editor;
             editor.IsSpellCheckEnabled = false;
@@ -733,17 +733,6 @@ public sealed partial class RenamePage : UserControl
             Box.SelectedIndex = -1;
             if (Editor is { } editor && editor.Text != chosen)
                 editor.Text = chosen;
-        }
-
-        private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
-        {
-            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
-            {
-                var child = VisualTreeHelper.GetChild(root, index);
-                if ((child as T ?? Descendant<T>(child)) is { } found)
-                    return found;
-            }
-            return null;
         }
     }
 }

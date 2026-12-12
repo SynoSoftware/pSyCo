@@ -60,8 +60,8 @@ public sealed class ViewStateFile(string directory)
                 RightActiveTabIndex = rightActiveTab,
                 LeftTabName = ReadTabName(Read(root, "leftTabName")),
                 RightTabName = ReadTabName(Read(root, "rightTabName")),
-                LeftTabLocked = Read(root, "leftTabLocked").ValueKind == JsonValueKind.True,
-                RightTabLocked = Read(root, "rightTabLocked").ValueKind == JsonValueKind.True,
+                LeftTabLock = ReadLock(root, "leftTabLock", "leftTabLocked"),
+                RightTabLock = ReadLock(root, "rightTabLock", "rightTabLocked"),
                 Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
@@ -234,8 +234,18 @@ public sealed class ViewStateFile(string directory)
         return order.Count == 0 && shown.Count == 0 ? null : new PanelColumns(order.ToImmutable(), shown.ToImmutable());
     }
 
-    /// <summary>An unreadable tab leaves out only itself, and the shown tab keeps its place among the tabs that remain.</summary>
-    private static (ImmutableArray<SavedTab> Tabs, int ActiveIndex) ReadTabs(JsonElement array, JsonElement activeIndex)
+    /// <summary>
+    /// A tab's lock by its name; a file saved before tabs had two lock kinds holds only the boolean, true for
+    /// <see cref="TabLock.Locked"/>. An unknown name reads as no lock.
+    /// </summary>
+    private static TabLock ReadLock(JsonElement parent, string name, string earlierName) =>
+        ReadName(Read(parent, name), Read(parent, earlierName).ValueKind == JsonValueKind.True ? TabLock.Locked : TabLock.None);
+
+    /// <summary>
+    /// An unreadable tab leaves out only itself, and the shown tab keeps its place among the tabs that remain. A tab file
+    /// reads its tabs here too.
+    /// </summary>
+    internal static (ImmutableArray<SavedTab> Tabs, int ActiveIndex) ReadTabs(JsonElement array, JsonElement activeIndex)
     {
         if (array.ValueKind != JsonValueKind.Array)
             return ([], 0);
@@ -252,7 +262,7 @@ public sealed class ViewStateFile(string directory)
                 Path.IsPathFullyQualified(folder))
             {
                 tabs.Add(new SavedTab(folder, ReadSort(Read(value, "sort")), ReadColumns(Read(value, "columns")),
-                    ReadTabName(Read(value, "name")), Read(value, "locked").ValueKind == JsonValueKind.True));
+                    ReadTabName(Read(value, "name")), ReadLock(value, "lock", "locked")));
                 if (position < saved)
                     before++;
             }
@@ -344,8 +354,8 @@ public sealed class ViewStateFile(string directory)
         writer.WriteNumber("rightActiveTabIndex", state.RightActiveTabIndex);
         WriteFolder(writer, "leftTabName", state.LeftTabName);
         WriteFolder(writer, "rightTabName", state.RightTabName);
-        writer.WriteBoolean("leftTabLocked", state.LeftTabLocked);
-        writer.WriteBoolean("rightTabLocked", state.RightTabLocked);
+        writer.WriteString("leftTabLock", state.LeftTabLock.ToString());
+        writer.WriteString("rightTabLock", state.RightTabLock.ToString());
         WriteFolders(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
         writer.WriteStartObject("searchInspector");
@@ -439,7 +449,7 @@ public sealed class ViewStateFile(string directory)
         writer.WriteEndObject();
     }
 
-    private static void WriteTabs(Utf8JsonWriter writer, string name, ImmutableArray<SavedTab> tabs)
+    internal static void WriteTabs(Utf8JsonWriter writer, string name, ImmutableArray<SavedTab> tabs)
     {
         if (tabs.IsEmpty)
             return;
@@ -452,8 +462,8 @@ public sealed class ViewStateFile(string directory)
             WriteSort(writer, "sort", tab.Sort);
             WriteColumns(writer, "columns", tab.Columns);
             WriteFolder(writer, "name", tab.Name);
-            if (tab.IsLocked)
-                writer.WriteBoolean("locked", true);
+            if (tab.Lock != TabLock.None)
+                writer.WriteString("lock", tab.Lock.ToString());
             writer.WriteEndObject();
         }
         writer.WriteEndArray();

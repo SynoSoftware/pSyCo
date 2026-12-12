@@ -34,6 +34,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private PanelStatus? _editMessage;
     private PanelStatus? _sizeMessage;
     private EntrySort? _sort;
+    // The folder's order while duplicates stand in group order.
+    private EntrySort? _folderSort;
     private PanelColumns? _columns;
     private bool _isClosed;
     private int _freeSpaceRead;
@@ -61,8 +63,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
     }
 
-    /// <summary>The order kept across restarts and given to a new tab. Group order belongs to the results of Find duplicates, so it is not kept.</summary>
-    internal EntrySort? SavedSort => Sort is { Column: EntryColumn.Group } ? null : Sort;
+    /// <summary>
+    /// The order kept across restarts and given to a new tab. While duplicates show, the panel stands in group order,
+    /// which belongs to the results, so the folder's own order is kept.
+    /// </summary>
+    internal EntrySort? SavedSort => _search is { Kind: PanelSearchKind.Duplicates } ? _folderSort : Sort;
 
     internal PanelColumns? Columns
     {
@@ -128,11 +133,19 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>The name the person gave the tab; null shows its folder's name.</summary>
     internal string? Name { get; private set; }
 
-    /// <summary>
-    /// Whether the tab is locked, as Total Commander's "Lock this tab": it does not close, and a move to another folder
-    /// opens that folder in a new tab instead.
-    /// </summary>
-    internal bool IsLocked { get; private set; }
+    /// <summary>How the tab is locked. A locked tab of either kind does not close.</summary>
+    internal TabLock Lock { get; private set; }
+    internal bool IsLocked => Lock != TabLock.None;
+
+    /// <summary>The folder a tab locked with folder changes allowed returns to; null for the other locks.</summary>
+    internal string? LockedFolder { get; private set; }
+
+    /// <summary>The folder the view state and a tab file keep: the locked folder, where the tab returns, or else its folder.</summary>
+    internal string SavedFolder => LockedFolder ?? Path;
+
+    // Another tab of the side showed in this tab's place, so a tab locked with folder changes allowed returns to its
+    // locked folder when it shows again.
+    private bool _returnsToLockedFolder;
 
     /// <summary>Opens a new tab beside this locked tab for the folder that a move asks for; the commander supplies it.</summary>
     internal Func<Tab, string, Tab>? OpenBeside { get; init; }
@@ -145,26 +158,65 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         PropertyChanged?.Invoke(this, new(nameof(Name)));
     }
 
-    internal void SetLocked(bool locked)
+    /// <param name="lockedFolder">
+    /// Where a tab locked with folder changes allowed returns; null locks it to the folder it shows.
+    /// </param>
+    internal void SetLock(TabLock kind, string? lockedFolder = null)
     {
-        if (locked == IsLocked)
+        var folder = kind == TabLock.FolderChangesAllowed ? lockedFolder ?? Path : null;
+        if (kind == Lock && folder == LockedFolder)
             return;
-        IsLocked = locked;
-        PropertyChanged?.Invoke(this, new(nameof(IsLocked)));
+        Lock = kind;
+        LockedFolder = folder;
+        PropertyChanged?.Invoke(this, new(nameof(Lock)));
+    }
+
+    /// <summary>
+    /// Another tab of the side shows in this tab's place. As in Total Commander, a tab locked with folder changes allowed
+    /// returns to its locked folder when it shows again; a page change or a cover that hides the tab does not count.
+    /// </summary>
+    internal void Hide()
+    {
+        SetActive(false);
+        _returnsToLockedFolder = Lock == TabLock.FolderChangesAllowed;
+    }
+
+    /// <summary>The locked folder that the tab returns to as it shows; null when it reads its own folder again.</summary>
+    private string? TakeReturn()
+    {
+        var returns = _returnsToLockedFolder;
+        _returnsToLockedFolder = false;
+        return returns && LockedFolder is { } folder && !IsAt(folder) ? folder : null;
+    }
+
+    /// <summary>
+    /// Shows the locked folder again. When it cannot be opened, the tab reads its own folder again and its status line
+    /// keeps the reason, so the listing stays usable and the person learns why the tab did not return.
+    /// </summary>
+    private async Task ReturnToLockedFolderAsync(string folder)
+    {
+        if (await NavigateAsync(folder) || _isClosed || !IsActive || _request is not null)
+            return;
+        var failure = _listingMessage;
+        if (await NavigateAsync(new FolderLocation(Path), HistoryIndex >= 0 ? HistoryIndex : null) &&
+            failure is not null && _listingMessage is null)
+            SetStatus(ref _listingMessage, failure);
     }
 
     /// <summary>The new tab that takes a move to another folder from this locked tab; null when the move stays here.</summary>
     private Tab? Redirect(FolderLocation place)
     {
-        if (!IsLocked || _visit is null || _isClosed || OpenBeside is not { } open)
+        if (Lock != TabLock.Locked || _visit is null || _isClosed || OpenBeside is not { } open)
             return null;
         // A relative path, as the command line's cd gives, is always another folder or the same one; a new tab is harmless.
         var path = System.IO.Path.IsPathFullyQualified(place.Path) ? place.Path : null;
-        if (path is not null && string.Equals(System.IO.Path.TrimEndingDirectorySeparator(path),
-                System.IO.Path.TrimEndingDirectorySeparator(Path), StringComparison.OrdinalIgnoreCase))
+        if (path is not null && IsAt(path))
             return null;
         return open(this, path ?? Path);
     }
+
+    private bool IsAt(string folder) => string.Equals(System.IO.Path.TrimEndingDirectorySeparator(folder),
+        System.IO.Path.TrimEndingDirectorySeparator(Path), StringComparison.OrdinalIgnoreCase);
 
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler? HistoryChanged;
@@ -260,6 +312,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             historyIndex: null);
     }
 
+    /// <summary>Shows the content of the archive file at <paramref name="file"/>, as Enter on it does.</summary>
+    internal Task<bool> OpenArchiveAsync(string file) =>
+        NavigateAsync(new FolderLocation(file) { OpensArchive = ArchiveRequest.ByExtension }, historyIndex: null);
+
     /// <summary>The archive the panel shows a folder of; null for a folder on disk.</summary>
     internal OpenedArchive? Archive => _visit?.Folder.Archive;
 
@@ -327,12 +383,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal Task FindAsync(string text) =>
         _visit is null || _isClosed ? Task.CompletedTask : ShowAsync(PanelSearch.Find(text, Path, ReturnTo()));
 
-    /// <summary>Shows the groups of duplicate files below <paramref name="folder"/> in place of the panel's folder. A new
-    /// search replaces the one before.</summary>
+    /// <summary>Shows the groups of duplicate files below <paramref name="folders"/> in place of the panel's folder, each
+    /// group as soon as it is confirmed. A new search replaces the one before.</summary>
     /// <param name="start">Starts the engine's search with the stop token; null when file operations can't start.</param>
-    internal Task FindDuplicatesAsync(string folder,
-        Func<CancellationToken, Task<Operation<DuplicateProgress, DuplicateReport>?>> start) =>
-        _visit is null || _isClosed ? Task.CompletedTask : ShowAsync(PanelSearch.Duplicates(folder, ReturnTo(), start));
+    internal Task FindDuplicatesAsync(IReadOnlyList<string> folders, Func<CancellationToken, Task<DuplicateFinding?>> start) =>
+        _visit is null || _isClosed ? Task.CompletedTask : ShowAsync(PanelSearch.Duplicates(folders, ReturnTo(), start));
 
     /// <summary>
     /// Shows every file below the panel's folder, Total Commander's branch view; in the branch view, shows a folder
@@ -360,15 +415,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private async Task ShowAsync(PanelSearch search)
     {
         ReplaceSearch(search);
-        search.Changed += () =>
+        search.Changed += rowsChanged =>
         {
             if (_search != search)
                 return;
-            _shown = Filtered(Listed, _filter);
-            PropertyChanged?.Invoke(this, new(nameof(Rows)));
+            if (rowsChanged)
+            {
+                _shown = Filtered(Listed, _filter);
+                PropertyChanged?.Invoke(this, new(nameof(Rows)));
+            }
             PropertyChanged?.Invoke(this, new(nameof(Search)));
             // A Move, a Delete or a rename can take the cursor's row out of the list.
-            if (_search == search && _current is { } cursor && !search.Holds(cursor))
+            if (rowsChanged && _search == search && _current is { } cursor && !search.Holds(cursor))
             {
                 _current = null;
                 PropertyChanged?.Invoke(this, new(nameof(Current)));
@@ -402,6 +460,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private void ReplaceSearch(PanelSearch? search)
     {
         var previous = _search;
+        if (search is { Kind: PanelSearchKind.Duplicates } && previous is not { Kind: PanelSearchKind.Duplicates })
+            _folderSort = Sort;
         _search = search;
         previous?.Stop();
         _quickSearch?.Close();
@@ -435,8 +495,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         IsActive = active;
         if (active)
         {
+            var lockedFolder = TakeReturn();
             if (_search is null)
-                _ = Work.ObserveAsync(ReadAgainAsync(reveal: null));
+                _ = Work.ObserveAsync(lockedFolder is null ? ReadAgainAsync(reveal: null) : ReturnToLockedFolderAsync(lockedFolder));
             return;
         }
 
@@ -638,8 +699,16 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         RequestMarks(marks);
     }
 
+    /// <summary>
+    /// Select by mask also marks the folders whose names match; off, it leaves folders as they are. The window sets it
+    /// from the settings. Unselect by mask always takes matching folders out, as in gozler-ui, because a folder left
+    /// marked would be deleted by the next Delete with the rest.
+    /// </summary>
+    internal static bool MaskSelectsFolders { get; set; } = true;
+
     /// <summary>Adds the rows whose names match <paramref name="mask"/> to the marks, or takes them out.</summary>
-    internal void MarkMatching(NameMask mask, bool select) => Mark(row => mask.Matches(row.Name), select);
+    internal void MarkMatching(NameMask mask, bool select) =>
+        Mark(row => mask.Matches(row.Name) && (!select || MaskSelectsFolders || !row.Entry.IsDirectory), select);
 
     /// <summary>Marks every shown copy of each group of duplicates but the ones <paramref name="keep"/> keeps, as Total
     /// Commander's Select duplicate files does, and says how much deleting them frees.</summary>

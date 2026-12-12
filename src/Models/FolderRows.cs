@@ -354,7 +354,7 @@ public class EntryRow : INotifyPropertyChanged
     public string Extension => Entry.IsDirectory ? string.Empty : Path.GetExtension(Name).TrimStart('.');
 
     /// <summary>Read by the Name cell when it shows the row, so a listing computes no type for rows off screen.</summary>
-    public FileType FileType => FileType.Of(Name, Entry.IsDirectory);
+    public FileType FileType => FileType.Of(Name, Entry.IsDirectory, Entry.IsLink);
     public ulong? Size => Entry.Size is long bytes ? (ulong)bytes : Totals?.Bytes;
     public DateTimeOffset? Modified => Entry.Modified;
     public string SizeText => Entry.Size is long bytes ? ListFormats.Size((ulong)bytes) : Totals switch
@@ -376,9 +376,7 @@ public class EntryRow : INotifyPropertyChanged
     public string FoldersText => CountText(Totals?.Folders);
     public string WritesText => Writes is { } writes ? writes.Count.ToString("N0") : string.Empty;
 
-    /// <summary>The bytes the writes are known to have put on the disk, after "≥" when that is only the least.</summary>
-    public string WrittenText => Writes is { Bytes: { } bytes } writes
-        ? (writes.BytesAtLeast ? "≥" : string.Empty) + ListFormats.Size(bytes) : string.Empty;
+    public string WrittenText => Writes is { } writes ? ListFormats.Written(writes) : string.Empty;
 
     private string CountText(ulong? count) => count is not { } value ? string.Empty
         : Totals?.Source == FolderSizeSource.PartialDisk ? $"≥{value:N0}" : value.ToString("N0");

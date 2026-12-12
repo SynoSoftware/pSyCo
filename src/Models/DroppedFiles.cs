@@ -76,6 +76,19 @@ internal sealed class DroppedFiles
         return kind;
     }
 
+    /// <summary>
+    /// What the menu of a right-button drop into <paramref name="destination"/> offers, as File Explorer's
+    /// menu does: Copy and Move where <see cref="KindFor"/> allows each, and as its default the operation a
+    /// left-button drop with the same keys would start.
+    /// </summary>
+    /// <returns>Null when a left-button drop there would do nothing.</returns>
+    internal DropChoices? ChoicesFor(string destination, DataPackageOperation allowed, DragDropModifiers keys) =>
+        KindFor(destination, allowed, keys) is { } preferred
+            ? new DropChoices(preferred,
+                KindFor(destination, allowed, DragDropModifiers.Control) == FileOperationKind.Copy,
+                KindFor(destination, allowed, DragDropModifiers.Shift) == FileOperationKind.Move)
+            : null;
+
     private bool IsDroppedOrInside(string folder)
     {
         for (string? current = folder; current is not null; current = Path.GetDirectoryName(current))
@@ -86,3 +99,7 @@ internal sealed class DroppedFiles
         return false;
     }
 }
+
+/// <summary>The items of a right-button drop's menu.</summary>
+/// <param name="Default">The item Enter runs, shown in bold.</param>
+internal readonly record struct DropChoices(FileOperationKind Default, bool CanCopy, bool CanMove);

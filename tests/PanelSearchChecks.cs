@@ -32,7 +32,7 @@ static class PanelSearchChecks
             await tab.FindAsync("report").WaitAsync(deadline.Token);
             var results = tab.Rows;
             Check(tab.Search is { State: PanelSearchState.Finished } && results.Count == 2 &&
-                results.All(row => row.Name == "report.txt") &&
+                results.All(row => row.Name == "report.txt" && row.Entry.Created is not null) &&
                 results.Select(row => row.Location).Order(StringComparer.Ordinal)
                     .SequenceEqual([string.Empty, Path.Join("Projects", "Accounts")]),
                 "A search in the panel did not list every match below the folder with the folder that holds it.");
@@ -64,6 +64,58 @@ static class PanelSearchChecks
         }
         await CheckResultOperationsAsync();
         await CheckBranchViewAsync();
+        await CheckDuplicatesAsync();
+    }
+
+    /// <summary>
+    /// Find duplicates over several folders, one inside another, lists each copy once in one numbered group, names each
+    /// row's folder from the folder that holds them all, and keeps the folder's own sort for the next start while the
+    /// panel stands in group order.
+    /// </summary>
+    private static async Task CheckDuplicatesAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-PanelDuplicates-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var one = root.CreateSubdirectory("one");
+        var inner = one.CreateSubdirectory("inner");
+        var two = root.CreateSubdirectory("two");
+        foreach (var folder in new[] { one, inner, two })
+            File.WriteAllText(Path.Join(folder.FullName, "same.txt"), "the same text");
+        File.WriteAllText(Path.Join(two.FullName, "other.txt"), "other text");
+
+        var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+        var operations = new Operations(commander,
+            FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token),
+            _ => Task.FromResult(DeleteChoice.Delete), message => throw new InvalidOperationException(message),
+            prompt => Task.FromResult<TransferOptions?>(new TransferOptions.Items(prompt.InitialDestination, ExistingFiles.Ask)));
+        commander.ObserveOperations(operations);
+        var tab = commander.Left;
+        try
+        {
+            Check(await tab.NavigateAsync(root.FullName).WaitAsync(deadline.Token), "The duplicates folder did not open.");
+            var folderSort = new EntrySort(EntryColumn.Size, Descending: true);
+            tab.Sort = folderSort;
+            var request = new DuplicateSearch([one.FullName, inner.FullName, two.FullName, one.FullName], SameName: false,
+                DuplicateContent.SameContent);
+            await operations.FindDuplicatesAsync(tab, _ => Task.FromResult<DuplicateSearch?>(request)).WaitAsync(deadline.Token);
+            // The panel's table sorts by group while duplicates show, and tells the tab so.
+            tab.Sort = new EntrySort(EntryColumn.Group, Descending: false);
+
+            Check(tab.Search is { Kind: PanelSearchKind.Duplicates, State: PanelSearchState.Finished } && tab.Rows.Count == 3 &&
+                tab.Rows.All(row => row is DuplicateRow { Group: 1, Name: "same.txt" }) &&
+                tab.Rows.Select(row => row.Location).Order(StringComparer.Ordinal)
+                    .SequenceEqual(["one", Path.Join("one", "inner"), "two"]),
+                "Find duplicates over a folder, a folder inside it and the same folder twice did not list each copy once.");
+            Check(tab.SavedSort == folderSort,
+                "While duplicates showed, the group order replaced the folder's sort that the next start uses.");
+        }
+        finally
+        {
+            await operations.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            tab.Close();
+            commander.Right.Close();
+            root.Delete(recursive: true);
+        }
     }
 
     /// <summary>
