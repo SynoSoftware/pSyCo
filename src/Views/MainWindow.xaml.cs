@@ -173,6 +173,7 @@ public sealed partial class MainWindow : Window
 
         InitializeCaption();
         AppWindow.Changed += OnWindowChanged;
+        Root.SizeChanged += OnRootSizeChanged;
         RestorePlacement(state.Placement);
         ViewerWindow.Placement = state.ViewerPlacement;
         ViewModels.CompareDocument.Choices = state.Compare;
@@ -523,9 +524,7 @@ public sealed partial class MainWindow : Window
                 item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(commands.PrimaryShortcut(command));
         }
 
-        foreach (var key in _commanderKeys)
-            UpdateKey(key);
-        UpdateKey(PageKey);
+        FitKeyBar();
     }
 
     /// <summary>Edit > Same as this item: the commands that mark what shares the name, extension or folder of the entry.</summary>
@@ -890,7 +889,35 @@ public sealed partial class MainWindow : Window
     private void SetPageKey(CommandId id)
     {
         PageKey.Command = CommandFor(id);
-        UpdateKey(PageKey);
+        FitKeyBar();
+    }
+
+    private bool _keysShowWords = true;
+
+    /// <summary>A window too narrow for the key bar's words shows each button's icon and key alone, so no button is cut off.</summary>
+    private void FitKeyBar()
+    {
+        ShowWords(true);
+        KeyBar.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        _keyBarWidth = KeyBar.DesiredSize.Width;
+        ShowWords(_keyBarWidth <= Root.ActualWidth || Root.ActualWidth == 0);
+
+        void ShowWords(bool shown)
+        {
+            _keysShowWords = shown;
+            foreach (var key in _commanderKeys)
+                UpdateKey(key);
+            UpdateKey(PageKey);
+        }
+    }
+
+    // The bar's width with its words.
+    private double _keyBarWidth;
+
+    private void OnRootSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_keysShowWords != _keyBarWidth <= args.NewSize.Width)
+            FitKeyBar();
     }
 
     private void UpdateKey(ActionButton button)
@@ -899,7 +926,8 @@ public sealed partial class MainWindow : Window
         var caption = Strings.Caption(command.Id);
         var shortcut = Strings.ShortcutText(_model.Commands.PrimaryShortcut(command));
         button.Glyph = CommandIcons.For(command.Id);
-        button.Text = shortcut.Length == 0 ? caption : Strings.Format("keys", "button", shortcut, caption);
+        button.Text = shortcut.Length == 0 ? caption : _keysShowWords ? Strings.Format("keys", "button", shortcut, caption) : shortcut;
+        ToolTipService.SetToolTip(button, _keysShowWords ? null : caption);
         AutomationProperties.SetName(button, caption);
     }
 }

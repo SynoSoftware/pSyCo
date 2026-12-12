@@ -50,6 +50,7 @@ public sealed partial class MainWindow
             return;
 
         var scale = xaml.RasterizationScale;
+        LimitSize(scale);
         var titleBar = AppWindow.TitleBar;
         var left = Math.Max(0, titleBar.LeftInset) / scale;
         var right = Math.Max(0, titleBar.RightInset) / scale;

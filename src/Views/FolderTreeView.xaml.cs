@@ -3,10 +3,10 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
 using Syno.SyCo.Commands;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
+using Syno.TableView;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -32,7 +32,6 @@ public sealed partial class FolderTreeView : UserControl
             new Windows.Foundation.TypedEventHandler<UIElement, CharacterReceivedRoutedEventArgs>(OnTreeCharacter), true);
         Filter.TextChanged += (_, _) => _ = Work.ObserveAsync(tree.FilterAsync(Filter.Text));
         Filter.PreviewKeyDown += OnFilterKey;
-        tree.PropertyChanged += OnTreeChanged;
     }
 
     /// <summary>
@@ -53,7 +52,7 @@ public sealed partial class FolderTreeView : UserControl
             if (args.PropertyName == nameof(SeparateTree.Tree))
                 Show(separate.Tree);
             else if (args.PropertyName == nameof(SeparateTree.Selected) && separate.Selected is { } node)
-                Select(node, keepsKeyboard: true);
+                _ = Work.ObserveAsync(SelectAsync(node, keepsKeyboard: true));
         };
         SelectionChanged += () =>
         {
@@ -65,7 +64,8 @@ public sealed partial class FolderTreeView : UserControl
             if (SelectedNode is { } node)
                 separate.Choose(node, rest: false);
         };
-        Tree.ContextRequested += OnContextRequested;
+        // The menu acts on the folder pointed at, which keeps the selection, as File Explorer's folder pane does.
+        Tree.ItemContextRequested += (_, args) => MenuRequested?.Invoke(args.Target, args.Position, (FolderNode)args.Item);
     }
 
     /// <summary>The root of the XAML's text bindings.</summary>
@@ -76,6 +76,7 @@ public sealed partial class FolderTreeView : UserControl
 
     private void SubscribeText()
     {
+        ApplyText();
         Loaded += (sender, args) =>
         {
             Strings.Changed += ApplyText;
@@ -89,6 +90,8 @@ public sealed partial class FolderTreeView : UserControl
     private void ApplyText()
     {
         _language = Strings.Language;
+        NameColumn.DisplayName = Strings.Get("folder_tree", "folders");
+        Tree.Strings = Strings.Table;
         _tree?.RefreshText();
     }
 
@@ -99,7 +102,7 @@ public sealed partial class FolderTreeView : UserControl
 
     internal string? SelectedPath => SelectedNode?.Path;
 
-    private FolderNode? SelectedNode => Tree.SelectedItem as FolderNode;
+    private FolderNode? SelectedNode => Tree.Selection.Items is [FolderNode node] ? node : null;
 
     public static string GlyphFor(bool isRoot, string? reason) =>
         reason is not null ? Segoe.TriangleAlert : isRoot ? Segoe.HardDrive : Segoe.Folder;
@@ -108,17 +111,15 @@ public sealed partial class FolderTreeView : UserControl
     private bool _awaitsKeyboard;
 
     /// <summary>Puts the keyboard in the tree, on the folder it selects next while it has no row yet.</summary>
-    internal void FocusTree() => _awaitsKeyboard = !Tree.Focus(FocusState.Keyboard);
+    internal void FocusTree() => _awaitsKeyboard = !Tree.FocusRows(FocusState.Keyboard);
 
     /// <summary>Files dropped on a folder of the tree go into it. A drag that rests on a closed folder opens it.</summary>
     internal void AcceptDrops(Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string> drop) =>
         FolderDropTarget.Attach(Tree, Tree, DropHighlight, DropAt, drop, scrolls: true,
-            rest: element => ((TreeViewItem)element).IsExpanded = true);
+            rest: element => _tree?.Open((FolderNode)element.DataContext));
 
     private DropPoint DropAt(DependencyObject? source) =>
-        VisualTree.Ancestor<TreeViewItem>(source, Tree) is { } item && Tree.ItemFromContainer(item) is FolderNode node
-            ? new(node.Path, item)
-            : default;
+        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Tree) is { DataContext: FolderNode node } row ? new(node.Path, row) : default;
 
     /// <summary>Opens the folders on the way to <paramref name="folder"/> and selects it.</summary>
     internal async Task ShowAsync(string folder)
@@ -128,135 +129,66 @@ public sealed partial class FolderTreeView : UserControl
         var node = await tree.ExpandToAsync(folder);
         // A filter typed meanwhile shows other nodes, and selects its own first match.
         if (tree.Shown is [var top] && ReferenceEquals(top, tree.Root))
-            Select(node);
+            await SelectAsync(node, keepsKeyboard: false);
     }
 
     private void AttachTree()
     {
-        Tree.Expanding += (sender, args) =>
-        {
-            if (args.Item is FolderNode node && _tree is { } tree)
-                _ = Work.ObserveAsync(tree.LoadAsync(node));
-        };
+        Tree.Schema<FolderNode>().Key(node => node.Path).Hierarchy(NameColumn, node => node.Children, node => node.IsExpanded,
+            (node, expanded) => _tree?.SetExpanded(node, expanded), node => node.HasUnreadChildren);
+        Tree.Placeholder = Placeholder.Loading;
         Tree.SelectionChanged += (_, _) => SelectionChanged?.Invoke();
-        Tree.DoubleTapped += (_, _) => Choose();
-        Tree.PreviewKeyDown += OnTreeKey;
+        Tree.ItemInvoked += (_, _) =>
+        {
+            // Enter with Ctrl or Shift is a command's key, and the dialog's own Ctrl+Enter.
+            if (!IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Shift))
+                Choose();
+        };
     }
 
     private void Show(FolderTree? tree)
     {
+        if (_tree is { } previous)
+        {
+            previous.PropertyChanged -= OnTreeChanged;
+            previous.Changed -= OnFolderChanged;
+        }
         _tree = tree;
+        if (tree is not null)
+        {
+            tree.PropertyChanged += OnTreeChanged;
+            tree.Changed += OnFolderChanged;
+        }
         Tree.ItemsSource = tree?.Shown;
     }
+
+    // The table reads only this folder again, so a folder with 25,000 subfolders opens at once.
+    private void OnFolderChanged(FolderNode folder) => Tree.RefreshView([folder]);
+
+    // The folder asked for last; a wait for an earlier one ends without selecting it.
+    private FolderNode? _revealing;
 
     /// <param name="keepsKeyboard">
     /// The selected folder's row takes the keyboard when the tree had it, or when nothing has it because the focused row
     /// left the tree, as after a Delete of its folder. The separate tree asks this; the dialog's filter box keeps the
     /// keyboard while the person types.
     /// </param>
-    private void Select(FolderNode node, bool keepsKeyboard = false)
+    private async Task SelectAsync(FolderNode node, bool keepsKeyboard)
     {
         _revealing = node;
-        _ = Work.ObserveAsync(RevealAsync());
-
-        async Task RevealAsync()
-        {
-            // The tree's first rows exist only after its next layout.
-            await FrameAsync();
-            var row = await BringIntoViewAsync(node);
-            if (!ReferenceEquals(_revealing, node))
-                return;
-            Tree.SelectedItem = node;
-            if (row is null || !keepsKeyboard || XamlRoot is not { } root)
-                return;
-            var focused = FocusManager.GetFocusedElement(root) as DependencyObject;
-            if (_awaitsKeyboard || focused is null || VisualTree.IsWithin(focused, this))
-                row.Focus(FocusState.Keyboard);
-            _awaitsKeyboard = false;
-        }
-    }
-
-    // The folder asked for last; scrolling to an earlier one stops.
-    private FolderNode? _revealing;
-
-    // TreeView inserts an opened folder's subfolders one by one, which blocks the window: 19,000 of them took 14 seconds.
-    private const int MostOpenedAtOnce = 2000;
-
-    /// <summary>
-    /// Scrolls to the folder and gives its row. The tree makes rows only for the folders on screen, and only a row opens
-    /// its folder, so each folder on the way is scrolled to and opened in turn.
-    /// </summary>
-    /// <returns>
-    /// Null when the tree does not show the folder, when a folder on the way has more than <see cref="MostOpenedAtOnce"/>
-    /// subfolders, or when another folder is asked for meanwhile.
-    /// </returns>
-    private async Task<TreeViewItem?> BringIntoViewAsync(FolderNode node)
-    {
-        if (_tree is not { } tree || VisualTree.Descendant<ListView>(Tree) is not { } list ||
-            VisualTree.Descendant<ScrollViewer>(list) is not { } scroller)
-            return null;
-        foreach (var step in tree.WayTo(node))
-        {
-            var isLast = ReferenceEquals(step, node);
-            var index = -1;
-            if (!await BecomesAsync(() => (index = IndexOf(list, step)) >= 0))
-                return null;
-            if (isLast || Tree.ContainerFromItem(step) is null)
-            {
-                Tree.UpdateLayout();
-                var rowHeight = scroller.ExtentHeight / list.Items.Count;
-                scroller.ChangeView(null, index * rowHeight - (scroller.ViewportHeight - rowHeight) / 2, null, disableAnimation: true);
-            }
-            if (!await BecomesAsync(() => Tree.ContainerFromItem(step) is TreeViewItem) || !ReferenceEquals(_revealing, node) ||
-                Tree.ContainerFromItem(step) is not TreeViewItem row)
-                return null;
-            if (isLast)
-                return row;
-            if (step.Children.Count > MostOpenedAtOnce)
-                return null;
-            row.IsExpanded = true;
-        }
-        return null;
-    }
-
-    // The list inside the tree does not find a folder by its item.
-    private static int IndexOf(ListView list, FolderNode node)
-    {
-        var index = 0;
-        foreach (var item in list.Items)
-        {
-            if (ReferenceEquals(item, node))
-                return index;
-            index++;
-        }
-        return -1;
-    }
-
-    /// <summary>
-    /// Waits while the tree makes rows, scrolls and adds the folders inside an opened one, which takes it some frames.
-    /// </summary>
-    /// <returns>False when the condition does not hold after a second's frames.</returns>
-    private static async Task<bool> BecomesAsync(Func<bool> condition)
-    {
-        for (var frame = 0; frame < 60; frame++)
-        {
-            if (condition())
-                return true;
-            await FrameAsync();
-        }
-        return condition();
-    }
-
-    private static Task FrameAsync()
-    {
-        var frame = new TaskCompletionSource();
-        void OnRendering(object? sender, object args)
-        {
-            CompositionTarget.Rendering -= OnRendering;
-            frame.SetResult();
-        }
-        CompositionTarget.Rendering += OnRendering;
-        return frame.Task;
+        // The folders opened on the way show only in the table's next view.
+        await Tree.ViewReady;
+        if (!ReferenceEquals(_revealing, node))
+            return;
+        Tree.Selection = new([node], node);
+        // A tree just shown gets its height only with this layout, and the scroll needs it.
+        Tree.UpdateLayout();
+        Tree.ScrollIntoView(node);
+        if (!keepsKeyboard || XamlRoot is not { } root)
+            return;
+        var focused = FocusManager.GetFocusedElement(root) as DependencyObject;
+        if (_awaitsKeyboard || focused is null || VisualTree.IsWithin(focused, this))
+            FocusTree();
     }
 
     /// <summary>
@@ -270,15 +202,16 @@ public sealed partial class FolderTreeView : UserControl
 
     private void OnTreeChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (sender is not FolderTree tree)
-            return;
-        if (args.PropertyName == nameof(FolderTree.Status))
+        var tree = (FolderTree)sender!;
+        if (args.PropertyName == nameof(FolderTree.Shown))
+            Tree.ItemsSource = tree.Shown;
+        else if (args.PropertyName == nameof(FolderTree.Status))
         {
             Status.Text = tree.Status ?? string.Empty;
             Status.Visibility = tree.Status is null ? Visibility.Collapsed : Visibility.Visible;
         }
         else if (args.PropertyName == nameof(FolderTree.FirstMatch) && tree.FirstMatch is { } match)
-            Select(match);
+            _ = Work.ObserveAsync(SelectAsync(match, keepsKeyboard: false));
     }
 
     private void Choose()
@@ -292,31 +225,12 @@ public sealed partial class FolderTreeView : UserControl
 
     /// <summary>The folder of the tree that <paramref name="element"/>, such as the keyboard focus, lies in; null outside the tree.</summary>
     internal FolderNode? NodeAt(DependencyObject? element) =>
-        VisualTree.Ancestor<TreeViewItem>(element, Tree) is { } item ? Tree.ItemFromContainer(item) as FolderNode : null;
+        VisualTree.Ancestor<ListViewItem>(element, Tree) is null ? null : Tree.Selection.Current as FolderNode;
 
     /// <summary>Selects the folder and shows it in the panel at once, as Enter does.</summary>
     internal void Open(FolderNode node)
     {
-        Tree.SelectedItem = node;
-        Choose();
-    }
-
-    // The menu acts on the folder pointed at, which keeps the selection, as File Explorer's folder pane does.
-    private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
-    {
-        if (VisualTree.Ancestor<TreeViewItem>(args.OriginalSource as DependencyObject, Tree) is not { } item ||
-            Tree.ItemFromContainer(item) is not FolderNode node)
-            return;
-        args.Handled = true;
-        MenuRequested?.Invoke(item, args.TryGetPosition(item, out var point) ? point : null, node);
-    }
-
-    private void OnTreeKey(object sender, KeyRoutedEventArgs args)
-    {
-        // Enter with Ctrl or Shift is a command's key, and the dialog's own Ctrl+Enter.
-        if (args.Key != VirtualKey.Enter || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Shift))
-            return;
-        args.Handled = true;
+        Tree.Selection = new([node], node);
         Choose();
     }
 
@@ -339,8 +253,8 @@ public sealed partial class FolderTreeView : UserControl
         if (args.Key != VirtualKey.Down || _tree is not { Shown.Count: > 0 } tree)
             return;
         args.Handled = true;
-        if (Tree.SelectedItem is null)
-            Tree.SelectedItem = tree.Shown[0];
-        Tree.Focus(FocusState.Keyboard);
+        if (SelectedNode is null)
+            Tree.Selection = new([tree.Shown[0]], tree.Shown[0]);
+        Tree.FocusRows(FocusState.Keyboard);
     }
 }

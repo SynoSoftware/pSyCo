@@ -121,7 +121,7 @@ internal sealed class SeparateTree(Folders folders, Func<bool> showHiddenFiles) 
             _ = Work.ObserveAsync(RevealAsync(folder));
         // CanCompare: the listing is complete and shows the folder, not results.
         else if (_folderNode is { } node && source is { Archive: null, Filter: null, CanCompare: true })
-            node.Update(source.Rows.Where(row => row.Entry.IsDirectory).Select(row => row.Name));
+            Tree?.Update(node, source.Rows.Where(row => row.Entry.IsDirectory).Select(row => row.Name));
     }
 
     private async Task RevealAsync(string folder)
@@ -229,7 +229,7 @@ internal sealed class SeparateTree(Folders folders, Func<bool> showHiddenFiles) 
         if (Tree is not { } tree || tree.Find(parent) is not { } node)
             return;
         var newName = Path.GetFileName(renamed);
-        node.Update(node.Children.Select(static child => child.Name)
+        tree.Update(node, node.Children.Select(static child => child.Name)
             .Where(child => !string.Equals(child, name, StringComparison.OrdinalIgnoreCase)).Append(newName));
         KeepSelection(tree, node, node.Children.FirstOrDefault(child => string.Equals(child.Name, newName, StringComparison.OrdinalIgnoreCase)));
     }
@@ -250,8 +250,8 @@ internal sealed class SeparateTree(Folders folders, Func<bool> showHiddenFiles) 
             return;
         // The index can list the folder a moment after it exists, so the tree adds the name it knows.
         await tree.LoadAsync(node);
-        node.Update(node.Children.Select(static child => child.Name).Append(Path.GetFileName(created)));
-        node.IsExpanded = true;
+        tree.Update(node, node.Children.Select(static child => child.Name).Append(Path.GetFileName(created)));
+        tree.Open(node);
     }
 
     private static async Task ReportAsync(EntryNameAction action, EntryEditOutcome outcome, Func<string, Task> showNotice)

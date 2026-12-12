@@ -14,6 +14,18 @@ public sealed partial class MainWindow
     private bool _isAskingExit;
     private bool _isMaximizedAtFirstShow;
 
+    // In logical pixels, as the person sees them at any display scale.
+    private const int SmallestWidth = 600;
+    private const int SmallestHeight = 400;
+
+    private void LimitSize(double scale)
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter)
+            return;
+        presenter.PreferredMinimumWidth = (int)(SmallestWidth * scale);
+        presenter.PreferredMinimumHeight = (int)(SmallestHeight * scale);
+    }
+
     private void RestorePlacement(WindowPlacement? saved)
     {
         var display = saved is null
@@ -26,8 +38,8 @@ public sealed partial class MainWindow
             var work = display.WorkArea;
             var left = work.X;
             var top = work.Y;
-            var width = Math.Min(Math.Max(saved?.Width ?? 1100, 640), work.Width);
-            var height = Math.Min(Math.Max(saved?.Height ?? 680, 420), work.Height);
+            var width = Math.Min(Math.Max(saved?.Width ?? 1100, SmallestWidth), work.Width);
+            var height = Math.Min(Math.Max(saved?.Height ?? 680, SmallestHeight), work.Height);
             var x = Math.Clamp(saved?.X ?? left + (work.Width - width) / 2, left, left + work.Width - width);
             var y = Math.Clamp(saved?.Y ?? top + (work.Height - height) / 2, top, top + work.Height - height);
             AppWindow.MoveAndResize(new RectInt32(x, y, width, height));

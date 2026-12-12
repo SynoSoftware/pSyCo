@@ -1,6 +1,6 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Syno.Files;
+using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -17,7 +17,9 @@ public sealed class FolderNode : INotifyPropertyChanged
     public string Path { get; }
     public string Name { get; }
     public bool IsRoot { get; }
-    public ObservableCollection<FolderNode> Children { get; } = [];
+
+    /// <summary>The subfolders in name order. A change puts a new list here, because the tree's table reads the list on a worker.</summary>
+    public IReadOnlyList<FolderNode> Children { get; private set; } = [];
 
     /// <summary>True until the subfolders are read, so the tree offers to expand the folder.</summary>
     public bool HasUnreadChildren { get; private set; } = true;
@@ -32,17 +34,10 @@ public sealed class FolderNode : INotifyPropertyChanged
     /// <summary>The accessible name of the folder's progress ring.</summary>
     public string LoadingName => Strings.Get("folder_tree", "reading");
 
-    public bool IsExpanded
-    {
-        get;
-        set
-        {
-            if (field == value)
-                return;
-            field = value;
-            PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
-        }
-    }
+    public bool IsExpanded { get; internal set; }
+
+    /// <summary>The name that a screen reader gives the folder's row.</summary>
+    public override string ToString() => Name;
 
     /// <summary>The read of the subfolders, started once; null while it has not started.</summary>
     internal Task? Reading { get; set; }
@@ -56,15 +51,13 @@ public sealed class FolderNode : INotifyPropertyChanged
     }
 
     /// <param name="failure">Windows' message about the read; null when it read every subfolder.</param>
-    internal void SetRead(IEnumerable<FolderNode> children, string? failure)
+    internal void SetRead(IReadOnlyList<FolderNode> children, string? failure)
     {
-        foreach (var child in children)
-            Children.Add(child);
+        Children = children;
         _failure = failure;
         HasUnreadChildren = false;
         Reading ??= Task.CompletedTask;
         PropertyChanged?.Invoke(this, new(nameof(Reason)));
-        PropertyChanged?.Invoke(this, new(nameof(HasUnreadChildren)));
     }
 
     /// <summary>Raises the text this node and the nodes below it show, after a change of language.</summary>
@@ -76,33 +69,17 @@ public sealed class FolderNode : INotifyPropertyChanged
             child.RefreshText();
     }
 
-    /// <summary>Adds a subfolder at its place in name order, the order of the read.</summary>
-    internal FolderNode Add(string name)
+    /// <summary>Makes the subfolders match <paramref name="names"/>. A subfolder that stays keeps its node, so it stays open.</summary>
+    /// <returns>Whether a subfolder came or went.</returns>
+    internal bool SetNames(IEnumerable<string> names)
     {
-        var child = new FolderNode(System.IO.Path.Join(Path, name), name);
-        var index = 0;
-        while (index < Children.Count && StringComparer.OrdinalIgnoreCase.Compare(Children[index].Name, name) < 0)
-            index++;
-        Children.Insert(index, child);
-        return child;
-    }
-
-    /// <summary>
-    /// Makes the subfolders read before match <paramref name="names"/>, which the caller already holds, such as the
-    /// listing of a panel that shows this folder. A folder whose subfolders were not read yet reads them when it opens.
-    /// </summary>
-    internal void Update(IEnumerable<string> names)
-    {
-        if (HasUnreadChildren)
-            return;
-        var added = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
-        for (var index = Children.Count - 1; index >= 0; index--)
-        {
-            if (!added.Remove(Children[index].Name))
-                Children.RemoveAt(index);
-        }
-        foreach (var name in added)
-            Add(name);
+        var known = Children.ToDictionary(static child => child.Name, StringComparer.Ordinal);
+        FolderNode[] next = [.. names.Distinct(StringComparer.Ordinal).Order(StringComparer.OrdinalIgnoreCase)
+            .Select(name => known.GetValueOrDefault(name) ?? new FolderNode(System.IO.Path.Join(Path, name), name))];
+        if (next.SequenceEqual(Children))
+            return false;
+        Children = next;
+        return true;
     }
 }
 
@@ -120,7 +97,10 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     internal FolderNode Root { get; } = new(root, root, isRoot: true);
 
     /// <summary>The folders the tree shows at its top: the root, or with a filter, a root that holds only the matches and their parents.</summary>
-    internal ObservableCollection<FolderNode> Shown { get; } = [];
+    internal IReadOnlyList<FolderNode> Shown { get; private set; } = [];
+
+    /// <summary>A folder got other subfolders, or the tree itself opened it.</summary>
+    internal event Action<FolderNode>? Changed;
 
     /// <summary>The first folder the filter found, for the tree to select; null without a filter or a match.</summary>
     internal FolderNode? FirstMatch { get; private set; }
@@ -163,8 +143,33 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         if (_stop.IsCancellationRequested)
             return;
         node.SetLoading(false);
-        node.SetRead(read.Names.Select(name => new FolderNode(System.IO.Path.Join(node.Path, name), name)),
+        node.SetRead([.. read.Names.Select(name => new FolderNode(System.IO.Path.Join(node.Path, name), name))],
             read.Failure?.Message);
+        Changed?.Invoke(node);
+    }
+
+    /// <summary>The person opened or closed the folder. Opening it reads its subfolders.</summary>
+    internal void SetExpanded(FolderNode node, bool expanded)
+    {
+        node.IsExpanded = expanded;
+        if (expanded)
+            _ = Work.ObserveAsync(LoadAsync(node));
+    }
+
+    internal void Open(FolderNode node)
+    {
+        SetExpanded(node, true);
+        Changed?.Invoke(node);
+    }
+
+    /// <summary>
+    /// Makes the subfolders read before match <paramref name="names"/>, which the caller already holds, such as the
+    /// listing of a panel that shows this folder. A folder whose subfolders were not read yet reads them when it opens.
+    /// </summary>
+    internal void Update(FolderNode node, IEnumerable<string> names)
+    {
+        if (!node.HasUnreadChildren && node.SetNames(names))
+            Changed?.Invoke(node);
     }
 
     /// <summary>
@@ -187,7 +192,7 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         }
         // A read that stopped early lists only part of the subfolders, so the node keeps the ones it shows.
         if (!_stop.IsCancellationRequested && read.Failure is null)
-            node.Update(read.Names.Where(name => !gone.Contains(name)));
+            Update(node, read.Names.Where(name => !gone.Contains(name)));
     }
 
     /// <summary>The node of <paramref name="folder"/> when the tree has read the folders on the way to it; null otherwise. It reads nothing.</summary>
@@ -199,24 +204,12 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         string[] names = below == "." ? [] : below.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
         FolderNode? node = Root;
         foreach (var name in names)
-            node = node?.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase));
+            node = node is null ? null : ChildOf(node, name);
         return node;
     }
 
-    /// <summary>The folders the tree shows from its top down to <paramref name="node"/>, that node last; they end early when it is not shown.</summary>
-    internal IEnumerable<FolderNode> WayTo(FolderNode node)
-    {
-        var shown = Shown;
-        while (shown.FirstOrDefault(folder => ReferenceEquals(folder, node) || node.Path.StartsWith(
-            System.IO.Path.EndsInDirectorySeparator(folder.Path) ? folder.Path : folder.Path + System.IO.Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase)) is { } step)
-        {
-            yield return step;
-            if (ReferenceEquals(step, node))
-                yield break;
-            shown = step.Children;
-        }
-    }
+    private static FolderNode? ChildOf(FolderNode node, string name) =>
+        node.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Shows the root and opens the folders on the way to <paramref name="folder"/>. A folder on the way that the read
@@ -226,7 +219,7 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     internal async Task<FolderNode> ExpandToAsync(string folder)
     {
         if (Shown.Count == 0)
-            Shown.Add(Root);
+            Show([Root], null, null);
         var node = Root;
         var below = System.IO.Path.GetRelativePath(root, folder);
         string[] names = below == "." ? [] : below.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
@@ -235,9 +228,10 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
             await LoadAsync(node);
             if (_stop.IsCancellationRequested)
                 return node;
-            node.IsExpanded = true;
-            node = node.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
-                ?? node.Add(name);
+            if (ChildOf(node, name) is null)
+                node.SetNames([.. node.Children.Select(static child => child.Name), name]);
+            Open(node);
+            node = ChildOf(node, name)!;
         }
         return node;
     }
@@ -299,6 +293,7 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     {
         var top = new FolderNode(root, root, isRoot: true) { IsExpanded = true };
         var nodes = new Dictionary<string, FolderNode>(StringComparer.OrdinalIgnoreCase) { [string.Empty] = top };
+        var children = new Dictionary<FolderNode, List<FolderNode>> { [top] = [] };
         FolderNode? first = null;
         foreach (var path in paths)
         {
@@ -314,24 +309,24 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
                 {
                     node = new FolderNode(System.IO.Path.Join(root, key), name) { IsExpanded = true };
                     nodes[key] = node;
-                    parent.Children.Add(node);
+                    children[node] = [];
+                    children[parent].Add(node);
                 }
                 parent = node;
             }
             first ??= parent;
         }
-        foreach (var node in nodes.Values)
-            node.SetRead([], failure: null);
+        foreach (var (node, below) in children)
+            node.SetRead(below, failure: null);
         Show([top], first, result);
     }
 
     private void Show(IReadOnlyList<FolderNode> top, FolderNode? first, FilterResult? result)
     {
-        Shown.Clear();
-        foreach (var node in top)
-            Shown.Add(node);
+        Shown = top;
         FirstMatch = first;
         _result = result;
+        PropertyChanged?.Invoke(this, new(nameof(Shown)));
         PropertyChanged?.Invoke(this, new(nameof(FirstMatch)));
         PropertyChanged?.Invoke(this, new(nameof(Status)));
     }

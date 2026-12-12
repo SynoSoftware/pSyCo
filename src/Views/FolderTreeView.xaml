@@ -2,7 +2,9 @@
     x:Class="Syno.SyCo.Views.FolderTreeView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
     xmlns:local="using:Syno.SyCo.Views"
+    xmlns:table="using:Syno.TableView"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
     <Grid x:Name="Body" RowSpacing="12">
         <Grid.RowDefinitions>
@@ -18,27 +20,31 @@
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap"
                        Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
-        <TreeView x:Name="Tree" Grid.Row="1" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
-                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
-            <TreeView.ItemTemplate>
-                <DataTemplate x:DataType="viewmodels:FolderNode">
-                    <TreeViewItem ItemsSource="{x:Bind Children}"
-                                  HasUnrealizedChildren="{x:Bind HasUnreadChildren, Mode=OneWay}"
-                                  IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
-                                  AutomationProperties.Name="{x:Bind Name}"
-                                  ToolTipService.ToolTip="{x:Bind Reason, Mode=OneWay}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon FontSize="20" VerticalAlignment="Center"
-                                      Glyph="{x:Bind local:FolderTreeView.GlyphFor(IsRoot, Reason), Mode=OneWay}" />
-                            <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" />
-                            <ProgressRing Width="16" Height="16" MinWidth="16" MinHeight="16" VerticalAlignment="Center"
-                                          IsActive="{x:Bind IsLoading, Mode=OneWay}"
-                                          AutomationProperties.Name="{x:Bind LoadingName, Mode=OneWay}" />
-                        </StackPanel>
-                    </TreeViewItem>
-                </DataTemplate>
-            </TreeView.ItemTemplate>
-        </TreeView>
+        <table:Table x:Name="Tree" Grid.Row="1" SelectionMode="Single"
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
+            <table:Table.Columns>
+                <table:Column x:Name="NameColumn" Id="Name" Width="320" CanHide="False" CellAlignment="Stretch">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:FolderNode">
+                            <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind Reason, Mode=OneWay}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon FontSize="20" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
+                                          Glyph="{x:Bind local:FolderTreeView.GlyphFor(IsRoot, Reason), Mode=OneWay}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Name}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+                                <ProgressRing Grid.Column="2" Width="16" Height="16" MinWidth="16" MinHeight="16"
+                                              VerticalAlignment="Center" IsActive="{x:Bind IsLoading, Mode=OneWay}"
+                                              AutomationProperties.Name="{x:Bind LoadingName, Mode=OneWay}" />
+                            </Grid>
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+            </table:Table.Columns>
+        </table:Table>
         <Border x:Name="DropHighlight" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False"
                 BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}" />
