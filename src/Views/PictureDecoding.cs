@@ -12,7 +12,7 @@ internal abstract record PictureDecode
 {
     private PictureDecode() { }
 
-    /// <param name="Width">The picture's own width in pixels, after its orientation; 0 when the decode did not read it.</param>
+    /// <param name="Width">The picture's own width in pixels, after its orientation.</param>
     internal sealed record Decoded(BitmapImage Bitmap, uint Width, uint Height) : PictureDecode;
 
     /// <param name="Reason">Windows' message.</param>
@@ -35,7 +35,7 @@ internal static class PictureDecoding
     /// <summary>The longest side the Viewer decodes, the largest texture side of Direct3D 11.</summary>
     internal const uint MaxSide = 16384;
 
-    /// <summary>Decodes the picture <paramref name="logicalWidth"/> logical pixels wide, as Quick View shows it.</summary>
+    /// <summary>Decodes the picture at most <paramref name="logicalWidth"/> logical pixels wide, as Quick View shows it, and reads its own size.</summary>
     /// <param name="isWanted">False once the picture no longer shows; the decode then does not start.</param>
     /// <returns>Null when the picture was no longer wanted.</returns>
     internal static Task<PictureDecode?> DecodeAsync(string path, int logicalWidth, Func<bool> isWanted) =>
@@ -86,23 +86,24 @@ internal static class PictureDecoding
             uint width = 0, height = 0;
             try
             {
+                // The header alone gives the size, so a large picture is decoded smaller, never whole first.
+                var decoder = await BitmapDecoder.CreateAsync(stream);
+                (width, height) = (decoder.OrientedPixelWidth, decoder.OrientedPixelHeight);
                 if (logicalWidth is { } logical)
                 {
-                    bitmap.DecodePixelType = DecodePixelType.Logical;
-                    bitmap.DecodePixelWidth = logical;
+                    if (logical < width)
+                    {
+                        bitmap.DecodePixelType = DecodePixelType.Logical;
+                        bitmap.DecodePixelWidth = logical;
+                    }
                 }
-                else
+                else if (ScaleWithinCap(width, height) is < 1 and var scale)
                 {
-                    // The header alone gives the size, so a picture over the cap is decoded smaller, never whole first.
-                    var decoder = await BitmapDecoder.CreateAsync(stream);
-                    (width, height) = (decoder.OrientedPixelWidth, decoder.OrientedPixelHeight);
-                    var scale = ScaleWithinCap(width, height);
-                    if (scale < 1)
-                        bitmap.DecodePixelWidth = (int)Math.Max(1, Math.Floor(width * scale));
-                    stream.Seek(0);
-                    if (!isWanted())
-                        return null;
+                    bitmap.DecodePixelWidth = (int)Math.Max(1, Math.Floor(width * scale));
                 }
+                stream.Seek(0);
+                if (!isWanted())
+                    return null;
                 await bitmap.SetSourceAsync(stream);
             }
             catch (Exception error) when (IsFailure(error))

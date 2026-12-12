@@ -4,19 +4,21 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Syno.SyCo.Views"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
-    <Grid x:Name="Body" RowSpacing="12" Width="460">
+    <Grid x:Name="Body" RowSpacing="12">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition x:Name="TreeRow" Height="360" />
         </Grid.RowDefinitions>
-        <TextBox x:Name="Filter" IsSpellCheckEnabled="False" AutomationProperties.AutomationId="FolderTreeFilter"
-                 Header="{x:Bind Catalogue.Text.Get('folder_tree', 'filter'), Mode=OneWay}"
-                 PlaceholderText="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_placeholder'), Mode=OneWay}"
-                 AccessKey="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_key'), Mode=OneWay}" />
-        <TextBlock x:Name="Status" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap"
-                   Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
-        <TreeView x:Name="Tree" Grid.Row="2" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
+        <!-- One row, so the hidden status line leaves no gap above the tree. -->
+        <StackPanel Spacing="12">
+            <TextBox x:Name="Filter" IsSpellCheckEnabled="False" AutomationProperties.AutomationId="FolderTreeFilter"
+                     Header="{x:Bind Catalogue.Text.Get('folder_tree', 'filter'), Mode=OneWay}"
+                     PlaceholderText="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_placeholder'), Mode=OneWay}"
+                     AccessKey="{x:Bind Catalogue.Text.Get('folder_tree', 'filter_key'), Mode=OneWay}" />
+            <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap"
+                       Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+        <TreeView x:Name="Tree" Grid.Row="1" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
             <TreeView.ItemTemplate>
                 <DataTemplate x:DataType="viewmodels:FolderNode">
@@ -37,7 +39,7 @@
                 </DataTemplate>
             </TreeView.ItemTemplate>
         </TreeView>
-        <Border x:Name="DropHighlight" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False"
+        <Border x:Name="DropHighlight" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False"
                 BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}" />
     </Grid>

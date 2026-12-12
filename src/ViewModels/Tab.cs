@@ -260,6 +260,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event EventHandler? HistoryChanged;
+
+    /// <summary>The person chose another list, such as another folder or a filter. Raised before its <see cref="Rows"/>.</summary>
+    internal event EventHandler? ListChosen;
     internal event EventHandler<IReadOnlyList<EntryRow>>? SizesChanged;
 
     /// <summary>The rows whose counts or writes changed, which a sort by those columns places again.</summary>
@@ -646,6 +649,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         if (_visit is not null && !ReferenceEquals(ListedFor(true), ListedFor(false)))
         {
             ApplyFilters();
+            ListChosen?.Invoke(this, EventArgs.Empty);
             PropertyChanged?.Invoke(this, new(nameof(Rows)));
         }
     }
@@ -741,14 +745,18 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             if (mark is EntryRow row && !shown.Shows(row))
                 hidden++;
         }
-        if (hidden > 0)
+        // A selection of the cursor's row alone only follows the cursor, so losing it loses nothing the person selected.
+        if (hidden > 0 && !(_marks is [var only] && ReferenceEquals(only, Current)))
         {
             _restorable = new(Path, _marks.OfType<EntryRow>().Select(static row => row.Name).ToArray());
             SetStatus(ref _editMessage, new PanelStatus.MarksHidden(hidden));
         }
         if (maskChanged)
             PropertyChanged?.Invoke(this, new(nameof(MaskFilter)));
+        ListChosen?.Invoke(this, EventArgs.Empty);
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
+        if (Current is { } current && shown.Shows(current))
+            RevealRequested?.Invoke(this, current);
     }
 
     /// <summary>Filters the listing again: the mask tests each listed entry once, and the temporary filter the entries it shows.</summary>
@@ -1465,6 +1473,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
         if (search is not null)
             PropertyChanged?.Invoke(this, new(nameof(Search)));
+        if (pathChanged)
+            ListChosen?.Invoke(this, EventArgs.Empty);
         PublishRows(visit);
         // Going up puts the cursor on the folder that was left, as in Total Commander.
         if (pathChanged && _visit == visit && FolderOnTheWay(location, left) is { } child)

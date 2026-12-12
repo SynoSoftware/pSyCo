@@ -190,6 +190,9 @@ public sealed partial class QuickViewPane : UserControl
                 _inspector.ReportPictureFailure(picture, failed.Reason, failed.DecodeError);
                 break;
             case PictureDecode.Decoded decoded when ReferenceEquals(_inspector.Preview, picture):
+                // A picture smaller than the pane keeps its own size, as Fit in the Viewer.
+                var scale = XamlRoot?.RasterizationScale ?? 1;
+                (Picture.MaxWidth, Picture.MaxHeight) = (decoded.Width / scale, decoded.Height / scale);
                 Picture.Source = decoded.Bitmap;
                 break;
         }
@@ -219,8 +222,10 @@ public sealed partial class QuickViewPane : UserControl
             _inspector.ReportPageFailure(pages, ViewerDocument.Describe(error));
             return;
         }
-        if (ReferenceEquals(_inspector.Preview, pages))
-            Picture.Source = bitmap;
+        if (!ReferenceEquals(_inspector.Preview, pages))
+            return;
+        (Picture.MaxWidth, Picture.MaxHeight) = (double.PositiveInfinity, double.PositiveInfinity);
+        Picture.Source = bitmap;
     }
 
     /// <summary>Page Down and Page Up step through a PDF's pages; Home and End go to its first and last.</summary>

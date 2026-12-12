@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Syno.Files;
 using Syno.Index;
 using Syno.SyCo.Commands;
@@ -135,6 +136,16 @@ public sealed partial class MainWindow : Window
         _commander.SeparateTree.ObserveOperations(_operations);
         _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
+        Menus.GettingFocus += OnMenusGettingFocus;
+        Menus.KeyDown += (_, args) =>
+        {
+            // An open menu takes Esc itself, so this Esc leaves the menu bar.
+            if (args.Key != Windows.System.VirtualKey.Escape)
+                return;
+            args.Handled = true;
+            FocusPage(_model.Page);
+        };
+        Root.PreviewKeyDown += (_, _) => _leavesMenus = false;
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
         StatusHost.Children.Add(_status);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
@@ -261,6 +272,14 @@ public sealed partial class MainWindow : Window
         var commands = _model.Commands.All;
         foreach (var command in commands)
         {
+            // The first item of a group of a long menu.
+            if (command.Id is CommandId.Rename or CommandId.ChangeAttributes or CommandId.SynchronizeFolders or CommandId.Pack or
+                CommandId.OpenTerminal)
+                FileMenu.Items.Add(new MenuFlyoutSeparator());
+            else if (command.Id is CommandId.FolderBack or CommandId.LeftDrives or CommandId.EditPath or CommandId.SaveTabs)
+                GoMenu.Items.Add(new MenuFlyoutSeparator());
+            else if (command.Id == CommandId.MarkDifferences)
+                ViewMenu.Items.Add(new MenuFlyoutSeparator());
             switch (command.Id)
             {
                 case CommandId.Back:
@@ -416,8 +435,6 @@ public sealed partial class MainWindow : Window
                 case CommandId.ShowOnlyMarked:
                 case CommandId.HideEqualEntries:
                 case CommandId.ShowAllEntries:
-                    if (command.Id == CommandId.QuickFilter)
-                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
                     ViewMenu.Items.Add(MenuItem(command));
                     if (command.Id == CommandId.ShowAllEntries)
                         ViewMenu.Items.Add(new MenuFlyoutSeparator());
@@ -438,7 +455,8 @@ public sealed partial class MainWindow : Window
                     ViewMenu.Items.Add(MenuItem(command));
                     break;
                 case CommandId.ToggleHiddenFiles:
-                    ViewMenu.Items.Add(HiddenFilesItem(command));
+                    ViewMenu.Items.Add(PanelsItem(command, nameof(Commander.ShowHiddenFiles),
+                        static commander => commander.ShowHiddenFiles));
                     ViewMenu.Items.Add(KeyBarItem());
                     break;
                 default:
@@ -448,6 +466,8 @@ public sealed partial class MainWindow : Window
         }
         ViewMenu.Items.Add(new MenuFlyoutSeparator());
         ViewMenu.Items.Add(LanguageMenu());
+        foreach (var item in MenuItems())
+            item.Click += (_, _) => _leavesMenus = true;
         PageKey.Command = CommandFor(CommandId.ShowSearch);
     }
 
@@ -515,6 +535,22 @@ public sealed partial class MainWindow : Window
         new[] { FileMenu.Items, EditMenu.Items, ViewMenu.Items, GoMenu.Items, HelpMenu.Items, _sameMenu.Items }
             .SelectMany(items => items).OfType<MenuFlyoutItem>();
 
+    // A menu item was chosen and the person has not pressed a key or the mouse in the window since.
+    private bool _leavesMenus;
+
+    /// <summary>
+    /// A closing menu, or the dialog its command opened, gives the focus back to the menu bar, where the arrow keys open
+    /// menus. After a command the keyboard belongs to the page, so it stays there or goes back there.
+    /// </summary>
+    private void OnMenusGettingFocus(UIElement sender, GettingFocusEventArgs args)
+    {
+        if (!_leavesMenus)
+            return;
+        _leavesMenus = false;
+        if (!VisualTree.IsWithin(args.OldFocusedElement, PageHost) || !args.TryCancel())
+            DispatcherQueue.TryEnqueue(() => FocusPage(_model.Page));
+    }
+
     private void ShowFolderMenu(Side side, FolderMenu menu) => DispatcherQueue.TryEnqueue(() =>
     {
         if (!_isClosing && _model.Page == PageId.Commander)
@@ -572,7 +608,11 @@ public sealed partial class MainWindow : Window
                 Text = Strings.LanguageName(language),
                 IsChecked = language == chosen,
             };
-            item.Click += (sender, args) => _ = Work.ObserveAsync(ChooseLanguageAsync(language));
+            item.Click += (sender, args) =>
+            {
+                _leavesMenus = true;
+                _ = Work.ObserveAsync(ChooseLanguageAsync(language));
+            };
             items.Add(item);
         }
     }
@@ -591,12 +631,21 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>A lock of the tab menu, checked when the tab the menu acts on has that lock, as in Total Commander.</summary>
-    private ToggleMenuFlyoutItem LockItem(Command command, TabLock kind) => new()
+    private ToggleMenuFlyoutItem LockItem(Command command, TabLock kind) =>
+        ToggleItem(command, _model.Commander.ActiveTab.Lock == kind);
+
+    private static ToggleMenuFlyoutItem ToggleItem(Command command, bool isChecked)
     {
-        Command = command,
-        Text = Strings.Caption(command.Id),
-        IsChecked = _model.Commander.ActiveTab.Lock == kind,
-    };
+        var item = new ToggleMenuFlyoutItem { Command = command, Text = MenuText(command.Id), IsChecked = isChecked };
+        // WinUI's template starts a toggle item's shortcut where the column starts; every other item's ends where it ends.
+        item.Loaded += (_, _) =>
+        {
+            if (VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is FrameworkElement template &&
+                template.FindName("KeyboardAcceleratorTextBlock") is TextBlock shortcut)
+                shortcut.TextAlignment = TextAlignment.Right;
+        };
+        return item;
+    }
 
     /// <summary>The menu of a panel's rows.</summary>
     private void ShowEntryMenu(FrameworkElement target, Windows.Foundation.Point? position) => ShowCommandMenu(target, position,
@@ -688,9 +737,8 @@ public sealed partial class MainWindow : Window
     /// <summary>A command that sets the filter by mask, checked while the active tab has the filter it sets.</summary>
     private ToggleMenuFlyoutItem MaskFilterItem(Command command, Func<Tab, bool> isOn)
     {
-        var item = new ToggleMenuFlyoutItem { Command = command, Text = MenuText(command.Id) };
+        var item = ToggleItem(command, isOn(_model.Commander.ActiveTab));
         void ShowCheck() => item.IsChecked = isOn(_model.Commander.ActiveTab);
-        ShowCheck();
         // The command table raises this when the active tab or its filter changes.
         command.CanExecuteChanged += (_, _) => ShowCheck();
         // A click turns the check over by itself, also when the person then cancels the question for the mask.
@@ -703,28 +751,11 @@ public sealed partial class MainWindow : Window
     private ToggleMenuFlyoutItem PanelsItem(Command command, string property, Func<Commander, bool> isOn)
     {
         var commander = _model.Commander;
-        var item = new ToggleMenuFlyoutItem { Command = command, Text = MenuText(command.Id), IsChecked = isOn(commander) };
+        var item = ToggleItem(command, isOn(commander));
         commander.PropertyChanged += (_, change) =>
         {
             if (change.PropertyName == property)
                 item.IsChecked = isOn(commander);
-        };
-        return item;
-    }
-
-    private ToggleMenuFlyoutItem HiddenFilesItem(Command command)
-    {
-        var commander = _model.Commander;
-        var item = new ToggleMenuFlyoutItem
-        {
-            Command = command,
-            Text = Strings.Caption(command.Id),
-            IsChecked = commander.ShowHiddenFiles,
-        };
-        commander.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == nameof(Commander.ShowHiddenFiles))
-                item.IsChecked = commander.ShowHiddenFiles;
         };
         return item;
     }
@@ -762,6 +793,7 @@ public sealed partial class MainWindow : Window
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs args)
     {
+        _leavesMenus = false;
         if (_dialogs.IsOpen || args.GetCurrentPoint(Root).Properties.PointerUpdateKind != PointerUpdateKind.XButton1Pressed)
             return;
         var command = (Command)BackButton.Command;

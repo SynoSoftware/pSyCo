@@ -221,7 +221,7 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
     {
         InspectorPreview.Reading => Strings.Get("inspector", "reading"),
         InspectorPreview.Page page => Describe(page.Extent),
-        InspectorPreview.Picture => Strings.Get("inspector", "picture"),
+        InspectorPreview.Picture => string.Empty,
         InspectorPreview.Names => _marksTotals ?? string.Empty,
         InspectorPreview.Pages { Document.Count: > 1 } pages => Strings.Format("inspector", "pdf_page", pages.Index + 1,
             pages.Document.Count, Strings.ShortcutText(VirtualKey.PageDown), Strings.ShortcutText(VirtualKey.PageUp)),

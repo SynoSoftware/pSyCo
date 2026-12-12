@@ -23,7 +23,7 @@ static class DuplicateSelectionChecks
         var byNewest = DuplicateSelection.Choose(rows, new DuplicateKeep.Newest());
         Require(byNewest.Marks.ToHashSet().SetEquals([oldest, middle, secondTie, unknownTime]) && KeepsOneOfEach(rows, byNewest),
             "Keep the newest marked the newest copy, more than one copy of equal ones, or a whole group.");
-        Require(byNewest.Describe() == "Marked 4 of 8 files in 3 groups · 260 B",
+        Require(byNewest.Describe() == "Selected 4 of 8 files in 3 groups · 260 B",
             "Select duplicates did not say how many files it marked, in how many groups, and what deleting them frees.");
 
         var inFolder = DuplicateSelection.Choose(rows, new DuplicateKeep.InFolder(@"D:\b\"));

@@ -8,7 +8,8 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="Root" Background="{ThemeResource LayerFillColorDefaultBrush}">
+    <!-- Without the mode, WinUI shows the first accelerator as a tooltip wherever the pointer rests in the window. -->
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Background="{ThemeResource LayerFillColorDefaultBrush}">
         <Grid.Resources>
             <Style x:Key="CaptionButton" TargetType="Button">
                 <Setter Property="Width" Value="44" />

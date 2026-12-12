@@ -9,7 +9,7 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="Root" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />

@@ -5,6 +5,7 @@
     xmlns:controls="using:Kit.Controls"
     xmlns:desktop="using:Syno.SyCo.Services.Desktop"
     xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
     xmlns:models="using:Syno.SyCo.Models"
     xmlns:table="using:Syno.TableView">
     <Grid RowSpacing="6">
@@ -85,7 +86,7 @@
                                 </DataTemplate>
                             </table:Column.CellTemplate>
                         </table:Column>
-                        <table:Column x:Name="ExtensionColumn" Id="Extension" Width="52" CanShrink="False" CanGrow="False">
+                        <table:Column x:Name="ExtensionColumn" Id="Extension" Width="60" MinWidth="60" CanShrink="False" CanGrow="False">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="models:EntryRow">
                                     <TextBlock Text="{x:Bind Extension}" TextTrimming="CharacterEllipsis" />
@@ -107,7 +108,8 @@
                                 </DataTemplate>
                             </table:Column.CellTemplate>
                         </table:Column>
-                        <table:Column x:Name="SizeColumn" Id="Size" Width="72" CellAlignment="Right" CanShrink="False" CanGrow="False">
+                        <table:Column x:Name="SizeColumn" Id="Size" Width="124" MinWidth="124" CellAlignment="Right"
+                                      CanShrink="False" CanGrow="False">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="models:EntryRow">
                                     <TextBlock Text="{x:Bind SizeText, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
@@ -117,8 +119,7 @@
                         <table:Column x:Name="ModifiedColumn" Id="Modified" Width="128" CanShrink="False" CanGrow="False">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="models:EntryRow">
-                                    <views:DateCell xmlns:views="using:Syno.SyCo.Views"
-                                                    Date="{x:Bind Modified, Mode=OneWay}" Text="{x:Bind ModifiedText, Mode=OneWay}" />
+                                    <local:DateCell Date="{x:Bind Modified, Mode=OneWay}" Text="{x:Bind ModifiedText, Mode=OneWay}" />
                                 </DataTemplate>
                             </table:Column.CellTemplate>
                         </table:Column>
@@ -126,8 +127,7 @@
                                       IsVisible="False">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="models:EntryRow">
-                                    <views:DateCell xmlns:views="using:Syno.SyCo.Views"
-                                                    Date="{x:Bind Created, Mode=OneWay}" Text="{x:Bind CreatedText, Mode=OneWay}" />
+                                    <local:DateCell Date="{x:Bind Created, Mode=OneWay}" Text="{x:Bind CreatedText, Mode=OneWay}" />
                                 </DataTemplate>
                             </table:Column.CellTemplate>
                         </table:Column>
@@ -206,8 +206,10 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{x:Bind Catalogue.Text.Get('panel', 'calculating'), Mode=OneWay}" VerticalAlignment="Center"
-                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                <Button x:Name="StopSizing" Grid.Column="1" Content="{x:Bind Catalogue.Text.Get('status', 'stop'), Mode=OneWay}" />
+                           TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+                <controls:ActionButton x:Name="StopSizing" Grid.Column="1"
+                                       Glyph="{x:Bind local:OperationsPage.StopGlyph, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('status', 'stop'), Mode=OneWay}" />
             </Grid>
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite" />

@@ -203,6 +203,21 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         return node;
     }
 
+    /// <summary>The folders the tree shows from its top down to <paramref name="node"/>, that node last; they end early when it is not shown.</summary>
+    internal IEnumerable<FolderNode> WayTo(FolderNode node)
+    {
+        var shown = Shown;
+        while (shown.FirstOrDefault(folder => ReferenceEquals(folder, node) || node.Path.StartsWith(
+            System.IO.Path.EndsInDirectorySeparator(folder.Path) ? folder.Path : folder.Path + System.IO.Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase)) is { } step)
+        {
+            yield return step;
+            if (ReferenceEquals(step, node))
+                yield break;
+            shown = step.Children;
+        }
+    }
+
     /// <summary>
     /// Shows the root and opens the folders on the way to <paramref name="folder"/>. A folder on the way that the read
     /// leaves out, such as a hidden one, is added, because the panel shows it.

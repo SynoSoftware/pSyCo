@@ -80,13 +80,15 @@ public sealed partial class FolderPanel : UserControl
         Listing.CharacterReceived += OnCharacter;
         Listing.LosingFocus += (_, args) =>
         {
-            if (args.NewFocusedElement is not DependencyObject next || !IsWithin(next, Listing))
+            if (args.NewFocusedElement is not DependencyObject next || !VisualTree.IsWithin(next, Listing))
                 tab.QuickSearch.Close();
         };
         Listing.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler((_, _) => tab.QuickSearch.Close()), true);
         tab.PropertyChanged += OnTabChanged;
         tab.HistoryChanged += (_, _) => ShowDrive();
+        // The table then shows the next rows at once and fits its columns to them.
+        tab.ListChosen += (_, _) => Listing.Withdraw();
         tab.SizesChanged += OnSizesChanged;
         tab.ValuesChanged += OnValuesChanged;
         tab.RevealRequested += OnRevealRequested;
@@ -150,9 +152,14 @@ public sealed partial class FolderPanel : UserControl
         Listing.PreviewKeyDown += OnListKeyDown;
         // The table marks Up handled even on its first row, so only the cursor that stayed shows that Up reached the top.
         Listing.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnListKeyHandled), true);
+        Listing.GotFocus += OnListingFocused;
         // On `..` the cursor is on no entry, so the commands that need one are off, as in an empty folder; marks stay.
-        Listing.GotFocus += (_, _) => tab.SetMarksAndFocus(Listing.Selection.Items, Listing.Selection.Current as EntryRow);
-        ParentRow.GotFocus += (_, _) => tab.SetMarksAndFocus(Listing.Selection.Items, null);
+        ParentRow.GotFocus += (_, _) =>
+        {
+            if (SelectionFollowsCursor)
+                Listing.Selection = new([], Listing.Selection.Current);
+            tab.SetMarksAndFocus(Listing.Selection.Items, null);
+        };
         ParentRow.Tapped += (_, _) => ParentRow.Focus(FocusState.Pointer);
         ParentRow.DoubleTapped += (_, _) => GoUp();
         ParentRow.KeyDown += OnParentRowKeyDown;
@@ -481,13 +488,8 @@ public sealed partial class FolderPanel : UserControl
         foreach (var name in found.Names)
         {
             var path = System.IO.Path.Join(folder, name);
-            var item = ActionItem(name, () => OpenFromPathBar(path));
-            if (string.Equals(name, onPath, StringComparison.OrdinalIgnoreCase))
-            {
-                item.Icon = new SymbolIcon(Symbol.Accept);
-                AutomationProperties.SetItemStatus(item, Strings.Get("panel", "on_path"));
-            }
-            menu.Items.Add(item);
+            var isOnPath = string.Equals(name, onPath, StringComparison.OrdinalIgnoreCase);
+            menu.Items.Add(ActionItem(name, () => OpenFromPathBar(path), isOnPath ? Strings.Get("panel", "on_path") : null));
         }
         if (found.Total > found.Names.Length)
             menu.Items.Add(new MenuFlyoutItem
@@ -505,17 +507,7 @@ public sealed partial class FolderPanel : UserControl
     }
 
     private bool IsFocusWithin(UIElement area) =>
-        FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsWithin(focused, area);
-
-    private static bool IsWithin(DependencyObject element, UIElement area)
-    {
-        for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
-        {
-            if (ReferenceEquals(node, area))
-                return true;
-        }
-        return false;
-    }
+        VisualTree.IsWithin(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, area);
 
     private Column ColumnOf(EntryColumn column) =>
         Listing.Columns.First(candidate => candidate.Id == column.ToString());
@@ -667,11 +659,30 @@ public sealed partial class FolderPanel : UserControl
         if (row is null)
             return;
         Listing.ScrollIntoView(row);
-        Listing.Selection = new(Listing.Selection.Items, row);
+        Listing.Selection = new(SelectionFollowsCursor ? [row] : Listing.Selection.Items, row);
         // Setting the cursor does not move keyboard focus, and a reveal can arrive after the
         // table has placed focus on another row of the new listing.
         if (IsFocusWithin(Listing) || IsOnParentRow)
             FocusListing();
+    }
+
+    /// <summary>
+    /// An arrow key selects the row it moves to. Such a selection of the cursor's row alone moves with the cursor, so a
+    /// command never acts on the row the cursor has left. Marks the person made stay where they are.
+    /// </summary>
+    private bool SelectionFollowsCursor =>
+        Listing.Selection is { Items: [var only], Current: { } current } && ReferenceEquals(only, current);
+
+    /// <summary>
+    /// With no cursor, as in a folder just opened, the table gives the focus to a row and leaves the cursor unset. That
+    /// row looks like the cursor, so it becomes the cursor and the commands act on it.
+    /// </summary>
+    private void OnListingFocused(object sender, RoutedEventArgs args)
+    {
+        if (Listing.Selection.Current is null && args.OriginalSource is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem item &&
+            VisualTree.Descendant<Syno.TableView.Body.Row>(item) is { DataContext: EntryRow row } && _tab.Rows.Contains(row))
+            Listing.Selection = new(Listing.Selection.Items, row);
+        _tab.SetMarksAndFocus(Listing.Selection.Items, Listing.Selection.Current as EntryRow);
     }
 
     private bool IsOnParentRow => ParentRow.FocusState != FocusState.Unfocused;
@@ -866,17 +877,11 @@ public sealed partial class FolderPanel : UserControl
             for (var index = history.Length - 1; index >= 0; index--)
             {
                 var entry = index;
-                var item = ActionItem(history[index], () =>
+                menu.Items.Add(ActionItem(history[index], () =>
                 {
                     if (_tab.History == history)
                         _ = Work.ObserveAsync(_tab.GoToHistoryAsync(entry));
-                });
-                if (index == _tab.HistoryIndex)
-                {
-                    item.Icon = new SymbolIcon(Symbol.Accept);
-                    AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_folder"));
-                }
-                menu.Items.Add(item);
+                }, index == _tab.HistoryIndex ? Strings.Get("panel", "current_folder") : null));
             }
             if (menu.Items.Count == 0)
                 menu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("panel", "no_history"), IsEnabled = false });
@@ -922,14 +927,11 @@ public sealed partial class FolderPanel : UserControl
             switch (node)
             {
                 case Favorite favorite:
-                    var item = ActionItem(favorite.Title, () => _ = Work.ObserveAsync(_tab.NavigateAsync(favorite.Folder)));
+                    var isCurrent = current is not null && FavoriteTree.IsSameFolder(favorite.Folder, current);
+                    var item = ActionItem(favorite.Title, () => _ = Work.ObserveAsync(_tab.NavigateAsync(favorite.Folder)),
+                        isCurrent ? Strings.Get("panel", "current_folder") : null);
                     ToolTipService.SetToolTip(item, favorite.Folder);
                     SetAccessKey(item, favorite.Title, usedKeys);
-                    if (current is not null && FavoriteTree.IsSameFolder(favorite.Folder, current))
-                    {
-                        item.Icon = new SymbolIcon(Symbol.Accept);
-                        AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_folder"));
-                    }
                     items.Add(item);
                     break;
                 case FavoriteGroup group:
@@ -1081,9 +1083,13 @@ public sealed partial class FolderPanel : UserControl
     private MenuFlyoutItem FolderItem(string path) =>
         ActionItem(path, () => _ = Work.ObserveAsync(_tab.NavigateAsync(path)));
 
-    private static MenuFlyoutItem ActionItem(string caption, Action action)
+    /// <param name="place">What Narrator says of the item of the place the panel shows, which is checked; null for another place.</param>
+    private static MenuFlyoutItem ActionItem(string caption, Action action, string? place = null)
     {
-        var item = new MenuFlyoutItem { Text = caption };
+        var item = place is null ? new MenuFlyoutItem() : new ToggleMenuFlyoutItem { IsChecked = true };
+        item.Text = caption;
+        if (place is not null)
+            AutomationProperties.SetItemStatus(item, place);
         item.Click += (_, _) => action();
         return item;
     }

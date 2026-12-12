@@ -100,7 +100,7 @@
                 <ScrollViewer x:Name="DetailsScroller" Grid.Row="1" IsTabStop="False"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
-                    <ItemsControl x:Name="Details" Padding="10,8" IsTabStop="False"
+                    <ItemsControl x:Name="Details" Margin="10,8" IsTabStop="False"
                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('quick_view', 'details'), Mode=OneWay}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="viewmodels:InspectorFact">

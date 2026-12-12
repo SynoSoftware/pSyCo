@@ -17,6 +17,17 @@ internal static class VisualTree
         return null;
     }
 
+    /// <summary>Whether <paramref name="element"/> is <paramref name="area"/> or lies inside it.</summary>
+    internal static bool IsWithin(DependencyObject? element, UIElement area)
+    {
+        for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, area))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>The nearest element of a type at or above <paramref name="element"/>, below <paramref name="stop"/>.</summary>
     internal static T? Ancestor<T>(DependencyObject? element, DependencyObject stop) where T : DependencyObject
     {

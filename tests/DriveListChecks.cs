@@ -31,7 +31,8 @@ static class DriveListChecks
                 "A drive that does not answer did not read Not available once the wait had passed.");
 
             var again = drives.ReadAsync(@"Z:\");
-            Check(again.IsCompleted && again.Result is DriveAnswer.NotAvailable && Volatile.Read(ref deadReads) == 1,
+            // The first wait's timer can end some milliseconds early, and the second read then waits for the rest of it.
+            Check(await Task.WhenAny(again, Task.Delay(500)) == again && again.Result is DriveAnswer.NotAvailable && Volatile.Read(ref deadReads) == 1,
                 "Opening the drive menu again waited again on, or blocked a second worker on, a drive that does not answer.");
         }
         finally

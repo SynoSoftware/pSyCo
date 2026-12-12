@@ -244,7 +244,7 @@ public sealed partial class CommanderPage : UserControl
         losesFocus |= hidden.Any(pair => Holds(pair.Value));
         // The panel that had the keyboard became the tree, as Total Commander's Ctrl+F8 does, so the keyboard stays there.
         if (coveredHeldFocus && cover == PanelCover.FolderTree)
-            FocusTree();
+            _treeView.FocusTree();
         else if (losesFocus)
             FocusShownPanel();
         foreach (var (tab, panel) in hidden)
@@ -259,26 +259,13 @@ public sealed partial class CommanderPage : UserControl
         }
         ShowActive();
 
-        bool Holds(UIElement area) => focused is not null && IsWithin(focused, area);
+        bool Holds(UIElement area) => VisualTree.IsWithin(focused, area);
 
         void ShowCover(FrameworkElement pane, PanelCover kind)
         {
             if (cover == kind && covered is { } side)
                 Place(pane, side, row: 0, rowSpan: 2);
             pane.Visibility = cover == kind ? Visibility.Visible : Visibility.Collapsed;
-        }
-    }
-
-    /// <summary>Puts the keyboard in the folder tree, after its next layout when it has just shown.</summary>
-    private void FocusTree()
-    {
-        if (!_treeView.FocusTree())
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_commander.Cover == PanelCover.FolderTree)
-                    _treeView.FocusTree();
-            });
         }
     }
 
@@ -616,11 +603,12 @@ public sealed partial class CommanderPage : UserControl
 
     private void OnListKey(object? sender, KeyRoutedEventArgs args)
     {
-        // The table takes Enter, the arrows, Home, End and the page keys with Ctrl or Shift too, before the window's
-        // accelerators see them, so a command that has such a key goes first.
+        // The table takes Enter, the arrows, Home, End and the page keys with any modifier too, before the window's
+        // accelerators see them, so a command that has such a key goes first. Ctrl with Alt is AltGr, which types.
         var modifiers = (IsDown(VirtualKey.Control) ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None) |
-            (IsDown(VirtualKey.Shift) ? VirtualKeyModifiers.Shift : VirtualKeyModifiers.None);
-        if (modifiers != VirtualKeyModifiers.None && !IsDown(VirtualKey.Menu))
+            (IsDown(VirtualKey.Shift) ? VirtualKeyModifiers.Shift : VirtualKeyModifiers.None) |
+            (IsDown(VirtualKey.Menu) ? VirtualKeyModifiers.Menu : VirtualKeyModifiers.None);
+        if (modifiers != VirtualKeyModifiers.None && !modifiers.HasFlag(VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu))
         {
             args.Handled = RunShortcut?.Invoke(new(args.Key, modifiers)) == true;
             return;
@@ -636,7 +624,7 @@ public sealed partial class CommanderPage : UserControl
             if (_commander.Cover == PanelCover.QuickView)
                 _quickView.FocusContent();
             else
-                FocusTree();
+                _treeView.FocusTree();
             args.Handled = true;
             return;
         }
@@ -658,16 +646,6 @@ public sealed partial class CommanderPage : UserControl
 
     private static bool IsDown(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
-
-    private static bool IsWithin(DependencyObject element, UIElement area)
-    {
-        for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
-        {
-            if (ReferenceEquals(node, area))
-                return true;
-        }
-        return false;
-    }
 
     private void ShowActive()
     {
