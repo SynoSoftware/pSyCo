@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 namespace Syno.Files;
@@ -15,6 +16,8 @@ public enum DuplicateContent
 
 /// <summary>Find the files below <paramref name="Folders"/> that are copies of each other, as Total Commander's
 /// Find duplicate files does.</summary>
+/// <param name="Folders">Searched with their subfolders. A folder inside another one, or named twice, is searched once,
+/// so a file never counts as its own copy.</param>
 /// <param name="SameName">The copies have the same name, in any case.</param>
 public sealed record DuplicateSearch(ImmutableArray<string> Folders, bool SameName, DuplicateContent Content);
 
@@ -49,10 +52,41 @@ public enum DuplicateListing
 public sealed record DuplicateReport(ImmutableArray<DuplicateGroup> Groups, ImmutableArray<DuplicateUnread> Unread,
     int HardLinks, int UnknownSizes, DuplicateListing Listing, FolderReadFailure? FolderFailure, bool Stopped);
 
+/// <summary>A running duplicate search, which gives each group as soon as it is confirmed, so a list can show the groups
+/// while the search still reads.</summary>
+public sealed class DuplicateFinding : Operation<DuplicateProgress, DuplicateReport>
+{
+    private readonly Lock _groupsGate = new();
+    private readonly List<DuplicateGroup> _groups = [];
+
+    internal DuplicateFinding(Func<DuplicateFinding, CancellationToken, Task<DuplicateReport>> run,
+        CancellationToken cancellationToken, CancellationToken laneToken)
+        : base((operation, stop) => run((DuplicateFinding)operation, stop), cancellationToken, laneToken)
+    {
+    }
+
+    /// <returns>The groups confirmed after the first <paramref name="start"/>, in the order they were confirmed. A
+    /// confirmed group is never withdrawn or changed, so a reader that counts what it read gets each group once. The
+    /// report's <see cref="DuplicateReport.Groups"/> holds the same groups in another order.</returns>
+    public ImmutableArray<DuplicateGroup> ReadGroups(int start)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        lock (_groupsGate)
+            return start >= _groups.Count ? [] : ImmutableArray.Create(CollectionsMarshal.AsSpan(_groups)[start..]);
+    }
+
+    /// <remarks>Call before the progress counts the group, so a reader woken by that count finds it.</remarks>
+    internal void Confirm(DuplicateGroup group)
+    {
+        lock (_groupsGate)
+            _groups.Add(group);
+    }
+}
+
 [SupportedOSPlatform("windows")]
 internal sealed class DuplicateOperation(OperationQueue queue, FileSearch search)
 {
-    internal Operation<DuplicateProgress, DuplicateReport> Start(DuplicateSearch request, CancellationToken token,
+    internal DuplicateFinding Start(DuplicateSearch request, CancellationToken token,
         CancellationToken laneToken)
     {
         ArgumentNullException.ThrowIfNull(request);

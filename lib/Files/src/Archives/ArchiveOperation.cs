@@ -185,9 +185,9 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 var job = new OperationRecovery.Saved.Extract(new(selection.Archive.Path, places.ArchiveIdentity),
                     places.ArchiveVolume.Id, new(selection.Destination, places.DestinationIdentity), places.DestinationVolume.Id,
                     selection.Folder.Trim('\\'), selection.Names, selection.Policy);
-                var record = recovery?.PrepareExtract(job, closing);
+                var record = selection.Mask is null ? recovery?.PrepareExtract(job, closing) : null;
                 record?.ObserveRecord(PublishRecord);
-                parts.Add(new(index, job, places, record, _ => new ArchiveOpening.Opened(selection.Archive)));
+                parts.Add(new(index, job, places, record, _ => new ArchiveOpening.Opened(selection.Archive)) { Mask = selection.Mask });
             }
             if (parts.Count != 0)
             {
@@ -284,7 +284,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes }),
             (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(
                 Path.Join(job.Source.Path, job.Folder, relative), Path.Join(job.Destination.Path, relative),
-                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues);
+                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues) { Mask = part.Mask };
         try
         {
             var opening = part.Open(stop);
@@ -315,7 +315,10 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     /// <param name="Index">The archive's place in the request.</param>
     /// <param name="Open">Gives the opened archive inside the turn.</param>
     private sealed record Part(int Index, OperationRecovery.Saved.Extract Job, Places Places, OperationRecovery.Lease? Record,
-        Func<CancellationToken, ArchiveOpening> Open);
+        Func<CancellationToken, ArchiveOpening> Open)
+    {
+        internal NameMask? Mask { get; init; }
+    }
 
     private static Exception OpeningFailure(ArchiveOpening opening) => opening switch
     {

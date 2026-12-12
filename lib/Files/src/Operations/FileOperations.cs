@@ -263,7 +263,7 @@ public sealed class FileOperations
     /// index holds the whole folder, else from the disk, and reads contents in the Transfers lane on their devices, so
     /// it waits behind a copy on the same disk. A stop keeps the groups confirmed so far.</summary>
     /// <exception cref="ArgumentException">A folder is not a valid path, or the request asks for nothing to compare.</exception>
-    public Operation<DuplicateProgress, DuplicateReport> StartFindDuplicates(DuplicateSearch request,
+    public DuplicateFinding StartFindDuplicates(DuplicateSearch request,
         CancellationToken cancellationToken = default) =>
         Submit(() => _duplicates.Start(request, cancellationToken, _transferStop.Token), static operation => operation.Completion);
 

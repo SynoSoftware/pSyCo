@@ -138,7 +138,7 @@ internal sealed class DirectoryScan(EntryHandle directory, Guid? volume = null, 
                     identity = new FileIdentity(volumeId, fileId);
             }
             Current = new FolderEntry(new string(name), attributes, size >= 0 ? size : null,
-                EntryHandle.LastWriteTime(time), identity);
+                EntryHandle.LastWriteTime(time), identity, IsLink: Tag.IsNameSurrogate);
             _currentOffset = offset;
             return true;
         }

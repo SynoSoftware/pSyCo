@@ -11,7 +11,13 @@ namespace Syno.Files;
 /// <param name="Policy">What happens to a file of the same name, as in Copy. Ask, and a read-only, hidden or system
 /// file under any policy, publish a question.</param>
 public sealed record ExtractSelection(OpenedArchive Archive, string Folder, ImmutableArray<string> Names, string Destination,
-    ExistingFiles Policy);
+    ExistingFiles Policy)
+{
+    /// <summary>Total Commander's "Files to unpack": only the files it takes are written, with the folders that hold them.
+    /// Null takes every entry, empty folders too.</summary>
+    /// <remarks>The recovery record cannot hold a mask, so a copy out with one runs without a record.</remarks>
+    public NameMask? Mask { get; init; }
+}
 
 public readonly record struct ExtractProgress(int Files, long Bytes) : IQuestionProgress<ExtractProgress>
 {
@@ -72,6 +78,9 @@ public sealed record ExtractReport(ImmutableArray<ExtractItem> Items, bool Stopp
     /// <summary>The recovery record could not be written before the first change, so nothing was written; or it could not
     /// be removed after the work ended.</summary>
     public EntryEditOutcome? RecoveryFailure { get; init; }
+
+    /// <summary>The files and links that the selection's mask left out.</summary>
+    public int LeftOut { get; init; }
 }
 
 /// <summary>One archive's part of a copy out.</summary>
@@ -109,6 +118,7 @@ internal sealed class ArchiveExtraction : IDisposable
     private readonly bool _continues;
     private readonly Guid _run;
     private long _temporary;
+    private int _leftOut;
     private readonly Dictionary<string, EntryHandle> _folders = new(StringComparer.OrdinalIgnoreCase);
     // Kept for the whole pass, unlike the handles, so a name placed once is never placed again.
     private readonly Dictionary<string, DestinationNames> _names = new(StringComparer.OrdinalIgnoreCase);
@@ -142,13 +152,17 @@ internal sealed class ArchiveExtraction : IDisposable
     /// <summary>Ends the pass after the first selected entry; a view needs only that one.</summary>
     internal bool FirstEntryOnly { get; init; }
 
+    /// <summary>See <see cref="ExtractSelection.Mask"/>.</summary>
+    internal NameMask? Mask { get; init; }
+
     internal bool HasQuestions => _deferred.Count != 0;
     internal bool Stopped { get; set; }
     internal Exception? Failure { get; set; }
 
     internal EntryEditOutcome? RecoveryFailure { get; private set; }
 
-    internal ExtractReport Report() => new(_items.ToImmutable(), Stopped, Failure) { RecoveryFailure = RecoveryFailure };
+    internal ExtractReport Report() =>
+        new(_items.ToImmutable(), Stopped, Failure) { RecoveryFailure = RecoveryFailure, LeftOut = _leftOut };
 
     /// <summary>Reads the archive once and writes each selected entry, or defers it to a question.</summary>
     internal void Pass(Stream archive, IArchiveFormat format, string? password, string folder, IReadOnlyCollection<string> names,
@@ -162,7 +176,7 @@ internal sealed class ArchiveExtraction : IDisposable
             read = format.Read(archive, password, withData: true, (entry, data) =>
             {
                 var path = ArchiveCatalog.MapPath(entry.Path, out _);
-                if (Relative(path, inner, selected) is not { } relative)
+                if (Relative(path, inner, selected) is not { } relative || !Takes(entry, relative))
                     return;
                 Extract(entry, path, relative, data, stop);
                 if (FirstEntryOnly)
@@ -236,6 +250,30 @@ internal sealed class ArchiveExtraction : IDisposable
         }
         var end = rest.IndexOf('\\');
         return rest.Length > 0 && selected.Contains(end < 0 ? rest : rest[..end]) ? rest : null;
+    }
+
+    /// <returns>False for an entry that <see cref="Mask"/> leaves out. A stored folder is left to the files it holds, so
+    /// only the folders that receive a file are created.</returns>
+    private bool Takes(StoredEntry entry, string relative)
+    {
+        if (Mask is not { } mask)
+            return true;
+        if (entry.Kind == StoredKind.Directory)
+            return false;
+        var start = 0;
+        for (var end = relative.IndexOf('\\'); end >= 0; end = relative.IndexOf('\\', start))
+        {
+            if (!mask.Includes(relative[start..end], isFolder: true))
+                return LeaveOut();
+            start = end + 1;
+        }
+        return mask.Includes(relative[start..], isFolder: false) || LeaveOut();
+
+        bool LeaveOut()
+        {
+            _leftOut++;
+            return false;
+        }
     }
 
     /// <param name="path">The entry's mapped path in the archive.</param>

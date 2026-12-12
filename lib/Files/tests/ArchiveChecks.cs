@@ -45,6 +45,7 @@ internal static class ArchiveChecks
 
             CheckExtraction(opened, root.FullName, deadline.Token);
             await CheckExtractOperationAsync(operations, opened, root.FullName, deadline.Token);
+            await CheckMaskAsync(operations, opened, root.FullName, deadline.Token);
             await CheckViewCopyAsync(opened, root.FullName, deadline.Token);
             await CheckExtractRecoveryAsync(opened, root.FullName, deadline.Token);
 
@@ -93,7 +94,8 @@ internal static class ArchiveChecks
                 file.Attributes = FileAttributes.Normal;
             root.Delete(recursive: true);
         }
-        Console.WriteLine("PASS: TAR and TGZ catalogs, safe stored paths, archive folder listings, copy out with existing-file policies, questions and recovery, view copies, damaged archives, " +
+        Console.WriteLine("PASS: TAR and TGZ catalogs, safe stored paths, archive folder listings, copy out with existing-file policies, questions and recovery, " +
+            "copy out by mask, view copies, damaged archives, " +
             "ZIP, 7z and RAR reading with passwords and the stored CRC, ZIP, 7z, TAR and TGZ creation, separate archives and " +
             "several archives unpacked in one operation, a ZIP opened by its content, TAR and RAR links as " +
             "copies or text files, Stop inside a large TGZ entry, and Test of a good and a damaged ZIP and of a TGZ whose checksum differs.");
@@ -418,6 +420,33 @@ internal static class ArchiveChecks
               !Directory.EnumerateFiles(asked, "~syco-*", SearchOption.AllDirectories).Any(),
             "Stop with an open question changed the file or left the written entry behind.");
         File.SetAttributes(held, FileAttributes.Normal);
+    }
+
+    /// <summary>A mask writes only the files it takes, creates the folders that hold them, and counts what it left out.</summary>
+    private static async Task CheckMaskAsync(FileOperations operations, OpenedArchive archive, string root, CancellationToken token)
+    {
+        var target = Directory.CreateDirectory(Path.Join(root, "masked")).FullName;
+        var run = operations.StartExtract([new(archive, "", ["docs", "deep", "b.txt"], target, ExistingFiles.Skip)
+        {
+            Mask = NameMask.Parse("y*;b*")
+        }], token);
+        var report = (await run.Completion).Single().Report;
+        Check(report is { Stopped: false, Failure: null, LeftOut: 1, Items: [_, _] } &&
+              report.Items.All(item => item.Outcome is ExtractOutcome.Written) &&
+              File.ReadAllText(Path.Join(target, @"deep\x\y.txt")) == "y" && File.ReadAllText(Path.Join(target, "b.txt")) == "bb" &&
+              !Directory.Exists(Path.Join(target, "docs")),
+            "Copy out by mask wrote a file the mask leaves out, missed a deep match's folders, created a folder without a " +
+            "match, or miscounted what it left out.");
+
+        // A folder part leaves out the folder's files, which count as left out.
+        var folders = Directory.CreateDirectory(Path.Join(root, "masked-folders")).FullName;
+        report = (await operations.StartExtract([new(archive, "", ["docs", "deep"], folders, ExistingFiles.Skip)
+        {
+            Mask = NameMask.Parse(@"*.*|x\")
+        }], token).Completion).Single().Report;
+        Check(report is { LeftOut: 1, Items: [{ Path: @"docs\a.txt", Outcome: ExtractOutcome.Written }] } &&
+              !Directory.Exists(Path.Join(folders, "deep")),
+            "A folder part of the mask did not leave out the folder's files.");
     }
 
     /// <summary>A copy out that Exit stops keeps its record; Continue finishes it and Dismiss removes what it left.</summary>

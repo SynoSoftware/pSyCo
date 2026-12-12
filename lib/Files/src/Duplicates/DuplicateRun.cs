@@ -16,15 +16,13 @@ namespace Syno.Files;
 /// two disks read at the same time and one disk never serves two readers.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch request,
-    Operation<DuplicateProgress, DuplicateReport> operation)
+internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch request, DuplicateFinding operation)
 {
     private const string FilesQuery = "file:";
     private const int SampleLength = 64 * 1024;
     private const int BufferLength = 1024 * 1024;
     private readonly Lock _gate = new();
     private readonly List<Listed> _listed = [];
-    private readonly List<ImmutableArray<DuplicateFile>> _groups = [];
     private readonly ImmutableArray<DuplicateUnread>.Builder _unread = ImmutableArray.CreateBuilder<DuplicateUnread>();
     private readonly List<Bucket> _hashing = [];
     private int _hardLinks;
@@ -61,10 +59,13 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
             {
                 operation.Update(buckets.Sum(static bucket => bucket.Length),
                     static (progress, count) => progress with { Candidates = count });
+                // Every group is known at once here, so they are confirmed in the report's order.
+                List<DuplicateGroup> groups = [.. buckets.Select(GroupOf)];
+                groups.Sort(ReportOrder);
                 lock (_gate)
                 {
-                    foreach (var bucket in buckets)
-                        AddGroup(bucket);
+                    foreach (var group in groups)
+                        AddGroup(group);
                 }
             }
         }
@@ -421,7 +422,7 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
             }
             else if (bucket.IsHashed || copies[0].IsWhole)
             {
-                AddGroup([.. copies.Select(static copy => copy.File)]);
+                AddGroup(GroupOf([.. copies.Select(static copy => copy.File)]));
             }
             else
             {
@@ -437,10 +438,13 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
         }
     }
 
-    private void AddGroup(Listed[] files)
+    private static DuplicateGroup GroupOf(Listed[] files) =>
+        new([.. files.Select(static file => new DuplicateFile(file.Path, file.Size, file.Modified, file.Attributes))]);
+
+    private void AddGroup(DuplicateGroup group)
     {
-        _groups.Add([.. files.Select(static file => new DuplicateFile(file.Path, file.Size, file.Modified, file.Attributes))]);
-        operation.Update(files.Length, static (progress, count) => progress with
+        operation.Confirm(group);
+        operation.Update(group.Files.Length, static (progress, count) => progress with
         {
             Compared = progress.Compared + count,
             Groups = progress.Groups + 1
@@ -450,22 +454,25 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
     private void Count(int compared) =>
         operation.Update(compared, static (progress, count) => progress with { Compared = progress.Compared + count });
 
-    /// <summary>Groups by name in name order when the name counts, else the largest files first, where the most space is.</summary>
     private DuplicateReport Report(bool stopped)
     {
         lock (_gate)
         {
-            List<ImmutableArray<DuplicateFile>> groups = [.. _groups];
-            groups.Sort((a, b) =>
-            {
-                var order = request.SameName
-                    ? Path.GetFileName(a[0].Path.AsSpan()).CompareTo(Path.GetFileName(b[0].Path.AsSpan()), StringComparison.OrdinalIgnoreCase)
-                    : Nullable.Compare(b[0].Size, a[0].Size);
-                return order != 0 ? order : string.Compare(a[0].Path, b[0].Path, StringComparison.OrdinalIgnoreCase);
-            });
-            return new([.. groups.Select(static files => new DuplicateGroup(files))], _unread.ToImmutable(), _hardLinks,
-                _unknownSizes, _listing, _folderFailure, stopped);
+            List<DuplicateGroup> groups = [.. operation.ReadGroups(0)];
+            groups.Sort(ReportOrder);
+            return new([.. groups], _unread.ToImmutable(), _hardLinks, _unknownSizes, _listing, _folderFailure, stopped);
         }
+    }
+
+    /// <summary>Groups by name in name order when the name counts, else the largest files first, where the most space is.</summary>
+    private int ReportOrder(DuplicateGroup a, DuplicateGroup b)
+    {
+        var first = a.Files[0];
+        var other = b.Files[0];
+        var order = request.SameName
+            ? Path.GetFileName(first.Path.AsSpan()).CompareTo(Path.GetFileName(other.Path.AsSpan()), StringComparison.OrdinalIgnoreCase)
+            : Nullable.Compare(other.Size, first.Size);
+        return order != 0 ? order : string.Compare(first.Path, other.Path, StringComparison.OrdinalIgnoreCase);
     }
 
     private readonly record struct Listed(string Path, long? Size, DateTimeOffset? Modified, FileAttributes Attributes,
