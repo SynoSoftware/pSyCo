@@ -49,20 +49,16 @@ internal sealed class PanelSummary
     }
 
     /// <summary>
-    /// A size that is not known never hides the sizes that are: "14 items · (3.4 GiB, 12 unknown)".
+    /// A size that is not known never hides the sizes that are: "14 items · 3.4 GiB, 12 sizes unknown".
     /// </summary>
     internal static string Describe(Tally listed, Tally marked)
     {
         var counted = marked.Items == 0 ? listed : marked;
         var count = marked.Items != 0 ? Strings.Format("panel", "selected", marked.Items, listed.Items)
             : Strings.FormatCount("panel", "items", listed.Items);
-        if (counted.Items == 0)
-            return count;
-        if (counted.Unknown == 0)
-            return Strings.Format("panel", "count_size", count, ByteSize.Format(counted.Bytes));
-        return counted.Unknown == counted.Items
-            ? Strings.Format("panel", "count_unknown", count, counted.Unknown)
-            : Strings.Format("panel", "count_size_unknown", count, ByteSize.Format(counted.Bytes), counted.Unknown);
+        return ByteSize.Total(counted.Items, counted.Unknown, counted.Bytes) is { } size
+            ? Strings.Format("panel", "count_size", count, size)
+            : count;
     }
 
     /// <param name="Unknown">The entries, folders in practice, whose size is not read yet.</param>

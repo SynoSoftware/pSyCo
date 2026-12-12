@@ -304,8 +304,6 @@
     "items_other": "{0:N0} elementos",
     "selected": "{0:N0} de {1:N0} seleccionados",
     "count_size": "{0} · {1}",
-    "count_unknown": "{0} · ({1:N0} desconocidos)",
-    "count_size_unknown": "{0} · ({1}, {2:N0} desconocidos)",
     "filter_marked": "{0} · Solo lo seleccionado, {1:N0} ocultos · Esc finaliza este filtro",
     "filter_equal": "{0} · Solo diferencias, {1:N0} iguales ocultos · Esc finaliza este filtro",
     "filter_text": "{0} · {1:N0} ocultos por el filtro · Esc finaliza este filtro",

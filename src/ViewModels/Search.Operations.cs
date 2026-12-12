@@ -43,7 +43,7 @@ public sealed partial class Search
         var hasUnseen = HasUnseen(rows);
         if (await CaptureAsync(rows) is not { } targets || _isClosed)
             return;
-        var size = SizeOf(targets.Files, targets.UnknownSizes, targets.Bytes);
+        var size = ByteSize.Total(targets.Files, targets.UnknownSizes, targets.Bytes);
         var started = await operations.DeleteEntriesAsync(targets.Selection,
             new ResultsDelete(targets.Selection.Folders.Length, size, hasUnseen, unlisted));
         if (started is not null && !_isClosed)

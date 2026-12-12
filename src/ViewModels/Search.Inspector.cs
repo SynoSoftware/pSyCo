@@ -71,7 +71,7 @@ public sealed partial class Search
     private static string DescribeTotals(SelectionFacts facts)
     {
         List<string> parts = [];
-        if (SizeOf(facts.Files, facts.UnknownSizes, facts.Bytes) is { } size)
+        if (ByteSize.Total(facts.Files, facts.UnknownSizes, facts.Bytes) is { } size)
             parts.Add(Strings.FormatCount("search", "totals_files", facts.Files, size));
         var folders = facts.Count - facts.Unread - facts.Gone - facts.Files;
         if (folders > 0)

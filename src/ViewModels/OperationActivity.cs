@@ -656,6 +656,18 @@ internal static class ByteSize
         >= 1 << 10 => Strings.Format("operations", "size_kib", bytes / (1 << 10)),
         _ => Strings.Format("operations", "size_bytes", bytes)
     };
+
+    /// <returns>The entries' known total size and how many sizes are unknown, as "12.4 MiB, 1 size unknown"; null when there is no entry.</returns>
+    internal static string? Total(int entries, int unknownSizes, ulong bytes)
+    {
+        if (entries == 0)
+            return null;
+        if (unknownSizes == 0)
+            return Format(bytes);
+        return entries > unknownSizes
+            ? Strings.FormatCount("search", "size_and_unknown", unknownSizes, Format(bytes))
+            : Strings.FormatCount("search", "size_unknown", unknownSizes);
+    }
 }
 
 internal sealed class OperationRate(TimeProvider clock)

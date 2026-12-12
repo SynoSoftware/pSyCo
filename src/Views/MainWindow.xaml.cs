@@ -882,7 +882,7 @@ public sealed partial class MainWindow : Window
             default:
                 // Keyboard state, so a restored row shows its focus visual, which is the panel's cursor.
                 if (_commanderFocus?.Focus(FocusState.Keyboard) != true)
-                    _commander.FocusActivePanel();
+                    _commander.FocusInPlaceOf(_commanderFocus);
                 return true;
         }
     }

@@ -159,6 +159,18 @@ public sealed partial class CommanderPage : UserControl
 
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
+    /// <summary>
+    /// Gives the keyboard to the page when <paramref name="last"/>, which had it, cannot take it again: to the folder tree
+    /// when the tree took the place of the panel that had the keyboard, else to the active panel.
+    /// </summary>
+    internal void FocusInPlaceOf(DependencyObject? last)
+    {
+        if (_commander is { Cover: PanelCover.FolderTree, CoveredSide: { } covered } && VisualTree.IsWithin(last, PanelAt(covered)))
+            _treeView.FocusTree();
+        else
+            FocusActivePanel();
+    }
+
     internal Task LoadFoldersAsync() => Task.WhenAll(PanelAt(Side.Left).LoadAsync(), PanelAt(Side.Right).LoadAsync());
 
     internal void CancelFolderReads()

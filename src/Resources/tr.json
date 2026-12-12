@@ -304,8 +304,6 @@
     "items_other": "{0:N0} öğe",
     "selected": "{0:N0} / {1:N0} seçili",
     "count_size": "{0} · {1}",
-    "count_unknown": "{0} · ({1:N0} bilinmiyor)",
-    "count_size_unknown": "{0} · ({1}, {2:N0} bilinmiyor)",
     "filter_marked": "{0} · Yalnızca seçililer, {1:N0} gizli · Esc bu filtreyi sonlandırır",
     "filter_equal": "{0} · Yalnızca farklar, {1:N0} eşit gizli · Esc bu filtreyi sonlandırır",
     "filter_text": "{0} · {1:N0} tanesi filtreyle gizli · Esc bu filtreyi sonlandırır",

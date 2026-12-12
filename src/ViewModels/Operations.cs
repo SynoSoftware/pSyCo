@@ -473,7 +473,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         ImmutableArray<SourceFolder> groups =
             [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
         return new ResultTargets(new ResultSelection(groups, entries.ToImmutable(), attributes),
-            Search.SizeOf(files, unknownSizes, bytes));
+            ByteSize.Total(files, unknownSizes, bytes));
     }
 
     /// <summary>Copies the panel's selection into its own folder, as Total Commander's Shift+F5 does: the question offers

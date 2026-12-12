@@ -144,23 +144,10 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         {
             if (_selected.Length == 0)
                 return string.Empty;
-            return _selection.Unread == 0 && SizeOf(_selection.Files, _selection.UnknownSizes, _selection.Bytes) is { } size
+            return _selection.Unread == 0 && ByteSize.Total(_selection.Files, _selection.UnknownSizes, _selection.Bytes) is { } size
                 ? Strings.FormatCount("search", "selected_size", _selected.Length, size)
                 : Strings.FormatCount("search", "selected", _selected.Length);
         }
-    }
-
-    /// <returns>The files' known total size and how many sizes are unknown, as "12.4 MiB, 1 size
-    /// unknown"; null when there is no file.</returns>
-    internal static string? SizeOf(int files, int unknownSizes, ulong bytes)
-    {
-        if (files == 0)
-            return null;
-        if (unknownSizes == 0)
-            return ByteSize.Format(bytes);
-        return files > unknownSizes
-            ? Strings.FormatCount("search", "size_and_unknown", unknownSizes, ByteSize.Format(bytes))
-            : Strings.FormatCount("search", "size_unknown", unknownSizes);
     }
 
     /// <summary>The one line about the shown answer: a failed action, a query that does not

@@ -304,8 +304,6 @@
     "items_other": "{0:N0} items",
     "selected": "{0:N0} van {1:N0} geselecteerd",
     "count_size": "{0} · {1}",
-    "count_unknown": "{0} · ({1:N0} onbekend)",
-    "count_size_unknown": "{0} · ({1}, {2:N0} onbekend)",
     "filter_marked": "{0} · Alleen geselecteerde, {1:N0} verborgen · Esc beëindigt dit filter",
     "filter_equal": "{0} · Alleen verschillen, {1:N0} gelijke verborgen · Esc beëindigt dit filter",
     "filter_text": "{0} · {1:N0} verborgen door filter · Esc beëindigt dit filter",
