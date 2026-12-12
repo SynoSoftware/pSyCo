@@ -15,12 +15,28 @@ public readonly record struct ViewerSpan(int Start, int Length);
 /// <paramref name="ViewFolder"/>, and removes it when it shows another file or closes.</summary>
 internal sealed record ViewedArchive(OpenedArchive Archive, string ViewFolder);
 
+/// <summary>What the Viewer's Picture mode shows: a picture, which the window decodes, a PDF's page, or why neither shows.</summary>
+internal abstract record ViewerPicture
+{
+    private ViewerPicture() { }
+
+    /// <param name="Path">The file on disk the window decodes: the file, or its copy from an archive.</param>
+    internal sealed record Image(string Path) : ViewerPicture;
+
+    /// <param name="Index">The page shown, counted from 0.</param>
+    internal sealed record Pages(PdfPages Document, int Index) : ViewerPicture;
+
+    /// <summary>Windows could not show the file as a picture; Text and Hex still show it.</summary>
+    internal sealed record Failed(InspectorNote Note) : ViewerPicture;
+}
+
 /// <summary>
 /// One Viewer window's document: the open file, the mode and encoding the page shows in, the page
 /// on screen and the selection. The page is read at a byte position, and only the rows the window
 /// shows are read, so a file of any size opens at once. A reply that no longer belongs to the
 /// latest request is dropped; a closed document drops every reply. With several files, as from
-/// marked files, Next file and Previous file show the others in the same window.
+/// marked files, Next file and Previous file show the others in the same window. A picture or a PDF
+/// opens in Picture mode, whose decoding and zoom belong to the window.
 /// </summary>
 public sealed class ViewerDocument : INotifyPropertyChanged
 {
@@ -67,6 +83,14 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private bool _hasPage;
     private List<DisplayRow> _displayRows = [];
 
+    // Shows instead of the page while not null. _mode and _encoding stay those that Text and Hex open in.
+    private ViewerPicture? _picture;
+    // The window's decodes and the PDF renders that read the file since its copy was written; the copy is removed
+    // only after they end.
+    private Task _pictureReads = Task.CompletedTask;
+    private (uint Width, uint Height)? _pixels;
+    private double? _zoom;
+
     private bool _wrap = true;
     private int _rows = 1;
     private int _columns = 80;
@@ -104,8 +128,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         SelectAll = new(() => SetSelection(null, all: true), IsShown);
         FindNext = new(() => _ = Work.ObserveAsync(FindAsync(ViewerFindDirection.Forward)), CanFind);
         FindPrevious = new(() => _ = Work.ObserveAsync(FindAsync(ViewerFindDirection.Backward)), CanFind);
-        ShowText = new(() => ShowMode(ViewerMode.Text), IsShown);
-        ShowHex = new(() => ShowMode(ViewerMode.Hex), IsShown);
+        ShowText = new(() => ShowMode(ViewerMode.Text), IsOpen);
+        ShowHex = new(() => ShowMode(ViewerMode.Hex), IsOpen);
+        ShowPicture = new(() => _ = Work.ObserveAsync(OpenPictureAsync()), () => IsOpen() && _picture is null);
         ToggleWrap = new(SwitchWrap, () => IsShown() && _mode == ViewerMode.Text);
     }
 
@@ -117,8 +142,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         ? Strings.Format("viewer", "title_of", Name, _fileIndex + 1, _files.Length)
         : Strings.Format("viewer", "title", Name);
 
-    /// <summary>"Text" or "Hex" while a page shows.</summary>
+    /// <summary>"Text", "Hex" or "Picture" while a page or a picture shows.</summary>
     public string ModeName => !IsPageShown ? string.Empty
+        : _picture is not null ? Strings.Get("viewer", "picture")
         : _mode == ViewerMode.Hex ? Strings.Get("viewer", "hex") : Strings.Get("viewer", "text");
 
     public ViewerState State { get; private set; }
@@ -150,9 +176,36 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public ViewerMode Mode => _mode;
 
-    public bool IsText => IsPageShown && _mode == ViewerMode.Text;
+    public bool IsText => ShowsPage && _mode == ViewerMode.Text;
 
-    public bool IsHex => IsPageShown && _mode == ViewerMode.Hex;
+    public bool IsHex => ShowsPage && _mode == ViewerMode.Hex;
+
+    /// <summary>Picture mode shows: the picture, the PDF's page, or why neither shows.</summary>
+    public bool IsPicture => IsPageShown && _picture is not null;
+
+    /// <summary>The Text or Hex page shows.</summary>
+    public bool ShowsPage => IsPageShown && _picture is null;
+
+    /// <summary>A picture or a PDF's page shows.</summary>
+    public bool ShowsPicture => IsPageShown && _picture is ViewerPicture.Image or ViewerPicture.Pages;
+
+    /// <summary>A picture shows, which the window can fit and zoom.</summary>
+    public bool ShowsImage => IsPageShown && _picture is ViewerPicture.Image;
+
+    /// <summary>The file did not show as a picture, so the reason shows, with Text and Hex in its place.</summary>
+    public bool IsPictureFailed => IsPageShown && _picture is ViewerPicture.Failed;
+
+    /// <summary>Why the file did not show as a picture, in Quick View's words. Its words for a protected PDF name an
+    /// Open button, which the Viewer does not have.</summary>
+    public string PictureFailure => _picture switch
+    {
+        ViewerPicture.Failed { Note: InspectorNote.PdfProtected } => Strings.Get("viewer", "pdf_protected"),
+        ViewerPicture.Failed failed => failed.Note.Text,
+        _ => string.Empty
+    };
+
+    /// <summary>What Picture mode shows, for the window to decode; null while it does not show.</summary>
+    internal ViewerPicture? Picture => IsPageShown ? _picture : null;
 
     public bool Wrap => _wrap;
 
@@ -160,10 +213,17 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public string EncodingName => IsText ? NameOf(_encoding) : string.Empty;
 
-    public string SizeText => _file is { } file && IsPageShown ? Strings.Format("viewer", "size", file.Length) : string.Empty;
+    /// <summary>The file's length; a picture's size in pixels once the window has read it.</summary>
+    public string SizeText => _file is not { } file || !IsPageShown ? string.Empty
+        : _picture is ViewerPicture.Image && _pixels is { } pixels ? Strings.Format("viewer", "pixels", pixels.Width, pixels.Height)
+        : Strings.Format("viewer", "size", file.Length);
 
-    /// <summary>"Top", a percentage or "End" in Text; the first row's offset in Hex.</summary>
+    /// <summary>"Top", a percentage or "End" in Text; the first row's offset in Hex; the zoom of a picture; the page of
+    /// a PDF.</summary>
     public string PositionText => _file is not { } file || !IsPageShown ? string.Empty
+        : _picture is ViewerPicture.Image ? _zoom is { } zoom ? Strings.Format("viewer", "percent", zoom * 100) : string.Empty
+        : _picture is ViewerPicture.Pages pages ? Strings.Format("viewer", "pdf_page", pages.Index + 1, pages.Document.Count)
+        : _picture is not null ? string.Empty
         : _mode == ViewerMode.Hex ? _top.ToString(file.Length >= 1L << 32 ? "X16" : "X8")
         : IsAtStart ? Strings.Get("viewer", "top")
         : ShowsEnd ? Strings.Get("viewer", "end")
@@ -255,6 +315,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     public OperationCommand ShowHex { get; }
 
+    /// <summary>Shows the file as a picture, or a PDF's pages, as Total Commander's key 4.</summary>
+    public OperationCommand ShowPicture { get; }
+
     public OperationCommand ToggleWrap { get; }
 
     internal bool HasFindQuery => _findText.Length > 0;
@@ -305,10 +368,13 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     private Position Here => new(_top, _topRow);
 
+    // Behind a picture the rows can still be those of the file before, so only the place itself counts.
+    private long PlaceToShow => _picture is null ? VisibleStart : _top;
+
     internal OperationCommand ChooseEncoding(ViewerEncoding encoding)
     {
         if (!_encodingCommands.TryGetValue(encoding, out var command))
-            _encodingCommands[encoding] = command = new(() => Choose(encoding), IsShown);
+            _encodingCommands[encoding] = command = new(() => Choose(encoding), IsOpen);
         return command;
     }
 
@@ -328,8 +394,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     {
         if (_isClosed)
             return;
-        // Retry after a failure also opens at the place the page showed.
+        // Retry after a failure also opens at the place the page showed, or as the picture that showed.
         var hadShown = _hasPage;
+        var asPicture = hadShown ? _picture is not null : Inspector.IsPicture(_path) || Inspector.IsPdf(_path);
         var showedEnd = hadShown && ShowsEnd;
         var at = Here;
         var (mode, encoding) = (_mode, _encoding);
@@ -374,22 +441,32 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             var old = _file;
             var file = _file = opened;
             opened = null;
-            // The file before is closed first, because its copy cannot be removed while it is open.
+            // The file before is closed first, because its copy cannot be removed while it is open. The PDF that
+            // shows reads its own file, so it closes now; its page stays on screen until the new content replaces it.
             var oldCopy = unpacked is null ? null : _copy?.Copy;
             if (unpacked is not null)
                 _copy = (unpacked, index);
             unpacked = null;
+            (_picture as ViewerPicture.Pages)?.Document.Dispose();
+            var oldReads = oldCopy is null ? Task.CompletedTask : TakePictureReads();
             if (old is not null || oldCopy is not null)
-                _ = Work.ObserveAsync(CloseFileAsync(old, oldCopy));
+                _ = Work.ObserveAsync(CloseFileAsync(old, oldReads, oldCopy));
 
             step = Step.Read;
             if (!hadShown)
                 (mode, encoding) = (file.Format.Mode, file.Format.Encoding);
+            if (asPicture)
+            {
+                var top = hadShown ? Math.Min(at.Top, file.Length) : 0;
+                await ReadPictureAsync(() => LoadPictureAsync(path, mode, encoding, top, request));
+                return;
+            }
             var page = !hadShown ? await ReadPageAsync(file, mode, encoding, new(StartOf(file, mode, encoding), 0), request.Token)
                 : showedEnd ? await EndPageAsync(file, mode, encoding, request.Token)
                 : await ReadPageAsync(file, mode, encoding, at with { Top = Math.Min(at.Top, file.Length) }, request.Token);
             if (_read != request)
                 return;
+            SetPicture(null);
             SetState(ViewerState.Shown);
             Apply(page);
         }
@@ -650,7 +727,64 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         var copy = _copy?.Copy;
         _copy = null;
         _keptArchive?.Dispose();
-        return CloseFileAsync(file, copy);
+        (_picture as ViewerPicture.Pages)?.Document.Dispose();
+        _picture = null;
+        return CloseFileAsync(file, TakePictureReads(), copy);
+    }
+
+    /// <summary>Shows the PDF page <paramref name="step"/> pages after the shown one, within the file.</summary>
+    /// <returns>False when no PDF page shows.</returns>
+    internal bool StepPage(int step)
+    {
+        if (Picture is not ViewerPicture.Pages pages)
+            return false;
+        // While the next file opens, the PDF before is closed and only its last page stays on screen.
+        if (!_hasPage)
+            return true;
+        var index = (int)Math.Clamp((long)pages.Index + step, 0, Math.Max(0, pages.Document.Count - 1));
+        if (index != pages.Index)
+            SetPicture(pages with { Index = index });
+        return true;
+    }
+
+    /// <summary>Runs work that reads the shown picture's file. A copy from an archive is removed only after the work ends.</summary>
+    internal Task<T> ReadPictureAsync<T>(Func<Task<T>> read)
+    {
+        var work = read();
+        var ended = work.ContinueWith(static _ => { }, TaskScheduler.Default);
+        _pictureReads = _pictureReads.IsCompleted ? ended : Task.WhenAll(_pictureReads, ended);
+        return work;
+    }
+
+    /// <summary>The window could not decode the picture that shows; <paramref name="reason"/> is Windows' message.</summary>
+    /// <param name="decodeError">The decoder's error; null when the file could not be opened.</param>
+    internal void ReportPictureFailure(ViewerPicture.Image image, string reason, int? decodeError)
+    {
+        if (ReferenceEquals(Picture, image))
+            SetPicture(new ViewerPicture.Failed(Inspector.PictureNote(image.Path, reason, decodeError)));
+    }
+
+    /// <summary>The window could not render the PDF page that shows; <paramref name="reason"/> is Windows' message.</summary>
+    internal void ReportPageFailure(ViewerPicture.Pages pages, string reason)
+    {
+        if (ReferenceEquals(Picture, pages))
+            SetPicture(new ViewerPicture.Failed(new InspectorNote.PdfFailed(reason)));
+    }
+
+    /// <summary>The picture's own size in pixels, which the window reads when it decodes it.</summary>
+    internal void ShowPixels(ViewerPicture.Image image, uint width, uint height)
+    {
+        if (!ReferenceEquals(Picture, image))
+            return;
+        _pixels = (width, height);
+        Raise(nameof(SizeText));
+    }
+
+    /// <summary>The window's zoom of the picture; 1 shows each of its pixels as one pixel of the screen.</summary>
+    internal void ShowZoom(double zoom)
+    {
+        _zoom = zoom;
+        Raise(nameof(PositionText));
     }
 
     /// <summary>
@@ -674,6 +808,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _isAllSelected = false;
         if (IsShown())
             Render();
+        else
+            RefreshCommands();
         Raise(nameof(Name));
         Raise(nameof(Title));
         NextFile.Refresh();
@@ -683,12 +819,119 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     private static string FileNameOf(string path) => System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : path;
 
-    private static async Task CloseFileAsync(ViewerFile? file, ViewCopy? copy)
+    private static async Task CloseFileAsync(ViewerFile? file, Task pictureReads, ViewCopy? copy)
     {
         if (file is not null)
             await file.DisposeAsync();
-        if (copy is not null)
-            await Task.Run(copy.Remove);
+        if (copy is null)
+            return;
+        await pictureReads;
+        await Task.Run(copy.Remove);
+    }
+
+    private Task TakePictureReads()
+    {
+        var reads = _pictureReads;
+        _pictureReads = Task.CompletedTask;
+        return reads;
+    }
+
+    /// <summary>Shows the open file as a picture in place of its page; Text and Hex then return to the page's place.</summary>
+    private async Task OpenPictureAsync()
+    {
+        if (!IsOpen() || _picture is not null)
+            return;
+        var path = _copy?.Copy.File ?? _path;
+        var previous = _read;
+        await using var request = new ReadCancellation();
+        _read = request;
+        previous?.Cancel();
+        _pendingRows = 0;
+        _ = Work.ObserveAsync(ShowReadingAsync(request));
+        try
+        {
+            await ReadPictureAsync(() => LoadPictureAsync(path, _mode, _encoding, VisibleStart, request));
+        }
+        finally
+        {
+            if (_read == request)
+            {
+                _read = null;
+                SetReading(false);
+            }
+        }
+    }
+
+    /// <summary>Opens the file's picture and shows it, or closes it again when another request or Close came first.</summary>
+    /// <param name="top">The place in the file that Text and Hex show after the picture.</param>
+    /// <returns>True when it shows.</returns>
+    private async Task<bool> LoadPictureAsync(string path, ViewerMode mode, ViewerEncoding encoding, long top,
+        ReadCancellation request)
+    {
+        ViewerPicture picture;
+        try
+        {
+            picture = Inspector.IsPdf(path)
+                ? new ViewerPicture.Pages(await Task.Run(() => PdfPages.OpenAsync(path, request.Token), request.Token), Index: 0)
+                : new ViewerPicture.Image(path);
+        }
+        catch (Exception) when (request.Token.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception error) when (Inspector.PdfNote(error) is { } note)
+        {
+            picture = new ViewerPicture.Failed(note);
+        }
+        if (_read != request)
+        {
+            (picture as ViewerPicture.Pages)?.Document.Dispose();
+            return false;
+        }
+        (_mode, _encoding, _top, _hasPage) = (mode, encoding, top, true);
+        SetPicture(picture);
+        SetState(ViewerState.Shown);
+        return true;
+    }
+
+    /// <summary>Shows a picture in place of the page, or the page again for null.</summary>
+    private void SetPicture(ViewerPicture? picture)
+    {
+        if (ReferenceEquals(picture, _picture))
+            return;
+        var shown = (_picture as ViewerPicture.Pages)?.Document;
+        if (shown is null || (picture as ViewerPicture.Pages)?.Document != shown)
+        {
+            shown?.Dispose();
+            _pixels = null;
+            _zoom = null;
+        }
+        _picture = picture;
+        if (picture is not null)
+        {
+            // Find, Copy and Go to read the page, which no longer shows.
+            _task?.Cancel();
+            _task = null;
+            SetActivity(null);
+            SetNotice(null, ViewerNoticeKind.None);
+            _selection = null;
+            _anchor = null;
+            _isAllSelected = false;
+        }
+        RaiseContent();
+        RefreshCommands();
+    }
+
+    // Picture comes first: the window then still knows whether the content that leaves has the keyboard focus.
+    private void RaiseContent()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(Picture), nameof(ShowsPage), nameof(ShowsPicture), nameof(ShowsImage), nameof(IsPictureFailed),
+                     nameof(PictureFailure), nameof(IsPicture), nameof(IsText), nameof(IsHex), nameof(ModeName),
+                     nameof(EncodingName), nameof(SizeText), nameof(PositionText), nameof(CanScroll),
+                 })
+            Raise(name);
     }
 
     /// <summary>Writes the archive's file at <paramref name="path"/> into a folder of its own, showing the bytes written
@@ -725,7 +968,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         Raise(nameof(EmptyTitle));
     }
 
-    private bool IsShown() => !_isClosed && _file is not null && IsPageShown;
+    /// <summary>A Text or Hex page shows.</summary>
+    private bool IsShown() => !_isClosed && _file is not null && ShowsPage;
+
+    /// <summary>The file that the title names shows, in any mode, so it can show in another.</summary>
+    private bool IsOpen() => !_isClosed && _file is not null && IsPageShown && _hasPage;
 
     private bool CanFind() => IsShown() && _findText.Length > 0;
 
@@ -740,8 +987,12 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     private void Jump(Func<ViewerFile, CancellationToken, Task<Page>> read)
     {
-        if (!IsShown())
-            return;
+        if (IsShown())
+            ShowPage(read);
+    }
+
+    private void ShowPage(Func<ViewerFile, CancellationToken, Task<Page>> read)
+    {
         _pendingRows = 0;
         _ = Work.ObserveAsync(ShowAsync(read));
     }
@@ -768,7 +1019,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <returns>True when this read's page shows.</returns>
     private async Task<bool> ShowAsync(Func<ViewerFile, CancellationToken, Task<Page>> read)
     {
-        if (!IsShown() || _file is not { } file)
+        if (_isClosed || !IsPageShown || _file is not { } file)
             return false;
         var previous = _read;
         await using var request = new ReadCancellation();
@@ -934,6 +1185,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     private void Apply(Page page)
     {
+        SetPicture(null);
         if (page.Mode != _mode)
         {
             // Hex shows bytes, not characters, so a part of the text does not carry over; Select all does.
@@ -1136,11 +1388,11 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     private void ShowMode(ViewerMode mode)
     {
-        if (!IsShown() || mode == _mode)
+        if (!IsOpen() || mode == _mode && _picture is null)
             return;
-        var at = VisibleStart;
+        var at = PlaceToShow;
         var encoding = _encoding;
-        Jump((file, token) => mode == ViewerMode.Hex
+        ShowPage((file, token) => mode == ViewerMode.Hex
             ? ReadPageAsync(file, mode, encoding, new(Math.Min(at - at % ViewerHexRow.Width, MaxHexTop(file)), 0), token)
             : TextPageAtAsync(file, encoding, at, token));
     }
@@ -1148,10 +1400,10 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <summary>Shows Text in another encoding, also from Hex, from the first line at or after the shown byte.</summary>
     private void Choose(ViewerEncoding encoding)
     {
-        if (!IsShown() || encoding == _encoding && _mode == ViewerMode.Text)
+        if (!IsOpen() || encoding == _encoding && _mode == ViewerMode.Text && _picture is null)
             return;
-        var at = VisibleStart;
-        Jump((file, token) => TextPageAtAsync(file, encoding, at, token));
+        var at = PlaceToShow;
+        ShowPage((file, token) => TextPageAtAsync(file, encoding, at, token));
     }
 
     private void SwitchWrap()
@@ -1308,7 +1560,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         foreach (var name in new[]
                  {
                      nameof(Title), nameof(ModeName), nameof(EmptyTitle), nameof(EmptyDetail), nameof(SizeText),
-                     nameof(PositionText), nameof(Notice), nameof(NoticeKind),
+                     nameof(PositionText), nameof(PictureFailure), nameof(Notice), nameof(NoticeKind),
                  })
             Raise(name);
     }
@@ -1354,9 +1606,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         State = state;
         if (changed)
         {
+            RaiseContent();
             Raise(nameof(State));
             Raise(nameof(IsPageShown));
-            Raise(nameof(ModeName));
             Raise(nameof(CanRetry));
         }
         Raise(nameof(EmptyTitle));
@@ -1405,6 +1657,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         FindPrevious.Refresh();
         ShowText.Refresh();
         ShowHex.Refresh();
+        ShowPicture.Refresh();
         ToggleWrap.Refresh();
         foreach (var command in _encodingCommands.Values)
             command.Refresh();

@@ -1,0 +1,95 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.FavoritesEditor"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels">
+    <Grid RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="280" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <controls:ButtonRow HorizontalAlignment="Left">
+            <controls:ActionButton x:Name="AddButton" Glyph="{x:Bind icons:Segoe.Plus, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'add'), Mode=OneWay}"
+                                   AccessKey="{x:Bind Catalogue.Text.Get('favorites', 'add_key'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesAdd" />
+            <controls:ActionButton x:Name="GroupButton" Glyph="{x:Bind icons:Segoe.Folder, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'group'), Mode=OneWay}"
+                                   AccessKey="{x:Bind Catalogue.Text.Get('favorites', 'group_key'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('favorites', 'group_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesGroup" />
+            <controls:ActionButton x:Name="SeparatorButton" Glyph="{x:Bind icons:Segoe.Minus, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'separator'), Mode=OneWay}"
+                                   AccessKey="{x:Bind Catalogue.Text.Get('favorites', 'separator_key'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('favorites', 'separator_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesSeparator" />
+            <controls:ActionButton x:Name="DeleteButton" Glyph="{x:Bind icons:Segoe.Trash2, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'delete'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesDelete" />
+            <controls:ActionButton x:Name="UpButton" Glyph="{x:Bind icons:Segoe.ArrowUp, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'up'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesUp" />
+            <controls:ActionButton x:Name="DownButton" Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'down'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesDown" />
+            <controls:ActionButton x:Name="InButton" Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'in'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesIn" />
+            <controls:ActionButton x:Name="OutButton" Glyph="{x:Bind icons:Segoe.ArrowLeft, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('favorites', 'out'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoritesOut" />
+        </controls:ButtonRow>
+        <Border Grid.Row="1" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="{ThemeResource ControlCornerRadius}">
+            <TreeView x:Name="Tree" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
+                      AutomationProperties.AutomationId="FavoritesTree"
+                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('favorites', 'list'), Mode=OneWay}">
+                <TreeView.ItemTemplate>
+                    <DataTemplate x:DataType="viewmodels:FavoriteItem">
+                        <TreeViewItem ItemsSource="{x:Bind Children}" IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
+                                      AutomationProperties.Name="{x:Bind local:FavoritesEditor.TextOf(IsSeparator, Title), Mode=OneWay}">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" FontSize="20" VerticalAlignment="Center"
+                                          Glyph="{x:Bind local:FavoritesEditor.GlyphOf(IsGroup, IsSeparator)}" />
+                                <TextBlock Grid.Column="1" MaxWidth="200" VerticalAlignment="Center"
+                                           Text="{x:Bind local:FavoritesEditor.TextOf(IsSeparator, Title), Mode=OneWay}"
+                                           TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+                                <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{x:Bind Folder, Mode=OneWay}"
+                                           Style="{StaticResource SecondaryTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                            </Grid>
+                        </TreeViewItem>
+                    </DataTemplate>
+                </TreeView.ItemTemplate>
+            </TreeView>
+        </Border>
+        <TextBox x:Name="TitleBox" Grid.Row="2" IsEnabled="False" IsSpellCheckEnabled="False"
+                 Header="{x:Bind Catalogue.Text.Get('favorites', 'title'), Mode=OneWay}"
+                 AccessKey="{x:Bind Catalogue.Text.Get('favorites', 'title_key'), Mode=OneWay}"
+                 AutomationProperties.AutomationId="FavoriteTitle" />
+        <Grid Grid.Row="3" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="FolderBox" IsEnabled="False" IsSpellCheckEnabled="False"
+                     Header="{x:Bind Catalogue.Text.Get('favorites', 'folder'), Mode=OneWay}"
+                     AccessKey="{x:Bind Catalogue.Text.Get('favorites', 'folder_key'), Mode=OneWay}"
+                     AutomationProperties.AutomationId="FavoriteFolder" />
+            <controls:ActionButton x:Name="BrowseButton" Grid.Column="1" IconOnly="True" IsEnabled="False" VerticalAlignment="Bottom"
+                                   Glyph="{x:Bind icons:Segoe.FolderOpen, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('favorites', 'browse_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="FavoriteBrowse" />
+        </Grid>
+    </Grid>
+</UserControl>

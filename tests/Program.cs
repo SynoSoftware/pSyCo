@@ -73,6 +73,8 @@ CheckSortKeys(window);
 Console.WriteLine("PASS: sort keys reverse on the second press, as the column header does.");
 await CheckViewStateAsync();
 Console.WriteLine("PASS: view state, save ordering, and partial recovery.");
+await FavoritesChecks.CheckAsync();
+Console.WriteLine("PASS: favorites from an earlier state file, groups after a restart, limits on a hand-written file, and moves in the editor.");
 await RenameRulesChecks.CheckAsync();
 Console.WriteLine("PASS: Multi-Rename's saved renames from an earlier file, a damaged saved rename alone, and histories after a restart.");
 var tabScheduler = new ConcurrentExclusiveSchedulerPair();
@@ -88,6 +90,9 @@ Console.WriteLine("PASS: index columns ask nothing while hidden, fill in place, 
 await Task.Factory.StartNew(CheckPanelFiltersAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: panel filters, Show only selected, hidden marks, quick search order, restored marks, the copied listing and saved sort.");
+await Task.Factory.StartNew(MarkListChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: marks by list, by the cursor's name and folder, saved marks, steps between marks, and refused lists.");
 await Task.Factory.StartNew(PanelSearchChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: search in a panel, operations on results in their own folders, the branch view, leaving them, and saved panel columns.");
@@ -111,7 +116,7 @@ await Task.Factory.StartNew(SynchronizeChecks.CheckAsync, CancellationToken.None
 Console.WriteLine("PASS: Synchronize folders compares, filters, drops late replies, stops and starts Sync or Mirror.");
 await Task.Factory.StartNew(ViewerWindowChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
-Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and release.");
+Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and release, pictures and PDF pages by file, and their copies from an archive.");
 await Task.Factory.StartNew(InspectorChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Quick View reads nothing while hidden, drops the read of an entry the cursor left, and explains an unreadable file.");
@@ -129,6 +134,15 @@ Console.WriteLine("PASS: one cover at a time, the covered panel stays inactive, 
 await Task.Factory.StartNew(SeparateTreeChecks.CheckFolderCommandsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: the tree renames and creates its folders in place, F8 there deletes the tree's folder, and panel-only commands stay off there.");
+await Task.Factory.StartNew(PanelViewChecks.CheckFollowAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: the other panel follows into a folder of the same name and up, stays where it lacks one, and follows again later.");
+await PanelViewChecks.CheckSavedAsync();
+Console.WriteLine("PASS: the panels' arrangement and a panel without a sort survive a restart, and an earlier file opens side by side.");
+PanelViewChecks.CheckNetworkPaths();
+Console.WriteLine("PASS: network paths of mapped drives, with the local paths kept and counted.");
+await PanelViewChecks.CheckShortcutsAsync();
+Console.WriteLine("PASS: shortcut files keep an earlier one unless replaced, number a repeated name, and report a missing folder.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");
@@ -187,6 +201,8 @@ FileIconChecks.Check();
 Console.WriteLine("PASS: one icon per extension in any case, own icons for folders and files without one, one per display scale, and a bounded cache.");
 await IndexHealthChecks.CheckAsync();
 Console.WriteLine("PASS: each index service state shows its words and its fix, a fix runs only on a click, and a partial drive list names the drives it lacks.");
+await DriveListChecks.CheckAsync();
+Console.WriteLine("PASS: a drive row shows its label and space or says which is missing, and a drive that does not answer delays only its own row.");
 await Task.Factory.StartNew(CheckFolderMeasurementAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: on-demand folder sizes, captured marks, indexed totals, and Stop.");
@@ -199,7 +215,7 @@ static void CheckSortKeys(MainViewModel window)
 {
     var tab = window.Commander.ActiveTab;
     var previous = tab.Sort;
-    EventHandler<EntrySort> applySort = (_, sort) => tab.Sort = sort;
+    EventHandler<EntrySort?> applySort = (_, sort) => tab.Sort = sort;
     tab.SortRequested += applySort;
     try
     {
@@ -217,6 +233,8 @@ static void CheckSortKeys(MainViewModel window)
         Press(VirtualKey.F4);
         Press(VirtualKey.F3);
         Check(tab.Sort == new EntrySort(EntryColumn.Name), "Ctrl+F3 did not sort by name.");
+        Press(VirtualKey.F7);
+        Check(tab.Sort is null, "Ctrl+F7 did not show the listing's own order.");
     }
     finally
     {
@@ -1076,7 +1094,8 @@ static async Task CheckLiveFoldersAsync()
             left.Recent.Contains(second.FullName), "Branching from Back lost the other panel or its recent visit.");
         Check(revealedAfterUp?.Name == first.Name, "Going up did not put the cursor on the folder that was left.");
         commander.ToggleFavorite(first.FullName);
-        Check(commander.Favorites.SequenceEqual([first.FullName]), "The accepted folder was not added to Favorites.");
+        Check(commander.Favorites is [Favorite added] && added == new Favorite(first.Name, first.FullName),
+            "The accepted folder was not added to Favorites.");
         commander.ToggleFavorite(first.FullName);
         Check(commander.Favorites.IsEmpty, "Removing a favorite left a saved entry.");
     }
@@ -1444,6 +1463,23 @@ static async Task CheckCommandLineAsync()
         await line.SubmitAsync().WaitAsync(deadline.Token);
         Check(line.Draft.Length == 0 && line.Message is null && launches.Count == count,
             "Clearing the command line left a launchable draft.");
+
+        Check(CommandLine.Inserted("copy", 4, 0, "a.txt") == ("copy a.txt ", 11) &&
+            CommandLine.Inserted("", 0, 0, "a.txt") == ("a.txt ", 6),
+            "An inserted name ran into the word before the caret, or left the caret before its space.");
+        Check(CommandLine.Inserted("copy  b", 5, 0, "a") == ("copy a b", 7) &&
+            CommandLine.Inserted("x old y", 2, 3, "new") == ("x new y", 6),
+            "An insertion doubled a space or kept the selected text it replaces.");
+        Check(CommandLine.Argument("a.txt") == "a.txt" && CommandLine.Argument(@"C:\a b") == "\"C:\\a b\"",
+            "A path with a space would run as two arguments, or a plain name gained quotes.");
+        var odd = rightFolder.CreateSubdirectory("odd & (name) ^;x");
+        line.Edit("cd /d");
+        line.Select(5, 0);
+        line.Insert(odd.FullName);
+        Check(line.Caret == line.Draft.Length, "The caret did not follow the inserted path.");
+        await line.SubmitAsync().WaitAsync(deadline.Token);
+        Check(commander.Right.Path == odd.FullName && launches.Count == count,
+            "An inserted path with shell punctuation did not read back as the same folder.");
     }
     finally
     {
@@ -1504,7 +1540,7 @@ static async Task CheckViewStateAsync()
             "One unreadable field discarded other saved values.");
 
         var places = saved with { LeftRecent = [saved.LeftFolder!], RightRecent = [saved.RightFolder!],
-            Favorites = [saved.RightFolder!, saved.LeftFolder!] };
+            Favorites = [new Favorite("Work", saved.RightFolder!), new Favorite("Files", saved.LeftFolder!)] };
         await file.SaveAsync(places);
         json = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
         ((JsonArray)json["favorites"]!).Insert(1, "!");
@@ -1578,7 +1614,7 @@ static async Task CheckPanelFiltersAsync()
         var summary = new PanelSummary();
         summary.SetRows(tab.Rows, tab.HiddenCount, tab.Filter);
         Check(tab.Rows.Single() == gamma && tab.CaptureSelection() is { } only && !only.Contains(alpha) &&
-            summary.Text.Contains("Only selected, 3 hidden · Esc shows all", StringComparison.Ordinal),
+            summary.Text.Contains("Only selected, 3 hidden · Esc ends this filter", StringComparison.Ordinal),
             "Show only selected left another entry addressable, or the status line did not say that it hides entries.");
         tab.SetMarksAndFocus([], gamma);
         Check(tab.Rows.Single() == gamma, "Show only selected hid an entry whose mark was taken off.");

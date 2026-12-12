@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Syno.Files;
 
 namespace Syno.SyCo.Models;
 
@@ -6,7 +7,6 @@ public sealed record ViewState
 {
     internal const int RecentLimit = 10;
     internal const int SavedRecentLimit = RecentLimit + 1;
-    internal const int FavoriteLimit = 50;
     internal const int InactiveTabLimit = 256;
     internal const int TabNameLimit = 256;
     internal const bool DefaultShowHiddenFiles = true;
@@ -44,9 +44,17 @@ public sealed record ViewState
     public string? RightTabName { get; init; }
     public TabLock LeftTabLock { get; init; }
     public TabLock RightTabLock { get; init; }
-    public ImmutableArray<string> Favorites { get; init; } = [];
+
+    /// <summary>The filter by mask of the tab each side shows; null, as in a file saved before panels kept one, shows every entry.</summary>
+    public NameMask? LeftMaskFilter { get; init; }
+    public NameMask? RightMaskFilter { get; init; }
+    public ImmutableArray<FavoriteNode> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
+    /// <summary>The left panel's part of the two, in either arrangement.</summary>
     public double Splitter { get; init; } = 0.5;
+
+    /// <summary>A file saved before the panels could stand one above the other has them side by side.</summary>
+    public PanelArrangement Arrangement { get; init; }
 
     /// <summary>The inspector pane below the Search results; a file saved before the pane existed has it hidden.</summary>
     public InspectorLayout SearchInspector { get; init; } = InspectorLayout.Default;
@@ -105,7 +113,8 @@ public sealed record PanelColumns(ImmutableArray<string> Order, ImmutableDiction
 /// A folder tab as the view state and a tab file keep it; <paramref name="Name"/> is the name the person gave it. A tab
 /// locked with folder changes allowed is kept at its locked folder, where it returns when it shows again.
 /// </summary>
-public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns, string? Name = null, TabLock Lock = TabLock.None);
+public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Columns, string? Name = null, TabLock Lock = TabLock.None,
+    NameMask? MaskFilter = null);
 
 /// <summary>The tabs of both sides as a tab file keeps them; a side the file holds no readable tab for is null.</summary>
 internal sealed record TabSet(SideTabs? Left, SideTabs? Right);

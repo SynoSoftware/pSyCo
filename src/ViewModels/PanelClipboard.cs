@@ -35,6 +35,25 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
     }
 
     /// <summary>
+    /// Puts the selection's paths on the clipboard in their \\server\share form, as Total Commander's "Copy names with
+    /// UNC path" does. An entry without one gives its local path, and a notice counts those.
+    /// </summary>
+    internal async Task PutNetworkPathsAsync()
+    {
+        var paths = await CapturePathsAsync();
+        if (paths.IsEmpty)
+            return;
+        var network = await NetworkPath.ResolveAsync(paths);
+        if (ShellItem.DescribeClipboard(await ShellItem.CopyTextAsync(string.Join("\r\n", network.Paths))) is { } failure)
+            await showNotice(failure);
+        else if (network.Local > 0)
+            await showNotice(Strings.FormatCount("panel", "no_network_path", network.Local));
+    }
+
+    /// <summary>Puts the folder of the panel that is not active on the clipboard as text.</summary>
+    internal Task PutOtherPathAsync() => PutTextAsync([commander.OtherTab.Path], fullPaths: true);
+
+    /// <summary>
     /// Pastes into the active panel's folder with the engine: cut files move and copied files copy,
     /// whichever program put them on the clipboard.
     /// </summary>

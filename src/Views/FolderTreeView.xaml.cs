@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -6,6 +7,7 @@ using Syno.SyCo.Commands;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace Syno.SyCo.Views;
 
@@ -230,11 +232,15 @@ public sealed partial class FolderTreeView : UserControl
 
     private void OnTreeKey(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Enter)
+        // Enter with Ctrl or Shift is a command's key, and the dialog's own Ctrl+Enter.
+        if (args.Key != VirtualKey.Enter || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Shift))
             return;
         args.Handled = true;
         Choose();
     }
+
+    private static bool IsDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
     private void OnTreeCharacter(UIElement sender, CharacterReceivedRoutedEventArgs args)
     {

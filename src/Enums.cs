@@ -43,6 +43,9 @@ public enum CommandId
     RefreshFolder,
     ToggleHiddenFiles,
     OpenTerminal,
+    NameToCommandLine,
+    PathToCommandLine,
+    FolderToCommandLine,
     SwapPanels,
     MarkDifferences,
     Exit,
@@ -77,10 +80,25 @@ public enum CommandId
     FindInPanel,
     ShowOnlyMarked,
     HideEqualEntries,
+    FilterByMask,
+    ShowOnlyPrograms,
     ShowAllEntries,
     SelectSameExtension,
     UnselectSameExtension,
     RestoreSelection,
+    ClearSelection,
+    SaveSelection,
+    SaveSelectionToFile,
+    LoadSelectionFromFile,
+    LoadSelectionFromClipboard,
+    SelectSameName,
+    UnselectSameName,
+    SelectSameNameAndExtension,
+    UnselectSameNameAndExtension,
+    SelectSameFolder,
+    UnselectSameFolder,
+    GoToNextSelected,
+    GoToPreviousSelected,
     ShowInLeftPanel,
     ShowInRightPanel,
     NewTab,
@@ -106,6 +124,12 @@ public enum CommandId
     SortByExtension,
     SortByDate,
     SortBySize,
+    ClearSort,
+    VerticalArrangement,
+    SynchronousNavigation,
+    CopyNetworkPaths,
+    CopyOtherPanelPath,
+    CreateShortcut,
     CopyToSameFolder,
     ShowFolderInOtherPanel,
     OpenWith,
@@ -127,6 +151,21 @@ public enum CommandId
     CopyTabToOtherPanel,
     SaveTabs,
     LoadTabs,
+    AddTabsFromFile,
+    NewBackgroundTab,
+    OpenInNewTabOfOtherPanel,
+    CloseDuplicateTabs,
+    GoToLockedFolder,
+    ShowTab1,
+    ShowTab2,
+    ShowTab3,
+    ShowTab4,
+    ShowTab5,
+    ShowTab6,
+    ShowTab7,
+    ShowTab8,
+    ShowTab9,
+    ShowTab10,
     FolderTree,
     SeparateTree,
     TreeInPanel,
@@ -164,6 +203,18 @@ internal enum EntryNameAction
     CreateFolder,
     Rename,
     CreateFile
+}
+
+/// <summary>What the entries that Select same … marks share with the cursor's entry.</summary>
+internal enum SameAs
+{
+    /// <summary>The name without its extension; a folder's whole name, as a folder has no extension.</summary>
+    Name,
+    NameAndExtension,
+    Extension,
+
+    /// <summary>The folder that holds the entry, which differs between rows only in results and Branch view.</summary>
+    Folder
 }
 
 internal enum FolderSizeScope
@@ -251,12 +302,60 @@ internal enum FolderMenu
     Favorites
 }
 
+/// <summary>The kind of a row of the favorites editor, one for each kind of <see cref="Models.FavoriteNode"/>.</summary>
+internal enum FavoriteKind
+{
+    Favorite,
+    Group,
+    Separator
+}
+
+/// <summary>The kind of a drive, which its row in the drive menu shows as an icon.</summary>
+internal enum DriveKind
+{
+    Unknown,
+    Fixed,
+    Removable,
+    Network,
+    Optical,
+    Ram
+}
+
+/// <summary>A folder of the person's that the drive menu lists below the drives, in the menu's order.</summary>
+internal enum KnownPlace
+{
+    Desktop,
+    Documents,
+    Downloads
+}
+
 /// <summary>What shows in place of the panel of the side that is not active.</summary>
 internal enum PanelCover
 {
     None,
     QuickView,
     FolderTree
+}
+
+/// <summary>Where the two panels stand. The names are the values in the view-state file.</summary>
+public enum PanelArrangement
+{
+    SideBySide,
+    /// <summary>The left panel above the right one, as Total Commander's Vertical arrangement.</summary>
+    Stacked
+}
+
+/// <summary>Why the panel that follows the other panel's folder changes stayed where it was.</summary>
+internal enum FollowFailure
+{
+    /// <summary>It has no folder of the name the other panel entered.</summary>
+    NoFolder,
+    /// <summary>It shows a drive's or a share's root, which has no parent to go up to.</summary>
+    NoParent,
+    /// <summary>It shows search results, which a folder change would close.</summary>
+    ShowsResults,
+    /// <summary>Its tab is locked, so a folder change would open a new tab at each step.</summary>
+    Locked
 }
 
 /// <summary>What the File operations page shows for one operation: its turn while it runs, its outcome once it ends.</summary>

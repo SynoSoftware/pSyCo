@@ -245,7 +245,7 @@ static class InspectorChecks
     }
 
     /// <summary>A valid PDF of <paramref name="count"/> empty pages, 200 by 100 points each.</summary>
-    private static byte[] PdfOf(int count)
+    internal static byte[] PdfOf(int count)
     {
         var text = new System.Text.StringBuilder("%PDF-1.4\n");
         List<int> offsets = [];

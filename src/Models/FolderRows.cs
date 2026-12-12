@@ -69,13 +69,13 @@ internal sealed record PasswordPrompt(string Archive, bool WasWrong);
 /// The rows a panel shows and the ones a command acts on, captured when the command starts. Each row names the
 /// folder that holds it, so a command builds an entry's path from the row, never from the panel's folder.
 /// </summary>
-internal abstract record PanelSnapshot(bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus, RowFilter? Filter)
+internal abstract record PanelSnapshot(bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus, PanelFilter Filter)
 {
     /// <summary>The rows that the hidden-files setting shows, including those a filter hides.</summary>
     internal abstract IReadOnlyList<EntryRow> Visible { get; }
 
     /// <summary>Whether the panel shows the row, so an operation never acts on an entry a filter hides.</summary>
-    internal bool Contains(EntryRow row) => Lists(row) && Filter?.Shows(row) != false;
+    internal bool Contains(EntryRow row) => Lists(row) && Filter.Shows(row);
 
     private protected abstract bool Lists(EntryRow row);
 
@@ -103,7 +103,7 @@ internal abstract record PanelSnapshot(bool ShowHidden, IReadOnlyList<object> Ma
 
 /// <summary>A panel that shows its folder: every row lies in <see cref="Folder"/>.</summary>
 internal sealed record FolderSnapshot(FolderView View, bool ShowHidden, IReadOnlyList<object> Marks, EntryRow? Focus,
-    RowFilter? Filter = null) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
+    PanelFilter Filter = default) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
 {
     internal FolderRows Folder => View.Folder;
     internal override IReadOnlyList<EntryRow> Visible => View.Rows(ShowHidden);
@@ -116,7 +116,7 @@ internal sealed record FolderSnapshot(FolderView View, bool ShowHidden, IReadOnl
 /// </summary>
 /// <param name="Shown">The rows the panel listed when the command started, as the hidden-files setting shows them.</param>
 internal sealed record ResultSnapshot(IReadOnlyList<EntryRow> Shown, bool ShowHidden, IReadOnlyList<object> Marks,
-    EntryRow? Focus, RowFilter? Filter = null) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
+    EntryRow? Focus, PanelFilter Filter = default) : PanelSnapshot(ShowHidden, Marks, Focus, Filter)
 {
     // Built on first use, off the window's thread where the command reads the selection there.
     private readonly Lazy<HashSet<EntryRow>> _members = new(() => new HashSet<EntryRow>(Shown));
@@ -128,7 +128,19 @@ internal sealed record ResultSnapshot(IReadOnlyList<EntryRow> Shown, bool ShowHi
 internal sealed record PanelMarks(IReadOnlyList<EntryRow> Left, IReadOnlyList<EntryRow> Right,
     IReadOnlyList<EntryRow> LeftSame, IReadOnlyList<EntryRow> RightSame);
 
-/// <summary>What hides entries of a panel's folder. A panel has one at most: a new filter replaces the one before.</summary>
+/// <summary>
+/// What hides entries of a panel: the filter by mask, which stays when the folder changes, and one temporary filter
+/// shown on top of it. The mask applies only while the panel shows its folder, not search results.
+/// </summary>
+internal readonly record struct PanelFilter(NameMask? Mask, RowFilter? Temporary)
+{
+    internal bool Shows(EntryRow row) =>
+        (Mask is null || Mask.Includes(row.Name, row.Entry.IsDirectory)) && Temporary?.Shows(row) != false;
+}
+
+/// <summary>
+/// A temporary filter, which ends when the folder changes. A panel has one at most: a new filter replaces the one before.
+/// </summary>
 internal abstract record RowFilter
 {
     private RowFilter() { }

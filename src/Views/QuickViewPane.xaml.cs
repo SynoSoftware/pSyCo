@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
-using Windows.Storage;
-using Windows.Storage.Streams;
 using Windows.System;
 
 namespace Syno.SyCo.Views;
@@ -185,40 +183,16 @@ public sealed partial class QuickViewPane : UserControl
     /// <summary>Opens and decodes the image without the window's thread waiting, at the stage's width.</summary>
     private async Task ShowPictureAsync(InspectorPreview.Picture picture)
     {
-        var bitmap = new BitmapImage
+        var width = Stage.ActualWidth > PictureMargin ? (int)Math.Ceiling(Stage.ActualWidth - PictureMargin) : FallbackDecodeWidth;
+        switch (await PictureDecoding.DecodeAsync(picture.Path, width, () => ReferenceEquals(_inspector.Preview, picture)))
         {
-            DecodePixelType = DecodePixelType.Logical,
-            DecodePixelWidth = Stage.ActualWidth > PictureMargin
-                ? (int)Math.Ceiling(Stage.ActualWidth - PictureMargin) : FallbackDecodeWidth,
-        };
-        IRandomAccessStreamWithContentType stream;
-        try
-        {
-            var file = await StorageFile.GetFileFromPathAsync(picture.Path);
-            stream = await file.OpenReadAsync();
+            case PictureDecode.Failed failed:
+                _inspector.ReportPictureFailure(picture, failed.Reason, failed.DecodeError);
+                break;
+            case PictureDecode.Decoded decoded when ReferenceEquals(_inspector.Preview, picture):
+                Picture.Source = decoded.Bitmap;
+                break;
         }
-        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            _inspector.ReportPictureFailure(picture, ViewerDocument.Describe(error), decodeError: null);
-            return;
-        }
-        using (stream)
-        {
-            if (!ReferenceEquals(_inspector.Preview, picture))
-                return;
-            try
-            {
-                await bitmap.SetSourceAsync(stream);
-            }
-            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                _inspector.ReportPictureFailure(picture, ViewerDocument.Describe(error),
-                    error is COMException ? error.HResult : null);
-                return;
-            }
-        }
-        if (ReferenceEquals(_inspector.Preview, picture))
-            Picture.Source = bitmap;
     }
 
     /// <summary>Renders the PDF page off the window's thread to fit the stage in physical pixels, then shows it unless
@@ -228,14 +202,13 @@ public sealed partial class QuickViewPane : UserControl
         var scale = XamlRoot?.RasterizationScale ?? 1;
         var width = (Stage.ActualWidth > PictureMargin ? Stage.ActualWidth - PictureMargin : FallbackDecodeWidth) * scale;
         var height = (Stage.ActualHeight > PictureMargin ? Stage.ActualHeight - PictureMargin : FallbackDecodeWidth) * scale;
-        var bitmap = new BitmapImage();
+        BitmapImage bitmap;
         try
         {
             var png = await Task.Run(() => pages.Document.RenderAsync(pages.Index, width, height, token), token);
             if (png is null || !ReferenceEquals(_inspector.Preview, pages))
                 return;
-            using var stream = new MemoryStream(png, writable: false).AsRandomAccessStream();
-            await bitmap.SetSourceAsync(stream);
+            bitmap = await PictureDecoding.FromPngAsync(png);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

@@ -128,6 +128,8 @@ static class ViewerWindowChecks
             await marked.CloseAsync().WaitAsync(token);
 
             await CheckArchiveFilesAsync(folder.FullName, token);
+            await CheckPicturesAsync(folder.FullName, token);
+            await CheckArchivePicturesAsync(folder.FullName, token);
         }
         finally
         {
@@ -177,6 +179,109 @@ static class ViewerWindowChecks
         await WaitUntilAsync(() => viewer.Title == "missing.txt (2 of 3) – View" && viewer.State == ViewerState.Failed, token);
         await viewer.CloseAsync().WaitAsync(token);
         await WaitUntilAsync(() => Directory.GetDirectories(views).Length == 0, token);
+    }
+
+    // A picture of one pixel. The window decodes it, so these checks only hand its file around.
+    private static readonly byte[] Png = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+
+    /// <summary>A picture, a text file and a PDF each open in their own mode as N moves through them, the PDF's pages
+    /// turn within the file, and a picture that does not decode says why while Text and Hex still show it.</summary>
+    private static async Task CheckPicturesAsync(string folder, CancellationToken token)
+    {
+        const int pageCount = 3;
+        var (picture, notes, pdf, broken) = (Path.Combine(folder, "a.png"), Path.Combine(folder, "notes.txt"),
+            Path.Combine(folder, "pages.pdf"), Path.Combine(folder, "broken.png"));
+        await File.WriteAllBytesAsync(picture, Png, token);
+        await File.WriteAllTextAsync(notes, "some notes\r\n", token);
+        await File.WriteAllBytesAsync(pdf, InspectorChecks.PdfOf(pageCount), token);
+        await File.WriteAllTextAsync(broken, "not a picture\r\n", token);
+        var viewer = new ViewerDocument([picture, notes, pdf, broken], 0, _ => Task.FromResult(true));
+        viewer.Resize(10, 80);
+        await viewer.OpenAsync().WaitAsync(token);
+        Check(viewer.IsPicture && viewer.ShowsPicture && !viewer.ShowsPage &&
+              viewer.Picture is ViewerPicture.Image { Path: var shown } && shown == picture,
+            "F3 on a picture showed its bytes instead of the picture.");
+
+        viewer.ShowHex.Execute(null);
+        await WaitUntilAsync(() => viewer.IsHex, token);
+        Check(viewer.PageText.StartsWith("00000000  89 50 4E 47", StringComparison.Ordinal) && viewer.Picture is null,
+            "A picture did not show as Hex.");
+        viewer.ShowPicture.Execute(null);
+        await WaitUntilAsync(() => viewer.Picture is ViewerPicture.Image, token);
+
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.IsText, token);
+        Check(viewer.PageText.StartsWith("some notes", StringComparison.Ordinal) && viewer.Picture is null,
+            "Next file kept the picture on screen in place of the text file.");
+
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.Picture is ViewerPicture.Pages, token);
+        Check(viewer.Picture is ViewerPicture.Pages { Index: 0, Document.Count: pageCount } &&
+              viewer.PositionText == $"Page 1 of {pageCount}",
+            "A PDF did not open on its first page with its page count.");
+        Check(viewer.StepPage(1) && viewer.PositionText == $"Page 2 of {pageCount}" &&
+              viewer.StepPage(int.MaxValue) && viewer.StepPage(1) && viewer.PositionText == $"Page {pageCount} of {pageCount}" &&
+              viewer.StepPage(int.MinValue) && viewer.PositionText == $"Page 1 of {pageCount}",
+            "Page Down, Page Up, Home or End left the PDF's pages.");
+
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.Picture is ViewerPicture.Image, token);
+        var damaged = (ViewerPicture.Image)viewer.Picture!;
+        viewer.ReportPictureFailure(damaged, "bad header", unchecked((int)0x88982F61));
+        Check(viewer.IsPictureFailed && viewer.PictureFailure.Contains("bad header", StringComparison.Ordinal) &&
+              viewer.ShowText.CanExecute(null) && viewer.ShowHex.CanExecute(null),
+            "A picture that did not decode did not say why, or did not offer Text and Hex.");
+        viewer.ShowText.Execute(null);
+        await WaitUntilAsync(() => viewer.ShowsPage, token);
+        viewer.ReportPictureFailure(damaged, "late", decodeError: null);
+        Check(viewer.IsText && viewer.PageText.StartsWith("not a picture", StringComparison.Ordinal),
+            "Text did not show a broken picture's file, or a late decode replaced it.");
+        await viewer.CloseAsync().WaitAsync(token);
+        File.Delete(pdf);
+        Check(!File.Exists(pdf), "The Viewer held a PDF open after Next file left it.");
+    }
+
+    /// <summary>A picture and a PDF inside an archive show from their copies, and each copy is removed once the decode
+    /// or the PDF has let go of it, so nothing of the archive stays on the disk after Close.</summary>
+    private static async Task CheckArchivePicturesAsync(string folder, CancellationToken token)
+    {
+        var zip = Path.Combine(folder, "pictures.zip");
+        using (var output = File.Create(zip))
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create))
+        {
+            foreach (var (name, bytes) in new[] { ("a.png", Png), ("b.pdf", InspectorChecks.PdfOf(2)) })
+            {
+                using var entry = archive.CreateEntry(name).Open();
+                await entry.WriteAsync(bytes, token);
+            }
+        }
+        var opened = await new Archives().OpenAsync(zip, cancellationToken: token) as ArchiveOpening.Opened;
+        Check(opened is not null, "The Viewer's ZIP of pictures did not open.");
+        var views = Directory.CreateDirectory(Path.Combine(folder, "picture-views")).FullName;
+        var viewer = new ViewerDocument([Path.Join(zip, "a.png"), Path.Join(zip, "b.pdf")], 0, _ => Task.FromResult(true),
+            new ViewedArchive(opened!.Archive, views));
+        viewer.Resize(10, 80);
+        await viewer.OpenAsync().WaitAsync(token);
+        Check(viewer.Picture is ViewerPicture.Image { Path: var copy } && File.Exists(copy) &&
+              copy.StartsWith(views, StringComparison.OrdinalIgnoreCase),
+            "A picture inside an archive did not show from its copy.");
+
+        // The window's decode still holds the picture's copy while the Viewer shows the PDF.
+        var held = ((ViewerPicture.Image)viewer.Picture!).Path;
+        var decode = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = viewer.ReadPictureAsync(() => decode.Task);
+        viewer.NextFile.Execute(null);
+        await WaitUntilAsync(() => viewer.Picture is ViewerPicture.Pages, token);
+        Check(File.Exists(held), "The copy of a picture was removed while its decode still read it.");
+        decode.SetResult(true);
+        await WaitUntilAsync(() => Directory.GetDirectories(views).Length == 1, token);
+
+        var pages = (ViewerPicture.Pages)viewer.Picture!;
+        var render = viewer.ReadPictureAsync(() => Task.Run(() => pages.Document.RenderAsync(0, 2000, 2000, token), token));
+        await viewer.CloseAsync().WaitAsync(token);
+        Check(render.IsCompleted && Directory.GetDirectories(views).Length == 0,
+            "Closing the Viewer left the copy of a PDF from an archive on the disk.");
     }
 
     /// <summary>A saved Viewer place opens on the screen it overlaps, and a place on a removed screen falls back to the default.</summary>

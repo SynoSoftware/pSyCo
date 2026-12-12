@@ -28,13 +28,16 @@ public sealed class Commander : INotifyPropertyChanged
         _engine = engine;
         ActiveSide = state.ActiveSide;
         ShowHiddenFiles = state.ShowHiddenFiles;
+        Arrangement = state.Arrangement;
         Favorites = state.Favorites;
         var left = NewTab(state.LeftFolder ?? string.Empty, state.LeftRecent, state.LeftSort, state.LeftColumns);
         left.SetName(state.LeftTabName);
         left.SetLock(state.LeftTabLock);
+        left.SetMaskFilter(state.LeftMaskFilter);
         var right = NewTab(state.RightFolder ?? string.Empty, state.RightRecent, state.RightSort, state.RightColumns);
         right.SetName(state.RightTabName);
         right.SetLock(state.RightTabLock);
+        right.SetMaskFilter(state.RightMaskFilter);
         _left = RestoreTabs(left, state.LeftInactiveTabs, state.LeftActiveTabIndex);
         _right = RestoreTabs(right, state.RightInactiveTabs, state.RightActiveTabIndex);
     }
@@ -50,8 +53,14 @@ public sealed class Commander : INotifyPropertyChanged
     public string LeftFolder => Left.SavedFolder;
     public string RightFolder => Right.SavedFolder;
     internal Tab ActiveTab => Tab(ActiveSide);
+
+    /// <summary>The tab shown on the side that is not active.</summary>
+    internal Tab OtherTab => Tab(Opposite(ActiveSide));
     internal bool ShowHiddenFiles { get; private set; }
-    internal ImmutableArray<string> Favorites { get; private set; }
+    internal ImmutableArray<FavoriteNode> Favorites { get; private set; }
+
+    /// <summary>Shows the favorites to edit, given the active panel's folder for a new one; null when the person cancels.</summary>
+    internal Func<ImmutableArray<FavoriteNode>, string?, Task<ImmutableArray<FavoriteNode>?>>? RequestFavorites { get; set; }
 
     /// <summary>Whether the Commander page shows. Only then is the tab each side shows active.</summary>
     internal bool IsShown { get; private set; } = true;
@@ -222,8 +231,8 @@ public sealed class Commander : INotifyPropertyChanged
 
     /// <summary>
     /// Opens a copy of the tab in the other side, at the place given or after the last tab, as Total Commander's "Copy tab
-    /// to other panel": its folder, sort, columns, name and lock. The copy shows there, and the active side stays with the
-    /// tab that was copied.
+    /// to other panel": its folder, sort, columns, name, lock and filter by mask. The copy shows there, and the active side
+    /// stays with the tab that was copied.
     /// </summary>
     internal void CopyTabToOtherSide(Tab tab, int? index = null)
     {
@@ -231,11 +240,18 @@ public sealed class Commander : INotifyPropertyChanged
         var copy = NewTab(tab.Path, tab.Recent, tab.SavedSort, tab.Columns);
         copy.SetName(tab.Name);
         copy.SetLock(tab.Lock, tab.LockedFolder);
+        copy.SetMaskFilter(tab.MaskFilter);
         AddTab(to, copy, index ?? Tabs(to).All.Length, activate: true);
     }
 
     /// <summary>A locked tab's move to another folder opens a tab in its side that shows, as in Total Commander.</summary>
-    private Tab OpenForLockedTab(Tab locked, string folder) => OpenTab(SideOf(locked), folder, activate: true);
+    private Tab OpenForLockedTab(Tab locked, string folder)
+    {
+        var tab = OpenTab(SideOf(locked), folder, activate: true);
+        // The new tab starts at the folder, so it reports no step of its own for the other panel to follow.
+        OnStepped(tab, FolderStep.Between(locked.Path, folder));
+        return tab;
+    }
 
     internal bool CanReopenTab => _closed.Count > 0;
 
@@ -287,11 +303,40 @@ public sealed class Commander : INotifyPropertyChanged
     /// </summary>
     internal void OpenInNewTab()
     {
+        if (FolderUnderCursor() is { } folder)
+            OpenTab(ActiveSide, folder, activate: false);
+    }
+
+    /// <summary>
+    /// Opens the folder under the active tab's cursor in a new tab of the other side, which shows it, as Total Commander's
+    /// Ctrl+Shift+Up does. The active side stays, and a cover on the other side closes, so the folder is seen.
+    /// </summary>
+    internal void OpenInNewTabOfOtherPanel()
+    {
+        if (FolderUnderCursor() is not { } folder)
+            return;
+        var side = Opposite(ActiveSide);
+        if (side == CoveredSide)
+            CloseCover();
+        OpenTab(side, folder, activate: true);
+    }
+
+    /// <summary>The folder under the active tab's cursor, or the tab's own folder on a file or `..`; null before it has read one.</summary>
+    private string? FolderUnderCursor()
+    {
         var source = ActiveTab;
         if (!source.HasFolder)
-            return;
-        var folder = source.Current is { } row && source.ChildPath(row) is { } child ? child : source.Path;
-        OpenTab(ActiveSide, folder, activate: false);
+            return null;
+        return source.Current is { } row && source.ChildPath(row) is { } child ? child : source.Path;
+    }
+
+    internal bool CanShowTab(int index) => index < Tabs(ActiveSide).All.Length;
+
+    /// <summary>Shows the active side's tab at this index, as Total Commander's "Activate tab" 1 to 10 does; beyond the last tab nothing changes.</summary>
+    internal void ShowTab(int index)
+    {
+        if (CanShowTab(index))
+            ShowTab(Tabs(ActiveSide).All[index]);
     }
 
     internal void ShowTab(Tab tab)
@@ -325,8 +370,9 @@ public sealed class Commander : INotifyPropertyChanged
             return;
         var remaining = tabs.All.RemoveAt(index);
         var shown = ReferenceEquals(tab, tabs.Active) ? remaining[Math.Min(index, remaining.Length - 1)] : tabs.Active;
-        SetTabs(side, new(remaining, shown));
+        // Remembered first, because the commands ask whether a closed tab can reopen when SetTabs reports the change.
         Remember(side, index, tab);
+        SetTabs(side, new(remaining, shown));
         tab.Close();
     }
 
@@ -338,17 +384,51 @@ public sealed class Commander : INotifyPropertyChanged
         if (!tabs.All.Contains(tab))
             return;
         var kept = tabs.All.Where(other => ReferenceEquals(other, tab) || other.IsLocked).ToImmutableArray();
-        if (kept.Length == tabs.All.Length)
-            return;
-        SetTabs(side, new(kept, tab));
-        for (var index = 0; index < tabs.All.Length; index++)
-        {
-            var other = tabs.All[index];
-            if (kept.Contains(other))
-                continue;
-            Remember(side, index, other);
-            other.Close();
-        }
+        if (kept.Length < tabs.All.Length)
+            Keep(side, new(kept, tab));
+    }
+
+    internal bool HasDuplicateTabs(Side side) => !DuplicateTabs(Tabs(side)).IsEmpty;
+
+    /// <summary>
+    /// Closes each tab of the side that shows the same folder as another, as Total Commander's "Close duplicate tabs"
+    /// does. Of each group the shown tab stays, or else the first locked tab, or else the first tab; locked tabs never
+    /// close. A tab showing results or an archive counts by its folder. The shown tab and the active side stay.
+    /// </summary>
+    internal void CloseDuplicateTabs(Side side)
+    {
+        var tabs = Tabs(side);
+        var closing = DuplicateTabs(tabs);
+        if (!closing.IsEmpty)
+            Keep(side, tabs with { All = tabs.All.RemoveRange(closing) });
+    }
+
+    private static ImmutableArray<Tab> DuplicateTabs(PanelTabs tabs) =>
+    [
+        .. tabs.All
+            .GroupBy(tab => Path.TrimEndingDirectorySeparator(tab.Path), StringComparer.OrdinalIgnoreCase)
+            .SelectMany(group =>
+            {
+                var kept = group.FirstOrDefault(tab => ReferenceEquals(tab, tabs.Active)) ??
+                    group.FirstOrDefault(tab => tab.IsLocked) ?? group.First();
+                return group.Where(tab => !ReferenceEquals(tab, kept) && !tab.IsLocked);
+            }),
+    ];
+
+    /// <summary>
+    /// Leaves the side with the tabs kept, showing the tab given. Each other tab goes to Reopen closed tab, where only the
+    /// last ten stay, and closes.
+    /// </summary>
+    private void Keep(Side side, PanelTabs kept)
+    {
+        var before = Tabs(side).All;
+        var closing = before.RemoveRange(kept.All);
+        // Remembered first, as in CloseTab.
+        foreach (var tab in closing)
+            Remember(side, before.IndexOf(tab), tab);
+        SetTabs(side, kept);
+        foreach (var tab in closing)
+            tab.Close();
     }
 
     private void Remember(Side side, int index, Tab tab)
@@ -375,13 +455,14 @@ public sealed class Commander : INotifyPropertyChanged
 
     internal int ActiveTabIndex(Side side) => Tabs(side).All.IndexOf(Tabs(side).Active);
 
-    private static SavedTab Save(Tab tab) => new(tab.SavedFolder, tab.SavedSort, tab.Columns, tab.Name, tab.Lock);
+    private static SavedTab Save(Tab tab) => new(tab.SavedFolder, tab.SavedSort, tab.Columns, tab.Name, tab.Lock, tab.MaskFilter);
 
     private Tab Restore(SavedTab saved, ImmutableArray<string> recent)
     {
         var tab = NewTab(saved.Folder, recent, saved.Sort, saved.Columns);
         tab.SetName(saved.Name);
         tab.SetLock(saved.Lock);
+        tab.SetMaskFilter(saved.MaskFilter);
         return tab;
     }
 
@@ -406,21 +487,46 @@ public sealed class Commander : INotifyPropertyChanged
     {
         if (saved is not { Tabs.IsEmpty: false })
             return;
-        var replaced = Tabs(side).All;
-        var recent = Tabs(side).Active.Recent;
-        var tabs = saved.Tabs.Select(tab => Restore(tab, recent)).ToImmutableArray();
-        foreach (var tab in tabs)
-            Adopt(tab);
-        SetTabs(side, new(tabs, tabs[Math.Clamp(saved.ActiveIndex, 0, tabs.Length - 1)]));
-        for (var index = 0; index < replaced.Length; index++)
-        {
-            Remember(side, index, replaced[index]);
-            replaced[index].Close();
-        }
+        var tabs = Opened(side, saved.Tabs);
+        Keep(side, new(tabs, tabs[Math.Clamp(saved.ActiveIndex, 0, tabs.Length - 1)]));
     }
 
-    private Tab NewTab(string folder, ImmutableArray<string> recent, EntrySort? sort, PanelColumns? columns) =>
-        new(_engine, folder, recent, () => ShowHiddenFiles) { Sort = sort, Columns = columns, OpenBeside = OpenForLockedTab };
+    /// <summary>
+    /// Adds each side's tabs from a tab file after that side's tabs, as Total Commander's "Load tabs from file, keep
+    /// current" does. The shown tabs and the active side stay. A side then holds no more tabs than a tab file keeps of one
+    /// side, so the next Save tabs to file keeps them all; tabs beyond that are left out.
+    /// </summary>
+    /// <returns>The tabs left out because their side was full.</returns>
+    internal int AddTabs(TabSet set) => AddTabs(Side.Left, set.Left) + AddTabs(Side.Right, set.Right);
+
+    private int AddTabs(Side side, SideTabs? saved)
+    {
+        if (saved is null)
+            return 0;
+        var tabs = Tabs(side);
+        var room = Math.Max(0, ViewState.InactiveTabLimit - tabs.All.Length);
+        var added = Opened(side, saved.Tabs.Take(room));
+        if (!added.IsEmpty)
+            SetTabs(side, tabs with { All = tabs.All.AddRange(added) });
+        return saved.Tabs.Length - added.Length;
+    }
+
+    /// <summary>New tabs for a side from saved tabs, with the history of the tab the side shows.</summary>
+    private ImmutableArray<Tab> Opened(Side side, IEnumerable<SavedTab> saved)
+    {
+        var recent = Tabs(side).Active.Recent;
+        var tabs = saved.Select(tab => Restore(tab, recent)).ToImmutableArray();
+        foreach (var tab in tabs)
+            Adopt(tab);
+        return tabs;
+    }
+
+    private Tab NewTab(string folder, ImmutableArray<string> recent, EntrySort? sort, PanelColumns? columns)
+    {
+        var tab = new Tab(_engine, folder, recent, () => ShowHiddenFiles) { Sort = sort, Columns = columns, OpenBeside = OpenForLockedTab };
+        tab.Stepped += OnStepped;
+        return tab;
+    }
 
     /// <summary>The saved tabs stay inactive, and read nothing, until they first show.</summary>
     private PanelTabs RestoreTabs(Tab shown, ImmutableArray<SavedTab> inactive, int shownIndex)
@@ -551,12 +657,108 @@ public sealed class Commander : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(ShowHiddenFiles)));
     }
 
-    internal void ToggleFavorite(string path)
+    /// <summary>Where the two panels stand; the view state keeps it.</summary>
+    internal PanelArrangement Arrangement { get; private set; }
+
+    internal void ToggleArrangement()
     {
-        var index = Favorites.IndexOf(path);
-        if (index >= 0)
-            Favorites = Favorites.RemoveAt(index);
-        else if (Favorites.Length < ViewState.FavoriteLimit)
-            Favorites = Favorites.Add(path);
+        Arrangement = Arrangement == PanelArrangement.SideBySide ? PanelArrangement.Stacked : PanelArrangement.SideBySide;
+        PropertyChanged?.Invoke(this, new(nameof(Arrangement)));
+    }
+
+    /// <summary>
+    /// Total Commander's synchronous folder changing: while it is on, entering a folder or going up in the active panel does
+    /// the same in the other panel. It is a mode for the work at hand, so a restart ends it.
+    /// </summary>
+    internal bool FollowsFolderChanges { get; private set; }
+
+    // Where the other panel goes while both panels follow folder changes: the folder it would show if every folder the
+    // active panel entered existed there too. Null until a step is followed after the mode, the panels or the relation of
+    // their folders changed.
+    private FollowedFolder? _followed;
+    // Counts the follows, so a read that a later follow replaced reports nothing.
+    private int _follows;
+
+    /// <param name="Reached">False after the follower lacked a folder on the way to <paramref name="Target"/>.</param>
+    private sealed record FollowedFolder(Tab Leader, Tab Follower, string Target, bool Reached);
+
+    internal void ToggleFollowFolderChanges()
+    {
+        FollowsFolderChanges = !FollowsFolderChanges;
+        _followed = null;
+        PropertyChanged?.Invoke(this, new(nameof(FollowsFolderChanges)));
+    }
+
+    /// <summary>
+    /// The active tab's entry into a folder, or its step up, moves the other panel the same way. When the other panel lacks
+    /// the folder, it stays and its status line says so, and the mode stays on: the panel follows again once the active
+    /// panel is back at a folder that both have.
+    /// </summary>
+    private void OnStepped(object? sender, FolderStep step)
+    {
+        if (!FollowsFolderChanges || sender is not Tab tab)
+            return;
+        var follower = OtherTab;
+        if (!ReferenceEquals(tab, ActiveTab))
+        {
+            // A folder that no follow asked for ends the relation of the two folders.
+            if (_followed is { } followed && ReferenceEquals(tab, followed.Follower))
+                _followed = FolderStep.IsSame(tab.Path, followed.Target) ? followed with { Reached = true } : null;
+            return;
+        }
+        if (_followed is { } earlier && !(ReferenceEquals(earlier.Leader, tab) && ReferenceEquals(earlier.Follower, follower)))
+            _followed = null;
+        if (step is FolderStep.Other || CoveredSide == Opposite(ActiveSide) || !follower.HasFolder)
+        {
+            _followed = null;
+            return;
+        }
+        if (follower.Search is not null || follower.Lock == TabLock.Locked)
+        {
+            _followed = null;
+            follower.ShowFollowFailure(follower.Search is not null ? FollowFailure.ShowsResults : FollowFailure.Locked);
+            return;
+        }
+        var from = _followed?.Target ?? follower.Path;
+        if ((step is FolderStep.Into into ? Path.Join(from, into.Name) : FolderStep.Parent(from)) is not { } target)
+        {
+            _followed = null;
+            follower.ShowFollowFailure(FollowFailure.NoParent);
+            return;
+        }
+        var reached = _followed?.Reached ?? true;
+        if (FolderStep.IsSame(target, follower.Path))
+        {
+            _followed = new(tab, follower, target, Reached: true);
+            // Reading the folder again ends a read that a step before this one started, and takes back the status line's
+            // word that the panel stayed.
+            if (!reached || follower.IsNavigating)
+                _ = Work.ObserveAsync(FollowAsync(follower, target, ++_follows));
+            return;
+        }
+        _followed = new(tab, follower, target, reached);
+        // Below a folder the other panel lacks, every folder is missing too, so the panel stays without a read.
+        if (!reached && FolderStep.IsBelow(target, follower.Path))
+            return;
+        _ = Work.ObserveAsync(FollowAsync(follower, target, ++_follows));
+    }
+
+    private async Task FollowAsync(Tab follower, string target, int follow)
+    {
+        // A false answer also comes from a read that another read replaced; only the last follow's own failure reports.
+        if (await follower.NavigateAsync(target) || follow != _follows || follower.IsNavigating ||
+            _followed is not { } followed || !ReferenceEquals(followed.Follower, follower))
+            return;
+        _followed = followed with { Reached = false };
+        follower.ShowFollowFailure(FollowFailure.NoFolder, Path.GetFileName(target));
+    }
+
+    internal void ToggleFavorite(string path) => Favorites = FavoriteTree.Toggle(Favorites, path);
+
+    internal async Task EditFavoritesAsync()
+    {
+        if (RequestFavorites is { } request &&
+            await request(Favorites, ActiveTab.HasFolder ? ActiveTab.Path : null) is { } edited)
+            Favorites = edited;
     }
 }

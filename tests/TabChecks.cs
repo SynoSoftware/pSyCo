@@ -28,8 +28,12 @@ static class TabChecks
             await CheckLockNameOrderAsync(root.CreateSubdirectory("extras").FullName, first, second, third);
             await CheckLockReturnAsync(first, second, third, deadline.Token);
             CheckMoveAndCopy(first, second, third);
+            CheckDuplicatesAndNumbers(first, second, third);
+            await CheckGoToLockedFolderAsync(first, third, deadline.Token);
             await CheckTabFileAsync(root.CreateSubdirectory("files").FullName, first, second, third);
             await CheckParentFolderAsync(first, deadline.Token);
+            await CheckMaskFilterAsync(root.CreateSubdirectory("mask"), deadline.Token);
+            await CheckSavedMaskFilterAsync(root.CreateSubdirectory("maskState").FullName, first, second);
         }
         finally
         {
@@ -163,6 +167,76 @@ static class TabChecks
         }
     }
 
+    /// <summary>
+    /// Close duplicate tabs keeps the tab of each folder that the person would least expect to lose: the shown one, a
+    /// locked one, or else the first; Show tab n beyond the last tab changes nothing.
+    /// </summary>
+    private static void CheckDuplicatesAndNumbers(string first, string second, string third)
+    {
+        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        try
+        {
+            var shown = commander.Left;
+            var earlierCopy = commander.OpenTab(Side.Left, first + Path.DirectorySeparatorChar, activate: false);
+            commander.MoveTab(earlierCopy, 0);
+            var firstOfSecond = commander.OpenTab(Side.Left, second, activate: false);
+            var unlockedThird = commander.OpenTab(Side.Left, third, activate: false);
+            var lockedThird = commander.OpenTab(Side.Left, third, activate: false);
+            commander.ToggleLock(lockedThird, TabLock.Locked);
+            var laterSecond = commander.OpenTab(Side.Left, second.ToUpperInvariant(), activate: false);
+            commander.Activate(Side.Right);
+            Check(commander.HasDuplicateTabs(Side.Left) && !commander.HasDuplicateTabs(Side.Right),
+                "Close duplicate tabs was off for a side with two tabs of one folder, or on for a side with one tab.");
+
+            commander.CloseDuplicateTabs(Side.Left);
+            Check(commander.Tabs(Side.Left).All.SequenceEqual([shown, firstOfSecond, lockedThird]) &&
+                commander.Left == shown && shown.IsActive && commander.ActiveSide == Side.Right &&
+                !commander.HasDuplicateTabs(Side.Left),
+                "Close duplicate tabs closed the shown tab, a locked tab or the first tab of a folder, kept a duplicate, " +
+                "or changed the shown tab or the active side.");
+            commander.ReopenClosedTab();
+            Check(commander.Left.Path == laterSecond.Path && commander.Left != laterSecond && commander.CanReopenTab &&
+                !unlockedThird.IsActive && !earlierCopy.IsActive,
+                "Close duplicate tabs did not offer its closed tabs to Reopen closed tab, last closed first.");
+            commander.CloseTab(commander.Left);
+            commander.ShowTab(shown);
+
+            Check(!commander.CanShowTab(3), "Show tab 4 was on for a side with three tabs.");
+            commander.ShowTab(3);
+            Check(commander.Left == shown && shown.IsActive, "Show tab 4 changed the shown tab of a side with three tabs.");
+            commander.ShowTab(2);
+            Check(commander.Left == lockedThird && lockedThird.IsActive && !shown.IsActive && commander.ActiveSide == Side.Left,
+                "Show tab 3 did not show the side's third tab.");
+        }
+        finally
+        {
+            commander.Close();
+        }
+    }
+
+    /// <summary>Go to locked folder brings a tab locked with folder changes allowed home, and is off while it is home.</summary>
+    private static async Task CheckGoToLockedFolderAsync(string first, string third, CancellationToken token)
+    {
+        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        try
+        {
+            var project = commander.Left;
+            Check(await project.NavigateAsync(first), "A tab did not open its folder.");
+            Check(!project.IsAwayFromLockedFolder, "Go to locked folder was on for a tab that is not locked.");
+            commander.ToggleLock(project, TabLock.FolderChangesAllowed);
+            Check(!project.IsAwayFromLockedFolder, "Go to locked folder was on for a tab at its locked folder.");
+            Check(await project.NavigateAsync(third) && project.IsAwayFromLockedFolder,
+                "Go to locked folder was off for a tab away from its locked folder.");
+            await project.GoToLockedFolderAsync().WaitAsync(token);
+            Check(project.Path == first && !project.IsAwayFromLockedFolder && commander.Tabs(Side.Left).All.Length == 1,
+                "Go to locked folder did not bring the tab back to its locked folder in place.");
+        }
+        finally
+        {
+            commander.Close();
+        }
+    }
+
     /// <summary>Save tabs to file and Load tabs from file, and files that change no tab.</summary>
     private static async Task CheckTabFileAsync(string directory, string first, string second, string third)
     {
@@ -188,7 +262,7 @@ static class TabChecks
         try
         {
             var tabFile = TabFileOf(commander);
-            await tabFile.LoadAsync();
+            await tabFile.LoadAsync(keepCurrent: false);
             var left = commander.Tabs(Side.Left).All;
             var right = commander.Tabs(Side.Right).All;
             Check(notices.Count == 0 && left.Select(tab => tab.Path).SequenceEqual([first, third]) && commander.Left == left[1] &&
@@ -198,23 +272,35 @@ static class TabChecks
                 "Load tabs from file did not replace both sides' tabs with their folders, names, locks and shown tabs.");
 
             await File.WriteAllTextAsync(file, """{"left":{"tabs":[{"folder":7}""");
-            await tabFile.LoadAsync();
+            await tabFile.LoadAsync(keepCurrent: false);
             Check(notices.Count == 1 && commander.Tabs(Side.Left).All.SequenceEqual(left) && commander.Tabs(Side.Right).All.SequenceEqual(right),
                 "A damaged tab file changed the tabs, or said nothing.");
 
             await using (var large = new FileStream(file, FileMode.Create))
                 large.SetLength(TabSetFile.MaxFileBytes + 1L);
-            await tabFile.LoadAsync();
+            await tabFile.LoadAsync(keepCurrent: true);
             Check(notices.Count == 2 && commander.Tabs(Side.Left).All.SequenceEqual(left),
                 "A tab file over the size limit changed the tabs, or said nothing.");
 
             await File.WriteAllTextAsync(file, $$"""
                 {"left":{"tabs":[{"folder":"{{Encoded(first)}}","later":1},{"folder":7}],"activeTabIndex":1},"later":true}
                 """);
-            await tabFile.LoadAsync();
+            await tabFile.LoadAsync(keepCurrent: false);
             Check(notices.Count == 3 && commander.Tabs(Side.Left).All.Select(tab => tab.Path).SequenceEqual([first]) &&
                 commander.Tabs(Side.Right).All.SequenceEqual(right),
                 "A tab file with one unreadable tab did not load the others, keep the side it has no tabs for, and say what it left out.");
+
+            var kept = commander.Left;
+            var activeSide = commander.ActiveSide;
+            await File.WriteAllTextAsync(file, $$"""
+                {"left":{"tabs":[{"folder":"{{Encoded(second)}}"},{"folder":"{{Encoded(third)}}"}],"activeTabIndex":1} }
+                """);
+            await tabFile.LoadAsync(keepCurrent: true);
+            var added = commander.Tabs(Side.Left).All;
+            Check(notices.Count == 3 && added.Select(tab => tab.Path).SequenceEqual([first, second, third]) && added[0] == kept &&
+                commander.Left == kept && kept.IsActive && !added[2].IsActive && commander.ActiveSide == activeSide &&
+                commander.Tabs(Side.Right).All.SequenceEqual(right),
+                "Load tabs from file, keep current, lost a tab, did not add the file's tabs after them, or changed the shown tab or side.");
         }
         finally
         {
@@ -339,6 +425,8 @@ static class TabChecks
         RightTabName = commander.Right.Name,
         LeftTabLock = commander.Left.Lock,
         RightTabLock = commander.Right.Lock,
+        LeftMaskFilter = commander.Left.MaskFilter,
+        RightMaskFilter = commander.Right.MaskFilter,
     };
 
     /// <summary>
@@ -363,6 +451,86 @@ static class TabChecks
         {
             tab.Close();
         }
+    }
+
+    /// <summary>The filter by mask: what it shows, what ends it, and that no command reaches an entry it hides.</summary>
+    private static async Task CheckMaskFilterAsync(DirectoryInfo root, CancellationToken token)
+    {
+        var sub = root.CreateSubdirectory("sub");
+        foreach (var name in new[] { "keep.txt", "other.log", "tool.exe" })
+            File.WriteAllText(Path.Join(root.FullName, name), name);
+        foreach (var name in new[] { "deep.txt", "deep.log" })
+            File.WriteAllText(Path.Join(sub.FullName, name), name);
+        var tab = new Tab(NewEngine(), root.FullName, [], () => false);
+        // The panel's table does this with the marks it is asked for.
+        tab.MarksRequested += (_, marks) => tab.SetMarksAndFocus([.. marks], null);
+        try
+        {
+            await tab.NavigateAsync(root.FullName).WaitAsync(token);
+            tab.MarkAll();
+            tab.SetMaskFilter(NameMask.Parse("*.txt"));
+            Check(Shows("keep.txt", "sub") && tab.MaskHiddenCount == 2,
+                "The filter by mask hid a folder, showed a file that does not match, or gave a wrong count of hidden entries.");
+            Check(Selected() is ["keep.txt", "sub"], "Delete would remove marked files that the filter by mask hid.");
+            tab.MarkAll();
+            Check(Selected() is ["keep.txt", "sub"], "Delete after Select all would remove files that the filter by mask hides.");
+            tab.SetMarksAndFocus([], null);
+            tab.MarkMatching(NameMask.Parse("*")!, select: true);
+            Check(Selected() is ["keep.txt", "sub"], "Delete after Select by mask would remove files that the filter by mask hides.");
+
+            tab.SetFilter(new RowFilter.Text("keep"));
+            Check(Shows("keep.txt") && tab.HiddenCount == 1 && tab.MaskHiddenCount == 2,
+                "The quick filter replaced the filter by mask, or counted the entries that the mask hides.");
+            tab.ClearFilter();
+            Check(Shows("keep.txt", "sub"), "Esc ended the filter by mask with the quick filter.");
+
+            await tab.NavigateAsync(sub.FullName).WaitAsync(token);
+            Check(Shows("deep.txt") && tab.MaskHiddenCount == 1, "The filter by mask ended when the folder changed.");
+            await tab.ToggleBranchAsync().WaitAsync(token);
+            Check(tab.Search is not null && tab.Rows.Any(static row => row.Name == "deep.log") && tab.MaskHiddenCount == 0,
+                "The filter by mask hid rows of the branch view.");
+            tab.EndSearch();
+            Check(Shows("deep.txt"), "The folder showed without its filter by mask after the branch view.");
+            tab.ShowAll();
+            Check(tab.MaskFilter is null && Shows("deep.log", "deep.txt"), "Show all entries left entries hidden by the filter by mask.");
+
+            await tab.NavigateAsync(root.FullName).WaitAsync(token);
+            tab.ToggleOnlyPrograms();
+            Check(Shows("sub", "tool.exe"), "Show only programs hid a program or a folder, or showed another file.");
+            tab.ToggleOnlyPrograms();
+            Check(tab.MaskFilter is null && tab.Rows.Count == 4, "Show only programs a second time did not show every entry again.");
+        }
+        finally
+        {
+            tab.Close();
+        }
+
+        bool Shows(params string[] names) => tab.Rows.Select(static row => row.Name).Order(StringComparer.Ordinal).SequenceEqual(names);
+        string[] Selected() => [.. tab.CaptureSelection()!.SelectedPaths(token).Select(path => Path.GetFileName(path)).Order(StringComparer.Ordinal)];
+    }
+
+    private static async Task CheckSavedMaskFilterAsync(string directory, string first, string second)
+    {
+        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        commander.Left.SetMaskFilter(NameMask.Parse("*.txt|old*"));
+        commander.OpenTab(Side.Left, second, activate: false).ToggleOnlyPrograms();
+        var store = new ViewStateFile(directory);
+        await store.SaveAsync(Saved(commander));
+        commander.Close();
+
+        commander = new Commander((await store.LoadAsync()).State, NewEngine());
+        Check(commander.Left.MaskFilter?.Text == "*.txt|old*" && commander.Tabs(Side.Left).All[1].ShowsOnlyPrograms &&
+            commander.Right.MaskFilter is null, "A tab's filter by mask did not survive a restart, or went to another tab.");
+        commander.Close();
+
+        await File.WriteAllTextAsync(Path.Join(directory, "view-state.json"), $$"""
+            {"leftFolder":"{{Encoded(first)}}","leftMaskFilter":"{{Encoded(";")}}",
+             "leftInactiveTabs":[{"folder":"{{Encoded(second)}}","name":"{{Encoded("Work")}}","maskFilter":"{{Encoded(@"a\b")}}"}]}
+            """);
+        var damaged = (await store.LoadAsync()).State;
+        Check(damaged.LeftFolder == first && damaged.LeftMaskFilter is null &&
+            damaged.LeftInactiveTabs is [{ Name: "Work", MaskFilter: null } kept] && kept.Folder == second,
+            "A saved mask that does not parse took its tab with it.");
     }
 
     private static Engine NewEngine() => new(new Folders(index: null));

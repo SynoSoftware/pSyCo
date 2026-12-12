@@ -188,6 +188,18 @@
                            controls:Trimming.ShowsToolTip="True" />
                 <TextBlock x:Name="FreeSpace" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
             </Grid>
+            <Grid x:Name="MaskFilter" Visibility="Collapsed" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="MaskFilterText" Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Center"
+                           controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
+                <controls:ActionButton x:Name="ClearMaskFilter" Grid.Column="1" Glyph="{x:Bind icons:Segoe.FunnelX, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'clear'), Mode=OneWay}"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('commands', 'show_all_entries'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('commands', 'show_all_entries'), Mode=OneWay}" />
+            </Grid>
             <Grid x:Name="Sizing" Visibility="Collapsed" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />

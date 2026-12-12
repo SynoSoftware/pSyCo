@@ -14,8 +14,13 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
     private long? _submitting;
     private bool _closed;
     private Refusal? _refusal;
+    // The box's caret and selection, as it last reported them; an insertion from a panel replaces the selection.
+    private (int Start, int Length) _selection;
 
     internal string Draft { get; private set; } = string.Empty;
+
+    /// <summary>Where the caret goes when the draft changes other than by typing: after an insertion, else at the end.</summary>
+    internal int Caret => _selection.Start;
 
     /// <summary>Why the last command did not run, in the current language; null when it ran.</summary>
     internal string? Message => _refusal switch
@@ -36,9 +41,55 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
         if (Draft != text)
         {
             EndRecall();
-            ChangeDraft(text);
+            SetDraft(text);
         }
     }
+
+    internal void Select(int start, int length) => _selection = (start, length);
+
+    /// <summary>
+    /// Puts a name or path into the draft at the caret, in place of the selected text, quoted when the command prompt
+    /// would split or interpret it. Nothing runs, so the person can add more before Enter.
+    /// </summary>
+    internal void Insert(string path)
+    {
+        if (path.Length == 0)
+            return;
+        var (draft, caret) = Inserted(Draft, _selection.Start, _selection.Length, Argument(path));
+        EndRecall();
+        ChangeDraft(draft, caret);
+    }
+
+    /// <summary>
+    /// The draft with <paramref name="argument"/> in place of the selection, set apart by one space before it, unless
+    /// the draft starts there or a blank precedes it, and one after it, unless a blank follows; the caret goes after
+    /// that space, ready for the next argument.
+    /// </summary>
+    internal static (string Draft, int Caret) Inserted(string draft, int start, int length, string argument)
+    {
+        start = Math.Clamp(start, 0, draft.Length);
+        length = Math.Clamp(length, 0, draft.Length - start);
+        var before = draft[..start];
+        var after = draft[(start + length)..];
+        var lead = before.Length > 0 && !IsBlank(before[^1]) ? " " : string.Empty;
+        var trail = after.Length > 0 && IsBlank(after[0]) ? string.Empty : " ";
+        return (before + lead + argument + trail + after, before.Length + lead.Length + argument.Length + 1);
+    }
+
+    /// <summary>
+    /// The path as one argument of the command prompt, and as one path of <see cref="DirectoryArgument"/>: in quotes
+    /// when it holds a blank or a character for which cmd.exe's own name completion quotes a name (cmd /?). A percent
+    /// sign stays as it is, because quotes do not stop the command prompt from expanding it.
+    /// </summary>
+    internal static string Argument(string path)
+    {
+        if (path.AsSpan().IndexOfAny(" \t&()[]{}^=;!'+,`~") < 0)
+            return path;
+        // A backslash before the closing quote would escape it for programs that split their arguments as C does.
+        return $"\"{Path.TrimEndingDirectorySeparator(path)}\"";
+    }
+
+    private static bool IsBlank(char character) => character is ' ' or '\t';
 
     internal void Clear()
     {
@@ -151,7 +202,13 @@ internal sealed class CommandLine(Commander commander, Func<PromptRequest, Task<
         _savedDraft = null;
     }
 
-    private void ChangeDraft(string text)
+    private void ChangeDraft(string text, int? caret = null)
+    {
+        _selection = (caret ?? text.Length, 0);
+        SetDraft(text);
+    }
+
+    private void SetDraft(string text)
     {
         if (Draft != text)
         {

@@ -49,10 +49,16 @@
                 <RadioMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'hex'), Mode=OneWay}" GroupName="Mode"
                                      Command="{x:Bind Model.ShowHex, Mode=OneTime}"
                                      KeyboardAcceleratorTextOverride="3" IsChecked="{x:Bind Model.IsHex, Mode=OneWay}" />
+                <RadioMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'picture'), Mode=OneWay}" GroupName="Mode"
+                                     Command="{x:Bind Model.ShowPicture, Mode=OneTime}"
+                                     KeyboardAcceleratorTextOverride="4" IsChecked="{x:Bind Model.IsPicture, Mode=OneWay}" />
                 <MenuFlyoutSeparator />
                 <ToggleMenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'wrap'), Mode=OneWay}"
                                       Command="{x:Bind Model.ToggleWrap, Mode=OneTime}"
                                       KeyboardAcceleratorTextOverride="W" IsChecked="{x:Bind Model.Wrap, Mode=OneWay}" />
+                <ToggleMenuFlyoutItem x:Name="FitItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'fit'), Mode=OneWay}"
+                                      KeyboardAcceleratorTextOverride="F" IsChecked="True"
+                                      IsEnabled="{x:Bind Model.ShowsImage, Mode=OneWay}" />
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem x:Name="ZoomInItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_in'), Mode=OneWay}" />
                 <MenuFlyoutItem x:Name="ZoomOutItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_out'), Mode=OneWay}" />
@@ -127,7 +133,7 @@
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"
                     CornerRadius="{ThemeResource ControlCornerRadius}">
-                <Grid>
+                <Grid x:Name="ContentArea">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -136,7 +142,7 @@
                                   VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                   ZoomMode="Disabled" Padding="10,8" Background="Transparent"
-                                  Visibility="{x:Bind Model.IsPageShown, Mode=OneWay}"
+                                  Visibility="{x:Bind Model.ShowsPage, Mode=OneWay}"
                                   AutomationProperties.Name="{x:Bind Model.Name, Mode=OneWay}">
                         <TextBlock x:Name="Page" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
@@ -144,9 +150,30 @@
                                    LineStackingStrategy="BlockLineHeight" />
                     </ScrollViewer>
                     <ScrollBar x:Name="Scroller" Grid.Column="1" Orientation="Vertical" IndicatorMode="MouseIndicator"
-                               Visibility="{x:Bind Model.IsPageShown, Mode=OneWay}"
+                               Visibility="{x:Bind Model.ShowsPage, Mode=OneWay}"
                                IsEnabled="{x:Bind Model.CanScroll, Mode=OneWay}"
                                AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'position_in_file'), Mode=OneWay}" />
+                    <!-- The code sets the scrolling and the zoom range for a picture or for a PDF's page. -->
+                    <ScrollViewer x:Name="PictureArea" Grid.ColumnSpan="2" IsTabStop="True" UseSystemFocusVisuals="True"
+                                  ZoomMode="Enabled" Background="Transparent"
+                                  Visibility="{x:Bind Model.ShowsPicture, Mode=OneWay}"
+                                  AutomationProperties.Name="{x:Bind Model.Name, Mode=OneWay}">
+                        <Image x:Name="Picture" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </ScrollViewer>
+                    <StackPanel Grid.ColumnSpan="2" MaxWidth="360" Margin="16" Spacing="12"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Visibility="{x:Bind Model.IsPictureFailed, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind Model.PictureFailure, Mode=OneWay}" TextWrapping="Wrap" TextAlignment="Center"
+                                   IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
+                        <controls:ButtonRow HorizontalAlignment="Center">
+                            <controls:ActionButton x:Name="ShowTextButton" Glyph="{x:Bind icons:Segoe.FileText, Mode=OneTime}"
+                                                   Text="{x:Bind Catalogue.Text.Get('viewer', 'text'), Mode=OneWay}"
+                                                   Command="{x:Bind Model.ShowText, Mode=OneTime}" />
+                            <controls:ActionButton x:Name="ShowHexButton" Glyph="{x:Bind icons:Segoe.Hash, Mode=OneTime}"
+                                                   Text="{x:Bind Catalogue.Text.Get('viewer', 'hex'), Mode=OneWay}"
+                                                   Command="{x:Bind Model.ShowHex, Mode=OneTime}" />
+                        </controls:ButtonRow>
+                    </StackPanel>
                     <controls:EmptyState Grid.ColumnSpan="2" Title="{x:Bind Model.EmptyTitle, Mode=OneWay}"
                                          Detail="{x:Bind Model.EmptyDetail, Mode=OneWay}"
                                          Visibility="{x:Bind local:ViewerWindow.VisibleUnless(Model.IsPageShown), Mode=OneWay}">

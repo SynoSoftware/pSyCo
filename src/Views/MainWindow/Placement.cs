@@ -162,9 +162,12 @@ public sealed partial class MainWindow
             RightTabName = commander.Right.Name,
             LeftTabLock = commander.Left.Lock,
             RightTabLock = commander.Right.Lock,
+            LeftMaskFilter = commander.Left.MaskFilter,
+            RightMaskFilter = commander.Right.MaskFilter,
             Favorites = commander.Favorites,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter,
+            Arrangement = commander.Arrangement,
             SearchInspector = _model.SearchInspector,
             Compare = ViewModels.CompareDocument.Choices,
             SearchFilterPane = _searchModel?.SavedFilterPane ?? _searchFilterPane

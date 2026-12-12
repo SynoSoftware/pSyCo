@@ -275,7 +275,7 @@ internal sealed partial class Operations
 
     /// <summary>The folder Copy, Move, Unpack and Pack offer: the other panel's, or the folder that holds the archive it
     /// shows, because nothing can be written into an archive.</summary>
-    private string OtherFolder(Tab tab)
+    internal string OtherFolder(Tab tab)
     {
         var other = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
         return other.Archive is { } archive ? Path.GetDirectoryName(archive.DiskPath) ?? string.Empty : other.Path;

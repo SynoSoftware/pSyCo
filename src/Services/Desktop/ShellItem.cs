@@ -209,7 +209,7 @@ internal static class ShellItem
 
     /// <summary>Runs <paramref name="work"/> on a thread of its own in a single-threaded
     /// apartment, which the shell's COM objects need.</summary>
-    private static Task<T> RunStaAsync<T>(Func<T> work)
+    internal static Task<T> RunStaAsync<T>(Func<T> work)
     {
         var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -229,7 +229,7 @@ internal static class ShellItem
         return done.Task;
     }
 
-    private static int Win32Error(int result) =>
+    internal static int Win32Error(int result) =>
         (result & 0xFFFF0000) == 0x80070000 ? result & 0xFFFF : result;
 
     private const uint ShopFilePath = 2;

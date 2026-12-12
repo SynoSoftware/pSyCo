@@ -145,6 +145,7 @@ public sealed partial class FolderPanel : UserControl
             ShowSummary();
         };
         StopSizing.Click += (_, _) => tab.StopMeasuring();
+        ClearMaskFilter.Click += (_, _) => tab.ShowAll();
         Listing.RealizedItemsChanged += (_, items) => ObserveVisibleRows(items);
         Listing.PreviewKeyDown += OnListKeyDown;
         // The table marks Up handled even on its first row, so only the cursor that stayed shows that Up reached the top.
@@ -202,6 +203,7 @@ public sealed partial class FolderPanel : UserControl
         ShowActive(_isActive);
         ShowFreeSpace();
         ShowStatus();
+        ShowMaskFilter();
         // The status line stays empty until the first listing or search shows.
         if (Summary.Text.Length > 0)
             ShowSummary();
@@ -520,10 +522,16 @@ public sealed partial class FolderPanel : UserControl
 
     /// <summary>
     /// Sorts through the table's own property, as a header click does, so the header shows the mark. The table sorts
-    /// only by a shown column, so a hidden one shows first.
+    /// only by a shown column, so a hidden one shows first. Null shows the listing's own order, as the header menu's
+    /// Clear sort does.
     /// </summary>
-    private void SortBy(EntrySort sort)
+    private void SortBy(EntrySort? requested)
     {
+        if (requested is not { } sort)
+        {
+            Listing.Sort = null;
+            return;
+        }
         var column = ColumnOf(sort.Column);
         var layout = Listing.Layout;
         var id = column.Id!;
@@ -769,6 +777,7 @@ public sealed partial class FolderPanel : UserControl
                 _summary.SetRows(_tab.Rows, _tab.HiddenCount, _tab.Filter);
                 _summary.SetMarks(Listing.Selection.Items);
                 ShowSummary();
+                ShowMaskFilter();
                 break;
             case nameof(Tab.Search):
                 ShowParentRow();
@@ -789,6 +798,20 @@ public sealed partial class FolderPanel : UserControl
                 Sizing.Visibility = _tab.IsMeasuring ? Visibility.Visible : Visibility.Collapsed;
                 break;
         }
+    }
+
+    /// <summary>The filter by mask and how many entries it hides, while it applies to the folder the panel shows.</summary>
+    private void ShowMaskFilter()
+    {
+        if (_tab.MaskFilter is not { } mask || _tab.Search is not null || !_tab.HasFolder)
+        {
+            if (_isShown && ClearMaskFilter.FocusState != FocusState.Unfocused)
+                FocusListing();
+            MaskFilter.Visibility = Visibility.Collapsed;
+            return;
+        }
+        MaskFilterText.Text = Strings.Format("panel", "filter_mask", _tab.MaskHiddenCount, mask.Text);
+        MaskFilter.Visibility = Visibility.Visible;
     }
 
     private void ShowFreeSpace() =>
@@ -860,28 +883,80 @@ public sealed partial class FolderPanel : UserControl
         }
         else
         {
-            var path = _tab.HasFolder ? _tab.Path : null;
-            var favorites = commander.Favorites;
-            var isFavorite = path is not null && favorites.Contains(path);
-            var action = path is null ? Strings.Get("panel", "favorite_needs_folder")
-                : isFavorite ? Strings.Get("panel", "favorite_remove") : Strings.Get("panel", "favorite_add");
-            var toggle = ActionItem(action, () =>
+            AddFavorites(menu.Items, commander);
+        }
+        menu.ShowAt(Locations);
+    }
+
+    private void AddFavorites(IList<MenuFlyoutItemBase> items, Commander commander)
+    {
+        var path = _tab.HasFolder ? _tab.Path : null;
+        var favorites = commander.Favorites;
+        var usedKeys = new HashSet<char>();
+        AddFavoriteNodes(items, favorites, path, usedKeys);
+        if (!favorites.IsEmpty)
+            items.Add(new MenuFlyoutSeparator());
+
+        var isFavorite = path is not null && FavoriteTree.Contains(favorites, path);
+        var isFull = !isFavorite && FavoriteTree.Count(favorites) >= FavoriteTree.NodeLimit;
+        var toggle = ActionItem(path is null ? Strings.Get("panel", "favorite_needs_folder")
+            : isFavorite ? Strings.Get("panel", "favorite_remove")
+            : isFull ? Strings.Get("panel", "favorites_full") : Strings.Get("panel", "favorite_add"), () =>
             {
                 if (path is not null)
                     commander.ToggleFavorite(path);
             });
-            toggle.IsEnabled = path is not null && (isFavorite || favorites.Length < ViewState.FavoriteLimit);
-            if (!toggle.IsEnabled && path is not null)
-                toggle.Text = Strings.Get("panel", "favorites_full");
-            menu.Items.Add(toggle);
-            if (!favorites.IsEmpty)
+        toggle.IsEnabled = path is not null && !isFull;
+        SetAccessKey(toggle, toggle.Text, usedKeys);
+        items.Add(toggle);
+        var edit = ActionItem(Strings.Get("favorites", "edit"), () => _ = Work.ObserveAsync(commander.EditFavoritesAsync()));
+        SetAccessKey(edit, edit.Text, usedKeys);
+        items.Add(edit);
+    }
+
+    private void AddFavoriteNodes(IList<MenuFlyoutItemBase> items, ImmutableArray<FavoriteNode> nodes, string? current,
+        HashSet<char> usedKeys)
+    {
+        foreach (var node in nodes)
+        {
+            switch (node)
             {
-                menu.Items.Add(new MenuFlyoutSeparator());
-                foreach (var favorite in favorites)
-                    menu.Items.Add(FolderItem(favorite));
+                case Favorite favorite:
+                    var item = ActionItem(favorite.Title, () => _ = Work.ObserveAsync(_tab.NavigateAsync(favorite.Folder)));
+                    ToolTipService.SetToolTip(item, favorite.Folder);
+                    SetAccessKey(item, favorite.Title, usedKeys);
+                    if (current is not null && FavoriteTree.IsSameFolder(favorite.Folder, current))
+                    {
+                        item.Icon = new SymbolIcon(Symbol.Accept);
+                        AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_folder"));
+                    }
+                    items.Add(item);
+                    break;
+                case FavoriteGroup group:
+                    var submenu = new MenuFlyoutSubItem { Text = group.Title };
+                    SetAccessKey(submenu, group.Title, usedKeys);
+                    if (group.Children.IsEmpty)
+                        submenu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("favorites", "group_empty"), IsEnabled = false });
+                    AddFavoriteNodes(submenu.Items, group.Children, current, []);
+                    items.Add(submenu);
+                    break;
+                case FavoriteSeparator:
+                    items.Add(new MenuFlyoutSeparator());
+                    break;
             }
         }
-        menu.ShowAt(Locations);
+    }
+
+    /// <summary>Gives a menu item the first letter or digit of its title that no earlier item of the same menu has.</summary>
+    private static void SetAccessKey(MenuFlyoutItemBase item, string title, HashSet<char> usedKeys)
+    {
+        foreach (var character in title)
+        {
+            if (!char.IsLetterOrDigit(character) || !usedKeys.Add(char.ToUpperInvariant(character)))
+                continue;
+            item.AccessKey = character.ToString();
+            return;
+        }
     }
 
     private void OpenDriveMenu()
@@ -903,30 +978,35 @@ public sealed partial class FolderPanel : UserControl
             if (accessKey++ == ViewState.RecentLimit)
                 break;
         }
+        Func<bool> isOpen = () => _driveStatus == status;
         _ = Work.ObserveAsync(FillDrivesAsync(DriveMenu.Items, status,
-            drive => _ = Work.ObserveAsync(_tab.NavigateAsync(drive)), () => _driveStatus == status));
+            drive => _ = Work.ObserveAsync(_tab.NavigateAsync(drive)), isOpen));
+        _ = Work.ObserveAsync(FillPlacesAsync(isOpen));
     }
 
     /// <summary>
-    /// The one drive list, for the drive menu and the path bar's root: it replaces <paramref name="status"/> with an
-    /// item per drive, or says why there is none. A list read after its menu closed is dropped.
+    /// The one drive list, for the drive menu and the path bar's root: it replaces <paramref name="status"/> with a row
+    /// per drive before the menu shows, or says why there is none. Then each row fills in as its drive answers, and an
+    /// answer for a closed menu is dropped.
     /// </summary>
+    /// <remarks>
+    /// <see cref="Directory.GetLogicalDrives"/> reads Windows' bitmask of drive letters and touches no drive, so it runs
+    /// here and the menu opens with every letter. A row and its icon exist from the start, so a late answer changes the
+    /// row's text and glyph and moves nothing.
+    /// </remarks>
     private async Task FillDrivesAsync(IList<MenuFlyoutItemBase> items, MenuFlyoutItem status, Action<string> open,
         Func<bool> isOpen)
     {
         string[] drives;
         try
         {
-            drives = await Task.Run(Directory.GetLogicalDrives);
+            drives = Directory.GetLogicalDrives();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            if (isOpen())
-                status.Text = Strings.Get("panel", "drives_failed");
+            status.Text = Strings.Get("panel", "drives_failed");
             return;
         }
-        if (!isOpen())
-            return;
         if (drives.Length == 0)
         {
             status.Text = Strings.Get("panel", "no_drives");
@@ -935,18 +1015,67 @@ public sealed partial class FolderPanel : UserControl
 
         var root = _tab.Root;
         var at = items.IndexOf(status);
+        var answers = new List<Task>(drives.Length);
         foreach (var drive in drives)
         {
-            var item = ActionItem(drive, () => open(drive));
-            item.AccessKey = drive[..1];
-            if (string.Equals(root, drive, StringComparison.OrdinalIgnoreCase))
+            var icon = new FontIcon { FontFamily = Segoe.Font, Glyph = Segoe.HardDrive };
+            var item = new ToggleMenuFlyoutItem
             {
-                item.Icon = new SymbolIcon(Symbol.Accept);
+                Text = DriveList.Letter(drive),
+                AccessKey = drive[..1],
+                Icon = icon,
+                IsChecked = string.Equals(root, drive, StringComparison.OrdinalIgnoreCase)
+            };
+            item.Click += (_, _) => open(drive);
+            if (item.IsChecked)
                 AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_drive"));
-            }
             items.Insert(at++, item);
+            answers.Add(ShowDriveAsync(item, icon, drive, isOpen));
         }
         items.Remove(status);
+        await Task.WhenAll(answers);
+    }
+
+    private static async Task ShowDriveAsync(MenuFlyoutItem item, FontIcon icon, string drive, Func<bool> isOpen)
+    {
+        var answer = await DriveList.Shared.ReadAsync(drive);
+        if (!isOpen())
+            return;
+        item.Text = DriveList.Caption(drive, answer);
+        icon.Glyph = answer.Kind switch
+        {
+            DriveKind.Network => Segoe.Network,
+            DriveKind.Optical => Segoe.Disc,
+            DriveKind.Ram => Segoe.MemoryStick,
+            // The kit has no glyph for a removable drive, so it shares the fixed drive's.
+            _ => Segoe.HardDrive
+        };
+    }
+
+    /// <summary>
+    /// Adds the person's Desktop, Documents and Downloads at the end of the drive menu, so their late arrival moves no
+    /// other row.
+    /// </summary>
+    private async Task FillPlacesAsync(Func<bool> isOpen)
+    {
+        var places = await Task.Run(Services.Desktop.KnownFolders.ReadPlaces);
+        if (!isOpen() || places.Count == 0)
+            return;
+        DriveMenu.Items.Add(new MenuFlyoutSeparator());
+        foreach (var (place, path) in places)
+        {
+            var (caption, glyph) = place switch
+            {
+                KnownPlace.Desktop => (Strings.Get("panel", "place_desktop"), Segoe.Monitor),
+                KnownPlace.Documents => (Strings.Get("panel", "place_documents"), Segoe.FileText),
+                _ => (Strings.Get("panel", "place_downloads"), Segoe.Download)
+            };
+            var item = FolderItem(path);
+            item.Text = caption;
+            item.Icon = new FontIcon { FontFamily = Segoe.Font, Glyph = glyph };
+            ToolTipService.SetToolTip(item, path);
+            DriveMenu.Items.Add(item);
+        }
     }
 
     private MenuFlyoutItem FolderItem(string path) =>

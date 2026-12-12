@@ -8,7 +8,7 @@ namespace Syno.SyCo.ViewModels;
 // Microsoft's "WinRT APIs not supported in desktop apps" lists the Windows.Data.Pdf classes as needing package
 // identity, yet an unpackaged process opened and rendered a PDF with them on 2026-12-11; pSyCo runs unpackaged.
 /// <summary>
-/// A PDF file that Quick View shows one page at a time. It holds the file open until <see cref="Dispose"/>, and keeps
+/// A PDF file that Quick View or the Viewer shows one page at a time. It holds the file open until <see cref="Dispose"/>, and keeps
 /// the last <see cref="KeptPages"/> rendered pages, so stepping back and forth renders nothing again and a long file
 /// holds no more than that.
 /// </summary>

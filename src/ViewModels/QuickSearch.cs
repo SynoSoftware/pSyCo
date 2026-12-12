@@ -92,50 +92,8 @@ internal sealed class QuickSearch(Tab tab)
     /// The first row in the panel's order whose name starts with <paramref name="text"/>; with
     /// <paramref name="from"/>, the nearest such row after it, or before it when <paramref name="forward"/> is false.
     /// </summary>
-    private EntryRow? Find(string text, EntryRow? from, bool forward)
-    {
-        var rows = tab.Rows;
-        var sort = tab.Sort;
-        var fromIndex = -1;
-        if (from is not null)
-        {
-            var position = 0;
-            foreach (var row in rows)
-            {
-                if (ReferenceEquals(row, from))
-                {
-                    fromIndex = position;
-                    break;
-                }
-                position++;
-            }
-            if (fromIndex < 0)
-                return null;
-        }
-
-        EntryRow? best = null;
-        var bestIndex = -1;
-        var index = -1;
-        foreach (var row in rows)
-        {
-            index++;
-            if (!row.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (from is not null &&
-                (forward ? !Precedes(from, fromIndex, row, index) : !Precedes(row, index, from, fromIndex)))
-                continue;
-            if (best is null || (forward ? Precedes(row, index, best, bestIndex) : Precedes(best, bestIndex, row, index)))
-            {
-                best = row;
-                bestIndex = index;
-            }
-        }
-        return best;
-
-        // The table orders equal keys by their place in the listing, in both directions.
-        bool Precedes(EntryRow first, int firstIndex, EntryRow second, int secondIndex) =>
-            (sort?.Compare(first, second) ?? 0) is var order && order != 0 ? order < 0 : firstIndex < secondIndex;
-    }
+    private EntryRow? Find(string text, EntryRow? from, bool forward) =>
+        tab.Nearest(row => row.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase), from, forward);
 
     private void Set(QuickSearchMode mode, string text)
     {

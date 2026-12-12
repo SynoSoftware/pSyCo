@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Syno.Files;
 using Syno.SyCo.Models;
 
 namespace Syno.SyCo.Services.Storage;
@@ -62,11 +63,14 @@ public sealed class ViewStateFile(string directory)
                 RightTabName = ReadTabName(Read(root, "rightTabName")),
                 LeftTabLock = ReadLock(root, "leftTabLock", "leftTabLocked"),
                 RightTabLock = ReadLock(root, "rightTabLock", "rightTabLocked"),
-                Favorites = ReadFolders(Read(root, "favorites"), ViewState.FavoriteLimit),
+                LeftMaskFilter = ReadMaskFilter(Read(root, "leftMaskFilter")),
+                RightMaskFilter = ReadMaskFilter(Read(root, "rightMaskFilter")),
+                Favorites = ReadFavorites(Read(root, "favorites")),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
                 Splitter = splitter.ValueKind == JsonValueKind.Number &&
                     splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5,
+                Arrangement = ReadName(Read(root, "arrangement"), PanelArrangement.SideBySide),
                 SearchInspector = ReadInspector(Read(root, "searchInspector")),
                 Compare = ReadCompare(Read(root, "compare")),
                 SearchFilterPane = ReadSearchFilterPane(Read(root, "searchFilterPane"))
@@ -262,7 +266,7 @@ public sealed class ViewStateFile(string directory)
                 Path.IsPathFullyQualified(folder))
             {
                 tabs.Add(new SavedTab(folder, ReadSort(Read(value, "sort")), ReadColumns(Read(value, "columns")),
-                    ReadTabName(Read(value, "name")), ReadLock(value, "lock", "locked")));
+                    ReadTabName(Read(value, "name")), ReadLock(value, "lock", "locked"), ReadMaskFilter(Read(value, "maskFilter"))));
                 if (position < saved)
                     before++;
             }
@@ -272,6 +276,9 @@ public sealed class ViewStateFile(string directory)
             return ([], 0);
         return (tabs.ToImmutable(), before);
     }
+
+    /// <summary>A mask that is unreadable or no longer parses reads as none, so the tab shows every entry.</summary>
+    private static NameMask? ReadMaskFilter(JsonElement value) => ReadFolder(value) is { } text ? NameMask.Parse(text) : null;
 
     /// <summary>An unreadable or too long name reads as none, so the tab shows its folder's name.</summary>
     private static string? ReadTabName(JsonElement value) =>
@@ -305,6 +312,65 @@ public sealed class ViewStateFile(string directory)
         }
         return folders.ToImmutable();
     }
+
+    private static ImmutableArray<FavoriteNode> ReadFavorites(JsonElement array)
+    {
+        var nodes = ImmutableArray.CreateBuilder<FavoriteNode>();
+        var count = 0;
+        AddFavorites(array, depth: 0, nodes, ref count);
+        return nodes.ToImmutable();
+    }
+
+    /// <summary>
+    /// Adds the nodes of <paramref name="array"/> to <paramref name="nodes"/>, which <paramref name="depth"/> groups hold.
+    /// A file saved before favorites had groups holds folders alone; each gets its folder's name as title. An unreadable
+    /// node, or one of a kind that a later version wrote, leaves out only itself. A group without a readable title, or
+    /// below the depth limit, gives its favorites to the group around it.
+    /// </summary>
+    /// <param name="count">The nodes added to the whole tree so far; the rest is left out at the limit.</param>
+    private static void AddFavorites(JsonElement array, int depth, ImmutableArray<FavoriteNode>.Builder nodes, ref int count)
+    {
+        if (array.ValueKind != JsonValueKind.Array)
+            return;
+        foreach (var value in array.EnumerateArray())
+        {
+            if (count == FavoriteTree.NodeLimit)
+                return;
+            var isNode = value.ValueKind == JsonValueKind.Object;
+            var kind = isNode ? Read(value, "kind") : default;
+            if (!isNode || IsKind(kind, "favorite"))
+            {
+                if (ReadFolder(isNode ? Read(value, "folder") : value) is not { } folder || !Path.IsPathFullyQualified(folder))
+                    continue;
+                var title = isNode ? ReadFavoriteTitle(value) : null;
+                nodes.Add(new Favorite(title ?? FavoriteTree.TitleFor(folder), folder));
+                count++;
+            }
+            else if (IsKind(kind, "separator"))
+            {
+                nodes.Add(new FavoriteSeparator());
+                count++;
+            }
+            else if (IsKind(kind, "group"))
+            {
+                var children = Read(value, "children");
+                if (depth == FavoriteTree.DepthLimit || ReadFavoriteTitle(value) is not { } title)
+                {
+                    AddFavorites(children, depth, nodes, ref count);
+                    continue;
+                }
+                count++;
+                var inner = ImmutableArray.CreateBuilder<FavoriteNode>();
+                AddFavorites(children, depth + 1, inner, ref count);
+                nodes.Add(new FavoriteGroup(title, inner.ToImmutable()));
+            }
+        }
+
+        static bool IsKind(JsonElement kind, string name) => kind.ValueKind == JsonValueKind.String && kind.ValueEquals(name);
+    }
+
+    private static string? ReadFavoriteTitle(JsonElement node) =>
+        ReadFolder(Read(node, "title")) is { Length: > 0 and <= FavoriteTree.TitleLimit } title ? title : null;
 
     private void Save(ViewState state)
     {
@@ -356,8 +422,11 @@ public sealed class ViewStateFile(string directory)
         WriteFolder(writer, "rightTabName", state.RightTabName);
         writer.WriteString("leftTabLock", state.LeftTabLock.ToString());
         writer.WriteString("rightTabLock", state.RightTabLock.ToString());
-        WriteFolders(writer, "favorites", state.Favorites);
+        WriteFolder(writer, "leftMaskFilter", state.LeftMaskFilter?.Text);
+        WriteFolder(writer, "rightMaskFilter", state.RightMaskFilter?.Text);
+        WriteFavorites(writer, "favorites", state.Favorites);
         writer.WriteNumber("splitter", state.Splitter);
+        writer.WriteString("arrangement", state.Arrangement.ToString());
         writer.WriteStartObject("searchInspector");
         writer.WriteBoolean("open", state.SearchInspector.IsOpen);
         writer.WriteNumber("height", state.SearchInspector.Height);
@@ -464,6 +533,7 @@ public sealed class ViewStateFile(string directory)
             WriteFolder(writer, "name", tab.Name);
             if (tab.Lock != TabLock.None)
                 writer.WriteString("lock", tab.Lock.ToString());
+            WriteFolder(writer, "maskFilter", tab.MaskFilter?.Text);
             writer.WriteEndObject();
         }
         writer.WriteEndArray();
@@ -477,6 +547,36 @@ public sealed class ViewStateFile(string directory)
         writer.WriteStartArray(name);
         foreach (var folder in folders)
             writer.WriteBase64StringValue(PathBytes(folder));
+        writer.WriteEndArray();
+    }
+
+    private static void WriteFavorites(Utf8JsonWriter writer, string name, ImmutableArray<FavoriteNode> nodes)
+    {
+        if (nodes.IsEmpty)
+            return;
+
+        writer.WriteStartArray(name);
+        foreach (var node in nodes)
+        {
+            writer.WriteStartObject();
+            switch (node)
+            {
+                case Favorite favorite:
+                    writer.WriteString("kind", "favorite");
+                    WriteFolder(writer, "title", favorite.Title);
+                    WriteFolder(writer, "folder", favorite.Folder);
+                    break;
+                case FavoriteGroup group:
+                    writer.WriteString("kind", "group");
+                    WriteFolder(writer, "title", group.Title);
+                    WriteFavorites(writer, "children", group.Children);
+                    break;
+                case FavoriteSeparator:
+                    writer.WriteString("kind", "separator");
+                    break;
+            }
+            writer.WriteEndObject();
+        }
         writer.WriteEndArray();
     }
 

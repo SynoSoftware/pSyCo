@@ -57,8 +57,8 @@ public sealed class NameMask
 
     internal bool ExcludesFolders => _excludedFolders.Length > 0;
 
-    /// <summary>A copy filter: a file must match, and a folder is left out only by a folder part.</summary>
-    internal bool Includes(string name, bool isFolder) => isFolder ? !MatchesAny(_excludedFolders, name) : Matches(name);
+    /// <summary>A copy filter and a panel's filter by mask: a file must match, and a folder is left out only by a folder part.</summary>
+    public bool Includes(string name, bool isFolder) => isFolder ? !MatchesAny(_excludedFolders, name) : Matches(name);
 
     /// <summary>The selected entries that a Copy or Move with this filter takes.</summary>
     public ImmutableArray<FolderEntry> TakenFrom(ImmutableArray<FolderEntry> entries) =>

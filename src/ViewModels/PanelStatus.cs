@@ -165,4 +165,17 @@ internal abstract record PanelStatus
     {
         internal override string Text => Strings.Get("panel", "folder_unavailable");
     }
+
+    /// <summary>The tab did not follow the other panel's folder change while both panels follow them.</summary>
+    /// <param name="Name">The folder the other panel entered, for <see cref="FollowFailure.NoFolder"/>.</param>
+    internal sealed record NotFollowed(FollowFailure Reason, string? Name) : PanelStatus
+    {
+        internal override string Text => Reason switch
+        {
+            FollowFailure.NoFolder => Strings.Format("panel", "not_followed_no_folder", Name),
+            FollowFailure.NoParent => Strings.Get("panel", "not_followed_no_parent"),
+            FollowFailure.Locked => Strings.Get("panel", "not_followed_locked"),
+            _ => Strings.Get("panel", "not_followed_results"),
+        };
+    }
 }

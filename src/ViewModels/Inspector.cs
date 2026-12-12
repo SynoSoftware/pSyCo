@@ -299,15 +299,32 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
     /// <param name="decodeError">The decoder's error; null when the file could not be opened.</param>
     internal void ReportPictureFailure(InspectorPreview.Picture picture, string reason, int? decodeError)
     {
-        if (!ReferenceEquals(Preview, picture))
-            return;
+        if (ReferenceEquals(Preview, picture))
+            SetPreview(new InspectorPreview.Message(PictureNote(picture.Path, reason, decodeError), CanOpen: true));
+    }
+
+    /// <summary>Why a picture did not show: a missing Microsoft Store codec, or Windows' own <paramref name="reason"/>.
+    /// Quick View and the Viewer word a failed picture with it.</summary>
+    /// <param name="decodeError">The decoder's error; null when the file could not be opened.</param>
+    internal static InspectorNote PictureNote(string path, string reason, int? decodeError) =>
         // Which error the decoder gives for a missing codec is not documented, so only an error about the file's
         // own data rules the codec out.
-        InspectorNote note = decodeError is { } error && !DamagedImageErrors.Contains(error) &&
-            StoreCodecs.TryGetValue(Path.GetExtension(picture.Path), out var codec)
-                ? new InspectorNote.NoCodec(codec) : new InspectorNote.PictureFailed(reason);
-        SetPreview(new InspectorPreview.Message(note, CanOpen: true));
-    }
+        decodeError is { } error && !DamagedImageErrors.Contains(error) &&
+        StoreCodecs.TryGetValue(Path.GetExtension(path), out var codec)
+            ? new InspectorNote.NoCodec(codec) : new InspectorNote.PictureFailed(reason);
+
+    /// <summary>A file of a type the picture decoder reads, by its extension.</summary>
+    internal static bool IsPicture(string path) => ImageExtensions.Contains(Path.GetExtension(path));
+
+    internal static bool IsPdf(string path) => Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Why Windows could not open a PDF; null for an error that is not about the file.</summary>
+    internal static InspectorNote? PdfNote(Exception error) =>
+        // StorageFile refuses some paths, such as very long ones, with an ArgumentException.
+        error is COMException or ArgumentException or IOException or UnauthorizedAccessException
+            ? error.HResult == PdfPages.WrongPassword
+                ? new InspectorNote.PdfProtected() : new InspectorNote.PdfFailed(ViewerDocument.Describe(error))
+            : null;
 
     /// <summary>Shows the PDF page <paramref name="step"/> pages after the shown one, within the file.</summary>
     /// <returns>False when no PDF page shows.</returns>
@@ -454,10 +471,9 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
             return (null, created, null);
         try
         {
-            var extension = Path.GetExtension(row.Name);
-            if (ImageExtensions.Contains(extension))
+            if (IsPicture(row.Name))
                 return (new InspectorPreview.Picture(entry.Path), created, null);
-            if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+            if (IsPdf(row.Name))
                 return (await OpenPdfAsync(entry.Path, token), created, null);
             return (await ReadPageAsync(entry.Path, token), created, null);
         }
@@ -482,12 +498,8 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
         {
             return new InspectorPreview.Pages(await PdfPages.OpenAsync(path, token), Index: 0);
         }
-        // StorageFile refuses some paths, such as very long ones, with an ArgumentException.
-        catch (Exception error) when (error is COMException or ArgumentException or IOException or UnauthorizedAccessException &&
-            !token.IsCancellationRequested)
+        catch (Exception error) when (!token.IsCancellationRequested && PdfNote(error) is { } note)
         {
-            InspectorNote note = error.HResult == PdfPages.WrongPassword
-                ? new InspectorNote.PdfProtected() : new InspectorNote.PdfFailed(ViewerDocument.Describe(error));
             return new InspectorPreview.Message(note, CanOpen: true);
         }
     }

@@ -26,6 +26,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private IReadOnlyList<object> _marks = [];
     private IReadOnlyList<string> _visibleFolders = [];
     private RowFilter? _filter;
+    private NameMask? _maskFilter;
+    // The listed rows that the filter by mask shows; null while no mask applies.
+    private IReadOnlyList<EntryRow>? _masked;
     private IReadOnlyList<EntryRow>? _shown;
     private PanelSearch? _search;
     private SavedMarks? _restorable;
@@ -45,12 +48,28 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     public string Path { get; private set; } = path;
     /// <summary>
     /// The rows the panel shows: the folder's listing, or the results of <see cref="Search"/>, without the entries
-    /// <see cref="Filter"/> hides.
+    /// <see cref="MaskFilter"/> and <see cref="Filter"/> hide.
     /// </summary>
-    public IReadOnlyList<EntryRow> Rows => _shown ?? Listed;
+    public IReadOnlyList<EntryRow> Rows => _shown ?? _masked ?? Listed;
     private IReadOnlyList<EntryRow> Listed => ListedFor(showHiddenFiles());
+
+    /// <summary>The temporary filter; it ends when the folder changes.</summary>
     internal RowFilter? Filter => _filter;
-    internal int HiddenCount => _shown is null ? 0 : Listed.Count - _shown.Count;
+
+    /// <summary>The entries that <see cref="Filter"/> hides among those the mask shows.</summary>
+    internal int HiddenCount => _shown is null ? 0 : (_masked ?? Listed).Count - _shown.Count;
+
+    /// <summary>
+    /// The filter by mask, Total Commander's Ctrl+F12: it stays when the folder changes and is saved with the tab. It
+    /// applies only while the panel shows its folder; search results keep every entry their search found.
+    /// </summary>
+    internal NameMask? MaskFilter => _maskFilter;
+
+    /// <summary>The entries of the folder that <see cref="MaskFilter"/> hides; 0 while it does not apply.</summary>
+    internal int MaskHiddenCount => _masked is null ? 0 : Listed.Count - _masked.Count;
+
+    private NameMask? AppliedMask => _search is null ? _maskFilter : null;
+    private PanelFilter ShownFilter => new(AppliedMask, _filter);
 
     internal EntrySort? Sort
     {
@@ -209,6 +228,21 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             SetStatus(ref _listingMessage, failure);
     }
 
+    /// <summary>The tab is locked with folder changes allowed and shows another folder than its locked folder.</summary>
+    internal bool IsAwayFromLockedFolder => LockedFolder is { } folder && !IsAt(folder);
+
+    /// <summary>
+    /// Total Commander's "Go to locked folder", which a click on the tab that already shows also does: a tab locked with
+    /// folder changes allowed shows its locked folder again. When the folder cannot be opened, the tab keeps its folder
+    /// and its status line says why.
+    /// </summary>
+    internal Task GoToLockedFolderAsync()
+    {
+        if (LockedFolder is { } folder && !IsAt(folder))
+            return NavigateAsync(folder);
+        return Task.CompletedTask;
+    }
+
     /// <summary>The new tab that takes a move to another folder from this locked tab; null when the move stays here.</summary>
     private Tab? Redirect(FolderLocation place)
     {
@@ -232,8 +266,14 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal event EventHandler<IReadOnlyList<EntryRow>>? ValuesChanged;
     internal event EventHandler<EntryRow>? RevealRequested;
     internal event EventHandler<IReadOnlyList<EntryRow>>? MarksRequested;
-    /// <summary>The panel's table is to sort as asked; the table then sets <see cref="Sort"/>.</summary>
-    internal event EventHandler<EntrySort>? SortRequested;
+    /// <summary>The panel's table is to sort as asked, or show the listing's own order for null; the table then sets <see cref="Sort"/>.</summary>
+    internal event EventHandler<EntrySort?>? SortRequested;
+
+    /// <summary>The tab accepted another folder, and how it got there from the folder it showed before.</summary>
+    internal event EventHandler<FolderStep>? Stepped;
+
+    /// <summary>A folder read is under way; its folder shows once the read is accepted.</summary>
+    internal bool IsNavigating => _request is not null;
 
     internal Task<bool> NavigateAsync(string requested, string? relativeTo = null) =>
         NavigateAsync(new FolderLocation(requested, relativeTo), historyIndex: null);
@@ -439,7 +479,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 return;
             if (rowsChanged)
             {
-                _shown = Filtered(Listed, _filter);
+                ApplyFilters();
                 PropertyChanged?.Invoke(this, new(nameof(Rows)));
             }
             PropertyChanged?.Invoke(this, new(nameof(Search)));
@@ -483,7 +523,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         previous?.Stop();
         _quickSearch?.Close();
         _filter = null;
-        _shown = null;
+        // The filter by mask leaves results whole and applies to the folder again when it shows.
+        ApplyFilters();
         _restorable = null;
         SetMarksAndFocus([], null);
         PropertyChanged?.Invoke(this, new(nameof(Search)));
@@ -604,7 +645,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         if (_visit is not null && !ReferenceEquals(ListedFor(true), ListedFor(false)))
         {
-            _shown = Filtered(Listed, _filter);
+            ApplyFilters();
             PropertyChanged?.Invoke(this, new(nameof(Rows)));
         }
     }
@@ -631,8 +672,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <returns>The rows of <see cref="Search"/> while the panel shows them, so each command acts on a result in its own
     /// folder; otherwise the folder's rows. Null while the folder is unavailable.</returns>
     internal PanelSnapshot? CaptureSelection() => _search is { } search
-        ? new ResultSnapshot(search.Rows(showHiddenFiles()), showHiddenFiles(), _marks, Current, _filter)
-        : _visit is { IsAvailable: true } visit ? new FolderSnapshot(visit.View, showHiddenFiles(), _marks, Current, _filter) : null;
+        ? new ResultSnapshot(search.Rows(showHiddenFiles()), showHiddenFiles(), _marks, Current, ShownFilter)
+        : _visit is { IsAvailable: true } visit ? new FolderSnapshot(visit.View, showHiddenFiles(), _marks, Current, ShownFilter) : null;
 
     internal FolderSnapshot? CaptureComparison() => CanCompare ? CaptureSelection() as FolderSnapshot : null;
 
@@ -647,26 +688,57 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>Sorts by <paramref name="column"/> as a click on its header does.</summary>
     internal void SortBy(EntryColumn column) => SortRequested?.Invoke(this, EntrySort.By(column, Sort));
 
-    /// <summary>Replaces the panel's filter; null shows every entry again.</summary>
+    /// <summary>Shows the listing's own order, folders first and then files, each by name, as Total Commander's Ctrl+F7 shows the folder's order.</summary>
+    internal void ClearSort() => SortRequested?.Invoke(this, null);
+
+    /// <summary>The status line says why this tab did not follow the other panel's folder change, until its next folder read.</summary>
+    internal void ShowFollowFailure(FollowFailure reason, string? name = null) =>
+        SetStatus(ref _editMessage, new PanelStatus.NotFollowed(reason, name));
+
+    /// <summary>Replaces the panel's temporary filter; null ends it. The filter by mask stays.</summary>
+    internal void SetFilter(RowFilter? filter) => Refilter(_maskFilter, filter);
+
+    /// <summary>Replaces the filter by mask; null ends it. The temporary filter stays.</summary>
+    internal void SetMaskFilter(NameMask? mask) => Refilter(mask, _filter);
+
+    /// <summary>Shows every entry the temporary filter hides and ends a quick filter that is being typed; the filter by mask stays.</summary>
+    internal void ClearFilter()
+    {
+        _quickSearch?.Close();
+        SetFilter(null);
+    }
+
+    /// <summary>Shows every entry again, as Total Commander's Show all files (Ctrl+F10): ends the filter by mask too.</summary>
+    internal void ShowAll()
+    {
+        _quickSearch?.Close();
+        Refilter(null, null);
+    }
+
     /// <remarks>
     /// The panel's table keeps marks on shown rows only, and <see cref="PanelSnapshot.Contains"/> refuses hidden rows,
     /// so no operation acts on an entry a filter hides. The panel says when a filter hides marked entries, and
     /// Num / (<see cref="RestoreMarks"/>) marks them again once they show.
     /// </remarks>
-    internal void SetFilter(RowFilter? filter)
+    private void Refilter(NameMask? mask, RowFilter? filter)
     {
-        if (Equals(filter, _filter))
+        var maskChanged = !ReferenceEquals(mask, _maskFilter);
+        if (!maskChanged && Equals(filter, _filter))
             return;
 
         // A longer quick filter text can only hide more, so it reads the rows the shorter one shows.
-        var source = filter is RowFilter.Text next && _filter is RowFilter.Text previous && next.Narrows(previous)
-            ? _shown : null;
+        var narrowed = !maskChanged && filter is RowFilter.Text next && _filter is RowFilter.Text previous &&
+            next.Narrows(previous) ? _shown : null;
+        _maskFilter = mask;
         _filter = filter;
-        _shown = Filtered(source ?? Listed, filter);
+        if (maskChanged)
+            _masked = Filtered(Listed, new(AppliedMask, null));
+        _shown = Filtered(narrowed ?? _masked ?? Listed, new(null, filter));
+        var shown = ShownFilter;
         var hidden = 0;
         foreach (var mark in _marks)
         {
-            if (mark is EntryRow row && filter?.Shows(row) == false)
+            if (mark is EntryRow row && !shown.Shows(row))
                 hidden++;
         }
         if (hidden > 0)
@@ -674,14 +746,16 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             _restorable = new(Path, _marks.OfType<EntryRow>().Select(static row => row.Name).ToArray());
             SetStatus(ref _editMessage, new PanelStatus.MarksHidden(hidden));
         }
+        if (maskChanged)
+            PropertyChanged?.Invoke(this, new(nameof(MaskFilter)));
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
     }
 
-    /// <summary>Shows every entry again and ends a quick filter that is being typed.</summary>
-    internal void ClearFilter()
+    /// <summary>Filters the listing again: the mask tests each listed entry once, and the temporary filter the entries it shows.</summary>
+    private void ApplyFilters()
     {
-        _quickSearch?.Close();
-        SetFilter(null);
+        _masked = Filtered(Listed, new(AppliedMask, null));
+        _shown = Filtered(_masked ?? Listed, new(null, _filter));
     }
 
     /// <summary>
@@ -711,9 +785,21 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         SetFilter(new RowFilter.Equal(rows.Select(static row => row.Name).ToHashSet(StringComparer.Ordinal)));
     }
 
-    private static IReadOnlyList<EntryRow>? Filtered(IReadOnlyList<EntryRow> rows, RowFilter? filter)
+    /// <summary>
+    /// The files Show only programs shows: Total Commander's programs, and the PowerShell scripts and installers that
+    /// Windows runs today. Script types that are mostly source, such as *.js, are left out.
+    /// </summary>
+    internal static readonly NameMask ProgramsMask = NameMask.Parse("*.exe;*.com;*.bat;*.cmd;*.ps1;*.msi")!;
+
+    internal bool ShowsOnlyPrograms => _maskFilter?.Text == ProgramsMask.Text;
+
+    /// <summary>Shows only programs, as Total Commander's Ctrl+F11; while it is on, ends it.</summary>
+    internal void ToggleOnlyPrograms() => SetMaskFilter(ShowsOnlyPrograms ? null : ProgramsMask);
+
+    /// <returns>Null when <paramref name="filter"/> hides nothing, so no row is tested.</returns>
+    private static IReadOnlyList<EntryRow>? Filtered(IReadOnlyList<EntryRow> rows, PanelFilter filter)
     {
-        if (filter is null)
+        if (filter is { Mask: null, Temporary: null })
             return null;
         List<EntryRow> shown = [];
         foreach (var row in rows)
@@ -725,6 +811,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     internal void MarkAll() => RequestMarks(Rows);
+
+    /// <summary>Takes every mark off, folders too, as Total Commander's Unselect all does.</summary>
+    internal void ClearMarks() => RequestMarks([]);
 
     internal void InvertMarks()
     {
@@ -739,15 +828,14 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>
-    /// Select by mask also marks the folders whose names match; off, it leaves folders as they are. The window sets it
-    /// from the settings. Unselect by mask always takes matching folders out, as in gozler-ui, because a folder left
-    /// marked would be deleted by the next Delete with the rest.
+    /// Select by mask and the Select same … commands also mark the folders that match; off, they leave folders as they
+    /// are. The window sets it from the settings. Their Unselect forms always take matching folders out, as in gozler-ui,
+    /// because a folder left marked would be deleted by the next Delete with the rest.
     /// </summary>
     internal static bool MaskSelectsFolders { get; set; } = true;
 
     /// <summary>Adds the rows whose names match <paramref name="mask"/> to the marks, or takes them out.</summary>
-    internal void MarkMatching(NameMask mask, bool select) =>
-        Mark(row => mask.Matches(row.Name) && (!select || MaskSelectsFolders || !row.Entry.IsDirectory), select);
+    internal void MarkMatching(NameMask mask, bool select) => Mark(row => mask.Matches(row.Name), select);
 
     /// <summary>Marks every shown copy of each group of duplicates but the ones <paramref name="keep"/> keeps, as Total
     /// Commander's Select duplicate files does, and says how much deleting them frees.</summary>
@@ -761,24 +849,44 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>
-    /// Adds the rows with the extension of the focused entry to the marks, or takes them out. A folder has no
-    /// extension, as the Ext column shows, so on a folder this takes the names without one.
+    /// Adds the rows that share <paramref name="same"/> with the cursor's entry to the marks, or takes them out, as Total
+    /// Commander's Select same extension, name, name and extension and path do. Names compare without regard to case,
+    /// as Windows names do. <see cref="SameAs.Folder"/> acts only on results, whose rows lie in many folders.
     /// </summary>
-    internal void MarkSameExtension(bool select)
+    internal void MarkSame(SameAs same, bool select)
     {
-        if (Current is not { } focus)
+        if (Current is not { } focus || same == SameAs.Folder && _search is null)
             return;
-        var extension = focus.Extension;
-        Mark(row => string.Equals(row.Extension, extension, StringComparison.OrdinalIgnoreCase), select);
+        var key = Key(focus, same).ToString();
+        Mark(row => Key(row, same).Equals(key, StringComparison.OrdinalIgnoreCase), select);
     }
 
+    /// <remarks>A folder has no extension, as the Ext column shows, so its name is all of it.</remarks>
+    private static ReadOnlySpan<char> Key(EntryRow row, SameAs same)
+    {
+        switch (same)
+        {
+            case SameAs.Name when !row.Entry.IsDirectory:
+                // Nothing stands before the dot of .gitignore; its whole name keeps it apart from .env.
+                var stem = System.IO.Path.GetFileNameWithoutExtension(row.Name.AsSpan());
+                return stem.IsEmpty ? row.Name : stem;
+            case SameAs.Name or SameAs.NameAndExtension:
+                return row.Name;
+            case SameAs.Extension:
+                return row.Entry.IsDirectory ? default : System.IO.Path.GetExtension(row.Name.AsSpan()).TrimStart('.');
+            default:
+                return row.Folder;
+        }
+    }
+
+    /// <summary>Adds the shown rows that match to the marks, or takes them out; a folder is added only by <see cref="MaskSelectsFolders"/>.</summary>
     private void Mark(Func<EntryRow, bool> matches, bool select)
     {
         var marked = MarkedRows();
         List<EntryRow> marks = [];
         foreach (var row in Rows)
         {
-            if (matches(row) ? select : marked.Contains(row))
+            if (matches(row) && (!select || MaskSelectsFolders || !row.Entry.IsDirectory) ? select : marked.Contains(row))
                 marks.Add(row);
         }
         RequestMarks(marks);
@@ -798,8 +906,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>
-    /// Marks again, and only, the entries the last operation took from this folder, or the marks a filter hid,
-    /// whichever came last, as Total Commander's Restore selection does.
+    /// Marks again, and only, the entries the last operation took from this folder, the marks a filter hid, or the
+    /// marks <see cref="SaveMarks"/> kept, whichever came last, as Total Commander's Restore selection does.
     /// </summary>
     internal void RestoreMarks()
     {
@@ -813,10 +921,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
         List<EntryRow> marks = [];
         var total = 0;
+        var filter = ShownFilter;
         foreach (var name in saved.Names)
         {
             total++;
-            if (visit.Folder.Find(name) is { } row && CanAddress(row) && _filter?.Shows(row) != false)
+            if (visit.Folder.Find(name) is { } row && CanAddress(row) && filter.Shows(row))
                 marks.Add(row);
         }
         RequestMarks(marks);
@@ -832,6 +941,133 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 marked.Add(row);
         }
         return marked;
+    }
+
+    /// <summary>Keeps the marks for <see cref="RestoreMarks"/>, as Total Commander's Save selection does.</summary>
+    internal void SaveMarks()
+    {
+        if (_visit is not null && _search is null)
+            _restorable = new(Path, _marks.OfType<EntryRow>().Select(static row => row.Name).ToArray());
+    }
+
+    /// <summary>
+    /// The marked entries as Save selection to file writes them, in the panel's order: names in a folder, and full
+    /// paths in results, whose rows lie in many folders.
+    /// </summary>
+    internal string[] ListMarks() =>
+        [.. _marks.OfType<EntryRow>().Select(row => _search is null ? row.Name : System.IO.Path.Join(row.Folder, row.Name))];
+
+    /// <summary>
+    /// The keys by which <see cref="MarkListed"/> finds the rows that a list's lines name. In a folder a line is a name,
+    /// or a full path in that folder; in results it is a full path, or a path relative to <paramref name="folder"/>. A
+    /// line that names an entry elsewhere stays a key that no row has. Call it off the window thread for a long list.
+    /// </summary>
+    internal static HashSet<string> ListKeys(IEnumerable<string> lines, string folder, bool inResults)
+    {
+        HashSet<string> keys = new(StringComparer.OrdinalIgnoreCase);
+        var parent = System.IO.Path.TrimEndingDirectorySeparator(folder);
+        foreach (var line in lines)
+        {
+            if (!System.IO.Path.IsPathFullyQualified(line))
+                keys.Add(inResults ? System.IO.Path.Join(folder, line) : line);
+            else if (!inResults && string.Equals(System.IO.Path.GetDirectoryName(line), parent, StringComparison.OrdinalIgnoreCase))
+                keys.Add(System.IO.Path.GetFileName(line));
+            else
+                keys.Add(line);
+        }
+        return keys;
+    }
+
+    /// <summary>
+    /// Marks the shown rows that <paramref name="keys"/> name and takes every other mark off, so the next Delete takes
+    /// only what the list names. The status line says how many keys named no shown entry. The list names entries one by
+    /// one, so folders are marked whatever <see cref="MaskSelectsFolders"/> says.
+    /// </summary>
+    /// <param name="folder">The panel's folder when the keys were made.</param>
+    /// <param name="search">The results the panel showed when the keys were made; null for its folder.</param>
+    /// <returns>False when the panel no longer shows them, so the list marks nothing.</returns>
+    internal bool MarkListed(IReadOnlySet<string> keys, string folder, PanelSearch? search)
+    {
+        if (_isClosed || (_visit is null && _search is null) || !ReferenceEquals(_search, search) || !IsAt(folder))
+            return false;
+        List<EntryRow> marks = [];
+        HashSet<string> found = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in Rows)
+        {
+            var key = search is null ? row.Name : System.IO.Path.Join(row.Folder, row.Name);
+            if (keys.Contains(key))
+            {
+                marks.Add(row);
+                found.Add(key);
+            }
+        }
+        RequestMarks(marks);
+        SetStatus(ref _editMessage, found.Count == keys.Count ? null : new PanelStatus.PartlyRestored(found.Count, keys.Count));
+        return true;
+    }
+
+    /// <summary>
+    /// Moves the cursor to the nearest marked row after it in the panel's order, or before it. Past the last marked row
+    /// the cursor stays, so the person sees that there are no more.
+    /// </summary>
+    internal void GoToMark(bool forward)
+    {
+        // Without a cursor the person is on the `..` line, above every row.
+        if (!HasMarks || Current is null && !forward)
+            return;
+        if (Nearest(MarkedRows().Contains, Current, forward) is { } row)
+            RevealRequested?.Invoke(this, row);
+    }
+
+    /// <summary>
+    /// The nearest shown row that <paramref name="matches"/> takes, after <paramref name="from"/> in the panel's order,
+    /// or before it when <paramref name="forward"/> is false; without <paramref name="from"/>, the first such row, or
+    /// the last.
+    /// </summary>
+    /// <returns>Null when no such row shows, or <paramref name="from"/> no longer shows.</returns>
+    internal EntryRow? Nearest(Func<EntryRow, bool> matches, EntryRow? from, bool forward)
+    {
+        var rows = Rows;
+        var sort = Sort;
+        var fromIndex = -1;
+        if (from is not null)
+        {
+            var position = 0;
+            foreach (var row in rows)
+            {
+                if (ReferenceEquals(row, from))
+                {
+                    fromIndex = position;
+                    break;
+                }
+                position++;
+            }
+            if (fromIndex < 0)
+                return null;
+        }
+
+        EntryRow? best = null;
+        var bestIndex = -1;
+        var index = -1;
+        foreach (var row in rows)
+        {
+            index++;
+            if (!matches(row))
+                continue;
+            if (from is not null &&
+                (forward ? !Precedes(from, fromIndex, row, index) : !Precedes(row, index, from, fromIndex)))
+                continue;
+            if (best is null || (forward ? Precedes(row, index, best, bestIndex) : Precedes(best, bestIndex, row, index)))
+            {
+                best = row;
+                bestIndex = index;
+            }
+        }
+        return best;
+
+        // The table orders equal keys by their place in the listing, in both directions.
+        bool Precedes(EntryRow first, int firstIndex, EntryRow second, int secondIndex) =>
+            (sort?.Compare(first, second) ?? 0) is var order && order != 0 ? order < 0 : firstIndex < secondIndex;
     }
 
     internal async Task MeasureSizesAsync(FolderSizeScope scope)
@@ -1249,6 +1485,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             PropertyChanged?.Invoke(this, new(nameof(Path)));
         if (historyChanged && _visit == visit)
             HistoryChanged?.Invoke(this, EventArgs.Empty);
+        if (pathChanged && _visit == visit)
+            Stepped?.Invoke(this, FolderStep.Between(left, location));
 
         var listing = view.Folder.Listing;
         if (_ended.Values.Any(item => (item.Version > started || listing.Source == ListingSource.Index) &&
@@ -1285,7 +1523,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
     private void PublishRows(Visit visit)
     {
-        _shown = Filtered(Listed, _filter);
+        ApplyFilters();
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
         _ = Work.ObserveAsync(ReadFreeSpaceAsync(visit.Folder.Archive is { } archive
             ? System.IO.Path.GetDirectoryName(archive.DiskPath)! : visit.Folder.Listing.Folder));

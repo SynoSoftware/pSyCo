@@ -25,7 +25,7 @@ using WindowPlacement = Syno.SyCo.Models.WindowPlacement;
 namespace Syno.SyCo.Views;
 
 /// <summary>
-/// The Viewer: one file as Text or Hex, in a top-level window that no window owns, as Total
+/// The Viewer: one file as Text, Hex or a picture, in a top-level window that no window owns, as Total
 /// Commander's Lister is, so it has its own taskbar button. Its keys are its own. Closing it
 /// activates the main window, so F3, Esc, Down, F3 walks through a folder's files.
 /// </summary>
@@ -37,6 +37,11 @@ public sealed partial class ViewerWindow : Window
     private const int WheelPerRow = 40;
     private const double MinFontSize = 8;
     private const double MaxFontSize = 40;
+    private const double PictureZoomStep = 1.25;
+    private const float MinPictureZoom = 0.01f;
+    private const float MaxPictureZoom = 10;
+    // A PDF's page is rendered again at the window's new size once a resize has rested this long.
+    private static readonly TimeSpan ResizeRest = TimeSpan.FromMilliseconds(150);
     // The plus and minus keys of the main keyboard, which VirtualKey does not name.
     private const VirtualKey PlusKey = (VirtualKey)187;
     private const VirtualKey MinusKey = (VirtualKey)189;
@@ -57,6 +62,13 @@ public sealed partial class ViewerWindow : Window
     private bool _isClosed;
     private WindowPlacement? _restoredPlacement;
     private bool _maximized;
+    private ViewerPicture? _shownPicture;
+    // Cancels the render of the PDF page that shows when another page, size or file replaces it.
+    private CancellationTokenSource? _pageRender;
+    private bool _fitsWindow = true;
+    // The zoom that fits the picture, and whether the scroll viewer has yet to report it.
+    private double _fitZoom;
+    private bool _isFitting;
 
     private ViewerWindow(ImmutableArray<string> files, int index, Window main, ViewedArchive? archive)
     {
@@ -80,6 +92,11 @@ public sealed partial class ViewerWindow : Window
         Document.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
         Document.PointerCaptureLost += (_, _) => _dragCell = null;
         Scroller.Scroll += OnScroll;
+        PictureArea.SizeChanged += (_, _) => ResizePicture();
+        PictureArea.ViewChanged += OnPictureViewChanged;
+        PictureArea.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => PictureArea.Focus(FocusState.Pointer)), true);
+        FitItem.Click += (_, _) => SetFit(!_fitsWindow);
 
         CloseItem.Click += (_, _) => Close();
         ZoomInItem.Click += (_, _) => Zoom(1);
@@ -116,6 +133,10 @@ public sealed partial class ViewerWindow : Window
         ToolTipService.SetToolTip(CloseGoToButton, Strings.WithShortcut(Strings.Get("viewer", "close_go_to"), escape));
         ToolTipService.SetToolTip(RetryButton, Strings.WithShortcut(Strings.Get("viewer", "retry_tip"),
             Strings.ShortcutText(VirtualKey.F2)));
+        ToolTipService.SetToolTip(ShowTextButton, Strings.WithShortcut(Strings.Get("viewer", "show_text_tip"),
+            Strings.ShortcutText(VirtualKey.Number1)));
+        ToolTipService.SetToolTip(ShowHexButton, Strings.WithShortcut(Strings.Get("viewer", "show_hex_tip"),
+            Strings.ShortcutText(VirtualKey.Number3)));
         CloseItem.KeyboardAcceleratorTextOverride = escape;
         CopyItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.C, VirtualKeyModifiers.Control);
         SelectAllItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.A, VirtualKeyModifiers.Control);
@@ -262,9 +283,15 @@ public sealed partial class ViewerWindow : Window
         Model.Resize((int)(height / _lineHeight), (int)(width / _cellWidth));
     }
 
-    /// <summary>Makes the page's font one point larger or smaller, or the default size for 0, as Lister's Ctrl+0.</summary>
+    /// <summary>Makes the page's font one point larger or smaller, or the default size for 0, as Lister's Ctrl+0; a
+    /// picture zooms by a quarter, or fits the window for 0.</summary>
     private void Zoom(int step)
     {
+        if (Model.IsPicture)
+        {
+            ZoomPicture(step);
+            return;
+        }
         if (_defaultFontSize <= 0)
             return;
         var size = step == 0 ? _defaultFontSize : Math.Clamp(Page.FontSize + step, MinFontSize, MaxFontSize);
@@ -295,14 +322,223 @@ public sealed partial class ViewerWindow : Window
                 foreach (var (item, encoding) in _encodingItems)
                     item.IsChecked = Model.IsText && encoding == Model.Encoding;
                 break;
-            case nameof(ViewerDocument.IsPageShown) when !Model.IsPageShown && Document.FocusState != FocusState.Unfocused:
-                // The page hides, and Windows would drop its focus; Retry takes it.
-                RetryButton.Focus(FocusState.Programmatic);
-                break;
-            case nameof(ViewerDocument.IsPageShown) when Model.IsPageShown && RetryButton.FocusState != FocusState.Unfocused:
-                Document.Focus(FocusState.Programmatic);
+            case nameof(ViewerDocument.Picture):
+                PresentPicture();
                 break;
         }
+    }
+
+    private void PresentPicture()
+    {
+        var picture = Model.Picture;
+        // Another page of the same PDF keeps the shown one until it is rendered, so stepping does not flash.
+        var samePdf = _shownPicture is ViewerPicture.Pages before && picture is ViewerPicture.Pages after &&
+            ReferenceEquals(before.Document, after.Document);
+        var samePicture = picture is not null && ReferenceEquals(picture, _shownPicture);
+        _shownPicture = picture;
+        if (!samePdf)
+            KeepContentFocus();
+        if (samePicture)
+            return;
+
+        _pageRender?.Cancel();
+        _pageRender = null;
+        if (!samePdf)
+            Picture.Source = null;
+        // Find and Go to work on a page of Text or Hex, and a PDF's page always fits the window.
+        var isPicture = picture is not null;
+        FindItem.IsEnabled = FindNextItem.IsEnabled = FindPreviousItem.IsEnabled = GoToItem.IsEnabled = !isPicture;
+        ZoomInItem.IsEnabled = ZoomOutItem.IsEnabled = ZoomResetItem.IsEnabled = !isPicture || picture is ViewerPicture.Image;
+        if (isPicture)
+            FindBar.Visibility = GoToBar.Visibility = Visibility.Collapsed;
+        switch (picture)
+        {
+            case ViewerPicture.Image image:
+                ArrangePicture(scrolls: true);
+                _ = Work.ObserveAsync(ShowImageAsync(image));
+                break;
+            case ViewerPicture.Pages pages:
+                if (!samePdf)
+                    ArrangePicture(scrolls: false);
+                RenderPdfPage(pages, TimeSpan.Zero);
+                break;
+        }
+    }
+
+    // A picture has its own size and scrolls. A PDF's page is as large as the window allows and does not zoom.
+    private void ArrangePicture(bool scrolls)
+    {
+        PictureArea.MinZoomFactor = scrolls ? MinPictureZoom : 1;
+        PictureArea.MaxZoomFactor = scrolls ? MaxPictureZoom : 1;
+        PictureArea.HorizontalScrollMode = PictureArea.VerticalScrollMode = scrolls ? ScrollMode.Auto : ScrollMode.Disabled;
+        PictureArea.HorizontalScrollBarVisibility = PictureArea.VerticalScrollBarVisibility =
+            scrolls ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        Picture.Stretch = scrolls ? Stretch.Fill : Stretch.Uniform;
+        Picture.Width = Picture.Height = double.NaN;
+    }
+
+    private bool IsWanted(ViewerPicture picture) => !_isClosed && ReferenceEquals(Model.Picture, picture);
+
+    /// <summary>Decodes the picture without the window's thread waiting, and drops a decode that ends late.</summary>
+    private async Task ShowImageAsync(ViewerPicture.Image image)
+    {
+        var result = await Model.ReadPictureAsync(() => PictureDecoding.DecodeWholeAsync(image.Path, () => IsWanted(image)));
+        if (!IsWanted(image))
+            return;
+        switch (result)
+        {
+            case PictureDecode.Failed failed:
+                Model.ReportPictureFailure(image, failed.Reason, failed.DecodeError);
+                break;
+            case PictureDecode.Decoded decoded:
+                // One pixel of the picture is one pixel of the screen at zoom 1, also when the decode was bounded.
+                var scale = Root.XamlRoot.RasterizationScale;
+                Picture.Width = decoded.Width / scale;
+                Picture.Height = decoded.Height / scale;
+                Picture.Source = decoded.Bitmap;
+                PictureArea.UpdateLayout();
+                Model.ShowPixels(image, decoded.Width, decoded.Height);
+                SetFit(_fitsWindow);
+                break;
+        }
+    }
+
+    private void RenderPdfPage(ViewerPicture.Pages pages, TimeSpan rest)
+    {
+        // Not disposed: the render may still read its token, and a source without a timer holds nothing.
+        _pageRender?.Cancel();
+        _pageRender = new CancellationTokenSource();
+        _ = Work.ObserveAsync(ShowPdfPageAsync(pages, rest, _pageRender.Token));
+    }
+
+    /// <summary>Renders the PDF page off the window's thread to fit the window in physical pixels, then shows it unless
+    /// another page, size or file replaced it.</summary>
+    private async Task ShowPdfPageAsync(ViewerPicture.Pages pages, TimeSpan rest, CancellationToken token)
+    {
+        try
+        {
+            if (rest > TimeSpan.Zero)
+                await Task.Delay(rest, token);
+            var scale = Root.XamlRoot.RasterizationScale;
+            var (width, height) = (ContentArea.ActualWidth * scale, ContentArea.ActualHeight * scale);
+            var png = await Model.ReadPictureAsync(() =>
+                Task.Run(() => pages.Document.RenderAsync(pages.Index, width, height, token), token));
+            if (png is null || token.IsCancellationRequested || !IsWanted(pages))
+                return;
+            var bitmap = await PictureDecoding.FromPngAsync(png);
+            if (token.IsCancellationRequested || !IsWanted(pages))
+                return;
+            Picture.Source = bitmap;
+            // The picture shown before can have left its own zoom.
+            PictureArea.ChangeView(0, 0, 1, disableAnimation: true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (error is COMException or IOException or ArgumentException)
+        {
+            if (!_isClosed)
+                Model.ReportPageFailure(pages, ViewerDocument.Describe(error));
+        }
+    }
+
+    private void ResizePicture()
+    {
+        if (_isClosed)
+            return;
+        if (Model.Picture is ViewerPicture.Pages pages && Picture.Source is not null)
+            RenderPdfPage(pages, ResizeRest);
+        else if (_fitsWindow)
+            FitPicture();
+    }
+
+    /// <summary>Fits the picture to the window, or shows it at its actual size, as Lister's F. The next pictures follow.</summary>
+    private void SetFit(bool fits)
+    {
+        KeepFit(fits);
+        if (fits)
+            FitPicture();
+        else
+            ShowAtZoom(1, 0, 0);
+    }
+
+    private void KeepFit(bool fits)
+    {
+        _fitsWindow = fits;
+        _isFitting = false;
+        FitItem.IsChecked = fits;
+    }
+
+    // A picture smaller than the window keeps its actual size, because enlarging an icon only blurs it.
+    private void FitPicture()
+    {
+        if (Picture.Source is null || !Model.ShowsImage || Picture.Width is not > 0 || Picture.Height is not > 0)
+            return;
+        _fitZoom = Math.Clamp(Math.Min(PictureArea.ActualWidth / Picture.Width, PictureArea.ActualHeight / Picture.Height),
+            PictureArea.MinZoomFactor, 1);
+        _isFitting = ShowAtZoom(_fitZoom, 0, 0);
+    }
+
+    private void ZoomPicture(int step)
+    {
+        if (Picture.Source is null || !Model.ShowsImage)
+            return;
+        if (step == 0)
+        {
+            SetFit(true);
+            return;
+        }
+        var before = PictureArea.ZoomFactor;
+        var zoom = Math.Clamp(before * Math.Pow(PictureZoomStep, step), PictureArea.MinZoomFactor, PictureArea.MaxZoomFactor);
+        KeepFit(false);
+        // The point in the middle of the window stays there.
+        var grown = zoom / before;
+        var (middleX, middleY) = (PictureArea.ViewportWidth / 2, PictureArea.ViewportHeight / 2);
+        ShowAtZoom(zoom, (PictureArea.HorizontalOffset + middleX) * grown - middleX,
+            (PictureArea.VerticalOffset + middleY) * grown - middleY);
+    }
+
+    /// <returns>True when the scroll viewer has yet to report the change.</returns>
+    private bool ShowAtZoom(double zoom, double left, double top)
+    {
+        var changes = PictureArea.ChangeView(Math.Max(0, left), Math.Max(0, top), (float)zoom, disableAnimation: true);
+        Model.ShowZoom(zoom);
+        return changes;
+    }
+
+    // Ctrl+wheel and a pinch zoom inside the scroll viewer, so a zoom that is not the fitted one is the person's own.
+    private void OnPictureViewChanged(object? sender, ScrollViewerViewChangedEventArgs args)
+    {
+        if (_isClosed || Picture.Source is null || !Model.ShowsImage)
+            return;
+        var isFit = Math.Abs(PictureArea.ZoomFactor - _fitZoom) < 0.001;
+        if (isFit)
+            _isFitting = false;
+        else if (_isFitting)
+            return;
+        Model.ShowZoom(PictureArea.ZoomFactor);
+        if (_fitsWindow && !isFit)
+            KeepFit(false);
+    }
+
+    /// <summary>Moves the keyboard from content that hides to the content that takes its place, after its bindings have
+    /// shown it. The Find and Go to boxes keep the keyboard.</summary>
+    private void KeepContentFocus()
+    {
+        if (Root.XamlRoot is null)
+            return;
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (!Model.IsPicture && (ReferenceEquals(focused, FindBox) || ReferenceEquals(focused, GoToBox)))
+            return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isClosed)
+                return;
+            Control? content = Model.ShowsPage ? Document : Model.ShowsPicture ? PictureArea
+                : Model.IsPictureFailed ? ShowTextButton : Model.CanRetry ? RetryButton : null;
+            if (content is { FocusState: FocusState.Unfocused })
+                content.Focus(FocusState.Programmatic);
+        });
     }
 
     private void RenderPage()
@@ -395,6 +631,8 @@ public sealed partial class ViewerWindow : Window
     // Find and Go to share the bar above the page, so one of them shows at a time.
     private void ShowFind()
     {
+        if (Model.IsPicture)
+            return;
         GoToBar.Visibility = Visibility.Collapsed;
         FindBar.Visibility = Visibility.Visible;
         FindBox.Focus(FocusState.Programmatic);
@@ -403,7 +641,7 @@ public sealed partial class ViewerWindow : Window
 
     private void ShowGoTo()
     {
-        if (!Model.IsPageShown)
+        if (!Model.ShowsPage)
             return;
         FindBar.Visibility = Visibility.Collapsed;
         ShowGoToHint();
@@ -458,8 +696,10 @@ public sealed partial class ViewerWindow : Window
         var inFind = ReferenceEquals(focused, FindBox);
         var inGoTo = ReferenceEquals(focused, GoToBox);
         var onPage = ReferenceEquals(focused, Document);
-        // Retry holds the focus while a file failed, so the next file is still one key away.
-        var onRetry = ReferenceEquals(focused, RetryButton);
+        var onPicture = ReferenceEquals(focused, PictureArea);
+        // A button holds the focus while a file failed, so the next file and the other modes are still one key away.
+        var onMessage = ReferenceEquals(focused, RetryButton) || ReferenceEquals(focused, ShowTextButton) ||
+            ReferenceEquals(focused, ShowHexButton);
         var control = IsDown(VirtualKey.Control);
         var shift = IsDown(VirtualKey.Shift);
         var repeat = args.KeyStatus.WasKeyDown;
@@ -525,14 +765,36 @@ public sealed partial class ViewerWindow : Window
             case VirtualKey.Number0 or VirtualKey.NumberPad0 when control && !shift:
                 Zoom(0);
                 return;
-            case VirtualKey.N when onRetry && !control && !shift:
-                Model.NextFile.Execute(null);
-                return;
-            case VirtualKey.P when onRetry && !control && !shift:
-                Model.PreviousFile.Execute(null);
-                return;
         }
-        args.Handled = onPage && !control && !shift && PageKey(args.Key);
+        args.Handled = !control && !shift &&
+            (onPage ? PageKey(args.Key) : onPicture ? PictureKey(args.Key) : onMessage && ContentKey(args.Key));
+    }
+
+    // The scroll viewer takes the arrow keys, and for a picture also the page keys, itself.
+    private bool PictureKey(VirtualKey key)
+    {
+        switch (key)
+        {
+            case VirtualKey.PageDown:
+                return Model.StepPage(1);
+            case VirtualKey.PageUp:
+                return Model.StepPage(-1);
+            case VirtualKey.Home:
+                return Model.StepPage(int.MinValue);
+            case VirtualKey.End:
+                return Model.StepPage(int.MaxValue);
+            case VirtualKey.F when Model.ShowsImage:
+                SetFit(!_fitsWindow);
+                return true;
+            case VirtualKey.Add:
+                Zoom(1);
+                return true;
+            case VirtualKey.Subtract:
+                Zoom(-1);
+                return true;
+            default:
+                return ContentKey(key);
+        }
     }
 
     private bool PageKey(VirtualKey key)
@@ -562,15 +824,6 @@ public sealed partial class ViewerWindow : Window
                 var step = (key == VirtualKey.Left ? -4 : 4) * _cellWidth;
                 Document.ChangeView(Math.Max(0, Document.HorizontalOffset + step), null, null);
                 return true;
-            case VirtualKey.Q:
-                Close();
-                return true;
-            case VirtualKey.N:
-                Model.NextFile.Execute(null);
-                return true;
-            case VirtualKey.P:
-                Model.PreviousFile.Execute(null);
-                return true;
             // The keypad's plus and minus change the font size, as in Lister.
             case VirtualKey.Add:
                 Zoom(1);
@@ -581,6 +834,25 @@ public sealed partial class ViewerWindow : Window
             case VirtualKey.W:
                 Model.ToggleWrap.Execute(null);
                 return true;
+            default:
+                return ContentKey(key);
+        }
+    }
+
+    // The keys that act whatever the file shows as, also while a message shows in its place.
+    private bool ContentKey(VirtualKey key)
+    {
+        switch (key)
+        {
+            case VirtualKey.Q:
+                Close();
+                return true;
+            case VirtualKey.N:
+                Model.NextFile.Execute(null);
+                return true;
+            case VirtualKey.P:
+                Model.PreviousFile.Execute(null);
+                return true;
             case VirtualKey.Number1:
             case VirtualKey.NumberPad1:
                 Model.ShowText.Execute(null);
@@ -588,6 +860,10 @@ public sealed partial class ViewerWindow : Window
             case VirtualKey.Number3:
             case VirtualKey.NumberPad3:
                 Model.ShowHex.Execute(null);
+                return true;
+            case VirtualKey.Number4:
+            case VirtualKey.NumberPad4:
+                Model.ShowPicture.Execute(null);
                 return true;
             case VirtualKey.A:
                 Model.ChooseEncoding(ViewerEncoding.Ansi).Execute(null);
@@ -724,7 +1000,10 @@ public sealed partial class ViewerWindow : Window
             Placement = placement with { Maximized = _maximized };
         Strings.Changed -= ApplyText;
         Model.PropertyChanged -= OnModelChanged;
-        _ = Work.ObserveAsync(Model.CloseAsync());
+        _pageRender?.Cancel();
+        // The decoded picture can hold 128 MiB, so it goes with the window, not when the window is collected.
+        Picture.Source = null;
+        _ =Work.ObserveAsync(Model.CloseAsync());
         // Windows would otherwise activate whichever window was behind the Viewer. A main window
         // that the person minimized or hid stays so.
         var main = _main.AppWindow;

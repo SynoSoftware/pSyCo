@@ -1,11 +1,12 @@
+using Syno.SyCo.Models;
 using Syno.SyCo.Services.Storage;
 
 namespace Syno.SyCo.ViewModels;
 
 /// <summary>
 /// Save tabs to file and Load tabs from file, for both sides at once, as Total Commander's tab menu offers them for
-/// project work. Loading replaces the tabs, and only after the whole file has been read; a file that cannot be read
-/// changes no tab.
+/// project work. Loading replaces the tabs or adds to them, and only after the whole file has been read; a file that
+/// cannot be read changes no tab.
 /// </summary>
 /// <param name="pickFile">Asks where to save (true) or which file to load; null when the person cancels.</param>
 internal sealed class TabFile(Commander commander, Func<string, Task> showNotice, Func<bool, Task<string?>> pickFile)
@@ -43,7 +44,11 @@ internal sealed class TabFile(Commander commander, Func<string, Task> showNotice
         }
     }
 
-    internal async Task LoadAsync()
+    /// <param name="keepCurrent">
+    /// Adds the file's tabs after each side's tabs, as Total Commander's "Load tabs from file, keep current"; false
+    /// replaces them.
+    /// </param>
+    internal async Task LoadAsync(bool keepCurrent)
     {
         if (_isBusy)
             return;
@@ -57,9 +62,15 @@ internal sealed class TabFile(Commander commander, Func<string, Task> showNotice
             switch (read)
             {
                 case TabSetRead.Loaded loaded:
-                    commander.ReplaceTabs(loaded.Tabs);
+                    var full = 0;
+                    if (keepCurrent)
+                        full = commander.AddTabs(loaded.Tabs);
+                    else
+                        commander.ReplaceTabs(loaded.Tabs);
                     if (loaded.LeftOut > 0)
                         await showNotice(Strings.FormatCount("tabs", "load_left_out", loaded.LeftOut, name));
+                    if (full > 0)
+                        await showNotice(Strings.FormatCount("tabs", "add_left_out", full, name, ViewState.InactiveTabLimit));
                     break;
                 case TabSetRead.Unreadable unreadable:
                     await showNotice(Strings.Format("tabs", "load_failed", name, unreadable.Reason));

@@ -2,6 +2,14 @@
     x:Class="Syno.SyCo.Views.CommanderPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <ControlTemplate x:Key="StackedDivider" TargetType="Thumb">
+            <Grid Background="Transparent">
+                <Border Width="24" Height="3" CornerRadius="1.5"
+                        Background="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+            </Grid>
+        </ControlTemplate>
+    </UserControl.Resources>
     <Grid Padding="10,8" RowSpacing="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -46,6 +54,9 @@
                     </ControlTemplate>
                 </Thumb.Template>
             </Thumb>
+            <FontIcon x:Name="FollowMark" Visibility="Collapsed" IsHitTestVisible="False" FontSize="14"
+                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
         </Grid>
         <Grid Grid.Row="1" ColumnSpacing="8">
             <Grid.ColumnDefinitions>

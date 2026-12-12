@@ -92,26 +92,38 @@ internal sealed partial class Dialogs(FrameworkElement host)
     }
 
     /// <summary>Asks for the mask of Select or Unselect. The last mask stays for the next question.</summary>
-    internal async Task<NameMask?> EditMaskAsync(bool select)
+    internal Task<NameMask?> EditMaskAsync(bool select)
+    {
+        var caption = Strings.Caption(select ? CommandId.SelectByMask : CommandId.UnselectByMask);
+        return AskMaskAsync(caption, Segoe.SquareCheck, caption,
+            select ? Strings.Get("dialogs", "select_tip") : Strings.Get("dialogs", "unselect_tip"), _mask, "SelectionMask");
+    }
+
+    /// <summary>Asks for a panel's filter by mask, starting from <paramref name="current"/>, or else from the last mask.</summary>
+    internal Task<NameMask?> EditFilterMaskAsync(string? current) =>
+        AskMaskAsync(Strings.Caption(CommandId.FilterByMask), Segoe.Funnel, Strings.Get("buttons", "apply"),
+            Strings.Get("dialogs", "filter_mask_tip"), current ?? _mask, "FilterMask");
+
+    /// <param name="automation">The automation id of the text box; the dialog's is the same with "Dialog" after it.</param>
+    private async Task<NameMask?> AskMaskAsync(string title, string glyph, string action, string tip, string text, string automation)
     {
         var names = new TextBox
         {
-            Header = Strings.Get("dialogs", "names"), Text = _mask, PlaceholderText = "*.jpg;*.png",
+            Header = Strings.Get("dialogs", "names"), Text = text, PlaceholderText = "*.jpg;*.png",
             AccessKey = Strings.Get("dialogs", "names_key"), IsSpellCheckEnabled = false,
         };
         ToolTipService.SetToolTip(names, Strings.Get("dialogs", "mask_tip"));
-        AutomationProperties.SetAutomationId(names, "SelectionMask");
-        var caption = Strings.Caption(select ? CommandId.SelectByMask : CommandId.UnselectByMask);
+        AutomationProperties.SetAutomationId(names, automation);
         var dialog = new Dialog
         {
-            Title = caption,
-            Glyph = Segoe.SquareCheck,
+            Title = title,
+            Glyph = glyph,
             Content = Lines(names),
-            PrimaryButtonText = caption,
-            PrimaryGlyph = Segoe.SquareCheck,
-            PrimaryToolTip = select ? Strings.Get("dialogs", "select_tip") : Strings.Get("dialogs", "unselect_tip"),
+            PrimaryButtonText = action,
+            PrimaryGlyph = glyph,
+            PrimaryToolTip = tip,
         };
-        AutomationProperties.SetAutomationId(dialog, "SelectionMaskDialog");
+        AutomationProperties.SetAutomationId(dialog, automation + "Dialog");
         names.Loaded += (_, _) => names.SelectAll();
         names.TextChanged += (_, _) => Check();
         Check();

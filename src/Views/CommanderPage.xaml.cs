@@ -31,6 +31,11 @@ public sealed partial class CommanderPage : UserControl
     // The tab a person drags out of a strip. While it is set, each side shows its strip, so the other side has a place
     // to drop the tab even when it has one tab.
     private Tab? _draggedTab;
+    // The tab a selection in a strip showed. The strip selects before it reports the click, so a click whose tab this is
+    // showed the tab, and a click on any other tab of the strip was on the tab that already showed.
+    private Tab? _selectedInStrip;
+    // The divider's template between panels that stand side by side; the other one is a resource of the page.
+    private readonly ControlTemplate _uprightDivider;
     private double _splitter;
     private double _dragStart;
     private bool _isComposing;
@@ -41,7 +46,6 @@ public sealed partial class CommanderPage : UserControl
         _commander = commander;
         _commandLine = commandLine;
         _quickView = new QuickViewPane(_inspector) { Visibility = Visibility.Collapsed };
-        Grid.SetRowSpan(_quickView, 2);
         _quickView.PreviewKeyDown += OnCoverKey;
         PanelsGrid.Children.Add(_quickView);
         _separateTree = new SeparateTree(folders, () => commander.ShowHiddenFiles);
@@ -68,20 +72,27 @@ public sealed partial class CommanderPage : UserControl
                 ShowTabs();
             else if (args.PropertyName == nameof(Commander.ActiveSide))
                 ShowActive();
+            else if (args.PropertyName == nameof(Commander.Arrangement))
+                ShowArrangement();
+            else if (args.PropertyName == nameof(Commander.FollowsFolderChanges))
+                ShowFollowMark();
         };
         AttachStrip(LeftTabs, Side.Left);
         AttachStrip(RightTabs, Side.Right);
-        ShowTabs();
-        SetSplitter(splitter);
+        _splitter = splitter;
+        _uprightDivider = Divider.Template;
+        FollowMark.Glyph = Segoe.Link;
+        ShowArrangement();
 
         _commandLine.PropertyChanged += OnCommandLineChanged;
         CommandLine.TextChanging += (sender, _) => _commandLine.Edit(sender.Text);
+        CommandLine.SelectionChanged += (_, _) => _commandLine.Select(CommandLine.SelectionStart, CommandLine.SelectionLength);
         CommandLine.TextCompositionStarted += (_, _) => _isComposing = true;
         CommandLine.TextCompositionEnded += (_, _) => _isComposing = false;
         CommandLine.PreviewKeyDown += OnCommandLineKey;
 
         Divider.DragStarted += (_, _) => _dragStart = _splitter;
-        Divider.DragDelta += (_, args) => MoveDivider(args.HorizontalChange);
+        Divider.DragDelta += (_, args) => MoveDivider(IsStacked ? args.VerticalChange : args.HorizontalChange);
         Divider.DragCompleted += (_, args) =>
         {
             if (args.Canceled)
@@ -112,6 +123,7 @@ public sealed partial class CommanderPage : UserControl
                 ShowItem(item, tab);
         }
         ShowCommandLineMessage();
+        ShowFollowMark();
     }
 
     /// <summary>A row of either panel asks for its menu. The window owns the commands, so it builds the menu.</summary>
@@ -131,6 +143,9 @@ public sealed partial class CommanderPage : UserControl
     /// action shows the folder in the panel, as Enter in the tree does.
     /// </summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?, CommandTarget, Action>? TreeMenuRequested;
+
+    /// <summary>Runs the command a key has, which the window knows; false when the key has none here.</summary>
+    internal Func<Shortcut, bool>? RunShortcut { get; set; }
 
     /// <summary>The folder tree beside the active panel, which also renames and creates its folders.</summary>
     internal SeparateTree SeparateTree => _separateTree;
@@ -204,9 +219,7 @@ public sealed partial class CommanderPage : UserControl
             var isCovered = side == covered;
             var hasStrip = (tabs.All.Length > 1 || _draggedTab is not null) && !isCovered;
             var panel = PanelFor(tabs.Active);
-            Grid.SetColumn(panel, side == Side.Left ? 0 : 2);
-            Grid.SetRow(panel, hasStrip ? 1 : 0);
-            Grid.SetRowSpan(panel, hasStrip ? 1 : 2);
+            Place(panel, side, hasStrip ? 1 : 0, hasStrip ? 1 : 2);
             panel.SetSide(side);
             // Ctrl+F8 switches sides without the keyboard, so the keyboard can be in the panel that is no longer active.
             var holdsFocus = side != _commander.ActiveSide && Holds(panel);
@@ -251,7 +264,7 @@ public sealed partial class CommanderPage : UserControl
         void ShowCover(FrameworkElement pane, PanelCover kind)
         {
             if (cover == kind && covered is { } side)
-                Grid.SetColumn(pane, side == Side.Left ? 0 : 2);
+                Place(pane, side, row: 0, rowSpan: 2);
             pane.Visibility = cover == kind ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -400,7 +413,10 @@ public sealed partial class CommanderPage : UserControl
         strip.SelectionChanged += (_, _) =>
         {
             if (!_isShowingTabs && strip.SelectedItem is TabViewItem { Tag: Tab tab })
+            {
+                _selectedInStrip = tab;
                 _commander.ShowTab(tab);
+            }
         };
         strip.TabCloseRequested += (_, args) =>
         {
@@ -466,9 +482,15 @@ public sealed partial class CommanderPage : UserControl
                     FocusShownPanel();
             });
         };
-        // A click on a tab leaves the keyboard in its listing, as a click on the panel does.
-        strip.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, _) =>
+        // A click on a tab leaves the keyboard in its listing, as a click on the panel does. A click on the tab that
+        // already shows returns a tab locked with folder changes allowed to its locked folder, as in Total Commander.
+        strip.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, args) =>
         {
+            var selected = _selectedInStrip;
+            _selectedInStrip = null;
+            if (VisualTree.Ancestor<TabViewItem>(args.OriginalSource as DependencyObject, strip) is { Tag: Tab tab } &&
+                !ReferenceEquals(tab, selected) && ReferenceEquals(tab, _commander.Tabs(side).Active))
+                _ = Work.ObserveAsync(tab.GoToLockedFolderAsync());
             _commander.Activate(side);
             if (!PanelAt(side).FocusListing())
                 FocusShownPanel();
@@ -505,6 +527,9 @@ public sealed partial class CommanderPage : UserControl
     {
         if (args.PropertyName is not (nameof(Tab.Path) or nameof(Tab.Name) or nameof(Tab.Lock)) || sender is not Tab tab)
             return;
+        // A drag or the keyboard can select a tab without a click, so a tab that went to another folder since counts as shown.
+        if (args.PropertyName == nameof(Tab.Path) && ReferenceEquals(tab, _selectedInStrip))
+            _selectedInStrip = null;
         if (ReferenceEquals(tab, _commander.ActiveTab))
             WorkingFolder.Text = tab.Path;
         foreach (var item in LeftTabs.TabItems.Concat(RightTabs.TabItems).OfType<TabViewItem>())
@@ -518,8 +543,10 @@ public sealed partial class CommanderPage : UserControl
     {
         if (args.PropertyName == nameof(_commandLine.Draft) && CommandLine.Text != _commandLine.Draft)
         {
+            // Setting the text reports a selection at its start, so the caret is read first.
+            var caret = _commandLine.Caret;
             CommandLine.Text = _commandLine.Draft;
-            CommandLine.Select(CommandLine.Text.Length, 0);
+            CommandLine.Select(caret, 0);
         }
         else if (args.PropertyName == nameof(_commandLine.Message))
             ShowCommandLineMessage();
@@ -589,6 +616,15 @@ public sealed partial class CommanderPage : UserControl
 
     private void OnListKey(object? sender, KeyRoutedEventArgs args)
     {
+        // The table takes Enter, the arrows, Home, End and the page keys with Ctrl or Shift too, before the window's
+        // accelerators see them, so a command that has such a key goes first.
+        var modifiers = (IsDown(VirtualKey.Control) ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None) |
+            (IsDown(VirtualKey.Shift) ? VirtualKeyModifiers.Shift : VirtualKeyModifiers.None);
+        if (modifiers != VirtualKeyModifiers.None && !IsDown(VirtualKey.Menu))
+        {
+            args.Handled = RunShortcut?.Invoke(new(args.Key, modifiers)) == true;
+            return;
+        }
         if (args.Key != VirtualKey.Tab || HasModifiers() || sender is not FolderPanel panel)
             return;
 
@@ -646,24 +682,103 @@ public sealed partial class CommanderPage : UserControl
 
     private void OnDividerKey(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key is not (VirtualKey.Left or VirtualKey.Right))
+        var (back, forward) = IsStacked ? (VirtualKey.Up, VirtualKey.Down) : (VirtualKey.Left, VirtualKey.Right);
+        if (args.Key != back && args.Key != forward)
             return;
 
-        MoveDivider(args.Key == VirtualKey.Left ? -16 : 16);
+        MoveDivider(args.Key == back ? -16 : 16);
         args.Handled = true;
     }
 
     private void MoveDivider(double change)
     {
-        var width = LeftWidth.ActualWidth + RightWidth.ActualWidth;
-        if (width > 0)
-            SetSplitter(_splitter + change / width);
+        var rows = PanelsGrid.RowDefinitions;
+        var length = IsStacked ? rows[1].ActualHeight + rows[RightRow + 1].ActualHeight : LeftWidth.ActualWidth + RightWidth.ActualWidth;
+        if (length > 0)
+            SetSplitter(_splitter + change / length);
     }
 
     private void SetSplitter(double value)
     {
         _splitter = Math.Clamp(value, 0.25, 0.75);
-        LeftWidth.Width = new GridLength(_splitter, GridUnitType.Star);
-        RightWidth.Width = new GridLength(1 - _splitter, GridUnitType.Star);
+        var left = new GridLength(_splitter, GridUnitType.Star);
+        var right = new GridLength(1 - _splitter, GridUnitType.Star);
+        if (IsStacked)
+        {
+            PanelsGrid.RowDefinitions[1].Height = left;
+            PanelsGrid.RowDefinitions[RightRow + 1].Height = right;
+        }
+        else
+        {
+            LeftWidth.Width = left;
+            RightWidth.Width = right;
+        }
+    }
+
+    private bool IsStacked => _commander.Arrangement == PanelArrangement.Stacked;
+
+    // One above the other, the grid has the left side's strip and panel, the divider, and then the right side's strip and panel.
+    private const int DividerRow = 2;
+    private const int RightRow = 3;
+    private const double DividerSize = 10;
+
+    /// <summary>Puts an element in a side's place: row 0 holds the side's tab strip, row 1 its panel.</summary>
+    private void Place(FrameworkElement element, Side side, int row, int rowSpan)
+    {
+        Grid.SetColumn(element, IsStacked || side == Side.Left ? 0 : 2);
+        Grid.SetRow(element, IsStacked && side == Side.Right ? RightRow + row : row);
+        Grid.SetRowSpan(element, rowSpan);
+    }
+
+    /// <summary>
+    /// Lays the grid out for the commander's arrangement. Side by side it is the grid of the page's XAML; one above the
+    /// other it gets three more rows, and only its first column has a width.
+    /// </summary>
+    private void ShowArrangement()
+    {
+        var rows = PanelsGrid.RowDefinitions;
+        while (rows.Count > DividerRow)
+            rows.RemoveAt(rows.Count - 1);
+        rows[1].Height = new GridLength(1, GridUnitType.Star);
+        // The grid's row spacing stands on both sides of the divider's row, and the divider reaches over it.
+        var spacing = PanelsGrid.RowSpacing;
+        if (IsStacked)
+        {
+            rows.Add(new RowDefinition { Height = new GridLength(DividerSize - 2 * spacing) });
+            rows.Add(new RowDefinition { Height = GridLength.Auto });
+            rows.Add(new RowDefinition());
+            LeftWidth.Width = new GridLength(1, GridUnitType.Star);
+            RightWidth.Width = new GridLength(0);
+        }
+        PanelsGrid.ColumnDefinitions[1].Width = new GridLength(IsStacked ? 0 : DividerSize);
+
+        Grid.SetColumn(Divider, IsStacked ? 0 : 1);
+        Grid.SetRow(Divider, IsStacked ? DividerRow : 0);
+        Grid.SetRowSpan(Divider, IsStacked ? 1 : 2);
+        Divider.Margin = IsStacked ? new Thickness(0, -spacing, 0, -spacing) : default;
+        Divider.Template = IsStacked ? (ControlTemplate)Resources["StackedDivider"] : _uprightDivider;
+
+        // The mark stands before the divider's grip. It is wider than the divider, so it reaches over the panels' margins.
+        Grid.SetColumn(FollowMark, Grid.GetColumn(Divider));
+        Grid.SetRow(FollowMark, Grid.GetRow(Divider));
+        Grid.SetRowSpan(FollowMark, Grid.GetRowSpan(Divider));
+        FollowMark.Margin = IsStacked ? new Thickness(0, -7, 56, -7) : new Thickness(-3, 0, -3, 56);
+
+        foreach (var side in Sides)
+        {
+            Place(StripAt(side), side, row: 0, rowSpan: 1);
+            Place(side == Side.Left ? LeftTabsDropHighlight : RightTabsDropHighlight, side, row: 0, rowSpan: 1);
+        }
+        SetSplitter(_splitter);
+        ShowTabs();
+    }
+
+    /// <summary>While both panels follow folder changes, a link stands between them, and the divider's tooltip names the mode.</summary>
+    private void ShowFollowMark()
+    {
+        var caption = Strings.Caption(CommandId.SynchronousNavigation);
+        FollowMark.Visibility = _commander.FollowsFolderChanges ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(FollowMark, caption);
+        ToolTipService.SetToolTip(Divider, _commander.FollowsFolderChanges ? caption : null);
     }
 }
