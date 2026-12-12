@@ -82,6 +82,25 @@ internal sealed class SettingsCatalog
             static (current, on) => current with { SelectQueryOnActivation = on });
         var maskSelectsFolders = Bind("maskSelectsFolders", static current => current.MaskSelectsFolders,
             static (current, on) => current with { MaskSelectsFolders = on });
+        var searchMenu = Enum.GetValues<SearchMenuItem>().Select(item => (Item: item, Value: Bind("searchMenu." + item,
+            current => current.SearchMenu.GetValueOrDefault(item),
+            (current, visibility) => current with { SearchMenu = current.SearchMenu.SetItem(item, visibility) }))).ToArray();
+        // The items that do not always show, so the closed group says what the person changed.
+        string SearchMenuSummary()
+        {
+            var choices = file.Current.SearchMenu;
+            string Names(MenuItemVisibility visibility) => string.Join(", ", Enum.GetValues<SearchMenuItem>()
+                .Where(item => choices.GetValueOrDefault(item) == visibility).Select(SearchMenuLabel));
+            var hidden = Names(MenuItemVisibility.Hidden);
+            var withShift = Names(MenuItemVisibility.WithShift);
+            return (hidden.Length, withShift.Length) switch
+            {
+                (0, 0) => Strings.Get("settings", "search_menu_all_shown"),
+                (_, 0) => Strings.Format("settings", "search_menu_hidden", hidden),
+                (0, _) => Strings.Format("settings", "search_menu_with_shift", withShift),
+                _ => Strings.Format("settings", "search_menu_hidden_and_with_shift", hidden, withShift)
+            };
+        }
         // Windows keeps the sign-in entry, so this value reads and writes the entry, not the settings file.
         var startAtSignIn = new Value<bool>("startAtSignIn", signIn.IsOn, signIn.SetAsync)
         {
@@ -162,6 +181,17 @@ internal sealed class SettingsCatalog
                     new Toggle(selectQueryOnClick, Strings.Get("settings", "select_query_on_click")),
                     new Toggle(selectQueryOnActivation, Strings.Get("settings", "select_query_on_activation")),
                 ]),
+                // Ten rows of one choice: closed, the group shows only what differs from the default.
+                new Syno.Settings.Expander("search.menu", Strings.Get("settings", "search_menu"), Segoe.List,
+                    new Detail.Summary(SearchMenuSummary),
+                    [
+                        .. searchMenu.Select(entry => new Choice<MenuItemVisibility>(entry.Value, SearchMenuLabel(entry.Item),
+                            [
+                                new(Strings.Get("settings", "search_menu_show"), MenuItemVisibility.Shown),
+                                new(Strings.Get("settings", "search_menu_with_shift_choice"), MenuItemVisibility.WithShift),
+                                new(Strings.Get("settings", "search_menu_hide"), MenuItemVisibility.Hidden),
+                            ])),
+                    ]),
             ]),
             new Category("contextMenu", Strings.Get("settings", "context_menu"), Segoe.AppWindow,
                 "ms-appx:///Assets/Settings/appearance.png", [],
@@ -232,6 +262,21 @@ internal sealed class SettingsCatalog
     internal Value<bool> KeyBar { get; }
 
     private readonly Func<Catalog> _build;
+
+    /// <summary>An item of Search's row menu as the menu names it; Open is named for folders and for files.</summary>
+    private static string SearchMenuLabel(SearchMenuItem item) => item switch
+    {
+        SearchMenuItem.OpenFolders => Strings.Get("settings", "search_menu_open_folders"),
+        SearchMenuItem.OpenFiles => Strings.Get("settings", "search_menu_open_files"),
+        SearchMenuItem.ShowInCommander => Strings.Get("search", "show_in_commander"),
+        SearchMenuItem.OpenLocation => Strings.Get("search", "open_location"),
+        SearchMenuItem.CopyPaths => Strings.Caption(CommandId.CopyPaths),
+        SearchMenuItem.CopyNames => Strings.Caption(CommandId.CopyNames),
+        SearchMenuItem.CopyToFolder => Strings.Get("search", "copy_to_folder"),
+        SearchMenuItem.MoveToFolder => Strings.Get("search", "move_to_folder"),
+        SearchMenuItem.Delete => Strings.Caption(CommandId.Delete),
+        _ => Strings.Caption(CommandId.ShowProperties)
+    };
 
     /// <summary>The pages with their labels in the current language.</summary>
     internal Catalog Build() => _build();

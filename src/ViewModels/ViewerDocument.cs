@@ -36,6 +36,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private int _fileIndex;
     private string _path;
     private readonly ViewedArchive? _archive;
+    // Keeps the copy of an archive inside another while the Viewer reads from it.
+    private readonly IDisposable? _keptArchive;
     // The copy of the archive's file that _file reads, and that file's index in _files.
     private (ViewCopy Copy, int Index)? _copy;
     private long? _unpacked;
@@ -91,6 +93,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _fileIndex = Math.Clamp(index, 0, files.Length - 1);
         _path = files[_fileIndex];
         _archive = archive;
+        _keptArchive = archive?.Archive.Keep();
         _putOnClipboard = putOnClipboard;
         Name = FileNameOf(_path);
         _findText = s_lastFind;
@@ -646,6 +649,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _file = null;
         var copy = _copy?.Copy;
         _copy = null;
+        _keptArchive?.Dispose();
         return CloseFileAsync(file, copy);
     }
 

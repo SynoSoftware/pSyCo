@@ -115,12 +115,19 @@ public sealed partial class MainWindow : Window
                 ShowFolderTree = ShowFolderTreeAsync,
                 FindDuplicates = tab => _operations.FindDuplicatesAsync(tab, _dialogs.EditDuplicateSearchAsync),
                 RequestDuplicateKeep = _dialogs.EditDuplicateKeepAsync,
+                TransferTarget = _operations.TransferEntryAsync,
+                DeleteTarget = _operations.DeleteEntryAsync,
+                RenameTarget = folder => _commander.SeparateTree.RenameAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
+                CreateFolderInTarget = folder =>
+                    _commander.SeparateTree.CreateFolderAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
             }, state.SearchInspector);
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter, new Folders(index));
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
         _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
         _commander.TabMenuRequested += ShowTabMenu;
+        _commander.TreeMenuRequested += ShowTreeMenu;
+        _commander.SeparateTree.ObserveOperations(_operations);
         _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
@@ -460,7 +467,9 @@ public sealed partial class MainWindow : Window
             _commander.FocusPathBar(side);
     }
 
-    private static MenuFlyoutItem MenuItem(Command command) => new() { Command = command, Text = MenuText(command.Id) };
+    /// <param name="target">The folder the command acts on in place of the active panel; null for the active panel.</param>
+    private static MenuFlyoutItem MenuItem(Command command, CommandTarget? target = null) =>
+        new() { CommandParameter = target, Command = command, Text = MenuText(command.Id) };
 
     // An ellipsis marks a command that asks something before it acts.
     private static string MenuText(CommandId id) => id is CommandId.Rename or CommandId.Copy or CommandId.Move
@@ -556,12 +565,34 @@ public sealed partial class MainWindow : Window
     ]);
 
     /// <summary>
+    /// The menu of a folder of the folder tree: Open, which shows it in the panel as Enter does, then the commands that
+    /// act on that one folder, with the same keys as in the panel.
+    /// </summary>
+    private void ShowTreeMenu(FrameworkElement target, Windows.Foundation.Point? position, CommandTarget folder, Action open)
+    {
+        var item = new MenuFlyoutItem { Text = Strings.Get("buttons", "open") };
+        item.Click += (_, _) => open();
+        ShowCommandMenu(target, position,
+        [
+            CommandId.OpenInNewTab, null,
+            CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.CopyPaths, null,
+            CommandId.Copy, CommandId.Move, CommandId.Rename, CommandId.NewFolder, CommandId.Delete, null,
+            CommandId.ShowProperties,
+        ], folder, [item, new MenuFlyoutSeparator()]);
+    }
+
+    /// <summary>
     /// A context menu of the window's commands, so each item acts and is enabled as its key and its
     /// menu bar item are. A null item is a separator.
     /// </summary>
-    private void ShowCommandMenu(FrameworkElement target, Windows.Foundation.Point? position, CommandId?[] items)
+    /// <param name="folder">The folder the commands act on in place of the active panel; null for the active panel.</param>
+    /// <param name="leading">Items placed before the commands, for acts that are no command.</param>
+    private void ShowCommandMenu(FrameworkElement target, Windows.Foundation.Point? position, CommandId?[] items,
+        CommandTarget? folder = null, MenuFlyoutItemBase[]? leading = null)
     {
         var menu = new MenuFlyout();
+        foreach (var first in leading ?? [])
+            menu.Items.Add(first);
         var shortcuts = _model.Commands;
         foreach (var id in items)
         {
@@ -576,7 +607,7 @@ public sealed partial class MainWindow : Window
             {
                 CommandId.LockTab => LockItem(command, TabLock.Locked),
                 CommandId.LockTabAllowingFolderChanges => LockItem(command, TabLock.FolderChangesAllowed),
-                _ => MenuItem(command),
+                _ => MenuItem(command, folder),
             };
             item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(shortcuts.PrimaryShortcut(command));
             menu.Items.Add(item);
@@ -620,12 +651,14 @@ public sealed partial class MainWindow : Window
             // The shortcut editor's key box takes every key as the shortcut the person is choosing.
             if (focused is ShortcutKeyBox)
                 return;
-            var command = _model.Commands.Resolve(shortcut, focused is TextBox or RichEditBox or PasswordBox);
+            // In the folder tree, a command acts on the folder that has the keyboard.
+            var target = _model.Page == PageId.Commander ? _commander.TreeTarget(focused as DependencyObject) : null;
+            var command = _model.Commands.Resolve(shortcut, focused is TextBox or RichEditBox or PasswordBox, target);
             if (command is null)
                 return;
 
             args.Handled = true;
-            command.Execute(null);
+            command.Execute(target);
         };
         Root.KeyboardAccelerators.Add(accelerator);
     }
@@ -645,6 +678,22 @@ public sealed partial class MainWindow : Window
     private void RememberCommanderFocus(object sender, RoutedEventArgs args) =>
         _commanderFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
 
+    /// <summary>
+    /// Tells each page whether it is the one shown. Search, File operations and Multi-Rename also count as not shown
+    /// while the window is hidden in the notification area, which stops their timed reads. The Commander page keeps
+    /// its state there: a size calculation or a comparison the person started goes on, and its folder watches do no
+    /// work while nothing changes.
+    /// </summary>
+    private void ApplyShown()
+    {
+        var page = _model.Page;
+        var isVisible = !_isInNotificationArea;
+        _search?.SetShown(isVisible && page == PageId.Search);
+        _operationsPage?.SetShown(isVisible && page == PageId.Operations);
+        _renamePage?.SetShown(isVisible && page == PageId.MultiRename);
+        _commander.SetShown(page == PageId.Commander);
+    }
+
     private void OnPageChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName != nameof(MainViewModel.Page))
@@ -654,10 +703,7 @@ public sealed partial class MainWindow : Window
         // A page is created when it first shows and then stays loaded, so returning keeps its focus and scroll.
         if (page == PageId.Search && _search is null)
         {
-            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations, _searchFilterPane)
-            {
-                ReadIndexStatus = token => _index.ReadStatusAsync(TimeSpan.FromSeconds(2), token)
-            };
+            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations, _searchFilterPane, _indexHealth);
             PageHost.Children.Add(_search = new SearchPage(_searchModel, _model, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
             _search.ShowRepairs(_indexHealth);
         }
@@ -673,21 +719,12 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Shown(page != PageId.Commander);
         SetPageKey(page == PageId.Commander ? CommandId.ShowSearch : CommandId.Back);
         if (_search is not null)
-        {
             _search.Visibility = Shown(page == PageId.Search);
-            _search.SetShown(page == PageId.Search);
-        }
         if (_operationsPage is not null)
-        {
             _operationsPage.Visibility = Shown(page == PageId.Operations);
-            _operationsPage.SetShown(page == PageId.Operations);
-        }
         if (_renamePage is not null)
-        {
             _renamePage.Visibility = Shown(page == PageId.MultiRename);
-            _renamePage.SetShown(page == PageId.MultiRename);
-        }
-        _commander.SetShown(page == PageId.Commander);
+        ApplyShown();
         ShowSettingsPage(page == PageId.Settings);
 
         // A page shown for the first time takes focus only after its first layout.

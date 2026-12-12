@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Syno.Files;
 using Syno.Index;
 using Syno.SyCo;
@@ -8,7 +9,8 @@ using Syno.SyCo.ViewModels;
 
 /// <summary>
 /// The settings ported from gozler-ui that a person would see go wrong: search as you type, what an empty box lists,
-/// whether Select by mask takes folders, and that a settings file from an earlier version keeps today's behaviour.
+/// whether Select by mask takes folders, which items Search's row menu shows, and that a settings file from an earlier
+/// version keeps today's behaviour.
 /// </summary>
 static class SearchSettingsChecks
 {
@@ -16,6 +18,8 @@ static class SearchSettingsChecks
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await CheckEarlierFileAsync();
+        await CheckRowMenuFileAsync();
+        CheckRowMenu();
         try
         {
             await CheckTypingAsync(deadline.Token);
@@ -59,6 +63,80 @@ static class SearchSettingsChecks
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    /// <summary>
+    /// The row menu's choices: a file from an earlier version keeps every item shown, a value or an item this version
+    /// cannot read changes nothing else and an unknown item survives a save, and the choices survive a restart.
+    /// </summary>
+    private static async Task CheckRowMenuFileAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("pSyCo-RowMenu-");
+        try
+        {
+            var path = Path.Join(folder.FullName, "settings.json");
+            await File.WriteAllTextAsync(path, """{ "theme": "Dark" }""");
+            Check((await PreferencesFile.OpenAsync(folder.FullName)).Current.SearchMenu.IsEmpty,
+                "A settings file from an earlier version hid an item of Search's row menu.");
+
+            await File.WriteAllTextAsync(path,
+                """{ "searchMenu": { "Delete": "Hidden", "Properties": "Sometimes", "CopyNames": 2, "Explore": "Hidden" } }""");
+            var file = await PreferencesFile.OpenAsync(folder.FullName);
+            var read = file.Current.SearchMenu;
+            Check(file.LoadError is null && read.Count == 3 && read[SearchMenuItem.Delete] == MenuItemVisibility.Hidden &&
+                read[SearchMenuItem.Properties] == MenuItemVisibility.Shown && read[SearchMenuItem.CopyNames] == MenuItemVisibility.Shown,
+                "A row menu choice this version cannot read did not fall back to Show alone.");
+
+            await file.UpdateAsync(current => current with
+            {
+                SearchMenu = current.SearchMenu.SetItem(SearchMenuItem.CopyNames, MenuItemVisibility.WithShift)
+            });
+            var restarted = await PreferencesFile.OpenAsync(folder.FullName);
+            Check(restarted.LoadError is null &&
+                restarted.Current.SearchMenu.GetValueOrDefault(SearchMenuItem.CopyNames) == MenuItemVisibility.WithShift &&
+                restarted.Current.SearchMenu.GetValueOrDefault(SearchMenuItem.Delete) == MenuItemVisibility.Hidden,
+                "The row menu's choices did not survive a restart.");
+            Check((await File.ReadAllTextAsync(path)).Contains("\"Explore\""),
+                "A save lost a row menu item that a later version wrote.");
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Which items and separators the row menu shows, from the choices, Shift and the row's kind.</summary>
+    private static void CheckRowMenu()
+    {
+        // The row menu's order on the Search page; null for a separator.
+        SearchMenuItem?[] menu =
+        [
+            SearchMenuItem.OpenFolders, SearchMenuItem.OpenFiles, SearchMenuItem.ShowInCommander, SearchMenuItem.OpenLocation, null,
+            SearchMenuItem.CopyPaths, SearchMenuItem.CopyNames, SearchMenuItem.CopyToFolder, SearchMenuItem.MoveToFolder,
+            SearchMenuItem.Delete, null, SearchMenuItem.Properties
+        ];
+        var none = ImmutableDictionary<SearchMenuItem, MenuItemVisibility>.Empty;
+        ImmutableDictionary<SearchMenuItem, MenuItemVisibility> With(params SearchMenuItem[] items) =>
+            items.Aggregate(none, (choices, item) => choices.SetItem(item, MenuItemVisibility.Hidden));
+        string Shown(ImmutableDictionary<SearchMenuItem, MenuItemVisibility> choices, bool shift = false, bool folder = false) =>
+            string.Concat(RowMenu.Shown(menu, choices, shift, folder).Select(shown => shown ? '1' : '0'));
+
+        Check(Shown(none) == "011111111111", "With no choice made, the row menu on a file did not show today's items.");
+        Check(Shown(none, folder: true) == "101111111111", "The row menu on a folder did not take Open (folders)'s choice.");
+        Check(Shown(With(SearchMenuItem.OpenFolders), folder: true) == "001111111111",
+            "Open showed on a folder that Open (folders) hides.");
+        Check(Shown(With(SearchMenuItem.CopyPaths, SearchMenuItem.CopyNames, SearchMenuItem.CopyToFolder,
+                SearchMenuItem.MoveToFolder, SearchMenuItem.Delete)) == "011100000011",
+            "A hidden group left two separators side by side.");
+        Check(Shown(With(SearchMenuItem.Properties)) == "011111111100", "A hidden last item left a separator at the menu's end.");
+        Check(Shown(With(SearchMenuItem.OpenFiles, SearchMenuItem.ShowInCommander, SearchMenuItem.OpenLocation)) == "000001111111",
+            "A hidden first group left a separator at the menu's top.");
+
+        var shiftDelete = none.SetItem(SearchMenuItem.Delete, MenuItemVisibility.WithShift);
+        Check(Shown(shiftDelete) == "011111111011" && Shown(shiftDelete, shift: true) == "011111111111",
+            "An item shown only with Shift did not follow Shift.");
+        Check(!RowMenu.Shown(menu, With(Enum.GetValues<SearchMenuItem>()), shift: true, folder: false).Contains(true),
+            "With every item hidden, the row menu still had something to show.");
     }
 
     /// <summary>Off, typing searches nothing, and Enter, which runs Refresh, searches for the typed text.</summary>

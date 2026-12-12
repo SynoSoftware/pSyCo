@@ -16,4 +16,15 @@ internal static class VisualTree
         }
         return null;
     }
+
+    /// <summary>The nearest element of a type at or above <paramref name="element"/>, below <paramref name="stop"/>.</summary>
+    internal static T? Ancestor<T>(DependencyObject? element, DependencyObject stop) where T : DependencyObject
+    {
+        for (var node = element; node is not null && !ReferenceEquals(node, stop); node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is T found)
+                return found;
+        }
+        return null;
+    }
 }

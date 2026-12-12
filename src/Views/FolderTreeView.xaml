@@ -17,7 +17,7 @@
         <TextBlock x:Name="Status" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap"
                    Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
         <TreeView x:Name="Tree" Grid.Row="2" SelectionMode="Single" CanDragItems="False" CanReorderItems="False"
-                  AllowDrop="False" AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
+                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
             <TreeView.ItemTemplate>
                 <DataTemplate x:DataType="viewmodels:FolderNode">
                     <TreeViewItem ItemsSource="{x:Bind Children}"
@@ -37,5 +37,8 @@
                 </DataTemplate>
             </TreeView.ItemTemplate>
         </TreeView>
+        <Border x:Name="DropHighlight" Grid.Row="2" Visibility="Collapsed" IsHitTestVisible="False"
+                BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}" />
     </Grid>
 </UserControl>

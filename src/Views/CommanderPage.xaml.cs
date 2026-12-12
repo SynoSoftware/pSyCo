@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Syno.SyCo.Commands;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
@@ -22,7 +23,7 @@ public sealed partial class CommanderPage : UserControl
     private readonly CommandLine _commandLine;
     // A tab's panel is created when the tab first shows, and it keeps its scroll and focus while the tab is hidden.
     private readonly Dictionary<Tab, FolderPanel> _panels = [];
-    private readonly Inspector _inspector = new();
+    private readonly Inspector _inspector = new(listsMarkedNames: true);
     private readonly QuickViewPane _quickView;
     private readonly SeparateTree _separateTree;
     private readonly FolderTreeView _treeView;
@@ -48,6 +49,9 @@ public sealed partial class CommanderPage : UserControl
         _treeView.PreviewKeyDown += OnCoverKey;
         // Enter shows the folder in the active panel at once and gives the panel the keyboard.
         _treeView.Chosen += _ => FocusActivePanel();
+        _treeView.AcceptDrops((kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder));
+        _treeView.MenuRequested += (item, position, node) =>
+            TreeMenuRequested?.Invoke(item, position, new CommandTarget(node.Path), () => _treeView.Open(node));
         TreePane.Child = _treeView;
         foreach (var side in Sides)
         {
@@ -121,6 +125,22 @@ public sealed partial class CommanderPage : UserControl
 
     /// <summary>Files dropped on either panel are to be copied or moved into the folder.</summary>
     internal event Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string>? FilesDropped;
+
+    /// <summary>
+    /// A folder of the folder tree asks for its menu. The window builds it with the folder as the commands' target; the
+    /// action shows the folder in the panel, as Enter in the tree does.
+    /// </summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?, CommandTarget, Action>? TreeMenuRequested;
+
+    /// <summary>The folder tree beside the active panel, which also renames and creates its folders.</summary>
+    internal SeparateTree SeparateTree => _separateTree;
+
+    /// <summary>
+    /// The target of a key's command while the folder tree has the keyboard, possibly <see cref="CommandTarget.NoFolder"/>;
+    /// null while the keyboard is elsewhere, so the command acts on the active panel.
+    /// </summary>
+    internal CommandTarget? TreeTarget(DependencyObject? focused) =>
+        _commander.Cover == PanelCover.FolderTree ? _treeView.KeyTarget(focused) : null;
 
     internal void FocusActivePanel() => ActivePanel.FocusListing();
 
@@ -453,7 +473,19 @@ public sealed partial class CommanderPage : UserControl
             if (!PanelAt(side).FocusListing())
                 FocusShownPanel();
         }), true);
+        // Files dropped on a tab go into its folder. A file drag that rests on a tab shows it, as Total Commander and
+        // browsers do, so the drag can go on to a folder of its listing.
+        FolderDropTarget.Attach(strip, strip, side == Side.Left ? LeftTabsDropHighlight : RightTabsDropHighlight,
+            source => TabDropAt(source, strip), (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder),
+            rest: element => _commander.ShowTab((Tab)((TabViewItem)element).Tag),
+            isOwnDrag: () => _draggedTab is not null);
     }
+
+    /// <summary>A tab that shows results or an archive, or has not read its folder, takes no drop.</summary>
+    private static DropPoint TabDropAt(DependencyObject? source, TabView strip) =>
+        VisualTree.Ancestor<TabViewItem>(source, strip) is { Tag: Tab tab } item
+            ? new(tab.HasFolder && tab.Search is null && tab.Archive is null ? tab.Path : null, item)
+            : default;
 
     private Tab? DraggedFromOtherSide(Side side) =>
         _draggedTab is { } tab && _commander.SideOf(tab) != side ? tab : null;

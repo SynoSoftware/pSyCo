@@ -17,6 +17,9 @@ public sealed partial class MainWindow
     private readonly GlobalShortcuts _globalShortcuts;
     private bool _isShowingRunningNotice;
 
+    /// <summary>The person closed the window and it stays in the notification area; no page shows until it returns.</summary>
+    private bool _isInNotificationArea;
+
     private void ObservePresence()
     {
         _notificationIcon.Selected += () => Post(BringForward);
@@ -89,6 +92,11 @@ public sealed partial class MainWindow
         }
         if (!AppWindow.IsVisible)
             AppWindow.Show();
+        if (_isInNotificationArea)
+        {
+            _isInNotificationArea = false;
+            ApplyShown();
+        }
         Activate();
     }
 
@@ -116,6 +124,8 @@ public sealed partial class MainWindow
             return;
         }
         AppWindow.Hide();
+        _isInNotificationArea = true;
+        ApplyShown();
         if (!_preferences.Current.HasShownRunningNotice && !_isShowingRunningNotice)
             _ = Work.ObserveAsync(ShowRunningNoticeAsync());
     }

@@ -1,9 +1,12 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
+using Windows.System;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -24,6 +27,19 @@ internal abstract record InspectorPreview
 
     /// <summary>An image file. The view decodes it at the pane's size, so a large photo never holds its full pixels.</summary>
     internal sealed record Picture(string Path) : InspectorPreview;
+
+    /// <summary>A page of a PDF file, which the view renders at the pane's size; the inspector disposes the file when
+    /// another preview replaces it.</summary>
+    /// <param name="Index">The page shown, counted from 0.</param>
+    internal sealed record Pages(PdfPages Document, int Index) : InspectorPreview;
+
+    /// <summary>The names of the first marked entries, one per line in the list's order; a folder's ends in a backslash.</summary>
+    /// <param name="More">The marked entries after the names shown.</param>
+    internal sealed record Names(string List, int More) : InspectorPreview
+    {
+        /// <summary>The names, and after a long list how many more are marked, in the current language.</summary>
+        internal string Text => More == 0 ? List : List + "\n" + Strings.FormatCount("inspector", "more_names", More);
+    }
 
     /// <summary>Words instead of content: a folder's size, the totals of the marks, or why there is no preview.</summary>
     /// <param name="CanOpen">The file's default app can show what the pane cannot.</param>
@@ -51,11 +67,16 @@ internal abstract record InspectorNote
         internal override string Text => Strings.Get("inspector", "in_archive");
     }
 
-    // The plan's PDF preview renders through Windows.Data.Pdf, whose use from a desktop app is not yet confirmed, so
-    // Quick View shows a PDF's facts and its default app until a build confirms the call.
-    internal sealed record Pdf : InspectorNote
+    /// <summary>A PDF that opens only with a password; the pane asks for none.</summary>
+    internal sealed record PdfProtected : InspectorNote
     {
-        internal override string Text => Strings.Get("inspector", "pdf");
+        internal override string Text => Strings.Get("inspector", "pdf_protected");
+    }
+
+    /// <param name="Reason">Windows' message.</param>
+    internal sealed record PdfFailed(string Reason) : InspectorNote
+    {
+        internal override string Text => Strings.Format("inspector", "pdf_failed", Reason);
     }
 
     internal sealed record Empty : InspectorNote
@@ -69,10 +90,10 @@ internal abstract record InspectorNote
         internal override string Text => Strings.Format("inspector", "unreadable", Name, Detail);
     }
 
-    /// <param name="Codec">The name of the Microsoft Store extension that decodes the format.</param>
-    internal sealed record NoCodec(string Codec) : InspectorNote
+    /// <param name="Codec">The Microsoft Store extension that decodes the format.</param>
+    internal sealed record NoCodec(StoreCodec Codec) : InspectorNote
     {
-        internal override string Text => Strings.Format("inspector", "no_codec", Codec);
+        internal override string Text => Strings.Format("inspector", "no_codec", Codec.Name);
     }
 
     /// <param name="Reason">Windows' message.</param>
@@ -98,6 +119,10 @@ internal abstract record InspectorNote
                 : Strings.Format("inspector", "folder_size", Inspector.SizeOf(totals));
     }
 }
+
+/// <summary>A Windows image codec that the Microsoft Store installs.</summary>
+/// <param name="Page">The codec's page in the Microsoft Store app.</param>
+internal sealed record StoreCodec(string Name, Uri Page);
 
 /// <summary>How much of a file the preview's page shows.</summary>
 internal abstract record PageExtent
@@ -133,24 +158,38 @@ internal interface IInspectorSource : INotifyPropertyChanged
 
 /// <summary>
 /// The inspector: the facts and a preview of the entry under the cursor of the list it follows, or the totals of its
-/// marks. It is a consumer under the rules of publication and activity: it follows a list only while its pane shows,
+/// marks, with their names where the host asks for them. It is a consumer under the rules of publication and activity: it follows a list only while its pane shows,
 /// and when it follows a list again it reads that list's current state. A cursor that moves cancels the read of
 /// the entry it left, and a read starts only when the cursor has rested, so holding a key reads nothing per row.
 /// </summary>
 /// <param name="offersPanelCommands">The host page offers the panel's F3 View and Calculate folder sizes, so the
 /// inspector may name them.</param>
-internal sealed class Inspector(bool offersPanelCommands = true) : INotifyPropertyChanged
+/// <param name="listsMarkedNames">Several marked entries show their names, with their totals in the status line;
+/// otherwise the preview shows only the totals.</param>
+internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarkedNames = false) : INotifyPropertyChanged
 {
     // The panel's own rest before a folder change is read: Tab.ChangeDelay.
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(150);
-    private const int PageRows = 60;
+    // The rows of a text page, and the most marked names the pane lists.
+    internal const int PageRows = 60;
 
-    // The formats whose Windows codec is a Microsoft Store extension, and its name there.
-    private static readonly Dictionary<string, string> StoreCodecs = new(StringComparer.OrdinalIgnoreCase)
+    // The product id is the one Microsoft's "HEIF extension codec" page links to.
+    private static readonly StoreCodec Heif = new("HEIF Image Extensions", new("ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG"));
+
+    // The formats whose Windows codec is a Microsoft Store extension.
+    private static readonly Dictionary<string, StoreCodec> StoreCodecs = new(StringComparer.OrdinalIgnoreCase)
     {
-        [".heic"] = "HEIF Image Extensions",
-        [".heif"] = "HEIF Image Extensions",
+        [".heic"] = Heif,
+        [".heif"] = Heif,
     };
+
+    // The errors a WIC decoder gives about the file's own data, so a decoder for the format is installed.
+    private static readonly HashSet<int> DamagedImageErrors =
+    [
+        unchecked((int)0x88982F61), // WINCODEC_ERR_BADHEADER
+        unchecked((int)0x88982F62), // WINCODEC_ERR_FRAMEMISSING
+        unchecked((int)0x88982F70), // WINCODEC_ERR_BADSTREAMDATA
+    ];
 
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -165,6 +204,8 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     private DateTimeOffset? _created;
     // The Windows error of the last Open and the entry's name, while Windows refused it.
     private (int Error, string Name)? _openFailure;
+    // The totals of the marks whose names show; null until the read after the marks changed has counted them.
+    private string? _marksTotals;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -181,6 +222,10 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         InspectorPreview.Reading => Strings.Get("inspector", "reading"),
         InspectorPreview.Page page => Describe(page.Extent),
         InspectorPreview.Picture => Strings.Get("inspector", "picture"),
+        InspectorPreview.Names => _marksTotals ?? string.Empty,
+        InspectorPreview.Pages { Document.Count: > 1 } pages => Strings.Format("inspector", "pdf_page", pages.Index + 1,
+            pages.Document.Count, Strings.ShortcutText(VirtualKey.PageDown), Strings.ShortcutText(VirtualKey.PageUp)),
+        InspectorPreview.Pages { Document.Count: 1 } => Strings.Get("inspector", "pdf_one_page"),
         _ => string.Empty
     };
 
@@ -240,14 +285,46 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
             SetOpenFailure(ShellOpen.Describe(error, entry.Row.Name) is null ? null : (error, entry.Row.Name));
     }
 
-    /// <summary>The view could not decode the picture that shows; <paramref name="reason"/> is Windows' message.</summary>
-    internal void ReportPictureFailure(InspectorPreview.Picture picture, string reason)
+    /// <summary>Opens the Microsoft Store page of the codec the shown image lacks.</summary>
+    internal async Task OpenStoreAsync()
+    {
+        if (Preview is not InspectorPreview.Message { Note: InspectorNote.NoCodec { Codec: var codec } } shown)
+            return;
+        var error = await ShellOpen.OpenPageAsync(codec.Page);
+        if (ReferenceEquals(Preview, shown))
+            SetOpenFailure(ShellOpen.Describe(error, codec.Name) is null ? null : (error, codec.Name));
+    }
+
+    /// <summary>The view could not show the picture that shows; <paramref name="reason"/> is Windows' message.</summary>
+    /// <param name="decodeError">The decoder's error; null when the file could not be opened.</param>
+    internal void ReportPictureFailure(InspectorPreview.Picture picture, string reason, int? decodeError)
     {
         if (!ReferenceEquals(Preview, picture))
             return;
-        InspectorNote note = StoreCodecs.TryGetValue(Path.GetExtension(picture.Path), out var codec)
-            ? new InspectorNote.NoCodec(codec) : new InspectorNote.PictureFailed(reason);
+        // Which error the decoder gives for a missing codec is not documented, so only an error about the file's
+        // own data rules the codec out.
+        InspectorNote note = decodeError is { } error && !DamagedImageErrors.Contains(error) &&
+            StoreCodecs.TryGetValue(Path.GetExtension(picture.Path), out var codec)
+                ? new InspectorNote.NoCodec(codec) : new InspectorNote.PictureFailed(reason);
         SetPreview(new InspectorPreview.Message(note, CanOpen: true));
+    }
+
+    /// <summary>Shows the PDF page <paramref name="step"/> pages after the shown one, within the file.</summary>
+    /// <returns>False when no PDF page shows.</returns>
+    internal bool StepPage(int step)
+    {
+        if (Preview is not InspectorPreview.Pages pages)
+            return false;
+        var index = (int)Math.Clamp((long)pages.Index + step, 0, Math.Max(0, pages.Document.Count - 1));
+        SetPreview(pages with { Index = index });
+        return true;
+    }
+
+    /// <summary>The view could not render the PDF page that shows; <paramref name="reason"/> is Windows' message.</summary>
+    internal void ReportPageFailure(InspectorPreview.Pages pages, string reason)
+    {
+        if (ReferenceEquals(Preview, pages))
+            SetPreview(new InspectorPreview.Message(new InspectorNote.PdfFailed(reason), CanOpen: true));
     }
 
     private void OnSourceChanged(object? sender, PropertyChangedEventArgs args)
@@ -274,6 +351,7 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
             return;
         _subject = subject;
         _created = null;
+        SetMarksTotals(null);
         ObserveRow((subject as Subject.Entry)?.Row);
         SetOpenFailure(null);
         ShowFacts();
@@ -297,8 +375,27 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         Subject.Nothing => new InspectorPreview.Message(new InspectorNote.Nothing(), CanOpen: false),
         Subject.Entry { Row.Entry.IsDirectory: true } entry => FolderPreview(entry.Row),
         Subject.Entry { InArchive: true } => new InspectorPreview.Message(new InspectorNote.InArchive(), CanOpen: false),
+        Subject.Marked marked when listsMarkedNames => NamesOf(marked.Marks),
         _ => null
     };
+
+    /// <summary>The names of the first <see cref="PageRows"/> marks; no other mark is read.</summary>
+    internal static InspectorPreview.Names NamesOf(IReadOnlyList<object> marks)
+    {
+        var list = new StringBuilder();
+        var shown = 0;
+        for (var index = 0; index < marks.Count && shown < PageRows; index++)
+        {
+            if (marks[index] is not EntryRow row)
+                continue;
+            if (shown++ != 0)
+                list.Append('\n');
+            list.Append(row.Name);
+            if (row.Entry.IsDirectory)
+                list.Append(Path.DirectorySeparatorChar);
+        }
+        return new(list.ToString(), marks.Count - shown);
+    }
 
     private async Task ReadAsync(Subject subject)
     {
@@ -309,14 +406,20 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         try
         {
             await Task.Delay(SettleDelay, request.Token);
-            var result = await Task.Run(() => ReadCoreAsync(subject, request.Token), request.Token);
+            var result = await Task.Run(() => ReadCoreAsync(subject, listsMarkedNames, request.Token), request.Token);
             if (_read != request)
+            {
+                // A late PDF never shows, so its file closes here.
+                (result.Preview as InspectorPreview.Pages)?.Document.Dispose();
                 return;
+            }
             if (result.Created is { } created && _created != created)
             {
                 _created = created;
                 ShowFacts();
             }
+            if (result.MarksTotals is { } totals)
+                SetMarksTotals(totals);
             if (result.Preview is { } preview)
                 SetPreview(preview);
         }
@@ -331,32 +434,37 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     }
 
     /// <summary>Runs off the window's thread. A null preview keeps the one that shows, which needed no read.</summary>
-    private static async Task<(InspectorPreview? Preview, DateTimeOffset? Created)> ReadCoreAsync(Subject subject,
-        CancellationToken token)
+    /// <param name="listsMarkedNames">The marks' names show already, so their totals go to the status line.</param>
+    private static async Task<(InspectorPreview? Preview, DateTimeOffset? Created, string? MarksTotals)> ReadCoreAsync(
+        Subject subject, bool listsMarkedNames, CancellationToken token)
     {
         if (subject is Subject.Marked marked)
-            return (new InspectorPreview.Message(new InspectorNote.Marks(marked.Source.DescribeMarks(marked.Marks)), CanOpen: false),
-                null);
+        {
+            var totals = marked.Source.DescribeMarks(marked.Marks);
+            return listsMarkedNames
+                ? (null, null, totals)
+                : (new InspectorPreview.Message(new InspectorNote.Marks(totals), CanOpen: false), null, null);
+        }
         if (subject is not Subject.Entry entry)
-            return (null, null);
+            return (null, null, null);
 
         var row = entry.Row;
         var created = CreatedAt(entry.Path, row.Entry.IsDirectory);
         if (row.Entry.IsDirectory)
-            return (null, created);
+            return (null, created, null);
         try
         {
             var extension = Path.GetExtension(row.Name);
             if (ImageExtensions.Contains(extension))
-                return (new InspectorPreview.Picture(entry.Path), created);
+                return (new InspectorPreview.Picture(entry.Path), created, null);
             if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-                return (new InspectorPreview.Message(new InspectorNote.Pdf(), CanOpen: true), created);
-            return (await ReadPageAsync(entry.Path, token), created);
+                return (await OpenPdfAsync(entry.Path, token), created, null);
+            return (await ReadPageAsync(entry.Path, token), created, null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return (new InspectorPreview.Message(new InspectorNote.Unreadable(row.Name, ViewerDocument.Describe(error)), CanOpen: false),
-                created);
+                created, null);
         }
     }
 
@@ -365,6 +473,23 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
         // Exists reads the metadata once and is false for an entry Windows does not show, so no 1601 date appears.
         return info.Exists ? new DateTimeOffset(info.CreationTime) : null;
+    }
+
+    /// <summary>The PDF's first page, or why Windows could not open the file, which its default app may still show.</summary>
+    private static async Task<InspectorPreview> OpenPdfAsync(string path, CancellationToken token)
+    {
+        try
+        {
+            return new InspectorPreview.Pages(await PdfPages.OpenAsync(path, token), Index: 0);
+        }
+        // StorageFile refuses some paths, such as very long ones, with an ArgumentException.
+        catch (Exception error) when (error is COMException or ArgumentException or IOException or UnauthorizedAccessException &&
+            !token.IsCancellationRequested)
+        {
+            InspectorNote note = error.HResult == PdfPages.WrongPassword
+                ? new InspectorNote.PdfProtected() : new InspectorNote.PdfFailed(ViewerDocument.Describe(error));
+            return new InspectorPreview.Message(note, CanOpen: true);
+        }
     }
 
     /// <summary>The first page as the Viewer shows it: text in the encoding the Viewer detects, or hex.</summary>
@@ -464,6 +589,8 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         CancelRead();
         ObserveRow(null);
         _subject = null;
+        // A hidden pane holds no file open; the page it showed renders nothing more.
+        (Preview as InspectorPreview.Pages)?.Document.Dispose();
     }
 
     private void CancelRead()
@@ -477,6 +604,8 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
     {
         if (Equals(Preview, preview))
             return;
+        if (Preview is InspectorPreview.Pages shown && (preview as InspectorPreview.Pages)?.Document != shown.Document)
+            shown.Document.Dispose();
         Preview = preview;
         Raise(nameof(Preview));
         Raise(nameof(Status));
@@ -487,6 +616,14 @@ internal sealed class Inspector(bool offersPanelCommands = true) : INotifyProper
         if (_openFailure == failure)
             return;
         _openFailure = failure;
+        Raise(nameof(Status));
+    }
+
+    private void SetMarksTotals(string? totals)
+    {
+        if (_marksTotals == totals)
+            return;
+        _marksTotals = totals;
         Raise(nameof(Status));
     }
 

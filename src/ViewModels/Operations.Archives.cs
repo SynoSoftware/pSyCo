@@ -40,11 +40,13 @@ internal sealed partial class Operations
     /// <summary>Null leaves Unpack, Pack and copying out of archives without their questions, so they do nothing.</summary>
     internal ArchiveQuestions? ArchiveQuestions { get; init; }
 
-    /// <summary>Unpacks each marked archive of the panel's folder, as Alt+F9 does: one question, the passwords, then one
-    /// operation for all archives. An archive that cannot open is left out and reported, and the others still unpack.</summary>
+    /// <summary>Unpacks each marked archive of the panel, as Alt+F9 does: one question, the passwords, then one operation
+    /// for all archives. Search results unpack each archive from its own folder. An archive that cannot open is left out
+    /// and reported, and the others still unpack.</summary>
     internal Task UnpackAsync(Tab tab)
     {
-        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
+        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not { } snapshot ||
+            snapshot is FolderSnapshot { Folder.Archive: not null })
             return Task.CompletedTask;
         ImmutableArray<string> archives = [.. snapshot.SelectedRows(_closing.Token)
             .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
@@ -107,11 +109,12 @@ internal sealed partial class Operations
         });
     }
 
-    /// <summary>Tests each marked archive of the panel's folder, as Alt+Shift+F9 does: one operation for each archive, which
-    /// reads every file and reports the damaged ones. An archive that cannot open is left out, and the others are tested.</summary>
+    /// <summary>Tests each marked archive of the panel, as Alt+Shift+F9 does: one operation for each archive, which reads
+    /// every file and reports the damaged ones. An archive that cannot open is left out, and the others are tested.</summary>
     internal Task TestArchivesAsync(Tab tab)
     {
-        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: null } snapshot)
+        if (ArchiveQuestions is not { } questions || tab.CaptureSelection() is not { } snapshot ||
+            snapshot is FolderSnapshot { Folder.Archive: not null })
             return Task.CompletedTask;
         ImmutableArray<string> archives = [.. snapshot.SelectedRows(_closing.Token)
             .Where(static row => !row.Entry.IsDirectory && ArchiveNames.Opens(row.Name))
@@ -144,22 +147,25 @@ internal sealed partial class Operations
 
     /// <summary>Copies the marked entries of the open archive out, as F5 in an archive folder does: the Unpack question,
     /// then one operation. The engine keeps every stored name inside the destination.</summary>
-    private Task CopyOutAsync(Tab tab)
+    private async Task CopyOutAsync(Tab tab)
     {
         if (ArchiveQuestions is not { } questions ||
             tab.CaptureSelection() is not FolderSnapshot { Folder.Archive: { } archive } snapshot)
-            return Task.CompletedTask;
+            return;
         var folder = snapshot.Folder.ArchiveFolder;
         var prompt = new UnpackPrompt([archive.Path], [.. snapshot.SelectedRows(_closing.Token).Select(static row => row.Name)],
             OtherFolder(tab));
         if (prompt.Entries.IsEmpty)
-            return Task.CompletedTask;
+            return;
 
-        return AskAndStartAsync(async token =>
+        // The copy of an archive inside another stays while the question is open, even when the panel moves on.
+        using var kept = archive.Keep();
+        await AskAndStartAsync(async token =>
         {
             if (await questions.ConfirmUnpack(prompt) is not { } options)
                 return null;
-            if (UnpackDestination(options.Destination, prompt.Destination, archive.Path) is not { } destination)
+            // Next to the archive file on disk, for an archive inside another too.
+            if (UnpackDestination(options.Destination, prompt.Destination, archive.DiskPath) is not { } destination)
             {
                 await showFailure(Strings.Get("operations", "invalid_destination"));
                 return null;
@@ -267,11 +273,12 @@ internal sealed partial class Operations
         }
     }
 
-    /// <summary>The folder Unpack and Pack offer: the other panel's, or the folder that holds the archive it shows.</summary>
+    /// <summary>The folder Copy, Move, Unpack and Pack offer: the other panel's, or the folder that holds the archive it
+    /// shows, because nothing can be written into an archive.</summary>
     private string OtherFolder(Tab tab)
     {
         var other = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
-        return other.Archive is { } archive ? Path.GetDirectoryName(archive.Path) ?? string.Empty : other.Path;
+        return other.Archive is { } archive ? Path.GetDirectoryName(archive.DiskPath) ?? string.Empty : other.Path;
     }
 
     /// <returns>The folder that receives the entries of <paramref name="archive"/>: next to it when the text is empty, as

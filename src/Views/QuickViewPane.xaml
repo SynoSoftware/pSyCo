@@ -67,22 +67,34 @@
                                            ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'copy_path_tip'), Mode=OneWay}" />
                 </controls:ButtonRow>
                 <Grid x:Name="Stage">
+                    <!-- The code names the page: a file's first page, or the names of the marked entries. -->
                     <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
-                                  HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
-                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('quick_view', 'page'), Mode=OneWay}">
+                                  HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
                         <TextBlock x:Name="PageText" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                    TextWrapping="NoWrap" TextTrimming="None" VerticalAlignment="Top" />
                     </ScrollViewer>
-                    <Image x:Name="Picture" Visibility="Collapsed" Margin="12" Stretch="Uniform" />
+                    <!-- A tab stop, so Page Down and Page Up reach a PDF's pages once Tab or a click puts the keyboard
+                         here. -->
+                    <ContentControl x:Name="PictureFrame" Visibility="Collapsed" IsTabStop="True"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                        <Image x:Name="Picture" Margin="12" Stretch="Uniform" />
+                    </ContentControl>
                     <StackPanel x:Name="Message" Visibility="Collapsed" MaxWidth="360" Margin="16" Spacing="12"
                                 HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock x:Name="MessageText" TextWrapping="Wrap" TextAlignment="Center"
                                    IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
-                        <controls:ActionButton x:Name="OpenButton" HorizontalAlignment="Center"
-                                               Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
-                                               Text="{x:Bind Catalogue.Text.Get('buttons', 'open'), Mode=OneWay}"
-                                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('quick_view', 'open_tip'), Mode=OneWay}" />
+                        <controls:ButtonRow x:Name="MessageButtons" HorizontalAlignment="Center">
+                            <controls:ActionButton x:Name="OpenButton"
+                                                   Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
+                                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'open'), Mode=OneWay}"
+                                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('quick_view', 'open_tip'), Mode=OneWay}" />
+                            <controls:ActionButton x:Name="StoreButton" Visibility="Collapsed"
+                                                   Glyph="{x:Bind icons:Segoe.Download, Mode=OneTime}"
+                                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'store'), Mode=OneWay}"
+                                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('quick_view', 'store_tip'), Mode=OneWay}" />
+                        </controls:ButtonRow>
                     </StackPanel>
                 </Grid>
                 <ScrollViewer x:Name="DetailsScroller" Grid.Row="1" IsTabStop="False"

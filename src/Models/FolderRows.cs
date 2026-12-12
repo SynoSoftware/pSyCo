@@ -47,7 +47,20 @@ internal abstract record ArchiveProblem(string Archive)
 
     /// <param name="Folder">The folder inside the archive that the request named.</param>
     internal sealed record MissingFolder(string Archive, string Folder) : ArchiveProblem(Archive);
+
+    /// <summary>A file inside an archive that a path went through is not an archive that pSyCo reads.</summary>
+    internal sealed record NotArchive(string Archive) : ArchiveProblem(Archive);
+
+    /// <summary>The archive lies inside <paramref name="Limit"/> archives already, the most that one opens inside another.</summary>
+    internal sealed record TooDeep(string Archive, int Limit) : ArchiveProblem(Archive);
+
+    /// <summary>The copy of an archive inside another needs <paramref name="Needed"/> bytes; its drive has <paramref name="Free"/>.</summary>
+    internal sealed record NoSpace(string Archive, long Needed, long Free) : ArchiveProblem(Archive);
 }
+
+/// <summary>How far the copy of an archive inside another has been written while it opens.</summary>
+/// <param name="Archive">The inner archive's path as the person sees it, such as C:\a.zip\b.tar.</param>
+internal readonly record struct ArchiveUnpacking(string Archive, long Bytes);
 
 /// <summary>The question for the password of <paramref name="Archive"/>; <paramref name="WasWrong"/> after a wrong one.</summary>
 internal sealed record PasswordPrompt(string Archive, bool WasWrong);
@@ -259,6 +272,10 @@ internal sealed class FolderRows : IAsyncDisposable
 
     /// <summary>The rows' folder inside <see cref="Archive"/>, such as "" for its root or "docs\2024".</summary>
     internal string ArchiveFolder => Archive is { } archive ? InnerPath(archive.Path, Listing.Folder) ?? string.Empty : string.Empty;
+
+    /// <summary>Why the rows show the nearest folder that opened instead of the deeper place inside an archive that the
+    /// read asked for; null when they show that place.</summary>
+    internal ArchiveProblem? Fallback { get; init; }
     internal IReadOnlyList<EntryRow> Entries { get; }
     internal IReadOnlyList<EntryRow> OrdinaryEntries { get; private set; }
     internal Dictionary<string, Position> ByName { get; } = new(StringComparer.Ordinal);

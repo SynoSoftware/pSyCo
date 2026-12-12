@@ -11,7 +11,6 @@ using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
-using Syno.SyCo.ViewModels;
 using Syno.TableView;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.ApplicationModel.DataTransfer.DragDrop;
@@ -20,11 +19,13 @@ using Windows.Foundation;
 namespace Syno.SyCo.Views;
 
 /// <summary>
-/// A panel's listing as a drop target. Files from File Explorer, another program or a drag of pSyCo's own
-/// rows go into the folder row under the pointer, else into the panel's folder. The drop returns as soon as
-/// the paths are known; the copy or move runs as a paste's does. A right-button drop asks with a menu at
-/// the drop point, as File Explorer's does. A drag near the top or bottom edge of the rows scrolls them.
+/// A place of the window that takes a drop of files: a panel's listing, a folder tab, a segment of the path bar or a
+/// folder of the tree. Files from File Explorer, another program or a drag of pSyCo's own rows go into the folder under
+/// the pointer. The drop returns as soon as the paths are known; the copy or move runs as a paste's does. A right-button
+/// drop asks with a menu at the drop point, as File Explorer's does. A place that scrolls does so during a drag near its
+/// top or bottom edge, and a place that acts on a rest, such as a tab that shows, acts after the drag rests a second.
 /// </summary>
+/// <remarks>Each place says only which folder lies under a point and which element shows it.</remarks>
 internal sealed class FolderDropTarget
 {
     /// <summary>How close to the rows' top or bottom edge a drag scrolls them: the band of the table's own
@@ -34,26 +35,24 @@ internal sealed class FolderDropTarget
     /// <summary>The scroll per tick at the very edge, scaled down across the band.</summary>
     private const double ScrollStepAtEdge = 24;
 
-    private readonly Tab _tab;
-    private readonly Table _listing;
-    private readonly FrameworkElement _frame;
-    private readonly FrameworkElement _highlight;
-    private readonly Action<FileOperationKind, IReadOnlyList<string>, string> _drop;
-    private readonly DispatcherTimer _scroll = new() { Interval = TimeSpan.FromMilliseconds(50) };
-
-    // Longer than the gap between a row's DragLeave and the next row's DragEnter, which come in one pointer move.
+    // Longer than the gap between an element's DragLeave and the next element's DragEnter, which come in one pointer move.
     private const int EndedAfterMilliseconds = 250;
 
-    /// <summary>When the drag last left a row inside the listing with no drag event since; null otherwise.</summary>
+    /// <summary>How long a drag rests on one element before the place acts on it, as a browser shows a tab.</summary>
+    private const int RestMilliseconds = 1000;
+
+    private readonly FrameworkElement _area;
+    private readonly FrameworkElement _frame;
+    private readonly FrameworkElement _highlight;
+    private readonly Func<DependencyObject?, DropPoint> _pointAt;
+    private readonly Action<FileOperationKind, IReadOnlyList<string>, string> _drop;
+    private readonly bool _scrolls;
+    private readonly Action<FrameworkElement>? _rest;
+    private readonly Func<bool>? _isOwnDrag;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+
+    /// <summary>When the drag last left an element inside the area with no drag event since; null otherwise.</summary>
     private long? _leftAt;
-
-    /// <summary>The drag whose files <see cref="_reading"/> reads. A drag that reaches a row raises
-    /// DragEnter again, so its files are read only once.</summary>
-    private DataPackageView? _view;
-    private Task<DroppedFiles?>? _reading;
-
-    /// <summary>What <see cref="_reading"/> found; null while it runs.</summary>
-    private DroppedFiles? _files;
 
     /// <summary>The operations and the keys and buttons of the last DragEnter or DragOver. The button that
     /// drags is up by the drop, so these say whether the drag was a right-button one.</summary>
@@ -64,30 +63,48 @@ internal sealed class FolderDropTarget
     private Point _pointer;
     private ScrollViewer? _rows;
 
-    private FolderDropTarget(Tab tab, Table listing, FrameworkElement frame, FrameworkElement highlight,
-        Action<FileOperationKind, IReadOnlyList<string>, string> drop)
+    /// <summary>The element the drag rests on, and since when; the time is null once the place has acted on it.</summary>
+    private FrameworkElement? _restingOn;
+    private long? _restSince;
+
+    private FolderDropTarget(FrameworkElement area, FrameworkElement frame, FrameworkElement highlight,
+        Func<DependencyObject?, DropPoint> pointAt, Action<FileOperationKind, IReadOnlyList<string>, string> drop,
+        bool scrolls, Action<FrameworkElement>? rest, Func<bool>? isOwnDrag)
     {
-        _tab = tab;
-        _listing = listing;
+        _area = area;
         _frame = frame;
         _highlight = highlight;
+        _pointAt = pointAt;
         _drop = drop;
-        _scroll.Tick += (_, _) => ScrollOnce();
+        _scrolls = scrolls;
+        _rest = rest;
+        _isOwnDrag = isOwnDrag;
+        _timer.Tick += (_, _) => OnTick();
     }
 
+    /// <param name="area">The element that takes the drag's events.</param>
     /// <param name="frame">The element the highlight lies over, in the same grid cell.</param>
-    /// <param name="highlight">Marks the folder that receives: the whole frame, or one folder row.</param>
+    /// <param name="highlight">Marks the folder that receives: the whole frame, or the element of the folder.</param>
+    /// <param name="pointAt">What lies under the element a drag event came from.</param>
     /// <param name="drop">Starts the copy or move of the paths into the folder.</param>
-    internal static void Attach(Tab tab, Table listing, FrameworkElement frame, FrameworkElement highlight,
-        Action<FileOperationKind, IReadOnlyList<string>, string> drop)
+    /// <param name="scrolls">The area's rows scroll during a drag near their top or bottom edge.</param>
+    /// <param name="rest">Acts on the element a drag has rested on, such as showing a tab.</param>
+    /// <param name="isOwnDrag">True while the place's own drag runs, such as a tab that moves between the strips; the
+    /// target leaves that drag's events to the place.</param>
+    internal static void Attach(FrameworkElement area, FrameworkElement frame, FrameworkElement highlight,
+        Func<DependencyObject?, DropPoint> pointAt, Action<FileOperationKind, IReadOnlyList<string>, string> drop,
+        bool scrolls = false, Action<FrameworkElement>? rest = null, Func<bool>? isOwnDrag = null)
     {
-        var target = new FolderDropTarget(tab, listing, frame, highlight, drop);
-        listing.AllowDrop = true;
-        listing.DragEnter += (_, args) => _ = Work.ObserveAsync(target.EnterAsync(args));
-        listing.DragOver += (_, args) => target.Show(args);
-        listing.DragLeave += (_, args) => target.Leave(args);
-        listing.Drop += (_, args) => _ = Work.ObserveAsync(target.DropAsync(args));
-        listing.Unloaded += (_, _) => target._scroll.Stop();
+        var target = new FolderDropTarget(area, frame, highlight, pointAt, drop, scrolls, rest, isOwnDrag);
+        area.AllowDrop = true;
+        // The lists inside a tab strip, a tree and a path bar can mark a drag's events handled for their own use.
+        area.AddHandler(UIElement.DragEnterEvent,
+            new DragEventHandler((_, args) => _ = Work.ObserveAsync(target.EnterAsync(args))), true);
+        area.AddHandler(UIElement.DragOverEvent, new DragEventHandler((_, args) => target.Over(args)), true);
+        area.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler((_, args) => target.Leave(args)), true);
+        area.AddHandler(UIElement.DropEvent,
+            new DragEventHandler((_, args) => _ = Work.ObserveAsync(target.DropAsync(args))), true);
+        area.Unloaded += (_, _) => target.End();
     }
 
     /// <summary>
@@ -105,29 +122,25 @@ internal sealed class FolderDropTarget
         return intoBottom > 0 ? Math.Min(intoBottom, ScrollBand) / ScrollBand * ScrollStepAtEdge : 0;
     }
 
+    private bool IsOwnDrag() => _isOwnDrag?.Invoke() == true;
+
     private async Task EnterAsync(DragEventArgs args)
     {
+        if (IsOwnDrag())
+            return;
         args.Handled = true;
-        if (ReferenceEquals(args.DataView, _view) && _reading is { IsCompleted: true })
+        var reading = CurrentDrag.Read(args.DataView, this);
+        if (reading.IsCompleted)
         {
-            Show(args);
+            Over(args);
             return;
         }
 
         var deferral = args.GetDeferral();
         try
         {
-            if (!ReferenceEquals(args.DataView, _view) || _reading is null)
-            {
-                _view = args.DataView;
-                _files = null;
-                _reading = ReadAsync(args.DataView);
-            }
-            var reading = _reading;
-            var files = await reading;
-            if (ReferenceEquals(reading, _reading))
-                _files = files;
-            Show(args);
+            await reading;
+            Over(args);
         }
         finally
         {
@@ -145,51 +158,47 @@ internal sealed class FolderDropTarget
     /// </remarks>
     private async Task DropAsync(DragEventArgs args)
     {
+        if (IsOwnDrag())
+            return;
         args.Handled = true;
-        _scroll.Stop();
-        _leftAt = null;
+        _timer.Stop();
         Hide();
-        var target = TargetAt(args.OriginalSource);
+        var target = _pointAt(args.OriginalSource as DependencyObject);
         var allowed = args.AllowedOperations;
         var keys = args.Modifiers;
         var asks = _keys.HasFlag(DragDropModifiers.RightButton);
-        var point = args.GetPosition(_listing);
-        if (asks && _listing.XamlRoot?.ContentIslandEnvironment is { } environment)
+        var point = args.GetPosition(_area);
+        if (asks && _area.XamlRoot?.ContentIslandEnvironment is { } environment)
             FileDrag.Activate(Win32Interop.GetWindowFromWindowId(environment.AppWindowId));
         DropChoices? choices = null;
         DroppedFiles? files = null;
         var deferral = args.GetDeferral();
         try
         {
-            if (!ReferenceEquals(args.DataView, _view) || _reading is null)
-                _reading = ReadAsync(args.DataView);
-            files = await _reading;
-            choices = target is { } folder ? files?.ChoicesFor(folder.Path, allowed, keys) : null;
+            files = await CurrentDrag.Read(args.DataView, this);
+            choices = target.Folder is { } folder ? files?.ChoicesFor(folder, allowed, keys) : null;
             args.AcceptedOperation = choices is null ? DataPackageOperation.None : DataPackageOperation.Copy;
         }
         finally
         {
-            _view = null;
-            _reading = null;
-            _files = null;
-            _keys = default;
+            End();
             deferral.Complete();
         }
-        if (choices is not { } offered || files is null || target is not { } destination)
+        if (choices is not { } offered || files is null || target.Folder is not { } destination)
             return;
         var paths = files.Paths;
         if (!asks)
-            _drop(offered.Default, paths, destination.Path);
+            _drop(offered.Default, paths, destination);
         else
-            _listing.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low,
-                () => ShowDropMenu(offered, paths, destination.Path, point));
+            _area.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low,
+                () => ShowDropMenu(offered, paths, destination, point));
     }
 
     /// <summary>The menu of a right-button drop, as File Explorer's: Copy here, Move here and Cancel, with the
     /// default in bold and focused, so Enter runs it. Escape and a click elsewhere close it.</summary>
     private void ShowDropMenu(DropChoices choices, IReadOnlyList<string> paths, string destination, Point point)
     {
-        if (_listing.XamlRoot is null)
+        if (_area.XamlRoot is null)
             return;
         var copy = Item(FileOperationKind.Copy, Strings.Get("panel", "drop_menu_copy"), choices.CanCopy);
         var move = Item(FileOperationKind.Move, Strings.Get("panel", "drop_menu_move"), choices.CanMove);
@@ -201,7 +210,7 @@ internal sealed class FolderDropTarget
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("buttons", "cancel") });
         menu.Opened += (_, _) => preferred.Focus(FocusState.Programmatic);
-        menu.ShowAt(_listing, new FlyoutShowOptions { Position = point });
+        menu.ShowAt(_area, new FlyoutShowOptions { Position = point });
 
         MenuFlyoutItem Item(FileOperationKind kind, string text, bool isEnabled)
         {
@@ -214,91 +223,110 @@ internal sealed class FolderDropTarget
         }
     }
 
-    private void Show(DragEventArgs args)
+    private void Over(DragEventArgs args)
     {
+        if (IsOwnDrag())
+            return;
         args.Handled = true;
         _leftAt = null;
         _allowed = args.AllowedOperations;
         _keys = args.Modifiers;
-        if (Rows() is { } rows)
+        if (_scrolls && Rows() is { } rows)
         {
             _pointer = args.GetPosition(rows);
             // Start restarts a running timer's interval, and drag events come faster than its ticks.
             if (ScrollStep(_pointer.Y, rows.ActualHeight) == 0)
-                _scroll.Stop();
-            else if (!_scroll.IsEnabled)
-                _scroll.Start();
+            {
+                if (_restSince is null)
+                    _timer.Stop();
+            }
+            else if (!_timer.IsEnabled)
+                _timer.Start();
         }
 
-        var target = TargetAt(args.OriginalSource);
-        if (target is not { } folder || Mark(target) is not { } kind)
+        var target = _pointAt(args.OriginalSource as DependencyObject);
+        if (Mark(target) is not { } kind || target.Folder is not { } folder)
         {
             args.AcceptedOperation = DataPackageOperation.None;
             return;
         }
         args.AcceptedOperation = kind == FileOperationKind.Move ? DataPackageOperation.Move : DataPackageOperation.Copy;
         args.DragUIOverride.Caption = kind == FileOperationKind.Move
-            ? Strings.Format("panel", "drop_move", NameOf(folder.Path))
-            : Strings.Format("panel", "drop_copy", NameOf(folder.Path));
+            ? Strings.Format("panel", "drop_move", NameOf(folder))
+            : Strings.Format("panel", "drop_copy", NameOf(folder));
         args.DragUIOverride.IsCaptionVisible = true;
         args.DragUIOverride.IsGlyphVisible = true;
     }
 
-    /// <summary>Marks the folder a drop on <paramref name="target"/> goes into.</summary>
+    /// <summary>Marks the folder a drop at <paramref name="target"/> goes into, and starts the rest on its element.</summary>
     /// <returns>What the drop does there; null when it does nothing.</returns>
-    private FileOperationKind? Mark((string Path, FrameworkElement? Row)? target)
+    private FileOperationKind? Mark(DropPoint target)
     {
-        if (target is not { } folder || _files?.KindFor(folder.Path, _allowed, _keys) is not { } kind)
+        RestOn(target.Element);
+        if (target.Folder is not { } folder || CurrentDrag.Files?.KindFor(folder, _allowed, _keys) is not { } kind)
         {
             Hide();
             return null;
         }
-        Highlight(folder.Row);
+        Highlight(target.Element);
         return kind;
     }
 
-    /// <summary>Scrolls one step, then marks the folder the scroll brought under the resting pointer, the
-    /// folder a drop there would go into.</summary>
-    private void ScrollOnce()
+    private void RestOn(FrameworkElement? element)
     {
+        if (_rest is null || ReferenceEquals(element, _restingOn))
+            return;
+        _restingOn = element;
+        _restSince = element is null ? null : Environment.TickCount64;
+        if (element is not null && !_timer.IsEnabled)
+            _timer.Start();
+    }
+
+    /// <summary>Ends a drag that left without a drop, acts on the element the drag has rested on, and scrolls one
+    /// step, then marks the folder the scroll brought under the resting pointer.</summary>
+    private void OnTick()
+    {
+        var now = Environment.TickCount64;
         if (_leftAt is { } left)
         {
-            if (Environment.TickCount64 - left >= EndedAfterMilliseconds)
+            if (now - left >= EndedAfterMilliseconds)
                 End();
             return;
         }
-        var rows = Rows();
+        if (_restingOn is { } resting && _restSince is { } since && now - since >= RestMilliseconds)
+        {
+            _restSince = null;
+            _rest?.Invoke(resting);
+        }
+        var rows = _scrolls ? Rows() : null;
         var step = rows is null ? 0 : ScrollStep(_pointer.Y, rows.ActualHeight);
         if (rows is null || step == 0)
         {
-            _scroll.Stop();
+            if (_restSince is null)
+                _timer.Stop();
             return;
         }
-        _listing.ScrollTo(_listing.VerticalOffset + step);
-        _listing.UpdateLayout();
+        ScrollBy(rows, step);
+        _area.UpdateLayout();
         var point = rows.TransformToVisual(null).TransformPoint(_pointer);
-        Mark(TargetAt(VisualTreeHelper.FindElementsInHostCoordinates(point, _listing).FirstOrDefault()));
+        Mark(_pointAt(VisualTreeHelper.FindElementsInHostCoordinates(point, _area).FirstOrDefault()));
     }
 
-    /// <summary>The table's row viewport, below its header. A template applied again makes a new one.</summary>
-    private ScrollViewer? Rows() => _rows is { IsLoaded: true } ? _rows : _rows = VisualTree.Descendant<ScrollViewer>(_listing);
-
-    /// <summary>The folder a drop at <paramref name="source"/> goes into: the folder row under the pointer,
-    /// else the panel's folder.</summary>
-    private (string Path, FrameworkElement? Row)? TargetAt(object? source)
+    private void ScrollBy(ScrollViewer rows, double step)
     {
-        for (var node = source as DependencyObject; node is not null && !ReferenceEquals(node, _listing);
-             node = VisualTreeHelper.GetParent(node))
-        {
-            if (node is Syno.TableView.Body.Row { DataContext: EntryRow { Entry.IsDirectory: true } row } element)
-                return (Path.Join(row.Folder, row.Name), element);
-        }
-        return _tab.HasFolder ? (_tab.Path, null) : null;
+        // The table scrolls through its own method, which also lays out rows the host has only just supplied.
+        if (_area is Table table)
+            table.ScrollTo(table.VerticalOffset + step);
+        else
+            rows.ChangeView(null, rows.VerticalOffset + step, null, disableAnimation: true);
     }
 
-    private void Highlight(FrameworkElement? row)
+    /// <summary>The area's row viewport, below a table's header. A template applied again makes a new one.</summary>
+    private ScrollViewer? Rows() => _rows is { IsLoaded: true } ? _rows : _rows = VisualTree.Descendant<ScrollViewer>(_area);
+
+    private void Highlight(FrameworkElement? element)
     {
-        if (row is null)
+        if (element is null)
         {
             _highlight.Margin = default;
             _highlight.Width = double.NaN;
@@ -308,12 +336,12 @@ internal sealed class FolderDropTarget
         }
         else
         {
-            // A row half scrolled out of the listing is marked only where it shows.
-            var origin = row.TransformToVisual(_frame).TransformPoint(new Point(0, 0));
+            // An element half scrolled out of the frame is marked only where it shows.
+            var origin = element.TransformToVisual(_frame).TransformPoint(new Point(0, 0));
             var top = Math.Max(origin.Y, 0);
-            var bottom = Math.Min(origin.Y + row.ActualHeight, _frame.ActualHeight);
+            var bottom = Math.Min(origin.Y + element.ActualHeight, _frame.ActualHeight);
             _highlight.Margin = new Thickness(Math.Max(origin.X, 0), top, 0, 0);
-            _highlight.Width = Math.Max(Math.Min(row.ActualWidth, _frame.ActualWidth - Math.Max(origin.X, 0)), 0);
+            _highlight.Width = Math.Max(Math.Min(element.ActualWidth, _frame.ActualWidth - Math.Max(origin.X, 0)), 0);
             _highlight.Height = Math.Max(bottom - top, 0);
             _highlight.HorizontalAlignment = HorizontalAlignment.Left;
             _highlight.VerticalAlignment = VerticalAlignment.Top;
@@ -321,33 +349,37 @@ internal sealed class FolderDropTarget
         _highlight.Visibility = Visibility.Visible;
     }
 
-    /// <summary>A drag that passes from row to row leaves each row and enters the next at once. A leave inside the
-    /// listing that no drag event follows is a drag that ended there without a drop: Escape, or a release where
-    /// the drop does nothing.</summary>
+    /// <summary>A drag that passes from element to element leaves each and enters the next at once. A leave inside the
+    /// area that no drag event follows is a drag that ended there without a drop: Escape, or a release where the drop
+    /// does nothing.</summary>
     private void Leave(DragEventArgs args)
     {
+        if (IsOwnDrag())
+            return;
         Hide();
-        var point = args.GetPosition(_listing);
-        if (point.X > 0 && point.Y > 0 && point.X < _listing.ActualWidth && point.Y < _listing.ActualHeight)
+        _restingOn = null;
+        _restSince = null;
+        var point = args.GetPosition(_area);
+        if (point.X > 0 && point.Y > 0 && point.X < _area.ActualWidth && point.Y < _area.ActualHeight)
         {
             _leftAt = Environment.TickCount64;
-            if (!_scroll.IsEnabled)
-                _scroll.Start();
+            if (!_timer.IsEnabled)
+                _timer.Start();
             return;
         }
         End();
     }
 
-    /// <summary>Stops the scroll and lets go of the drag's files, so the source's data is not held after its drag.</summary>
+    /// <summary>Stops the timer and lets go of the drag's files, so the source's data is not held after its drag.</summary>
     private void End()
     {
-        _scroll.Stop();
+        _timer.Stop();
         Hide();
         _leftAt = null;
-        _view = null;
-        _reading = null;
-        _files = null;
         _keys = default;
+        _restingOn = null;
+        _restSince = null;
+        CurrentDrag.Release(this, _area.DispatcherQueue);
     }
 
     private void Hide() => _highlight.Visibility = Visibility.Collapsed;
@@ -355,22 +387,85 @@ internal sealed class FolderDropTarget
     private static string NameOf(string folder) =>
         Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } name ? name : folder;
 
-    /// <summary>Reads the dropped items' paths. Windows makes the item list off the window's thread, and the
-    /// paths are taken from it there too, so thousands of items do not hold the window.</summary>
-    /// <returns>Null when the data holds no files, such as text or a link, or no item has a path.</returns>
-    private static async Task<DroppedFiles?> ReadAsync(DataPackageView view)
+    /// <summary>
+    /// The files of the drag over the window, read once however many targets the drag crosses, such as a tab and then
+    /// that tab's listing. Window thread only; Windows runs one drag at a time.
+    /// </summary>
+    private static class CurrentDrag
     {
-        if (!view.Contains(StandardDataFormats.StorageItems))
-            return null;
-        try
+        private static DataPackageView? _view;
+        private static Task<DroppedFiles?>? _reading;
+
+        /// <summary>The target the drag is over; null once it has left them all.</summary>
+        private static FolderDropTarget? _holder;
+
+        /// <summary>The files once read; null while the read runs, and when the data holds no files.</summary>
+        internal static DroppedFiles? Files { get; private set; }
+
+        /// <summary>The read of the drag's files, which the drag's first target starts.</summary>
+        internal static Task<DroppedFiles?> Read(DataPackageView view, FolderDropTarget holder)
         {
-            var items = await view.GetStorageItemsAsync().AsTask().ConfigureAwait(false);
-            return DroppedFiles.From(items.Select(item => item.Path));
+            _holder = holder;
+            if (!ReferenceEquals(view, _view) || _reading is null)
+            {
+                _view = view;
+                Files = null;
+                _reading = KeepAsync(view);
+            }
+            return _reading;
         }
-        catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
+
+        private static async Task<DroppedFiles?> KeepAsync(DataPackageView view)
         {
-            Trace.TraceWarning("The dropped items could not be read: {0}", error.Message);
-            return null;
+            var files = await ReadAsync(view);
+            // A read that ends after its drag has gone must not give its files to the next drag.
+            if (ReferenceEquals(view, _view))
+                Files = files;
+            return files;
+        }
+
+        /// <summary>The target that a drag leaves for another hears the next target's DragEnter in the same pointer
+        /// move, so the files are let go only after it, when no target took them.</summary>
+        internal static void Release(FolderDropTarget holder, DispatcherQueue queue)
+        {
+            if (!ReferenceEquals(holder, _holder))
+                return;
+            _holder = null;
+            if (!queue.TryEnqueue(DispatcherQueuePriority.Low, Forget))
+                Forget();
+        }
+
+        private static void Forget()
+        {
+            if (_holder is not null)
+                return;
+            _view = null;
+            _reading = null;
+            Files = null;
+        }
+
+        /// <summary>Reads the dropped items' paths. Windows makes the item list off the window's thread, and the
+        /// paths are taken from it there too, so thousands of items do not hold the window.</summary>
+        /// <returns>Null when the data holds no files, such as text or a link, or no item has a path.</returns>
+        private static async Task<DroppedFiles?> ReadAsync(DataPackageView view)
+        {
+            if (!view.Contains(StandardDataFormats.StorageItems))
+                return null;
+            try
+            {
+                var items = await view.GetStorageItemsAsync().AsTask().ConfigureAwait(false);
+                return DroppedFiles.From(items.Select(item => item.Path));
+            }
+            catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                Trace.TraceWarning("The dropped items could not be read: {0}", error.Message);
+                return null;
+            }
         }
     }
 }
+
+/// <summary>What lies under the pointer of a drag over a drop target.</summary>
+/// <param name="Folder">The folder a drop there goes into; null when a drop there does nothing.</param>
+/// <param name="Element">The element that marks the folder and that a rest acts on; null marks the whole frame.</param>
+internal readonly record struct DropPoint(string? Folder, FrameworkElement? Element);

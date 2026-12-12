@@ -24,6 +24,7 @@ internal sealed class PreferencesFile
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly JsonObject _unknown;
     private readonly JsonObject _unknownShortcuts;
+    private readonly JsonObject _unknownSearchMenu;
 
     private PreferencesFile(string path, Read read, Exception? error)
     {
@@ -31,6 +32,7 @@ internal sealed class PreferencesFile
         Current = read.Preferences;
         _unknown = read.Unknown;
         _unknownShortcuts = read.UnknownShortcuts;
+        _unknownSearchMenu = read.UnknownSearchMenu;
         LoadError = error;
     }
 
@@ -91,9 +93,10 @@ internal sealed class PreferencesFile
         }
     }
 
-    private sealed record Read(Preferences Preferences, JsonObject Unknown, JsonObject UnknownShortcuts)
+    private sealed record Read(Preferences Preferences, JsonObject Unknown, JsonObject UnknownShortcuts,
+        JsonObject UnknownSearchMenu)
     {
-        internal static Read Defaults => new(new Preferences(), new JsonObject(), new JsonObject());
+        internal static Read Defaults => new(new Preferences(), new JsonObject(), new JsonObject(), new JsonObject());
     }
 
     private static Read Parse(byte[] bytes)
@@ -104,6 +107,7 @@ internal sealed class PreferencesFile
         var preferences = new Preferences();
         var unknown = new JsonObject();
         var unknownShortcuts = new JsonObject();
+        var unknownSearchMenu = new JsonObject();
         foreach (var (name, value) in root)
         {
             switch (name)
@@ -196,6 +200,11 @@ internal sealed class PreferencesFile
                 case "searchAsYouType" or "showEverythingWhenEmpty" or "selectQueryOnClick" or "selectQueryOnActivation"
                     or "maskSelectsFolders":
                     break;
+                case "searchMenu" when value is JsonObject items:
+                    preferences = preferences with { SearchMenu = ReadSearchMenu(items, unknownSearchMenu) };
+                    break;
+                case "searchMenu":
+                    break;
                 case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "verifyCopies" or "transfersPerDevice"
                     or "deletesPerDevice" or "shortcuts" or "keepRunning":
                     break;
@@ -204,7 +213,24 @@ internal sealed class PreferencesFile
                     break;
             }
         }
-        return new(preferences, unknown, unknownShortcuts);
+        return new(preferences, unknown, unknownShortcuts, unknownSearchMenu);
+    }
+
+    /// <summary>An item this version does not know keeps its value in the file; a value that cannot be read leaves its
+    /// item shown.</summary>
+    private static ImmutableDictionary<SearchMenuItem, MenuItemVisibility> ReadSearchMenu(JsonObject items,
+        JsonObject unknownSearchMenu)
+    {
+        var visibilities = ImmutableDictionary.CreateBuilder<SearchMenuItem, MenuItemVisibility>();
+        foreach (var (name, value) in items)
+        {
+            if (!Enum.TryParse<SearchMenuItem>(name, ignoreCase: false, out var item) || !Enum.IsDefined(item) ||
+                char.IsAsciiDigit(name[0]))
+                unknownSearchMenu[name] = value?.DeepClone();
+            else
+                visibilities[item] = ReadEnum(value, MenuItemVisibility.Shown);
+        }
+        return visibilities.ToImmutable();
     }
 
     private static T ReadEnum<T>(JsonNode? value, T fallback) where T : struct, Enum =>
@@ -333,6 +359,11 @@ internal sealed class PreferencesFile
             writer.WriteBoolean("selectQueryOnClick", preferences.SelectQueryOnClick);
             writer.WriteBoolean("selectQueryOnActivation", preferences.SelectQueryOnActivation);
             writer.WriteBoolean("maskSelectsFolders", preferences.MaskSelectsFolders);
+            writer.WriteStartObject("searchMenu");
+            foreach (var item in Enum.GetValues<SearchMenuItem>())
+                writer.WriteString(item.ToString(), preferences.SearchMenu.GetValueOrDefault(item).ToString());
+            WriteMembers(writer, _unknownSearchMenu);
+            writer.WriteEndObject();
             WriteMembers(writer, _unknown);
             writer.WriteEndObject();
         }

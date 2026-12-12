@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     private readonly SettingsCatalog _settings;
     private SettingsView? _settingsView;
 
-    /// <summary>Gives the saved settings to their owners: the language, the window's theme, the commands' keys, the engine's limits, the window's presence in Windows, Search's box and Select by mask.</summary>
+    /// <summary>Gives the saved settings to their owners: the language, the window's theme, the commands' keys, the engine's limits, the window's presence in Windows, Search's box and row menu, and Select by mask.</summary>
     private void ApplyPreferences()
     {
         var preferences = _preferences.Current;
@@ -41,6 +41,7 @@ public sealed partial class MainWindow
         ApplyUpdateSetting(preferences);
         Search.SearchesAsYouType = preferences.SearchAsYouType;
         SearchPage.SelectsQueryOnClick = preferences.SelectQueryOnClick;
+        SearchPage.RowMenuChoices = preferences.SearchMenu;
         if (Search.ListsEverythingWhenEmpty != preferences.ShowEverythingWhenEmpty)
         {
             Search.ListsEverythingWhenEmpty = preferences.ShowEverythingWhenEmpty;

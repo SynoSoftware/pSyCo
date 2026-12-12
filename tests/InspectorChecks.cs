@@ -89,6 +89,184 @@ static class InspectorChecks
         }
     }
 
+    /// <summary>
+    /// Quick View with many marks lists the first names at once and counts the rest, keeps the list in place of a
+    /// "Reading" flash when the marks change, and leaves the Search inspector's totals alone; a HEIF image without its
+    /// codec offers the Store page, and a damaged one does not.
+    /// </summary>
+    internal static async Task CheckMarksAndCodecAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-InspectorMarks-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+        var tab = commander.Left;
+        var quickView = new Inspector(listsMarkedNames: true);
+        var searchLike = new Inspector(offersPanelCommands: false);
+        try
+        {
+            Directory.CreateDirectory(Path.Join(root.FullName, "sub"));
+            for (var index = 0; index < Inspector.PageRows + 4; index++)
+                File.WriteAllText(Path.Join(root.FullName, $"file{index:D2}.txt"), "x");
+            File.WriteAllText(Path.Join(root.FullName, "missing.heic"), "not an image");
+            File.WriteAllText(Path.Join(root.FullName, "damaged.heic"), "not an image");
+            await tab.NavigateAsync(root.FullName).WaitAsync(token);
+            EntryRow Row(string name) => tab.Rows.Single(row => row.Name == name);
+            string Shown(EntryRow row) => row.Entry.IsDirectory ? row.Name + Path.DirectorySeparatorChar : row.Name;
+
+            List<InspectorPreview?> previews = [];
+            quickView.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(Inspector.Preview))
+                    previews.Add(quickView.Preview);
+            };
+            quickView.Follow(tab);
+            searchLike.Follow(tab);
+
+            // The folder first, so its name is among those shown whatever the panel's sort.
+            List<EntryRow> marked = [Row("sub"), .. tab.Rows.Where(row => row.Name != "sub")];
+            IReadOnlyList<object> all = [.. marked];
+            tab.SetMarksAndFocus(all, marked[0]);
+            Check(quickView.Preview is InspectorPreview.Names { More: var more, List: var list } &&
+                more == all.Count - Inspector.PageRows &&
+                list.Split('\n').SequenceEqual(marked.Take(Inspector.PageRows).Select(Shown)) && list.StartsWith("sub\\"),
+                "Quick View did not list the first marked names at once, listed more than its bound, or lost the count of the rest.");
+            await WaitUntilAsync(() => quickView.Status.Length != 0, token);
+            Check(quickView.Status == ((IInspectorSource)tab).DescribeMarks(all),
+                "Quick View's status line did not show the totals of the marks as the panel counts them.");
+
+            IReadOnlyList<object> three = [.. marked.Skip(1).Take(3)];
+            tab.SetMarksAndFocus(three, marked[1]);
+            Check(quickView.Preview is InspectorPreview.Names { More: 0, List: var few } &&
+                few.Split('\n').SequenceEqual(marked.Skip(1).Take(3).Select(Shown)) &&
+                !previews.Any(preview => preview is InspectorPreview.Reading),
+                "A change of the marks flashed the reading message, or Quick View kept the old names.");
+            await WaitUntilAsync(() => searchLike.Preview is InspectorPreview.Message, token);
+            Check(searchLike.Preview is InspectorPreview.Message { Note: InspectorNote.Marks },
+                "The Search inspector started to list names instead of the totals of the marks.");
+
+            async Task<InspectorPreview.Picture> PictureOf(string name)
+            {
+                tab.SetMarksAndFocus([], Row(name));
+                await WaitUntilAsync(() => quickView.Preview is InspectorPreview.Picture, token);
+                return (InspectorPreview.Picture)quickView.Preview!;
+            }
+            quickView.ReportPictureFailure(await PictureOf("missing.heic"), "no decoder", unchecked((int)0x88982F50));
+            Check(quickView.Preview is InspectorPreview.Message
+                {
+                    CanOpen: true, Note: InspectorNote.NoCodec { Codec.Page.AbsoluteUri: var page }
+                } && page.StartsWith("ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG", StringComparison.OrdinalIgnoreCase),
+                "A HEIF image the decoder could not read did not offer the codec's Store page.");
+            quickView.ReportPictureFailure(await PictureOf("damaged.heic"), "bad header", unchecked((int)0x88982F61));
+            Check(quickView.Preview is InspectorPreview.Message { CanOpen: true, Note: InspectorNote.PictureFailed },
+                "A damaged HEIF image sent the person to the Store for a codec that is installed.");
+        }
+        finally
+        {
+            quickView.Follow(null);
+            searchLike.Follow(null);
+            commander.Close();
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A PDF in Quick View: it opens on its first page, steps within its pages, keeps no more rendered pages than its
+    /// bound, renders no larger than its cap, closes its file when another entry shows, and a file that is not a PDF
+    /// shows the reason with Open.
+    /// </summary>
+    internal static async Task CheckPdfPagesAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-InspectorPdf-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+        var tab = commander.Left;
+        var inspector = new Inspector();
+        try
+        {
+            const int pageCount = PdfPages.KeptPages + 2;
+            var pdf = Path.Join(root.FullName, "pages.pdf");
+            File.WriteAllBytes(pdf, PdfOf(pageCount));
+            File.WriteAllText(Path.Join(root.FullName, "broken.pdf"), "not a PDF");
+            File.WriteAllText(Path.Join(root.FullName, "other.txt"), "other");
+
+            Check(PdfPages.PixelSize(new(200, 100), 400, 400) == (400u, 200u) &&
+                PdfPages.PixelSize(new(200, 100), 1e6, 1e6) == (PdfPages.MaxSide, PdfPages.MaxSide / 2),
+                "A PDF page did not fit the pane, or a large pane rendered it beyond the size cap.");
+
+            using (var pages = await PdfPages.OpenAsync(pdf, token))
+            {
+                byte[]? last = null;
+                for (var index = 0; index < pageCount; index++)
+                {
+                    last = await pages.RenderAsync(index, 400, 400, token);
+                    Check(last is { Length: > 0 } && pages.KeptCount <= PdfPages.KeptPages,
+                        "A PDF page did not render, or Quick View kept more rendered pages than its bound.");
+                }
+                Check(pages.Count == pageCount && pages.KeptCount == PdfPages.KeptPages &&
+                    ReferenceEquals(await pages.RenderAsync(pageCount - 1, 400, 400, token), last),
+                    "Quick View lost the page count, or rendered a kept page again.");
+                pages.Dispose();
+                Check(await pages.RenderAsync(0, 400, 400, token) is null && pages.KeptCount == 0,
+                    "Disposed PDF pages still rendered or kept their bitmaps.");
+            }
+
+            await tab.NavigateAsync(root.FullName).WaitAsync(token);
+            EntryRow Row(string name) => tab.Rows.Single(row => row.Name == name);
+            inspector.Follow(tab);
+            tab.SetMarksAndFocus([], Row("pages.pdf"));
+            await WaitUntilAsync(() => inspector.Preview is InspectorPreview.Pages, token);
+            Check(inspector.Preview is InspectorPreview.Pages { Index: 0, Document.Count: pageCount } &&
+                inspector.Status.StartsWith($"Page 1 of {pageCount}", StringComparison.Ordinal),
+                "A PDF did not open on its first page with its page count.");
+            Check(inspector.StepPage(1) && inspector.Preview is InspectorPreview.Pages { Index: 1 } &&
+                inspector.StepPage(int.MaxValue) && inspector.Preview is InspectorPreview.Pages { Index: pageCount - 1 } &&
+                inspector.StepPage(1) && inspector.Preview is InspectorPreview.Pages { Index: pageCount - 1 } &&
+                inspector.StepPage(int.MinValue) && inspector.Preview is InspectorPreview.Pages { Index: 0 },
+                "Page Down, Page Up, Home or End left the PDF's pages.");
+
+            tab.SetMarksAndFocus([], Row("other.txt"));
+            File.Delete(pdf);
+            Check(!File.Exists(pdf), "Quick View held a PDF open after the cursor left it.");
+
+            tab.SetMarksAndFocus([], Row("broken.pdf"));
+            await WaitUntilAsync(() => inspector.Preview is InspectorPreview.Message, token);
+            Check(inspector.Preview is InspectorPreview.Message { CanOpen: true, Note: InspectorNote.PdfFailed } &&
+                inspector.Facts.Contains(new("Name", "broken.pdf")),
+                "A file Windows cannot read as a PDF did not show the reason, its facts and Open.");
+        }
+        finally
+        {
+            inspector.Follow(null);
+            commander.Close();
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>A valid PDF of <paramref name="count"/> empty pages, 200 by 100 points each.</summary>
+    private static byte[] PdfOf(int count)
+    {
+        var text = new System.Text.StringBuilder("%PDF-1.4\n");
+        List<int> offsets = [];
+        void Add(string body)
+        {
+            offsets.Add(text.Length);
+            text.Append($"{offsets.Count} 0 obj\n{body}\nendobj\n");
+        }
+        Add("<< /Type /Catalog /Pages 2 0 R >>");
+        var kids = string.Join(' ', Enumerable.Range(3, count).Select(number => $"{number} 0 R"));
+        Add($"<< /Type /Pages /Kids [{kids}] /Count {count} >>");
+        for (var page = 0; page < count; page++)
+            Add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>");
+        var table = text.Length;
+        text.Append($"xref\n0 {offsets.Count + 1}\n0000000000 65535 f\r\n");
+        foreach (var offset in offsets)
+            text.Append($"{offset:D10} 00000 n\r\n");
+        text.Append($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
+        return System.Text.Encoding.ASCII.GetBytes(text.ToString());
+    }
+
     /// <summary>The Search inspector's command and its saved state: Ctrl+Q shows it on Search only, and its visibility
     /// and height survive a save and a load, while an earlier file loads it hidden at its default height.</summary>
     internal static async Task CheckSavedPaneAsync()

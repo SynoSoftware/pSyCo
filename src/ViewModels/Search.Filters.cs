@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.ComponentModel;
 using Syno.Index;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
@@ -18,8 +19,9 @@ public sealed partial class Search
     private SearchFilters _savedFilters = SearchFilters.None;
     private ImmutableArray<string> _latestFolders = [];
     private bool _isFilterPaneOpen;
+    private readonly IndexHealth? _index;
+    private bool _isFollowingVolumes;
     private IReadOnlyList<SearchLocation> _volumes = [];
-    private ReadCancellation? _volumeRead;
 
     internal SearchFilters Filters => _filters;
 
@@ -30,9 +32,6 @@ public sealed partial class Search
     public bool HasFilters => !_filters.IsClear;
 
     internal SearchSort Order => _order;
-
-    /// <summary>Reads the index service's state, whose volumes the Location list names; null lists no volume.</summary>
-    internal Func<CancellationToken, Task<IndexOutcome<IndexStatus>>>? ReadIndexStatus { get; init; }
 
     internal bool IsFilterPaneOpen => _isFilterPaneOpen;
 
@@ -68,15 +67,14 @@ public sealed partial class Search
         }
     }
 
-    /// <summary>Shows or hides the filter pane. Shown, it reads the index's volumes again for the Location list.</summary>
+    /// <summary>Shows or hides the filter pane. Shown, its Location list follows the index's volumes.</summary>
     internal void ShowFilterPane(bool open)
     {
         if (_isClosed || open == _isFilterPaneOpen)
             return;
         _isFilterPaneOpen = open;
         Raise(nameof(IsFilterPaneOpen));
-        if (open)
-            _ = Work.ObserveAsync(ReadVolumesAsync());
+        FollowVolumes();
     }
 
     /// <summary>Searches again with these filters when they differ from the current ones. Without a Location,
@@ -170,42 +168,42 @@ public sealed partial class Search
             Raise(nameof(Locations));
     }
 
-    /// <summary>Reads the volumes the index holds for the Location list while the page and the pane show. They come
-    /// from the service's state, so no drive is touched. A read that fails keeps the volumes read before, so the list
-    /// never loses a drive it could show.</summary>
-    internal async Task ReadVolumesAsync()
+    /// <summary>
+    /// While the page and the pane show, the Location list follows the volumes the index holds, as the index's state
+    /// publishes them: a drive that appears or goes, or whose index changes its state, changes its item. The state's
+    /// owner reads it, so this adds no read of its own.
+    /// </summary>
+    private void FollowVolumes()
     {
-        if (ReadIndexStatus is not { } read || _isClosed || !_isShown || !_isFilterPaneOpen)
+        if (_index is not { } index)
             return;
-        var previous = _volumeRead;
-        await using var reading = new ReadCancellation();
-        _volumeRead = reading;
-        previous?.Cancel();
-        try
+        var follows = !_isClosed && _isShown && _isFilterPaneOpen;
+        if (follows == _isFollowingVolumes)
+            return;
+        _isFollowingVolumes = follows;
+        if (follows)
         {
-            var outcome = await Task.Run(() => read(reading.Token), reading.Token);
-            if (_volumeRead != reading || outcome is not IndexOutcome<IndexStatus>.Available { Value: var status })
-                return;
-            IReadOnlyList<SearchLocation> volumes =
-                [.. status.Volumes.Where(volume => volume.Mounts.Count > 0).Select(volume => new SearchLocation(volume.Mounts[0], IndexHealth.StateOf(volume.Phase)))];
-            if (volumes.SequenceEqual(_volumes))
-                return;
-            _volumes = volumes;
-            Raise(nameof(Locations));
+            index.PropertyChanged += OnIndexChanged;
+            ShowVolumes(index.Status);
         }
-        catch (OperationCanceledException) when (reading.Token.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            if (_volumeRead == reading)
-                _volumeRead = null;
-        }
+        else
+            index.PropertyChanged -= OnIndexChanged;
+        index.SetViewing(IndexViewer.SearchLocations, follows);
     }
 
-    private void StopVolumeRead()
+    private void OnIndexChanged(object? sender, PropertyChangedEventArgs args) => ShowVolumes(_index!.Status);
+
+    /// <summary>A state the service did not give keeps the volumes shown before, so the list never loses a drive it
+    /// could show.</summary>
+    private void ShowVolumes(IndexStatus? status)
     {
-        _volumeRead?.Cancel();
-        _volumeRead = null;
+        if (status is null)
+            return;
+        IReadOnlyList<SearchLocation> volumes =
+            [.. status.Volumes.Where(volume => volume.Mounts.Count > 0).Select(volume => new SearchLocation(volume.Mounts[0], IndexHealth.StateOf(volume.Phase)))];
+        if (volumes.SequenceEqual(_volumes))
+            return;
+        _volumes = volumes;
+        Raise(nameof(Locations));
     }
 }

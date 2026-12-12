@@ -8,6 +8,7 @@ public sealed record FileType
 {
     internal static readonly FileType Folder = new(FileKind.Folder, string.Empty, isLink: false);
     internal static readonly FileType NoExtension = new(FileKind.NoExtension, string.Empty, isLink: false);
+    internal static readonly FileType OpenFolder = new(FileKind.OpenFolder, string.Empty, isLink: false);
     private static readonly FileType FolderLink = new(FileKind.Folder, string.Empty, isLink: true);
     private static readonly FileType NoExtensionLink = new(FileKind.NoExtension, string.Empty, isLink: true);
 

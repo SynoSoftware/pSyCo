@@ -10,20 +10,24 @@ namespace Syno.SyCo.ViewModels;
 /// </summary>
 internal sealed class PanelClipboard(Commander commander, Operations operations, Func<string, Task> showNotice)
 {
-    internal async Task PutFilesAsync(bool move)
+    internal async Task PutFilesAsync(bool move) => await PutFilesAsync(await CapturePathsAsync(), move);
+
+    /// <summary>Puts the entries at <paramref name="paths"/> on the clipboard, as File Explorer's Cut or Copy does.</summary>
+    internal async Task PutFilesAsync(IReadOnlyList<string> paths, bool move)
     {
-        var paths = await CapturePathsAsync();
-        if (paths.IsEmpty)
+        if (paths.Count == 0)
             return;
         if (ShellItem.DescribeClipboard(await FileClipboard.PutAsync(paths, move)) is { } failure)
             await showNotice(failure);
     }
 
     /// <summary>Puts the selection's paths or names on the clipboard as text, one to a line.</summary>
-    internal async Task PutTextAsync(bool fullPaths)
+    internal async Task PutTextAsync(bool fullPaths) => await PutTextAsync(await CapturePathsAsync(), fullPaths);
+
+    /// <summary>Puts <paramref name="paths"/>, or their names, on the clipboard as text, one to a line.</summary>
+    internal async Task PutTextAsync(IReadOnlyList<string> paths, bool fullPaths)
     {
-        var paths = await CapturePathsAsync();
-        if (paths.IsEmpty)
+        if (paths.Count == 0)
             return;
         var text = string.Join("\r\n", fullPaths ? paths : paths.Select(Path.GetFileName));
         if (ShellItem.DescribeClipboard(await ShellItem.CopyTextAsync(text)) is { } failure)
@@ -59,8 +63,7 @@ internal sealed class PanelClipboard(Commander commander, Operations operations,
     /// does: the drop is a paste whose files and destination the drag named.</summary>
     internal async Task DropAsync(FileOperationKind kind, IReadOnlyList<string> paths, string destination)
     {
-        if (commander.Left.Archive is { } left && Models.FolderRows.InnerPath(left.Path, destination) is not null ||
-            commander.Right.Archive is { } right && Models.FolderRows.InnerPath(right.Path, destination) is not null)
+        if (commander.Left.IsInsideArchive(destination) || commander.Right.IsInsideArchive(destination))
         {
             await showNotice(Strings.Get("panel", "drop_into_archive"));
             return;

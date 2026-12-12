@@ -140,6 +140,9 @@ internal sealed class IndexHealth : INotifyPropertyChanged
 
     internal IndexServiceHealth Health { get; private set; } = IndexServiceHealth.Checking;
 
+    /// <summary>The service's state from the latest read; null while the service gives none.</summary>
+    internal IndexStatus? Status => _status;
+
     public string Headline => HeadlineOf(Health);
 
     private static string HeadlineOf(IndexServiceHealth health) => health switch
@@ -238,7 +241,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
     {
         if (!(viewing ? _viewers.Add(viewer) : _viewers.Remove(viewer)))
             return;
-        var observed = _viewers.Contains(IndexViewer.SearchFailure) ||
+        var observed = _viewers.Contains(IndexViewer.SearchFailure) || _viewers.Contains(IndexViewer.SearchLocations) ||
             _viewers.Contains(IndexViewer.SettingsPage) && _viewers.Contains(IndexViewer.DrivesTask);
         if (observed == _observing is not null)
             return;
@@ -547,5 +550,8 @@ internal enum IndexViewer
 {
     SettingsPage,
     DrivesTask,
-    SearchFailure
+    SearchFailure,
+
+    /// <summary>Search's filter pane, whose Location list names the index's volumes and their states.</summary>
+    SearchLocations
 }

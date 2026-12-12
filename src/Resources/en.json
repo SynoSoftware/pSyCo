@@ -214,7 +214,8 @@
     "previous": "Previous",
     "next": "Next",
     "redo": "Redo",
-    "options": "Options"
+    "options": "Options",
+    "store": "Store"
   },
   "panel": {
     "separator": " · ",
@@ -362,7 +363,12 @@
     "drop_menu_copy": "Copy here",
     "drop_menu_move": "Move here",
     "duplicates_so_far_one": "{0:N0} group so far, more may come · compared {1:N0} of {2:N0} files",
-    "duplicates_so_far_other": "{0:N0} groups so far, more may come · compared {1:N0} of {2:N0} files"
+    "duplicates_so_far_other": "{0:N0} groups so far, more may come · compared {1:N0} of {2:N0} files",
+    "folder_unreadable_reason": "Couldn’t read this folder: {0}",
+    "some_unreadable_reason": "Some entries couldn’t be read: {0}",
+    "opening_inner_archive": "Opening “{0}”: {1} unpacked…",
+    "archive_too_deep": "“{0}” lies inside {1} archives already, the most pSyCo opens. Copy it out to open it.",
+    "archive_no_space": "Opening “{0}” needs {1} of free space, and its drive has {2}."
   },
   "tabs": {
     "left_strip": "Left folder tabs",
@@ -399,7 +405,9 @@
     "keys": "Ctrl+Q or Esc closes Quick View",
     "page": "First page of the file",
     "open_tip": "Open in the app that opens this kind of file",
-    "details": "Details"
+    "details": "Details",
+    "store_tip": "Open the codec's page in the Microsoft Store",
+    "marked_names": "Names of the marked entries"
   },
   "inspector": {
     "reading": "Reading…",
@@ -412,7 +420,6 @@
     "text_part_view": "{0} text · first {1:N0} lines · F3 views the whole file",
     "nothing": "No file or folder is under the cursor.",
     "in_archive": "This file is inside an archive. F3 unpacks a copy and views it.",
-    "pdf": "The preview doesn’t show PDF pages yet: pSyCo hasn’t confirmed that Windows can render them for it. Open shows the file in its app.",
     "empty": "The file is empty.",
     "unreadable": "Windows couldn’t read {0}: {1}",
     "no_codec": "Windows has no codec for this image on this PC. The {0} from the Microsoft Store add it.",
@@ -435,7 +442,13 @@
     "modified": "Modified",
     "created": "Created",
     "attributes": "Attributes",
-    "no_attributes": "None"
+    "no_attributes": "None",
+    "more_names_one": "and {0:N0} more",
+    "more_names_other": "and {0:N0} more",
+    "pdf_page": "Page {0:N0} of {1:N0} · {2} and {3} turn the pages",
+    "pdf_one_page": "One page",
+    "pdf_protected": "This PDF is protected by a password. Open shows it in its app, which asks for the password.",
+    "pdf_failed": "Windows couldn’t show this PDF: {0}"
   },
   "command_line": {
     "name": "Command line",
@@ -1767,7 +1780,17 @@
     "select_query_on_click": "Select the text when the box is clicked",
     "select_query_on_activation": "Select the text when switching to pSyCo",
     "mask_selects_folders": "Select by mask includes folders",
-    "mask_selects_folders_description": "When it is off, Select leaves folders as they are. Unselect always clears matching folders."
+    "mask_selects_folders_description": "When it is off, Select leaves folders as they are. Unselect always clears matching folders.",
+    "search_menu": "Results menu",
+    "search_menu_open_folders": "Open (folders)",
+    "search_menu_open_files": "Open (files)",
+    "search_menu_show": "Show",
+    "search_menu_with_shift_choice": "Show only when Shift is down",
+    "search_menu_hide": "Don't show",
+    "search_menu_all_shown": "Every item shows",
+    "search_menu_hidden": "Hidden: {0}",
+    "search_menu_with_shift": "Only with Shift: {0}",
+    "search_menu_hidden_and_with_shift": "Hidden: {0}. Only with Shift: {1}"
   },
   "shortcuts": {
     "filter_placeholder": "Filter by name or key",

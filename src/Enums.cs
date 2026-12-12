@@ -469,10 +469,39 @@ public enum DateFormat
     Relative
 }
 
+/// <summary>
+/// An item of Search's row menu that the person can show or hide, in the menu's order. Open is two items, as in
+/// gozler-ui, because a person may want Open on folders and not on files. The names are the settings file's names.
+/// </summary>
+public enum SearchMenuItem
+{
+    OpenFolders,
+    OpenFiles,
+    ShowInCommander,
+    OpenLocation,
+    CopyPaths,
+    CopyNames,
+    CopyToFolder,
+    MoveToFolder,
+    Delete,
+    Properties
+}
+
+/// <summary>When a menu shows an item. The names are the values in the settings file.</summary>
+public enum MenuItemVisibility
+{
+    Shown,
+    /// <summary>Shown when Shift is down as the menu opens, as File Explorer's extended menu.</summary>
+    WithShift,
+    Hidden
+}
+
 /// <summary>What decides an entry's icon. Windows gives one icon per folder, per file without an extension and per extension.</summary>
 public enum FileKind
 {
     Folder,
     NoExtension,
-    ByExtension
+    ByExtension,
+    /// <summary>The open folder of a panel's `..` line, Windows' <c>SIID_FOLDEROPEN</c>.</summary>
+    OpenFolder
 }

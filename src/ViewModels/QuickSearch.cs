@@ -63,6 +63,9 @@ internal sealed class QuickSearch(Tab tab)
     internal EntryRow? Step(EntryRow? focus, bool forward) =>
         Mode == QuickSearchMode.Jump && focus is not null ? Find(Text, focus, forward) : null;
 
+    /// <summary>The first or the last shown row in the panel's order, where Down and End go from the `..` line.</summary>
+    internal EntryRow? Edge(bool first) => Find(string.Empty, from: null, forward: first);
+
     /// <summary>Turns typing into the quick filter, which first shows the names that contain the text typed so far.</summary>
     internal void StartFilter()
     {

@@ -19,9 +19,13 @@ internal sealed record DeletePrompt(FolderReference Folder, ImmutableArray<Folde
 }
 
 /// <summary>The marked entries whose attributes and modified date the Attributes question changes.</summary>
+/// <param name="Folder">The folder that holds the entries; for search results, the folder that holds them all.</param>
 internal sealed record AttributesPrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries)
 {
     internal bool HasFolders => Entries.Any(static entry => entry.IsDirectory);
+
+    /// <summary>How many folders the entries come from; search results can name many.</summary>
+    internal int Folders { get; init; } = 1;
 
     /// <summary>The entry under the panel's cursor when the command started, whose date the dialog can copy; null without one.</summary>
     internal FolderEntry? Cursor { get; init; }
@@ -35,7 +39,9 @@ internal sealed record AttributesPrompt(FolderReference Folder, ImmutableArray<F
 }
 
 /// <summary>The marked entries that Create checksums reads; marked folders are read with all their files.</summary>
-internal sealed record ChecksumPrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries)
+/// <param name="Folder">The folder that holds the entries; for search results, the folder that holds them all.</param>
+/// <param name="Sources">The entries by the folder that holds each, as the Create takes them.</param>
+internal sealed record ChecksumPrompt(FolderReference Folder, ImmutableArray<FolderEntry> Entries, ImmutableArray<SourceFolder> Sources)
 {
     /// <summary>The one checksum file for all, as Total Commander names it: after the one marked entry, or else
     /// after the folder that holds the entries, in that folder.</summary>
@@ -189,6 +195,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     internal event Action? RecoveryRequired;
     internal event Action<OperationFolders>? EntriesTaken;
     internal event Action<OperationFolders>? Ended;
+    /// <summary>A Multi-Rename batch or its Undo ended; its report names each rename it made on the disk.</summary>
+    internal event Action<RenameReport>? Renamed;
 
     internal Task RestoreAsync() => RestoreSessionAsync();
 
@@ -230,16 +238,18 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         ? DeleteResultsAsync(tab, results)
         : RequestAsync(tab, PrepareDeleteAsync);
 
-    /// <summary>Asks how the marked entries' attributes and date change, then starts the change as an operation of the queue.</summary>
+    /// <summary>Asks how the marked entries' attributes and date change, then starts the change as an operation of the queue.
+    /// Rows of search results change each entry in its own folder.</summary>
     internal Task ChangeAttributesAsync(Tab tab, Func<AttributesPrompt, Task<AttributeChange?>> ask)
     {
         var cursor = tab.Current?.Entry;
         return RequestAsync(tab, async (selection, token) =>
         {
-            if (await ask(new AttributesPrompt(selection.Folder, selection.Entries) { Cursor = cursor }) is not { } change ||
+            var prompt = new AttributesPrompt(selection.Folder, selection.Entries) { Cursor = cursor, Folders = selection.Sources.Length };
+            if (await ask(prompt) is not { } change ||
                 token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
                 return null;
-            var operation = await Task.Run(() => session.StartChangeAttributes(selection.Folder, selection.Entries, change, token), token);
+            var operation = await Task.Run(() => session.StartChangeAttributes(selection.Sources, change, token), token);
             return new AttributeActivity(operation) { Source = selection.Folder.Path };
         });
     }
@@ -248,7 +258,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     internal Task CreateChecksumsAsync(Tab tab, Func<ChecksumPrompt, Task<ChecksumCreation?>> ask) =>
         RequestAsync(tab, async (selection, token) =>
         {
-            if (await ask(new ChecksumPrompt(selection.Folder, selection.Entries)) is not { } request ||
+            if (await ask(new ChecksumPrompt(selection.Folder, selection.Entries, selection.Sources)) is not { } request ||
                 token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
                 return null;
             var operation = await Task.Run(() => session.StartCreateChecksums(request, token), token);
@@ -263,21 +273,20 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     internal Task VerifyChecksumsAsync(Tab tab, Action<ChecksumVerifyActivity, string> show) =>
         RequestAsync(tab, async (selection, token) =>
         {
-            var names = selection.Entries
+            ImmutableArray<ChecksumSource> sources = [.. selection.Sources.SelectMany(static source => source.Entries
                 .Where(static entry => !entry.IsDirectory && ChecksumKinds.FromFileName(entry.Name) is not null)
-                .Select(static entry => entry.Name).ToArray();
-            if (names.Length == 0)
+                .Select(entry => new ChecksumSource.Listed(Path.Join(source.Folder.Path, entry.Name))))];
+            if (sources.IsEmpty)
             {
                 await showFailure(Strings.Get("operations", "select_checksum_file"));
                 return null;
             }
             if (await OpenForNewWorkAsync() is not { } session)
                 return null;
-            ImmutableArray<ChecksumSource> sources =
-                [.. names.Select(name => new ChecksumSource.Listed(Path.Join(selection.Folder.Path, name)))];
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
             var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
-            show(activity, names is [var name] ? name : Strings.Format("operations", "checksum_files", names.Length));
+            show(activity, sources is [ChecksumSource.Listed only] ? Path.GetFileName(only.ChecksumFile)
+                : Strings.Format("operations", "checksum_files", sources.Length));
             return activity;
         });
 
@@ -305,7 +314,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             if (await OpenForNewWorkAsync() is not { } session)
                 return null;
             ImmutableArray<ChecksumSource> sources =
-                [new ChecksumSource.Typed(Path.Join(selection.Folder.Path, file.Name), checksum.Value, checksum.Kinds)];
+                [new ChecksumSource.Typed(Path.Join(selection.Sources[0].Folder.Path, file.Name), checksum.Value, checksum.Kinds)];
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
             var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
             show(activity, file.Name, checksum.Value);
@@ -352,10 +361,47 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (tab.Archive is not null)
             return kind == FileOperationKind.Copy ? CopyOutAsync(tab) : Task.CompletedTask;
 
-        var destination = ReferenceEquals(tab, commander.Left) ? commander.Right.Path : commander.Left.Path;
+        var destination = OtherFolder(tab);
         return tab.CaptureSelection() is ResultSnapshot results
             ? TransferResultsAsync(tab, results, kind, destination)
             : RequestAsync(tab, (selection, token) => PrepareTransferAsync(selection, kind, destination, token));
+    }
+
+    /// <summary>
+    /// Copy or Move of one entry named by its full path, such as a folder of the folder tree: the panel's question and the
+    /// same request. It offers the folder of the side that is not active, as for the panel's selection; while the tree
+    /// covers that side, that is the folder of the panel under the tree.
+    /// </summary>
+    internal async Task TransferEntryAsync(string path, FileOperationKind kind)
+    {
+        if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            throw new ArgumentOutOfRangeException(nameof(kind));
+        var destination = OtherFolder(commander.ActiveTab);
+        if (await CaptureEntryAsync(path) is { } selection)
+            await RequestAsync(_ => selection, (selected, token) => PrepareTransferAsync(selected, kind, destination, token));
+    }
+
+    /// <summary>Delete of one entry named by its full path, such as a folder of the folder tree: the panel's question and
+    /// the same request.</summary>
+    internal async Task DeleteEntryAsync(string path)
+    {
+        if (await CaptureEntryAsync(path) is { } selection)
+            await RequestAsync(_ => selection, PrepareDeleteAsync);
+    }
+
+    /// <returns>The entry as the folder that holds it lists it; null, after saying so, when it no longer exists.</returns>
+    private async Task<Selection?> CaptureEntryAsync(string path)
+    {
+        var entryPath = Path.TrimEndingDirectorySeparator(path);
+        if (Path.GetDirectoryName(entryPath) is not { Length: > 0 } parent)
+            return null;
+        if (await Task.Run(() => ReadEntry(entryPath)) is not { } entry)
+        {
+            await showFailure(Strings.Format("panel", "source_changed", Path.GetFileName(entryPath)));
+            return null;
+        }
+        var folder = new FolderReference(parent);
+        return new Selection(folder, [entry], entry.Attributes, [new SourceFolder(folder, [entry])]);
     }
 
     /// <summary>
@@ -431,9 +477,17 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     }
 
     /// <summary>Copies the panel's selection into its own folder, as Total Commander's Shift+F5 does: the question offers
-    /// a single entry's name to change, and a name left as it is gets a number.</summary>
-    internal Task CopyToSameFolderAsync(Tab tab) => RequestAsync(tab,
-        (selection, token) => PrepareTransferAsync(selection, FileOperationKind.Copy, selection.Folder.Path, token));
+    /// a single entry's name to change, and a name left as it is gets a number. Search results copy within the one folder
+    /// that holds them.</summary>
+    internal Task CopyToSameFolderAsync(Tab tab) => RequestAsync(tab, async (selection, token) =>
+    {
+        if (selection.Sources.Length != 1)
+        {
+            await showFailure(Strings.Get("operations", "one_folder_only"));
+            return null;
+        }
+        return await PrepareTransferAsync(selection, FileOperationKind.Copy, selection.Folder.Path, token);
+    });
 
     /// <summary>
     /// Starts one Copy or Move of entries named by path into <paramref name="destination"/>, from whatever
@@ -494,12 +548,15 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     internal Task<RenameReport?> UndoRenameAsync(RenameReport report, string folder) =>
         RunRenameAsync(session => session.UndoRename(report, _closing.Token), folder);
 
+    /// <summary>Runs a Multi-Rename batch or its Undo and publishes its report through <see cref="Renamed"/>.</summary>
     private async Task<RenameReport?> RunRenameAsync(Func<FileOperations, Operation<RenameProgress, RenameReport>> start,
         string folder)
     {
         if (await StartAsync(session => new RenameActivity(start(session)) { Source = folder }) is not var (activity, session))
             return null;
         await ObserveAsync(activity, session, [new FolderReference(folder)], _closing.Token);
+        if (activity.Report is { } report && !_closing.IsCancellationRequested)
+            Renamed?.Invoke(report);
         return activity.Report;
     }
 
@@ -739,29 +796,28 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         }
     }
 
-    private async Task RequestAsync(Tab tab, Func<Selection, CancellationToken, Task<OperationActivity?>> prepare)
+    private Task RequestAsync(Tab tab, Func<Selection, CancellationToken, Task<OperationActivity?>> prepare) =>
+        // An archive folder is read only; its commands that write are off, and this keeps a late request out.
+        tab.CaptureSelection() is { } captured && captured is not FolderSnapshot { Folder.Archive: not null }
+            ? RequestAsync(token => Capture(captured, token), prepare)
+            : Task.CompletedTask;
+
+    /// <param name="capture">Reads the entries to act on, off the window's thread.</param>
+    private async Task RequestAsync(Func<CancellationToken, Selection> capture,
+        Func<Selection, CancellationToken, Task<OperationActivity?>> prepare)
     {
         var token = _closing.Token;
-        if (token.IsCancellationRequested || _confirming || tab.CaptureSelection() is not { } captured)
-            return;
-        // These operations take one source folder; rows from below the panel's folder lie in many.
-        if (captured is not FolderSnapshot snapshot)
-        {
-            await showFailure(Strings.Get("operations", "one_folder_only"));
-            return;
-        }
-        // An archive folder is read only; its commands that write are off, and this keeps a late request out.
-        if (snapshot.Folder.Archive is not null)
+        if (token.IsCancellationRequested || _confirming)
             return;
 
-        var folder = snapshot.Folder.Listing.Reference;
+        Selection selection;
         OperationActivity? activity;
         _confirming = true;
         try
         {
             if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
                 return;
-            var selection = await Task.Run(() => Capture(folder, snapshot, token), token);
+            selection = await Task.Run(() => capture(token), token);
             if (token.IsCancellationRequested || selection.Entries.IsEmpty)
                 return;
             activity = await prepare(selection, token);
@@ -784,7 +840,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (activity is null || token.IsCancellationRequested)
             return;
         var session = (await opening).Operations;
-        await ObserveAsync(activity, session, [folder], token);
+        await ObserveAsync(activity, session, [.. selection.Sources.Select(static source => source.Folder)], token);
     }
 
     private async Task ObserveAsync(OperationActivity activity, FileOperations session, ImmutableArray<FolderReference> sources,
@@ -1168,19 +1224,33 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         }
     }
 
-    private static Selection Capture(FolderReference folder, FolderSnapshot snapshot, CancellationToken token)
+    /// <summary>The selected entries; rows of Find in folder, the branch view or duplicates are grouped by the folder that
+    /// holds each, and named from the folder that holds them all.</summary>
+    private static Selection Capture(PanelSnapshot snapshot, CancellationToken token)
     {
+        if (snapshot is not FolderSnapshot folders)
+        {
+            if (GroupResults((ResultSnapshot)snapshot, token) is not { Selection: var results })
+                return new(default, [], 0, []);
+            var common = SourceFolder.CommonFolder(results.Folders.Select(static source => source.Folder.Path));
+            return new(new FolderReference(common), results.Entries, results.Attributes, results.Folders);
+        }
+        var folder = folders.Folder.Listing.Reference;
         var entries = ImmutableArray.CreateBuilder<FolderEntry>();
         FileAttributes attributes = 0;
-        foreach (var row in snapshot.SelectedRows(token))
+        foreach (var row in folders.SelectedRows(token))
         {
             entries.Add(row.Entry);
             attributes |= row.Entry.Attributes;
         }
-        return new(folder, entries.ToImmutable(), attributes);
+        var selected = entries.ToImmutable();
+        return new(folder, selected, attributes, [new SourceFolder(folder, selected)]);
     }
 
-    private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes);
+    /// <param name="Folder">The folder that holds the entries; for rows of many folders, the folder that holds them all.</param>
+    /// <param name="Sources">The entries by the folder that holds each, each folder once.</param>
+    private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes,
+        ImmutableArray<SourceFolder> Sources);
 
     /// <param name="Size">The files' known total size, as the Delete question names it.</param>
     private sealed record ResultTargets(ResultSelection Selection, string? Size);

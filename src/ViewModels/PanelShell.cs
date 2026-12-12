@@ -84,7 +84,8 @@ internal sealed class PanelShell(Commander commander, Func<string, Task> showNot
             await showNotice(failure);
     }
 
-    private async Task ShowPropertiesAsync(IReadOnlyList<string> paths)
+    /// <summary>Shows one Properties sheet for the entries at <paramref name="paths"/>.</summary>
+    internal async Task ShowPropertiesAsync(IReadOnlyList<string> paths)
     {
         if (paths.Count == 0)
             return;

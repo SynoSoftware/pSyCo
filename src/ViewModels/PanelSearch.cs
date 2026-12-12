@@ -28,9 +28,13 @@ internal sealed class PanelSearch
     private readonly FileSearch? _files;
     private readonly Func<CancellationToken, Task<DuplicateFinding?>>? _findDuplicates;
     private readonly ReadCancellation _stop = new();
+    // Every row read, taken ones included, in the order read, so a row that comes back stands in its place.
     private readonly List<EntryRow> _found = [];
     private readonly List<EntryRow> _ordinary = [];
+    // The rows the list shows: the rows read, without the taken ones.
     private readonly HashSet<EntryRow> _held = [];
+    // The rows a Move or Delete took, by its operation. A row whose entry the ended operation left comes back.
+    private readonly Dictionary<EntryRow, OperationId> _taken = [];
 
     // Every path read, taken ones included, so a path that the index and the disk both name, or that an operation
     // took while the walk still runs, never comes back as a row.
@@ -114,16 +118,58 @@ internal sealed class PanelSearch
 
     /// <summary>
     /// Takes out the rows of the entries that operations took, so a moved or deleted file leaves the list without a
-    /// new search. A row stays out even where its operation later fails; a new search lists it again.
+    /// new search. When an operation ends, <see cref="ReturnLeftAsync"/> shows again, in its place, each row whose entry
+    /// it left where it was.
     /// </summary>
     internal void Take(IEnumerable<OperationFolders> started)
     {
-        HashSet<string> taken = new(started.SelectMany(static folders => folders.TakenPaths), StringComparer.OrdinalIgnoreCase);
-        if (taken.Count == 0 || _found.RemoveAll(row => taken.Contains(Path.Join(row.Folder, row.Name))) == 0)
+        var takenBefore = _taken.Count;
+        List<OperationActivity> ended = [];
+        foreach (var folders in started)
+        {
+            HashSet<string> taken = new(folders.TakenPaths, StringComparer.OrdinalIgnoreCase);
+            if (taken.Count == 0)
+                continue;
+            foreach (var row in _found)
+            {
+                if (_held.Contains(row) && taken.Contains(Path.Join(row.Folder, row.Name)))
+                    _taken[row] = folders.Activity.Id;
+            }
+            // An operation can end before its rows are taken, and then its end has passed without returning any.
+            if (folders.Activity.HasEnded)
+                ended.Add(folders.Activity);
+        }
+        if (_taken.Count == takenBefore)
             return;
 
         Reindex();
-        _ordinary.RemoveAll(row => !_held.Contains(row));
+        _rowsChanged = true;
+        Publish();
+        foreach (var activity in ended)
+            _ = Work.ObserveAsync(ReturnLeftAsync(activity.Id));
+    }
+
+    /// <summary>
+    /// Shows again, each in its place, the rows that <paramref name="operation"/> took and whose entries are still where
+    /// they were once it ended: the entries a Move or Delete refused, skipped or did not reach when stopped. The disk
+    /// answers for every kind of operation and outcome alike; it is read once for each such row, off the window's thread.
+    /// </summary>
+    internal async Task ReturnLeftAsync(OperationId operation)
+    {
+        EntryRow[] rows = [.. _taken.Where(item => item.Value == operation).Select(static item => item.Key)];
+        if (rows.Length == 0)
+            return;
+        var left = await Task.Run(() => Array.FindAll(rows, static row => Path.Exists(Path.Join(row.Folder, row.Name))));
+        var returned = false;
+        foreach (var row in left)
+        {
+            // A rename while the disk was read can have replaced the row.
+            if (_taken.TryGetValue(row, out var taker) && taker == operation)
+                returned |= _taken.Remove(row);
+        }
+        if (!returned)
+            return;
+        Reindex();
         _rowsChanged = true;
         Publish();
     }
@@ -137,22 +183,72 @@ internal sealed class PanelSearch
     {
         if (!_held.Contains(row))
             return null;
-        var renamed = row is DuplicateRow copy
-            ? new DuplicateRow(row.Entry with { Name = name }, row.Folder, row.Location, copy.Group)
-            : new FoundRow(row.Entry with { Name = name }, row.Folder, row.Location);
-        Dictionary<EntryRow, EntryRow> replaced = new() { [row] = renamed };
-        if (row.Entry.IsDirectory)
+        return Relocate([new RenamedPath(Path.Join(row.Folder, row.Name), Path.Join(row.Folder, name), row.Entry.IsDirectory)])
+            .GetValueOrDefault(row, row);
+    }
+
+    /// <summary>
+    /// Gives the rows the names their entries have after a Multi-Rename batch or its Undo, so each row keeps naming its
+    /// own entry, also through a swap and a name the batch left behind. A row whose entry was not renamed is left alone.
+    /// </summary>
+    /// <param name="renames">Each rename on the disk, in the order it was made.</param>
+    internal void Rename(IEnumerable<RenamedPath> renames) => Relocate([.. renames]);
+
+    /// <summary>Follows each row through the renames in the order they were made, as the disk saw them, and publishes the
+    /// rows once.</summary>
+    /// <returns>Each moved row and the row that replaced it.</returns>
+    private Dictionary<EntryRow, EntryRow> Relocate(IReadOnlyList<RenamedPath> renames)
+    {
+        // Only a row in the folder of a renamed entry, or below a renamed folder, can move, so only those rows get a path.
+        HashSet<string> parents = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> folders = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var rename in renames)
         {
-            var before = Path.Join(row.Folder, row.Name);
-            var after = Path.Join(row.Folder, name);
-            foreach (var below in _found)
+            parents.Add(Path.GetDirectoryName(rename.From) ?? rename.From);
+            if (rename.IsDirectory)
+                folders.Add(rename.From);
+        }
+        var renamedFolders = folders.GetAlternateLookup<ReadOnlySpan<char>>();
+        Dictionary<EntryRow, string> before = [];
+        // Each reached row by the path its entry has as the renames go by.
+        Dictionary<string, EntryRow> current = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in _found)
+        {
+            if (!parents.Contains(row.Folder) && (folders.Count == 0 || !IsBelowRenamed(row.Folder)))
+                continue;
+            var path = Path.Join(row.Folder, row.Name);
+            before[row] = path;
+            current[path] = row;
+        }
+        foreach (var rename in renames)
+        {
+            if (current.Remove(rename.From, out var renamed))
+                current[rename.To] = renamed;
+            if (!rename.IsDirectory)
+                continue;
+            var prefix = rename.From + '\\';
+            foreach (var path in current.Keys.Where(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray())
             {
-                if (!IsWithin(below.Folder, before))
-                    continue;
-                var folder = after + below.Folder[before.Length..];
-                replaced[below] = new FoundRow(below.Entry, folder, LocationOf(folder));
+                current.Remove(path, out var below);
+                current[rename.To + path[rename.From.Length..]] = below!;
             }
         }
+
+        Dictionary<EntryRow, EntryRow> replaced = [];
+        foreach (var (after, row) in current)
+        {
+            if (string.Equals(after, before[row], StringComparison.Ordinal))
+                continue;
+            var folder = Path.GetDirectoryName(after) ?? row.Folder;
+            var entry = row.Entry with { Name = Path.GetFileName(after) };
+            replaced[row] = row is DuplicateRow copy
+                ? new DuplicateRow(entry, folder, LocationOf(folder), copy.Group)
+                : new FoundRow(entry, folder, LocationOf(folder));
+            _paths.Add(after);
+        }
+        if (replaced.Count == 0)
+            return replaced;
+
         foreach (var rows in new[] { _found, _ordinary })
         {
             for (var index = 0; index < rows.Count; index++)
@@ -161,16 +257,30 @@ internal sealed class PanelSearch
                     rows[index] = replacement;
             }
         }
-        foreach (var replacement in replaced.Values)
-            _paths.Add(Path.Join(replacement.Folder, replacement.Name));
+        foreach (var (row, replacement) in replaced)
+        {
+            if (_taken.Remove(row, out var operation))
+                _taken[replacement] = operation;
+        }
         Reindex();
         _rowsChanged = true;
         Publish();
-        return renamed;
-    }
+        return replaced;
 
-    private static bool IsWithin(string folder, string path) =>
-        folder.StartsWith(path, StringComparison.OrdinalIgnoreCase) && (folder.Length == path.Length || folder[path.Length] == '\\');
+        // The folder or a folder above it was renamed; read without a new string.
+        bool IsBelowRenamed(string folder)
+        {
+            ReadOnlySpan<char> path = folder;
+            while (!renamedFolders.Contains(path))
+            {
+                var end = path.LastIndexOf('\\');
+                if (end <= 0)
+                    return false;
+                path = path[..end];
+            }
+            return true;
+        }
+    }
 
     private void Reindex()
     {
@@ -178,6 +288,8 @@ internal sealed class PanelSearch
         _folders.Clear();
         foreach (var row in _found)
         {
+            if (_taken.ContainsKey(row))
+                continue;
             _held.Add(row);
             _folders.Add(row.Folder);
         }
@@ -527,8 +639,9 @@ internal sealed class PanelSearch
         var rowsChanged = _rowsChanged;
         if (rowsChanged)
         {
-            _shown = _found.ToArray();
-            _shownOrdinary = _ordinary.Count == _found.Count ? _shown : _ordinary.ToArray();
+            _shown = _taken.Count == 0 ? _found.ToArray() : [.. _found.Where(_held.Contains)];
+            _shownOrdinary = _ordinary.Count == _found.Count ? _shown
+                : _taken.Count == 0 ? _ordinary.ToArray() : [.. _ordinary.Where(_held.Contains)];
             _rowsChanged = false;
         }
         Changed?.Invoke(rowsChanged);

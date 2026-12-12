@@ -73,6 +73,10 @@ public sealed record Preferences
     /// <summary>Switching to the window while Search shows selects the text of its box.</summary>
     public bool SelectQueryOnActivation { get; init; }
 
+    /// <summary>When Search's row menu shows each item; an item the dictionary does not name shows.</summary>
+    public ImmutableDictionary<SearchMenuItem, MenuItemVisibility> SearchMenu { get; init; } =
+        ImmutableDictionary<SearchMenuItem, MenuItemVisibility>.Empty;
+
     /// <summary>Select by mask also selects the folders whose names match; off, it leaves folders as they are.</summary>
     public bool MaskSelectsFolders { get; init; } = true;
 

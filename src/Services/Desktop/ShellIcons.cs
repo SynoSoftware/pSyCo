@@ -110,6 +110,7 @@ internal static class ShellIcons
             var index = type.Kind switch
             {
                 FileKind.Folder => StockIndex(StockFolder),
+                FileKind.OpenFolder => StockIndex(StockFolderOpen),
                 FileKind.NoExtension => StockIndex(StockNoAssociation),
                 _ => ExtensionIndex(type.Extension)
             };
@@ -246,6 +247,7 @@ internal static class ShellIcons
     private const uint StockSystemIconIndex = 0x4000;
     private const uint StockNoAssociation = 0;
     private const uint StockFolder = 3;
+    private const uint StockFolderOpen = 4;
     private const uint StockLink = 29;
     private const int ImageListLarge = 0;
     private const int ImageListSmall = 1;

@@ -1,8 +1,10 @@
 using Syno.Files;
 using Syno.SyCo;
+using Syno.SyCo.Commands;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
+using Windows.System;
 
 /// <summary>The folder tree in place of a panel, on real temporary folders: one cover at a time, the covered panel stays
 /// inactive, the tree follows the active panel, and closing the tree ends its reads and the panel move it waited for.</summary>
@@ -60,6 +62,79 @@ static class SeparateTreeChecks
                 "Closing the tree did not cancel the panel move the person's selection waited for.");
             await tree.LoadAsync(firstNode).WaitAsync(token);
             Check(firstNode.HasUnreadChildren, "A closed tree still read a folder.");
+        }
+        finally
+        {
+            separate.Follow(null);
+            commander.Close();
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The tree's own commands, on real temporary folders: a folder renamed from the tree shows its new name at once and
+    /// keeps the selection when the panel showed it; a folder created inside one shows at once; F8 in the tree runs the
+    /// panel's Delete command on the tree's folder, never on a drive's root; and a command that reads the panel's cursor
+    /// stays off while the tree has the keyboard.
+    /// </summary>
+    internal static async Task CheckFolderCommandsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeCommands-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var commander = new Commander(new ViewState { ActiveSide = Side.Left }, new Engine(new Folders(index: null)));
+        var separate = new SeparateTree(new Folders(index: null), () => commander.ShowHiddenFiles);
+        Task Refuse(string message) => throw new InvalidOperationException(message);
+        try
+        {
+            var old = Directory.CreateDirectory(Path.Join(root.FullName, "old")).FullName;
+            var renamed = Path.Join(root.FullName, "new");
+            var tab = commander.ActiveTab;
+            Check(await tab.NavigateAsync(old).WaitAsync(token), "The fixture folder did not open.");
+            separate.Follow(tab);
+            await WaitUntilAsync(() => SamePath(separate.Selected?.Path, old), token);
+
+            string? offered = null;
+            await separate.RenameAsync(old, prompt =>
+            {
+                offered = prompt.Source?.Name;
+                return Task.FromResult<string?>("new");
+            }, Refuse).WaitAsync(token);
+            var tree = separate.Tree!;
+            Check(offered == "old" && Directory.Exists(renamed) && tree.Find(old) is null && tree.Find(renamed) is not null &&
+                SamePath(separate.Selected?.Path, renamed),
+                "A folder renamed from the tree kept its old name there, or the tree lost the folder the panel showed.");
+
+            await separate.CreateFolderAsync(renamed, _ => Task.FromResult<string?>("inner"), Refuse).WaitAsync(token);
+            Check(tree.Find(Path.Join(renamed, "inner")) is not null, "A folder created from the tree did not show in it.");
+
+            Check(await tab.NavigateAsync(root.FullName).WaitAsync(token), "The fixture's root did not open.");
+            tab.SetMarksAndFocus([], tab.Rows.Single(static row => row.Name == "new"));
+            string? deleted = null;
+            var model = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null),
+                requestDelete: _ => throw new InvalidOperationException("F8 in the tree acted on the panel."),
+                actions: new CommandActions
+                {
+                    DeleteTarget = path =>
+                    {
+                        deleted = path;
+                        return Task.CompletedTask;
+                    },
+                });
+            var target = new CommandTarget(renamed);
+            var delete = model.Commands.Resolve(new(VirtualKey.F8), editingText: false, target);
+            delete?.Execute(target);
+            Check(delete?.Id == CommandId.Delete && deleted == renamed,
+                "F8 in the folder tree did not run Delete on the tree's folder.");
+            Check(model.Commands.Resolve(new(VirtualKey.F8), editingText: false) is { Id: CommandId.Delete } &&
+                model.Commands.Resolve(new(VirtualKey.F8), editingText: false, CommandTarget.NoFolder) is null &&
+                model.Commands.Resolve(new(VirtualKey.F2), editingText: false, CommandTarget.NoFolder) is null,
+                "F8 in the tree deletes the panel's files: the keyboard was in the tree on no folder.");
+            Check(model.Commands.Resolve(new(VirtualKey.F8), editingText: false, new CommandTarget(Path.GetPathRoot(renamed)!)) is null,
+                "F8 on a drive in the folder tree offered to delete the drive or acted on the panel.");
+            Check(model.Commands.Resolve(new(VirtualKey.F2), editingText: false) is { Id: CommandId.Rename } &&
+                model.Commands.Resolve(new(VirtualKey.F2), editingText: false, target) is null,
+                "A command without an act for the tree's folder acted on the panel's cursor while the tree had the keyboard.");
         }
         finally
         {

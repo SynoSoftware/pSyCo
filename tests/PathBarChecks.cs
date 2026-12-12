@@ -28,8 +28,9 @@ static class PathBarChecks
                 "A segment's menu did not list the first subfolders by name and count the hidden-free rest, or listed a file.");
             var all = await engine.ReadSubfoldersAsync(root.FullName, null, showHiddenFiles: true, limit: 10, deadline.Token);
             Check(all is { Total: 4 } && all.Names.Contains("hidden"), "A segment's menu left out a hidden folder the panel shows.");
-            Check(await engine.ReadSubfoldersAsync(Path.Join(root.FullName, "missing"), null, false, 10, deadline.Token) is null,
-                "A folder that cannot be read gave an empty menu instead of saying so.");
+            Check(await engine.ReadSubfoldersAsync(Path.Join(root.FullName, "missing"), null, false, 10, deadline.Token)
+                    is { Total: 0, IsComplete: false, Failure: not null },
+                "A folder that cannot be read gave an empty menu instead of saying why.");
 
             var zip = Path.Join(root.FullName, "photos.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))

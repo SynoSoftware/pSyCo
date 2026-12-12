@@ -29,10 +29,11 @@ public sealed partial class FolderPanel : UserControl
     private bool _summaryRecountQueued;
     private bool _isShown = true;
     private VirtualKey _lastKey;
+    // The cursor's row before a plain Up reached the table; null for any other key.
+    private object? _upFrom;
     private MenuFlyoutItem? _driveStatus;
     private MenuFlyout? _placesMenu;
     private PanelSearch? _shownSearch;
-    private EntrySort? _folderSort;
     private Side? _side;
     private bool _isActive;
     // The language the panel's text is in, so loading again rewords the rows only after a change of language.
@@ -109,6 +110,17 @@ public sealed partial class FolderPanel : UserControl
                 ShowSubfolders(segment, item);
             }
         };
+        // The chevron after a segment opens its subfolders, as in Explorer. The template's chevron is a plain text block
+        // beside the segment's button, so the bar sees its tap and the item does nothing with it.
+        PathBar.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, args) =>
+        {
+            if (args.OriginalSource is TextBlock { Name: "PART_ChevronTextBlock" } chevron && SegmentItem(chevron) is { } item &&
+                SegmentOf(item) is { } segment)
+            {
+                args.Handled = true;
+                ShowSubfolders(segment, chevron);
+            }
+        }), true);
         // A click right of the last segment edits the path, as in Explorer.
         PathArea.Tapped += (_, args) =>
         {
@@ -128,16 +140,29 @@ public sealed partial class FolderPanel : UserControl
         };
         Listing.SelectionChanged += (_, selection) =>
         {
-            tab.SetMarksAndFocus(selection.Items, selection.Current as EntryRow);
+            tab.SetMarksAndFocus(selection.Items, IsOnParentRow ? null : selection.Current as EntryRow);
             _summary.SetMarks(selection.Items);
             ShowSummary();
         };
         StopSizing.Click += (_, _) => tab.StopMeasuring();
         Listing.RealizedItemsChanged += (_, items) => ObserveVisibleRows(items);
         Listing.PreviewKeyDown += OnListKeyDown;
+        // The table marks Up handled even on its first row, so only the cursor that stayed shows that Up reached the top.
+        Listing.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnListKeyHandled), true);
+        // On `..` the cursor is on no entry, so the commands that need one are off, as in an empty folder; marks stay.
+        Listing.GotFocus += (_, _) => tab.SetMarksAndFocus(Listing.Selection.Items, Listing.Selection.Current as EntryRow);
+        ParentRow.GotFocus += (_, _) => tab.SetMarksAndFocus(Listing.Selection.Items, null);
+        ParentRow.Tapped += (_, _) => ParentRow.Focus(FocusState.Pointer);
+        ParentRow.DoubleTapped += (_, _) => GoUp();
+        ParentRow.KeyDown += OnParentRowKeyDown;
+        ParentRow.CharacterReceived += OnCharacter;
+        Services.Desktop.FileIcons.SetFileType(ParentIcon, FileType.OpenFolder);
         FileDragSource.Attach(Listing, DragPaths);
-        FolderDropTarget.Attach(tab, Listing, ListingFrame, DropHighlight,
-            (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder));
+        Action<FileOperationKind, IReadOnlyList<string>, string> drop = (kind, paths, folder) => FilesDropped?.Invoke(kind, paths, folder);
+        FolderDropTarget.Attach(Listing, ListingFrame, DropHighlight, ListingDropAt, drop, scrolls: true);
+        FolderDropTarget.Attach(PathBar, PathArea, PathDropHighlight, SegmentDropAt, drop);
+        FolderDropTarget.Attach(ParentRow, ListingFrame, DropHighlight,
+            source => new(_tab.HasParentFolder ? _tab.Parent : null, ParentRow), drop);
         DriveMenu.Opening += (_, _) => OpenDriveMenu();
         DriveMenu.Closed += (_, _) => _driveStatus = null;
         Loaded += (sender, args) =>
@@ -202,8 +227,18 @@ public sealed partial class FolderPanel : UserControl
     /// <summary>The listing's empty area asks for the folder's menu, at a point of the listing or, from the keyboard, at the listing.</summary>
     internal event Action<FrameworkElement, Windows.Foundation.Point?>? FolderAreaMenuRequested;
 
-    /// <summary>Files dropped on the listing are to be copied or moved into the folder.</summary>
+    /// <summary>Files dropped on the listing or the path bar are to be copied or moved into the folder.</summary>
     internal event Action<FileOperationKind, IReadOnlyList<string>, string>? FilesDropped;
+
+    /// <summary>A drop on the listing goes into the folder row under the pointer, else into the panel's folder.</summary>
+    private DropPoint ListingDropAt(DependencyObject? source) =>
+        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Listing) is { DataContext: EntryRow { Entry.IsDirectory: true } row } element
+            ? new(System.IO.Path.Join(row.Folder, row.Name), element)
+            : new(_tab.HasFolder ? _tab.Path : null, null);
+
+    /// <summary>A drop on a segment of the path bar goes into that segment's folder.</summary>
+    private DropPoint SegmentDropAt(DependencyObject? source) =>
+        source is not null && SegmentItem(source) is { } item && SegmentOf(item) is { } segment ? new(segment.Path, item) : default;
     internal Tab Tab => _tab;
 
     /// <summary>A drag carries the entries the file commands act on, when the pressed row is among them.</summary>
@@ -389,14 +424,23 @@ public sealed partial class FolderPanel : UserControl
     /// <summary>
     /// Opens the menu of a segment's subfolders, to jump to a sibling of the folder on the path. The menu shows at
     /// once and fills when the read ends, so a slow share never holds the window; closing the menu cancels the read.
+    /// The root's menu lists the drives above its subfolders, so the path bar also changes the drive.
     /// </summary>
     private void ShowSubfolders(PathSegment segment, FrameworkElement target)
     {
         _placesMenu?.Hide();
         var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        var read = new CancellationTokenSource();
+        var index = Array.IndexOf(_segments, segment);
+        if (index == 0)
+        {
+            var drives = new MenuFlyoutItem { Text = Strings.Get("panel", "finding_drives"), IsEnabled = false };
+            menu.Items.Add(drives);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            _ = Work.ObserveAsync(FillDrivesAsync(menu.Items, drives, OpenFromPathBar, () => !read.IsCancellationRequested));
+        }
         var status = new MenuFlyoutItem { Text = Strings.Get("panel", "reading_folders"), IsEnabled = false };
         menu.Items.Add(status);
-        var read = new CancellationTokenSource();
         _placesMenu = menu;
         menu.Closed += (_, _) =>
         {
@@ -404,7 +448,6 @@ public sealed partial class FolderPanel : UserControl
             if (_placesMenu == menu)
                 _placesMenu = null;
         };
-        var index = Array.IndexOf(_segments, segment);
         var onPath = index >= 0 && index + 1 < _segments.Length ? _segments[index + 1].Name : null;
         menu.ShowAt(target);
         _ = Work.ObserveAsync(FillSubfoldersAsync(menu, status, segment.Path, onPath, read.Token));
@@ -413,7 +456,7 @@ public sealed partial class FolderPanel : UserControl
     private async Task FillSubfoldersAsync(MenuFlyout menu, MenuFlyoutItem status, string folder, string? onPath,
         CancellationToken cancellationToken)
     {
-        SubfolderNames? found;
+        SubfolderNames found;
         try
         {
             found = await _tab.ReadSubfoldersAsync(folder, SubfolderLimit, cancellationToken);
@@ -424,14 +467,11 @@ public sealed partial class FolderPanel : UserControl
         }
         if (cancellationToken.IsCancellationRequested)
             return;
-        if (found is null)
-        {
-            status.Text = Strings.Get("panel", "folder_unreadable");
-            return;
-        }
         if (found.Total == 0)
         {
-            status.Text = found.IsComplete ? Strings.Get("panel", "no_folders") : Strings.Get("panel", "some_unreadable");
+            status.Text = found.IsComplete ? Strings.Get("panel", "no_folders")
+                : found.Failure is { } unreadable ? Strings.Format("panel", "folder_unreadable_reason", ViewerDocument.Describe(unreadable))
+                : Strings.Get("panel", "folder_unreadable");
             return;
         }
 
@@ -453,7 +493,13 @@ public sealed partial class FolderPanel : UserControl
                 Text = Strings.Format("panel", "more_folders", found.Total - found.Names.Length), IsEnabled = false
             });
         if (!found.IsComplete)
-            menu.Items.Add(new MenuFlyoutItem { Text = Strings.Get("panel", "some_unreadable"), IsEnabled = false });
+            menu.Items.Add(new MenuFlyoutItem
+            {
+                Text = found.Failure is { } stopped
+                    ? Strings.Format("panel", "some_unreadable_reason", ViewerDocument.Describe(stopped))
+                    : Strings.Get("panel", "some_unreadable"),
+                IsEnabled = false
+            });
     }
 
     private bool IsFocusWithin(UIElement area) =>
@@ -522,8 +568,6 @@ public sealed partial class FolderPanel : UserControl
         var grouped = search is { Kind: PanelSearchKind.Duplicates };
         if (searching == wasSearching && grouped == wasGrouped)
             return;
-        if (grouped)
-            _folderSort = _tab.Sort;
         var layout = Listing.Layout;
         var shown = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal)
         {
@@ -534,7 +578,8 @@ public sealed partial class FolderPanel : UserControl
         if (grouped)
             Listing.Sort = new Syno.TableView.Sort(GroupColumn, SortDirection.Ascending);
         else if (wasGrouped)
-            Listing.Sort = _folderSort is { } sort
+            // The tab gave back the folder's own order before it told the panel that duplicates no longer show.
+            Listing.Sort = _tab.Sort is { } sort
                 ? new Syno.TableView.Sort(ColumnOf(sort.Column), sort.Descending ? SortDirection.Descending : SortDirection.Ascending)
                 : null;
     }
@@ -617,8 +662,57 @@ public sealed partial class FolderPanel : UserControl
         Listing.Selection = new(Listing.Selection.Items, row);
         // Setting the cursor does not move keyboard focus, and a reveal can arrive after the
         // table has placed focus on another row of the new listing.
-        if (IsFocusWithin(Listing))
+        if (IsFocusWithin(Listing) || IsOnParentRow)
             FocusListing();
+    }
+
+    private bool IsOnParentRow => ParentRow.FocusState != FocusState.Unfocused;
+
+    /// <summary>Shows `..` above the entries while the folder has a parent; a cursor on it moves to the entries as it hides.</summary>
+    private void ShowParentRow()
+    {
+        var shown = _tab.HasParentFolder;
+        if (!shown && IsOnParentRow)
+            FocusListing();
+        ParentRow.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void FocusParentRow() => ParentRow.Focus(FocusState.Keyboard);
+
+    private void GoUp() => _ = Work.ObserveAsync(_tab.UpAsync());
+
+    /// <summary>
+    /// The keys on `..`, as in Total Commander: Enter, Backspace and Ctrl+PgUp go up; Down and PgDn go to the first entry,
+    /// End to the last. Nothing marks it. Other keys reach the panel's owner as the listing's keys do.
+    /// </summary>
+    private void OnParentRowKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        var control = IsDown(VirtualKey.Control);
+        if (IsDown(VirtualKey.Menu))
+        {
+            ListKeyDown?.Invoke(this, args);
+            return;
+        }
+        if ((args.Key is VirtualKey.Enter or VirtualKey.Back && !control) || (args.Key == VirtualKey.PageUp && control))
+            GoUp();
+        else if (args.Key is VirtualKey.Down or VirtualKey.PageDown or VirtualKey.End && !control)
+            ShowCursor(_tab.QuickSearch.Edge(first: args.Key != VirtualKey.End));
+        else if (args.Key is not (VirtualKey.Up or VirtualKey.Home or VirtualKey.Space))
+        {
+            ListKeyDown?.Invoke(this, args);
+            return;
+        }
+        args.Handled = true;
+    }
+
+    /// <summary>Up that left the cursor on the listing's first row goes on to `..`.</summary>
+    private void OnListKeyHandled(object sender, KeyRoutedEventArgs args)
+    {
+        var from = _upFrom;
+        _upFrom = null;
+        if (args.Key == VirtualKey.Up && from is not null && ReferenceEquals(Listing.Selection.Current, from) &&
+            _tab.HasParentFolder)
+            FocusParentRow();
     }
 
     private void OpenEntry(object? sender, ItemInvokedEventArgs args)
@@ -635,7 +729,7 @@ public sealed partial class FolderPanel : UserControl
         if (goesUp && (_tab.Search is not null || _tab.Parent is { Length: > 0 }))
         {
             args.Handled = true;
-            _ = Work.ObserveAsync(_tab.UpAsync());
+            GoUp();
             return;
         }
         // Ctrl+PgDn opens the file as an archive by its content, as in Total Commander; the table would take it as a page move.
@@ -646,6 +740,14 @@ public sealed partial class FolderPanel : UserControl
             _ = Work.ObserveAsync(_tab.OpenAsArchiveAsync(row));
             return;
         }
+        var plain = !IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu);
+        if (args.Key == VirtualKey.Home && plain && _tab.HasParentFolder)
+        {
+            args.Handled = true;
+            FocusParentRow();
+            return;
+        }
+        _upFrom = args.Key == VirtualKey.Up && plain ? Listing.Selection.Current : null;
         ListKeyDown?.Invoke(this, args);
     }
 
@@ -659,14 +761,17 @@ public sealed partial class FolderPanel : UserControl
             case nameof(Tab.Path):
                 PathBox.Text = _tab.Path;
                 ShowSegments();
+                ShowParentRow();
                 break;
             case nameof(Tab.Rows):
                 Listing.ItemsSource = _tab.Rows;
+                ShowParentRow();
                 _summary.SetRows(_tab.Rows, _tab.HiddenCount, _tab.Filter);
                 _summary.SetMarks(Listing.Selection.Items);
                 ShowSummary();
                 break;
             case nameof(Tab.Search):
+                ShowParentRow();
                 ShowSearch();
                 ShowSummary();
                 ShowStatus();
@@ -798,10 +903,16 @@ public sealed partial class FolderPanel : UserControl
             if (accessKey++ == ViewState.RecentLimit)
                 break;
         }
-        _ = Work.ObserveAsync(FillDrivesAsync(status));
+        _ = Work.ObserveAsync(FillDrivesAsync(DriveMenu.Items, status,
+            drive => _ = Work.ObserveAsync(_tab.NavigateAsync(drive)), () => _driveStatus == status));
     }
 
-    private async Task FillDrivesAsync(MenuFlyoutItem status)
+    /// <summary>
+    /// The one drive list, for the drive menu and the path bar's root: it replaces <paramref name="status"/> with an
+    /// item per drive, or says why there is none. A list read after its menu closed is dropped.
+    /// </summary>
+    private async Task FillDrivesAsync(IList<MenuFlyoutItemBase> items, MenuFlyoutItem status, Action<string> open,
+        Func<bool> isOpen)
     {
         string[] drives;
         try
@@ -810,11 +921,11 @@ public sealed partial class FolderPanel : UserControl
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            if (_driveStatus == status)
+            if (isOpen())
                 status.Text = Strings.Get("panel", "drives_failed");
             return;
         }
-        if (_driveStatus != status)
+        if (!isOpen())
             return;
         if (drives.Length == 0)
         {
@@ -823,19 +934,19 @@ public sealed partial class FolderPanel : UserControl
         }
 
         var root = _tab.Root;
-        for (var index = 0; index < drives.Length; index++)
+        var at = items.IndexOf(status);
+        foreach (var drive in drives)
         {
-            var drive = drives[index];
-            var item = FolderItem(drive);
+            var item = ActionItem(drive, () => open(drive));
             item.AccessKey = drive[..1];
             if (string.Equals(root, drive, StringComparison.OrdinalIgnoreCase))
             {
                 item.Icon = new SymbolIcon(Symbol.Accept);
                 AutomationProperties.SetItemStatus(item, Strings.Get("panel", "current_drive"));
             }
-            DriveMenu.Items.Insert(index, item);
+            items.Insert(at++, item);
         }
-        DriveMenu.Items.Remove(status);
+        items.Remove(status);
     }
 
     private MenuFlyoutItem FolderItem(string path) =>

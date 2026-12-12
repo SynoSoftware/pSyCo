@@ -70,23 +70,26 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     private bool _isClosed;
 
     internal Search(FileSearch files, Func<string, Task> showInCommander, Operations? operations = null,
-        SearchFilterPane? filterPane = null)
-        : this(new FileSearchSource(files), showInCommander, operations, filterPane) { }
+        SearchFilterPane? filterPane = null, IndexHealth? index = null)
+        : this(new FileSearchSource(files), showInCommander, operations, filterPane, index) { }
 
     /// <param name="operations">The window's file operations; null leaves Copy to folder, Move to folder and Delete out.</param>
     /// <param name="filterPane">The filter pane as the last run kept it; null starts it hidden and clear.</param>
+    /// <param name="index">The index service's state, whose volumes the Location list names; null lists no volume.</param>
     internal Search(IResultSource source, Func<string, Task> showInCommander, Operations? operations = null,
-        SearchFilterPane? filterPane = null)
+        SearchFilterPane? filterPane = null, IndexHealth? index = null)
     {
         _source = source;
         _showInCommander = showInCommander;
         _operations = operations;
+        _index = index;
         if (filterPane is not null)
         {
             _filters = _savedFilters = filterPane.Filters;
             _latestFolders = filterPane.LatestFolders;
             _isFilterPaneOpen = filterPane.IsOpen;
         }
+        FollowVolumes();
         Strings.Changed += ApplyText;
         if (ListsEverythingWhenEmpty && _filters.IsClear)
             _ = Work.ObserveAsync(CatchUpAsync());
@@ -392,9 +395,9 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             return;
         }
         StartTicks();
+        FollowVolumes();
         _ = Work.ObserveAsync(CatchUpAsync());
         _ = Work.ObserveAsync(ReadWindowsAsync());
-        _ = Work.ObserveAsync(ReadVolumesAsync());
     }
 
     /// <summary>Cancels every search, read and export, and stops observing file operations. Nothing is
@@ -434,7 +437,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         request?.Cancel();
         _ticks?.Cancel();
         _ticks = null;
-        StopVolumeRead();
+        FollowVolumes();
         _answer?.StopReading();
         if (_isSearching)
         {

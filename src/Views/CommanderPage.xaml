@@ -25,6 +25,12 @@
                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('tabs', 'right_strip'), Mode=OneWay}"
                      TabWidthMode="SizeToContent" CloseButtonOverlayMode="OnPointerOver" IsAddTabButtonVisible="False"
                      CanReorderTabs="True" CanDragTabs="True" AllowDropTabs="True" />
+            <Border x:Name="LeftTabsDropHighlight" Visibility="Collapsed" IsHitTestVisible="False"
+                    BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}" />
+            <Border x:Name="RightTabsDropHighlight" Grid.Column="2" Visibility="Collapsed" IsHitTestVisible="False"
+                    BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource ControlCornerRadius}" />
             <Border x:Name="TreePane" Grid.RowSpan="2" Visibility="Collapsed" Padding="4" BorderThickness="1"
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"

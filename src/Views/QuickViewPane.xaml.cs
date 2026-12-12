@@ -1,12 +1,15 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.Storage;
+using Windows.Storage.Streams;
+using Windows.System;
 
 namespace Syno.SyCo.Views;
 
@@ -26,6 +29,9 @@ public sealed partial class QuickViewPane : UserControl
     // The host names the pane in its heading; false while the pane is Quick View, which names itself.
     private readonly bool _hostNamed;
     private bool _isWide;
+    private InspectorPreview? _shown;
+    // Cancels the render of the PDF page that shows when another preview or page replaces it.
+    private CancellationTokenSource? _pageRender;
 
     /// <param name="caption">The pane's name in its heading, with <paramref name="keys"/> as its tooltip; null for Quick
     /// View's own. A host that names the pane names it again through <see cref="ShowCaption"/> when the language changes.</param>
@@ -44,6 +50,9 @@ public sealed partial class QuickViewPane : UserControl
         Unloaded += (sender, args) => Strings.Changed -= ApplyText;
         inspector.PropertyChanged += OnInspectorChanged;
         OpenButton.Click += (_, _) => _ = Work.ObserveAsync(inspector.OpenAsync());
+        StoreButton.Click += (_, _) => _ = Work.ObserveAsync(inspector.OpenStoreAsync());
+        PictureFrame.KeyDown += OnPictureKey;
+        PictureFrame.PointerPressed += (_, _) => PictureFrame.Focus(FocusState.Pointer);
         Heading.Text = inspector.Title;
         Details.ItemsSource = inspector.Facts.ToArray();
         Status.Text = inspector.Status;
@@ -88,8 +97,11 @@ public sealed partial class QuickViewPane : UserControl
         if (!_hostNamed)
             ShowCaption(Strings.Caption(CommandId.QuickView), Strings.Get("quick_view", "keys"));
         _inspector.RefreshText();
+        NamePage(_inspector.Preview);
         if (_inspector.Preview is InspectorPreview.Message message)
             MessageText.Text = message.Text;
+        else if (_inspector.Preview is InspectorPreview.Names names)
+            PageText.Text = names.Text;
     }
 
     /// <summary>Puts the keyboard on the pane's first control, so the page scrolls by keys; false when it has none.</summary>
@@ -118,11 +130,20 @@ public sealed partial class QuickViewPane : UserControl
     private void ShowPreview()
     {
         var preview = _inspector.Preview;
-        PageScroller.Visibility = Shows(preview is InspectorPreview.Page);
-        Picture.Visibility = Shows(preview is InspectorPreview.Picture);
+        var wasNames = _shown is InspectorPreview.Names;
+        // Another page of the same PDF keeps the shown one until it is rendered, so stepping does not flash.
+        var samePdf = _shown is InspectorPreview.Pages before && preview is InspectorPreview.Pages after &&
+            ReferenceEquals(before.Document, after.Document);
+        _shown = preview;
+        // Not disposed: the render may still read its token, and a source without a timer holds nothing.
+        _pageRender?.Cancel();
+        _pageRender = null;
+        PageScroller.Visibility = Shows(preview is InspectorPreview.Page or InspectorPreview.Names);
+        PictureFrame.Visibility = Shows(preview is InspectorPreview.Picture or InspectorPreview.Pages);
         Message.Visibility = Shows(preview is InspectorPreview.Message);
-        Picture.Source = null;
-        PageText.Text = string.Empty;
+        if (!samePdf)
+            Picture.Source = null;
+        NamePage(preview);
 
         switch (preview)
         {
@@ -130,15 +151,36 @@ public sealed partial class QuickViewPane : UserControl
                 PageText.Text = page.Text;
                 PageScroller.ChangeView(0, 0, null, disableAnimation: true);
                 break;
+            case InspectorPreview.Names names:
+                PageText.Text = names.Text;
+                // A change of the marks keeps the place in the list the person scrolled to.
+                if (!wasNames)
+                    PageScroller.ChangeView(0, 0, null, disableAnimation: true);
+                break;
             case InspectorPreview.Picture picture:
+                PageText.Text = string.Empty;
                 _ = Work.ObserveAsync(ShowPictureAsync(picture));
                 break;
+            case InspectorPreview.Pages pages:
+                PageText.Text = string.Empty;
+                _pageRender = new CancellationTokenSource();
+                _ = Work.ObserveAsync(ShowPdfPageAsync(pages, _pageRender.Token));
+                break;
             case InspectorPreview.Message message:
+                PageText.Text = string.Empty;
                 MessageText.Text = message.Text;
                 OpenButton.Visibility = Shows(message.CanOpen);
+                StoreButton.Visibility = Shows(message.Note is InspectorNote.NoCodec);
+                MessageButtons.Visibility = Shows(message.CanOpen || message.Note is InspectorNote.NoCodec);
+                break;
+            default:
+                PageText.Text = string.Empty;
                 break;
         }
     }
+
+    private void NamePage(InspectorPreview? preview) => AutomationProperties.SetName(PageScroller,
+        preview is InspectorPreview.Names ? Strings.Get("quick_view", "marked_names") : Strings.Get("quick_view", "page"));
 
     /// <summary>Opens and decodes the image without the window's thread waiting, at the stage's width.</summary>
     private async Task ShowPictureAsync(InspectorPreview.Picture picture)
@@ -149,21 +191,78 @@ public sealed partial class QuickViewPane : UserControl
             DecodePixelWidth = Stage.ActualWidth > PictureMargin
                 ? (int)Math.Ceiling(Stage.ActualWidth - PictureMargin) : FallbackDecodeWidth,
         };
+        IRandomAccessStreamWithContentType stream;
         try
         {
             var file = await StorageFile.GetFileFromPathAsync(picture.Path);
-            using var stream = await file.OpenReadAsync();
-            if (!ReferenceEquals(_inspector.Preview, picture))
-                return;
-            await bitmap.SetSourceAsync(stream);
+            stream = await file.OpenReadAsync();
         }
         catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
         {
-            _inspector.ReportPictureFailure(picture, ViewerDocument.Describe(error));
+            _inspector.ReportPictureFailure(picture, ViewerDocument.Describe(error), decodeError: null);
             return;
+        }
+        using (stream)
+        {
+            if (!ReferenceEquals(_inspector.Preview, picture))
+                return;
+            try
+            {
+                await bitmap.SetSourceAsync(stream);
+            }
+            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                _inspector.ReportPictureFailure(picture, ViewerDocument.Describe(error),
+                    error is COMException ? error.HResult : null);
+                return;
+            }
         }
         if (ReferenceEquals(_inspector.Preview, picture))
             Picture.Source = bitmap;
+    }
+
+    /// <summary>Renders the PDF page off the window's thread to fit the stage in physical pixels, then shows it unless
+    /// another preview or page replaced it.</summary>
+    private async Task ShowPdfPageAsync(InspectorPreview.Pages pages, CancellationToken token)
+    {
+        var scale = XamlRoot?.RasterizationScale ?? 1;
+        var width = (Stage.ActualWidth > PictureMargin ? Stage.ActualWidth - PictureMargin : FallbackDecodeWidth) * scale;
+        var height = (Stage.ActualHeight > PictureMargin ? Stage.ActualHeight - PictureMargin : FallbackDecodeWidth) * scale;
+        var bitmap = new BitmapImage();
+        try
+        {
+            var png = await Task.Run(() => pages.Document.RenderAsync(pages.Index, width, height, token), token);
+            if (png is null || !ReferenceEquals(_inspector.Preview, pages))
+                return;
+            using var stream = new MemoryStream(png, writable: false).AsRandomAccessStream();
+            await bitmap.SetSourceAsync(stream);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error) when (error is COMException or IOException or ArgumentException)
+        {
+            _inspector.ReportPageFailure(pages, ViewerDocument.Describe(error));
+            return;
+        }
+        if (ReferenceEquals(_inspector.Preview, pages))
+            Picture.Source = bitmap;
+    }
+
+    /// <summary>Page Down and Page Up step through a PDF's pages; Home and End go to its first and last.</summary>
+    private void OnPictureKey(object sender, KeyRoutedEventArgs args)
+    {
+        var step = args.Key switch
+        {
+            VirtualKey.PageDown => 1,
+            VirtualKey.PageUp => -1,
+            VirtualKey.Home => int.MinValue,
+            VirtualKey.End => int.MaxValue,
+            _ => 0
+        };
+        if (step != 0)
+            args.Handled = _inspector.StepPage(step);
     }
 
     /// <summary>In a pane much wider than tall, as below the Search results, the facts stand beside the preview.</summary>

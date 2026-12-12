@@ -128,6 +128,12 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     bool IInspectorSource.IsInArchive => Archive is not null;
     string IInspectorSource.DescribeMarks(IReadOnlyList<object> marks) => PanelSummary.Describe(PanelSummary.Tally.Of(marks), default);
     internal string? Parent => _visit is null ? null : System.IO.Path.GetDirectoryName(Path);
+
+    /// <summary>
+    /// Whether the panel shows its `..` line, which <see cref="UpAsync"/> follows: a folder that has a parent, which a
+    /// drive's or a share's root has not. An archive's root has one, its archive's folder. Results never show it.
+    /// </summary>
+    internal bool HasParentFolder => _search is null && Parent is { Length: > 0 };
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
 
     /// <summary>The name the person gave the tab; null shows its folder's name.</summary>
@@ -280,9 +286,17 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
         if (_visit is not { } visit || !CanAddress(row))
             return;
-        if (visit.Folder.Archive is { } archive)
+        // Inside an archive, an archive file shows its content as Enter shows it on disk; one that holds something else
+        // says so in the status line, because opening it with its program would need a second copy.
+        if (visit.Folder.Archive is { } archive && !ArchiveNames.Opens(row.Name))
         {
             await OpenArchiveFileAsync(visit, archive, row);
+            return;
+        }
+        if (visit.Folder.Archive is not null)
+        {
+            await NavigateAsync(new FolderLocation(System.IO.Path.Combine(Path, row.Name)) { OpensArchive = ArchiveRequest.ByContent },
+                historyIndex: null);
             return;
         }
         if (ArchiveNames.Opens(row.Name))
@@ -300,10 +314,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     }
 
     /// <summary>Opens a file of the folder as an archive by its content, whatever its extension, as Ctrl+PgDn does in Total
-    /// Commander. A folder, a result or a file inside an archive opens as Enter opens it.</summary>
+    /// Commander, also inside an archive. A folder or a result opens as Enter opens it.</summary>
     internal async Task OpenAsArchiveAsync(EntryRow row)
     {
-        if (_search is not null || row.Entry.IsDirectory || _visit is not { Folder.Archive: null } || !CanAddress(row))
+        if (_search is not null || row.Entry.IsDirectory || _visit is null || !CanAddress(row))
         {
             await OpenAsync(row);
             return;
@@ -319,9 +333,13 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// <summary>The archive the panel shows a folder of; null for a folder on disk.</summary>
     internal OpenedArchive? Archive => _visit?.Folder.Archive;
 
+    /// <summary>Whether <paramref name="path"/> lies inside the archive the panel shows or any archive around it, such as
+    /// C:\a.zip while the panel shows C:\a.zip\b.tar: nothing can be written there.</summary>
+    internal bool IsInsideArchive(string path) => Archive is { } archive &&
+        FolderRows.InnerPath(archive.DiskPath, System.IO.Path.TrimEndingDirectorySeparator(path)) is not null;
+
     /// <summary>The subfolders of <paramref name="folder"/>, a folder of <see cref="Path"/>, as the panel shows them.</summary>
-    /// <returns>Null when the folder cannot be read.</returns>
-    internal Task<SubfolderNames?> ReadSubfoldersAsync(string folder, int limit, CancellationToken cancellationToken) =>
+    internal Task<SubfolderNames> ReadSubfoldersAsync(string folder, int limit, CancellationToken cancellationToken) =>
         engine.ReadSubfoldersAsync(folder, Archive, showHiddenFiles(), limit, cancellationToken);
 
     /// <summary>
@@ -460,9 +478,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     private void ReplaceSearch(PanelSearch? search)
     {
         var previous = _search;
-        if (search is { Kind: PanelSearchKind.Duplicates } && previous is not { Kind: PanelSearchKind.Duplicates })
-            _folderSort = Sort;
         _search = search;
+        KeepFolderSort(previous, search);
         previous?.Stop();
         _quickSearch?.Close();
         _filter = null;
@@ -471,6 +488,20 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         SetMarksAndFocus([], null);
         PropertyChanged?.Invoke(this, new(nameof(Search)));
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
+    }
+
+    /// <summary>
+    /// Duplicates stand in group order, which belongs to the results, so the folder's own order is kept while they show
+    /// and is the tab's order again before the panel learns that they no longer show.
+    /// </summary>
+    private void KeepFolderSort(PanelSearch? previous, PanelSearch? next)
+    {
+        var wasGrouped = previous is { Kind: PanelSearchKind.Duplicates };
+        var grouped = next is { Kind: PanelSearchKind.Duplicates };
+        if (grouped && !wasGrouped)
+            _folderSort = Sort;
+        else if (wasGrouped && !grouped)
+            Sort = _folderSort;
     }
 
     internal void Refresh()
@@ -529,9 +560,14 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         _operations = operations;
         operations.EntriesTaken += OnEntriesTaken;
         operations.Ended += OnOperationEnded;
+        operations.Renamed += OnRenamed;
         if (_visit is { } visit && operations.Taken.Values.Any(item => item.IsSource(visit.Folder.Listing.Reference)))
             ProjectTaken(visit);
     }
+
+    /// <summary>A Multi-Rename batch or its Undo renamed entries that the search's rows may show, so the rows take the names
+    /// the entries have now.</summary>
+    private void OnRenamed(RenameReport report) => _search?.Rename(report.Renames);
 
     /// <summary>An operation took entries of this folder, so their rows leave the panel and Num / can mark them again.</summary>
     private void OnEntriesTaken(OperationFolders folders)
@@ -559,6 +595,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
 
         if (affectsVisit)
             Refresh();
+        // A search the tab has left never hears of the operation, so its late outcome is dropped.
+        if (_search is { } search)
+            _ = Work.ObserveAsync(search.ReturnLeftAsync(folders.Activity.Id));
     }
 
     internal void PublishVisibility()
@@ -992,14 +1031,24 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     {
         while (true)
         {
+            // The status line shows how far the copy of an archive inside another is written, until the read ends.
+            var isReading = true;
+            var unpacking = new Progress<ArchiveUnpacking>(progress =>
+            {
+                if (isReading && _request == request)
+                    SetStatus(ref _listingMessage, new PanelStatus.OpeningInnerArchive(progress.Archive, progress.Bytes));
+            });
             var read = await engine.ReadPlaceAsync(requested with { ReadsCreated = (Needs & ColumnNeeds.Created) != 0 },
-                _visit?.Folder, changedOnDisk: false, request.Token);
+                _visit?.Folder, changedOnDisk: false, request.Token, unpacking);
+            isReading = false;
             if (_request != request)
             {
                 if (read is FolderRead.Listed stale)
                     await stale.Rows.DisposeAsync();
                 return null;
             }
+            if (_listingMessage is PanelStatus.OpeningInnerArchive)
+                SetStatus(ref _listingMessage, null);
             switch (read)
             {
                 case FolderRead.Listed listed:
@@ -1097,6 +1146,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         {
             operations.EntriesTaken -= OnEntriesTaken;
             operations.Ended -= OnOperationEnded;
+            operations.Renamed -= OnRenamed;
             _operations = null;
         }
         _ended = _ended.Clear();
@@ -1168,6 +1218,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var historyChanged = RecordVisit(location, historyIndex);
         var search = _search;
         _search = null;
+        KeepFolderSort(search, null);
         search?.Stop();
         if (pathChanged || search is not null)
         {
@@ -1237,15 +1288,17 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         _shown = Filtered(Listed, _filter);
         PropertyChanged?.Invoke(this, new(nameof(Rows)));
         _ = Work.ObserveAsync(ReadFreeSpaceAsync(visit.Folder.Archive is { } archive
-            ? System.IO.Path.GetDirectoryName(archive.Path)! : visit.Folder.Listing.Folder));
+            ? System.IO.Path.GetDirectoryName(archive.DiskPath)! : visit.Folder.Listing.Folder));
         if (_visit == visit)
             SetStatus(ref _listingMessage, ListingStatus(visit.Folder));
     }
 
-    /// <summary>What the status line says about a listing. Inside an archive it says why only View and Copy act there.</summary>
+    /// <summary>What the status line says about a listing. Inside an archive it says why only View and Copy act there, or
+    /// why the panel shows the nearest folder that opened instead of the place asked for.</summary>
     private static PanelStatus? ListingStatus(FolderRows folder) => folder.Archive switch
     {
         null => folder.Listing.Completeness == ListingCompleteness.Incomplete ? new PanelStatus.Incomplete() : null,
+        _ when folder.Fallback is { } problem => new PanelStatus.ArchiveUnavailable(problem),
         { } archive => new PanelStatus.ReadOnlyArchive(archive.Failure?.Message, archive.RenamedEntries.Count),
     };
 

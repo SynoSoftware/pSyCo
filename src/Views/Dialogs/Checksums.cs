@@ -64,7 +64,8 @@ internal sealed partial class Dialogs
         };
         ToolTipService.SetToolTip(unix, Strings.Get("checksums", "unix_tip"));
 
-        var lines = Lines(Fact(prompt.Folder.Path));
+        var lines = Lines(Fact(prompt.Sources.Length > 1
+            ? Strings.Format("operations", "from_folders", prompt.Sources.Length) : prompt.Folder.Path));
         if (prompt.Entries.Any(static item => item.IsDirectory))
             lines.Children.Add(Sentence(Strings.Get("checksums", "folders_read")));
         foreach (var child in new UIElement[] { methods, layouts, target, keepExtension, replace, utf8, unix })
@@ -119,7 +120,7 @@ internal sealed partial class Dialogs
             EachFile => new ChecksumLayout.EachFile(chosen!, _checksumKeepsExtension),
             _ => new ChecksumLayout.EachFolder()
         };
-        return new ChecksumCreation(prompt.Folder, prompt.Entries, _checksumKind, written)
+        return new ChecksumCreation(prompt.Sources, _checksumKind, written)
         {
             AlwaysUtf8 = _checksumAlwaysUtf8,
             UnixFormat = _checksumUnixFormat,

@@ -115,11 +115,20 @@ Console.WriteLine("PASS: viewer pages, navigation, Find, Copy, open failure and 
 await Task.Factory.StartNew(InspectorChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Quick View reads nothing while hidden, drops the read of an entry the cursor left, and explains an unreadable file.");
+await Task.Factory.StartNew(InspectorChecks.CheckMarksAndCodecAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: Quick View lists the first marked names without a reading flash, counts the rest, leaves the Search inspector's totals, and offers the Store only for a missing HEIF codec.");
+await Task.Factory.StartNew(InspectorChecks.CheckPdfPagesAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: a PDF opens on its first page, steps within its pages, keeps at most three rendered pages at a capped size, closes when the cursor leaves, and a broken one shows why.");
 await InspectorChecks.CheckSavedPaneAsync();
 Console.WriteLine("PASS: the Search inspector shows by Ctrl+Q on Search only, keeps its visibility and height across a save, and loads hidden from an earlier file.");
 await Task.Factory.StartNew(SeparateTreeChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: one cover at a time, the covered panel stays inactive, the tree follows the active panel, and closing it ends its reads.");
+await Task.Factory.StartNew(SeparateTreeChecks.CheckFolderCommandsAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: the tree renames and creates its folders in place, F8 there deletes the tree's folder, and panel-only commands stay off there.");
 await Task.Factory.StartNew(CheckCompareTargetsAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: Compare by content captures marked files and probes same-name counterparts.");

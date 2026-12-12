@@ -168,6 +168,42 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
     }
 
     /// <summary>
+    /// Reads the subfolders of a node read before again, so the folders an operation created or removed there show. A
+    /// node not read yet reads them when it opens.
+    /// </summary>
+    /// <param name="gone">Names the disk no longer holds, which the node leaves out even when the read lists them.</param>
+    internal async Task RefreshAsync(FolderNode node, IReadOnlySet<string> gone)
+    {
+        if (node.HasUnreadChildren)
+            return;
+        Subfolders read;
+        try
+        {
+            read = await folders.ReadSubfoldersAsync(node.Path, includeHidden, _stop.Token);
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
+            return;
+        }
+        // A read that stopped early lists only part of the subfolders, so the node keeps the ones it shows.
+        if (!_stop.IsCancellationRequested && read.Failure is null)
+            node.Update(read.Names.Where(name => !gone.Contains(name)));
+    }
+
+    /// <summary>The node of <paramref name="folder"/> when the tree has read the folders on the way to it; null otherwise. It reads nothing.</summary>
+    internal FolderNode? Find(string folder)
+    {
+        var below = System.IO.Path.GetRelativePath(root, folder);
+        if (System.IO.Path.IsPathFullyQualified(below) || below.StartsWith("..", StringComparison.Ordinal))
+            return null;
+        string[] names = below == "." ? [] : below.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        FolderNode? node = Root;
+        foreach (var name in names)
+            node = node?.Children.FirstOrDefault(child => string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase));
+        return node;
+    }
+
+    /// <summary>
     /// Shows the root and opens the folders on the way to <paramref name="folder"/>. A folder on the way that the read
     /// leaves out, such as a hidden one, is added, because the panel shows it.
     /// </summary>

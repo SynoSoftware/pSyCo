@@ -39,4 +39,5 @@ internal static class PathSegments
 
 /// <summary>The first subfolders of a folder by name, for a menu, and how many the folder holds.</summary>
 /// <param name="IsComplete">False when some entries could not be read, so some folders may be missing.</param>
-internal sealed record SubfolderNames(ImmutableArray<string> Names, int Total, bool IsComplete);
+/// <param name="Failure">Why the read stopped early, when the reader knows.</param>
+internal sealed record SubfolderNames(ImmutableArray<string> Names, int Total, bool IsComplete, Exception? Failure);

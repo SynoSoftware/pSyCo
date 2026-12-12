@@ -109,8 +109,8 @@
                               AccessKey="{x:Bind Catalogue.Text.Get('search', 'location_key'), Mode=OneWay}"
                               AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'location'), Mode=OneWay}">
                         <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="x:String">
-                                <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+                            <DataTemplate x:DataType="local:LocationItem">
+                                <TextBlock Text="{x:Bind Text, Mode=OneWay}" TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>

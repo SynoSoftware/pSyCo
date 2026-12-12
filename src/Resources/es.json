@@ -214,7 +214,8 @@
     "previous": "Anterior",
     "next": "Siguiente",
     "redo": "Rehacer",
-    "options": "Opciones"
+    "options": "Opciones",
+    "store": "Store"
   },
   "panel": {
     "separator": " · ",
@@ -362,7 +363,12 @@
     "drop_menu_copy": "Copiar aquí",
     "drop_menu_move": "Mover aquí",
     "duplicates_so_far_one": "{0:N0} grupo hasta ahora, puede haber más · comparados {1:N0} de {2:N0} archivos",
-    "duplicates_so_far_other": "{0:N0} grupos hasta ahora, puede haber más · comparados {1:N0} de {2:N0} archivos"
+    "duplicates_so_far_other": "{0:N0} grupos hasta ahora, puede haber más · comparados {1:N0} de {2:N0} archivos",
+    "folder_unreadable_reason": "No se pudo leer esta carpeta: {0}",
+    "some_unreadable_reason": "No se pudieron leer algunas entradas: {0}",
+    "opening_inner_archive": "Abriendo «{0}»: {1} extraídos…",
+    "archive_too_deep": "«{0}» ya está dentro de {1} archivos comprimidos, el máximo que abre pSyCo. Cópialo fuera para abrirlo.",
+    "archive_no_space": "Para abrir «{0}» se necesitan {1} de espacio libre, y su unidad tiene {2}."
   },
   "tabs": {
     "left_strip": "Pestañas del panel izquierdo",
@@ -399,7 +405,9 @@
     "keys": "Ctrl+Q o Esc cierra Vista rápida",
     "page": "Primera página del archivo",
     "open_tip": "Abrir en la aplicación que abre este tipo de archivo",
-    "details": "Detalles"
+    "details": "Detalles",
+    "store_tip": "Abrir la página del códec en Microsoft Store",
+    "marked_names": "Nombres de las entradas marcadas"
   },
   "inspector": {
     "reading": "Leyendo…",
@@ -412,7 +420,6 @@
     "text_part_view": "Texto {0} · primeras {1:N0} líneas · F3 muestra el archivo completo",
     "nothing": "No hay ningún archivo ni carpeta bajo el cursor.",
     "in_archive": "Este archivo está dentro de un archivo comprimido. F3 extrae una copia y la muestra.",
-    "pdf": "La vista previa aún no muestra páginas PDF: pSyCo no ha confirmado que Windows pueda representarlas. Abrir muestra el archivo en su aplicación.",
     "empty": "El archivo está vacío.",
     "unreadable": "Windows no pudo leer {0}: {1}",
     "no_codec": "Windows no tiene un códec para esta imagen en este equipo. Puedes agregarlo con {0} de Microsoft Store.",
@@ -435,7 +442,13 @@
     "modified": "Modificado",
     "created": "Creado",
     "attributes": "Atributos",
-    "no_attributes": "Ninguno"
+    "no_attributes": "Ninguno",
+    "more_names_one": "y {0:N0} más",
+    "more_names_other": "y {0:N0} más",
+    "pdf_page": "Página {0:N0} de {1:N0} · {2} y {3} pasan las páginas",
+    "pdf_one_page": "Una página",
+    "pdf_protected": "Este PDF está protegido con contraseña. Abrir lo muestra en su aplicación, que pide la contraseña.",
+    "pdf_failed": "Windows no pudo mostrar este PDF: {0}"
   },
   "command_line": {
     "name": "Línea de comandos",
@@ -1767,7 +1780,17 @@
     "select_query_on_click": "Seleccionar el texto al hacer clic en el cuadro",
     "select_query_on_activation": "Seleccionar el texto al cambiar a pSyCo",
     "mask_selects_folders": "Seleccionar por máscara incluye carpetas",
-    "mask_selects_folders_description": "Cuando está desactivado, Seleccionar deja las carpetas como están. Deseleccionar siempre quita la selección de las carpetas que coinciden."
+    "mask_selects_folders_description": "Cuando está desactivado, Seleccionar deja las carpetas como están. Deseleccionar siempre quita la selección de las carpetas que coinciden.",
+    "search_menu": "Menú de resultados",
+    "search_menu_open_folders": "Abrir (carpetas)",
+    "search_menu_open_files": "Abrir (archivos)",
+    "search_menu_show": "Mostrar",
+    "search_menu_with_shift_choice": "Mostrar solo con Mayús pulsada",
+    "search_menu_hide": "No mostrar",
+    "search_menu_all_shown": "Se muestran todos los elementos",
+    "search_menu_hidden": "Ocultos: {0}",
+    "search_menu_with_shift": "Solo con Mayús: {0}",
+    "search_menu_hidden_and_with_shift": "Ocultos: {0}. Solo con Mayús: {1}"
   },
   "shortcuts": {
     "filter_placeholder": "Filtrar por nombre o tecla",

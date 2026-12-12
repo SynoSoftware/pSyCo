@@ -29,6 +29,7 @@ static class TabChecks
             await CheckLockReturnAsync(first, second, third, deadline.Token);
             CheckMoveAndCopy(first, second, third);
             await CheckTabFileAsync(root.CreateSubdirectory("files").FullName, first, second, third);
+            await CheckParentFolderAsync(first, deadline.Token);
         }
         finally
         {
@@ -339,6 +340,30 @@ static class TabChecks
         LeftTabLock = commander.Left.Lock,
         RightTabLock = commander.Right.Lock,
     };
+
+    /// <summary>
+    /// The `..` line shows where Backspace goes up: in a folder, not at a drive's root, and not over results, whose
+    /// Backspace shows the folder again. A `..` at a root would go nowhere; over results it would leave them silently.
+    /// </summary>
+    private static async Task CheckParentFolderAsync(string folder, CancellationToken token)
+    {
+        var tab = new Tab(NewEngine(), folder, [], () => false);
+        try
+        {
+            Check(!tab.HasParentFolder, "A tab that has read no folder showed `..`.");
+            await tab.NavigateAsync(folder).WaitAsync(token);
+            Check(tab.HasParentFolder, "A folder below a drive's root showed no `..`.");
+            await tab.FindAsync("no such name").WaitAsync(token);
+            Check(tab.Search is not null && !tab.HasParentFolder, "Find results showed `..`.");
+            tab.EndSearch();
+            await tab.NavigateAsync(Path.GetPathRoot(folder)!).WaitAsync(token);
+            Check(tab.Path == Path.GetPathRoot(folder) && !tab.HasParentFolder, "A drive's root showed `..`.");
+        }
+        finally
+        {
+            tab.Close();
+        }
+    }
 
     private static Engine NewEngine() => new(new Folders(index: null));
 

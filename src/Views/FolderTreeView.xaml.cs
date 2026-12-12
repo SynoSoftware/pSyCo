@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Syno.SyCo.Commands;
 using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
@@ -50,7 +51,7 @@ public sealed partial class FolderTreeView : UserControl
             if (args.PropertyName == nameof(SeparateTree.Tree))
                 Show(separate.Tree);
             else if (args.PropertyName == nameof(SeparateTree.Selected) && separate.Selected is { } node)
-                Select(node);
+                Select(node, keepsKeyboard: true);
         };
         SelectionChanged += () =>
         {
@@ -62,6 +63,7 @@ public sealed partial class FolderTreeView : UserControl
             if (SelectedNode is { } node)
                 separate.Choose(node, rest: false);
         };
+        Tree.ContextRequested += OnContextRequested;
     }
 
     /// <summary>The root of the XAML's text bindings.</summary>
@@ -103,6 +105,16 @@ public sealed partial class FolderTreeView : UserControl
     /// <summary>Puts the keyboard in the tree; false when it cannot take it yet.</summary>
     internal bool FocusTree() => Tree.Focus(FocusState.Keyboard);
 
+    /// <summary>Files dropped on a folder of the tree go into it. A drag that rests on a closed folder opens it.</summary>
+    internal void AcceptDrops(Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string> drop) =>
+        FolderDropTarget.Attach(Tree, Tree, DropHighlight, DropAt, drop, scrolls: true,
+            rest: element => ((TreeViewItem)element).IsExpanded = true);
+
+    private DropPoint DropAt(DependencyObject? source) =>
+        VisualTree.Ancestor<TreeViewItem>(source, Tree) is { } item && Tree.ItemFromContainer(item) is FolderNode node
+            ? new(node.Path, item)
+            : default;
+
     /// <summary>Opens the folders on the way to <paramref name="folder"/> and selects it.</summary>
     internal async Task ShowAsync(string folder)
     {
@@ -132,13 +144,46 @@ public sealed partial class FolderTreeView : UserControl
         Tree.ItemsSource = tree?.Shown;
     }
 
-    private void Select(FolderNode node)
+    /// <param name="keepsKeyboard">
+    /// The selected folder's row takes the keyboard when the tree had it, or when nothing has it because the focused row
+    /// left the tree, as after a Delete of its folder. The separate tree asks this; the dialog's filter box keeps the
+    /// keyboard while the person types.
+    /// </param>
+    private void Select(FolderNode node, bool keepsKeyboard = false)
     {
         Tree.SelectedItem = node;
         // The node's row exists only after the tree's next layout.
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () => (Tree.ContainerFromItem(node) as UIElement)?.StartBringIntoView());
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (Tree.ContainerFromItem(node) is not Control row)
+                return;
+            row.StartBringIntoView();
+            if (!keepsKeyboard || XamlRoot is not { } root)
+                return;
+            var focused = FocusManager.GetFocusedElement(root) as DependencyObject;
+            if (focused is null || Holds(focused))
+                row.Focus(FocusState.Keyboard);
+        });
     }
+
+    private bool Holds(DependencyObject? element)
+    {
+        for (var node = element; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, this))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The target of a key's command: null while the keyboard is outside the tree; while it is inside, the folder of the
+    /// focused row, else the selected folder, else <see cref="CommandTarget.NoFolder"/>. So a key pressed in the tree
+    /// never acts on the panel's selection.
+    /// </summary>
+    internal CommandTarget? KeyTarget(DependencyObject? focused) =>
+        !Holds(focused) ? null
+            : (NodeAt(focused) ?? SelectedNode) is { } node ? new(node.Path) : CommandTarget.NoFolder;
 
     private void OnTreeChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -157,6 +202,30 @@ public sealed partial class FolderTreeView : UserControl
     {
         if (SelectedPath is { } path)
             Chosen?.Invoke(path);
+    }
+
+    /// <summary>A folder of the separate tree asks for its menu: a right click, Shift+F10 or the Menu key on it.</summary>
+    internal event Action<FrameworkElement, Windows.Foundation.Point?, FolderNode>? MenuRequested;
+
+    /// <summary>The folder of the tree that <paramref name="element"/>, such as the keyboard focus, lies in; null outside the tree.</summary>
+    internal FolderNode? NodeAt(DependencyObject? element) =>
+        VisualTree.Ancestor<TreeViewItem>(element, Tree) is { } item ? Tree.ItemFromContainer(item) as FolderNode : null;
+
+    /// <summary>Selects the folder and shows it in the panel at once, as Enter does.</summary>
+    internal void Open(FolderNode node)
+    {
+        Tree.SelectedItem = node;
+        Choose();
+    }
+
+    // The menu acts on the folder pointed at, which keeps the selection, as File Explorer's folder pane does.
+    private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (VisualTree.Ancestor<TreeViewItem>(args.OriginalSource as DependencyObject, Tree) is not { } item ||
+            Tree.ItemFromContainer(item) is not FolderNode node)
+            return;
+        args.Handled = true;
+        MenuRequested?.Invoke(item, args.TryGetPosition(item, out var point) ? point : null, node);
     }
 
     private void OnTreeKey(object sender, KeyRoutedEventArgs args)

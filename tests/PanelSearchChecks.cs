@@ -108,6 +108,8 @@ static class PanelSearchChecks
                 "Find duplicates over a folder, a folder inside it and the same folder twice did not list each copy once.");
             Check(tab.SavedSort == folderSort,
                 "While duplicates showed, the group order replaced the folder's sort that the next start uses.");
+            tab.EndSearch();
+            Check(tab.Sort == folderSort, "Leaving duplicates did not give the folder its own sort again.");
         }
         finally
         {
@@ -171,6 +173,46 @@ static class PanelSearchChecks
                 File.ReadAllText(Path.Join(work.FullName, "report.txt")) == "top" &&
                 tab.Rows.Count == 3 && !tab.Rows.Contains(deep) && tab.Current is null,
                 "Delete of a search result deleted the entry of the same name in the searched folder, or kept its row.");
+
+            var top = tab.Rows.Single(row => row.Name == "report.txt");
+            var place = IndexOf(top);
+            var returned = RowsChange(() => tab.Rows.Contains(top));
+            using (File.Open(Path.Join(work.FullName, "report.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                tab.SetMarksAndFocus([top], top);
+                await RunAsync(() => operations.DeleteAsync(tab));
+                await returned.WaitAsync(deadline.Token);
+            }
+            Check(File.Exists(Path.Join(work.FullName, "report.txt")) && IndexOf(top) == place && tab.Rows.Count == 3,
+                "A search result whose Delete failed did not come back in its place.");
+
+            var topMarkdown = tab.Rows.Single(row => row.Name == "report.md" && row.Location.Length == 0);
+            place = IndexOf(topMarkdown);
+            tab.SetMarksAndFocus([topMarkdown], topMarkdown);
+            var draft = await operations.CaptureRenameAsync(tab).WaitAsync(deadline.Token);
+            Check(draft is { Rows: [_] }, "Multi-Rename did not capture the marked search result.");
+            var batch = await operations.RenameAsync(draft!.Rows, [new RenameName.Changed("notes.md")]).WaitAsync(deadline.Token);
+            Check(File.Exists(Path.Join(work.FullName, "notes.md")) && tab.Rows.Count == 3 &&
+                tab.Rows[place] is { Name: "notes.md", Location.Length: 0 } && !tab.Rows.Contains(topMarkdown),
+                "Multi-Rename of a search result did not give its row the new name in its place.");
+
+            await operations.UndoRenameAsync(batch!, work.FullName).WaitAsync(deadline.Token);
+            Check(tab.Rows[place] is { Name: "report.md", Location.Length: 0 } undone &&
+                File.Exists(Path.Join(undone.Folder, undone.Name)) && !File.Exists(Path.Join(work.FullName, "notes.md")),
+                "After Undo a result row names another file: the row kept the batch's name.");
+
+            // A swap goes through a temporary name in both directions; each row must follow its own file.
+            EntryRow[] pair = [.. tab.Rows.Where(row => row.Location.Length == 0)];
+            tab.SetMarksAndFocus([.. pair], pair[0]);
+            var swap = await operations.CaptureRenameAsync(tab).WaitAsync(deadline.Token);
+            Check(swap is { Rows.Length: 2 }, "Multi-Rename did not capture the two marked search results.");
+            ImmutableArray<RenameName> swapped = [.. swap!.Rows.Select(row =>
+                new RenameName.Changed(row.Entry.Name == "report.txt" ? "report.md" : "report.txt"))];
+            var swapBatch = await operations.RenameAsync(swap.Rows, swapped).WaitAsync(deadline.Token);
+            Check(HoldOwnFiles(), "After a swap of search results a row names another file.");
+            await operations.UndoRenameAsync(swapBatch!, work.FullName).WaitAsync(deadline.Token);
+            Check(HoldOwnFiles() && tab.Rows.Any(row => row is { Name: "report.txt", Location.Length: 0 }),
+                "After Undo a result row names another file: each row of a swap must name its own file again.");
         }
         finally
         {
@@ -178,6 +220,36 @@ static class PanelSearchChecks
             tab.Close();
             commander.Right.Close();
             root.Delete(recursive: true);
+        }
+
+        // The two top files differ in size, so a row that names the other file shows a size that file does not have.
+        bool HoldOwnFiles() => tab.Rows.Where(row => row.Location.Length == 0).All(row =>
+            File.Exists(Path.Join(row.Folder, row.Name)) && new FileInfo(Path.Join(row.Folder, row.Name)).Length == row.Entry.Size);
+
+        int IndexOf(EntryRow row)
+        {
+            for (var index = 0; index < tab.Rows.Count; index++)
+            {
+                if (ReferenceEquals(tab.Rows[index], row))
+                    return index;
+            }
+            return -1;
+        }
+
+        // Completes when the tab publishes rows for which the condition holds.
+        Task RowsChange(Func<bool> condition)
+        {
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            tab.PropertyChanged += OnChanged;
+            return changed.Task;
+
+            void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName != nameof(Tab.Rows) || !condition())
+                    return;
+                tab.PropertyChanged -= OnChanged;
+                changed.TrySetResult();
+            }
         }
 
         async Task RunAsync(Func<Task> request)

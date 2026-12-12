@@ -125,8 +125,19 @@ internal abstract record PanelStatus
                 System.IO.Path.GetFileName(missing.Archive), missing.Folder),
             ArchiveProblem.Unreadable unreadable => Strings.Format("panel", "archive_unreadable",
                 System.IO.Path.GetFileName(unreadable.Archive), unreadable.Detail),
+            ArchiveProblem.NotArchive notArchive => Strings.Format("panel", "not_archive", System.IO.Path.GetFileName(notArchive.Archive)),
+            ArchiveProblem.TooDeep deep => Strings.Format("panel", "archive_too_deep", System.IO.Path.GetFileName(deep.Archive), deep.Limit),
+            ArchiveProblem.NoSpace space => Strings.Format("panel", "archive_no_space", System.IO.Path.GetFileName(space.Archive),
+                ByteSize.Format(space.Needed), ByteSize.Format(space.Free)),
             _ => string.Empty,
         };
+    }
+
+    /// <summary>An archive inside another is being written to the view folder before it opens.</summary>
+    internal sealed record OpeningInnerArchive(string Archive, long Bytes) : PanelStatus
+    {
+        internal override string Text => Strings.Format("panel", "opening_inner_archive", System.IO.Path.GetFileName(Archive),
+            ByteSize.Format(Bytes));
     }
 
     internal sealed record NotOpened(string Path) : PanelStatus

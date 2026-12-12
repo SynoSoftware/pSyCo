@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Kit.Controls;
 using Microsoft.UI.Input;
@@ -43,10 +45,15 @@ public sealed partial class SearchPage : UserControl
     private readonly QuickViewPane _inspectorPane;
     private readonly ColumnFacts[] _columns;
     private readonly MenuFlyout _rowMenu = new();
+    // The row menu's entries in its order, with the setting that shows each item; null for a separator.
+    private readonly List<(SearchMenuItem? Item, MenuFlyoutItemBase Entry)> _rowMenuEntries = [];
     // In the order of AttributeFilters.Listed.
     private readonly ComboBox[] _attributeBoxes;
     // The Location list's items as it shows them, so a selected position names the item the person saw.
     private IReadOnlyList<SearchLocation> _locations = [];
+    // The Location list's rows, one per item of _locations at the same position.
+    private readonly ObservableCollection<LocationItem> _locationItems = [];
+    private bool _isShowingLocations;
     private long _shownList;
     private bool _isPicking;
     private bool _isShown;
@@ -102,34 +109,36 @@ public sealed partial class SearchPage : UserControl
         ShowFilters();
         ShowFilterPane(moveFocus: false);
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
-        // Filters kept from the last run search at once, and a pane kept open lists the volumes, as when the page shows again.
+        // Filters kept from the last run search at once, as when the page shows again.
         if (model.HasFilters)
             _ = Work.ObserveAsync(model.RefreshAsync());
-        _ = Work.ObserveAsync(model.ReadVolumesAsync());
 
-        AddMenuItem(() => Strings.Get("search", "open"), Segoe.ExternalLink, new(VirtualKey.Enter), () => model.CanAct,
-            () => Act(Results.Selection.Current as ResultRow, locate: false));
-        AddMenuItem(() => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed,
+        // Open is one command with two items, so the person's choice for folders and for files can differ.
+        foreach (var openItem in new[] { SearchMenuItem.OpenFolders, SearchMenuItem.OpenFiles })
+            AddMenuItem(openItem, () => Strings.Get("search", "open"), Segoe.ExternalLink, new(VirtualKey.Enter), () => model.CanAct,
+                () => Act(Results.Selection.Current as ResultRow, locate: false));
+        AddMenuItem(SearchMenuItem.ShowInCommander, () => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed,
             new(VirtualKey.Enter, VirtualKeyModifiers.Control), () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: true));
-        AddMenuItem(() => Strings.Get("search", "open_location"), Segoe.FolderOpen,
+        AddMenuItem(SearchMenuItem.OpenLocation, () => Strings.Get("search", "open_location"), Segoe.FolderOpen,
             new(VirtualKey.Enter, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanOpenLocation,
             () => _ = Work.ObserveAsync(model.OpenLocationAsync()));
-        _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem(() => Strings.Caption(CommandId.CopyPaths), Segoe.Link,
+        AddMenuSeparator();
+        AddMenuItem(SearchMenuItem.CopyPaths, () => Strings.Caption(CommandId.CopyPaths), Segoe.Link,
             new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanCopy,
             () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
-        AddMenuItem(() => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, null, () => model.CanCopy,
-            () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
-        AddMenuItem(() => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy), new(VirtualKey.F5),
-            () => model.CanOperate, () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
-        AddMenuItem(() => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move), new(VirtualKey.F6),
-            () => model.CanOperate, () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
-        AddMenuItem(() => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete), new(VirtualKey.F8),
-            () => model.CanOperate, () => _ = Work.ObserveAsync(model.DeleteAsync()));
-        _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem(() => Strings.Caption(CommandId.ShowProperties), Segoe.Info, new(VirtualKey.Enter, VirtualKeyModifiers.Menu),
-            () => model.CanShowProperties, () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
+        AddMenuItem(SearchMenuItem.CopyNames, () => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, null,
+            () => model.CanCopy, () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
+        AddMenuItem(SearchMenuItem.CopyToFolder, () => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy),
+            new(VirtualKey.F5), () => model.CanOperate, () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
+        AddMenuItem(SearchMenuItem.MoveToFolder, () => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move),
+            new(VirtualKey.F6), () => model.CanOperate, () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
+        AddMenuItem(SearchMenuItem.Delete, () => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete),
+            new(VirtualKey.F8), () => model.CanOperate, () => _ = Work.ObserveAsync(model.DeleteAsync()));
+        AddMenuSeparator();
+        AddMenuItem(SearchMenuItem.Properties, () => Strings.Caption(CommandId.ShowProperties), Segoe.Info,
+            new(VirtualKey.Enter, VirtualKeyModifiers.Menu), () => model.CanShowProperties,
+            () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
 
         model.PropertyChanged += OnModelChanged;
         model.SelectionReplaced += row => Results.Selection = row is null ? Selection.Empty : new Selection([row], row);
@@ -148,6 +157,8 @@ public sealed partial class SearchPage : UserControl
             _ = Work.ObserveAsync(model.SelectAsync(selection.Items, selection.Current as ResultRow));
         Results.ItemContextRequested += (_, request) =>
         {
+            if (!ApplyRowMenuChoices())
+                return;
             if (request.Position is { } point)
                 _rowMenu.ShowAt(request.Target, point);
             else
@@ -167,7 +178,7 @@ public sealed partial class SearchPage : UserControl
         ClearFiltersButton.Click += (_, _) => _ = Work.ObserveAsync(model.ClearFiltersAsync());
         LocationList.SelectionChanged += (_, _) =>
         {
-            if (LocationList.SelectedIndex is var index and >= 0 && index < _locations.Count)
+            if (!_isShowingLocations && LocationList.SelectedIndex is var index and >= 0 && index < _locations.Count)
                 SetFilters(model.Filters with { Location = _locations[index].Folder });
         };
         BrowseButton.Click += (_, _) => _ = Work.ObserveAsync(BrowseAsync());
@@ -427,13 +438,43 @@ public sealed partial class SearchPage : UserControl
             _attributeBoxes[position].SelectedIndex = (int)filters.Attributes[AttributeFilters.Listed[position].Attribute];
     }
 
-    /// <summary>Gives the Location list the model's items in the current language and selects the Location.</summary>
+    /// <summary>
+    /// Gives the Location list the model's items in the current language and selects the Location. The list changes in
+    /// place: an item that stays keeps its row, so a drive that appears, goes or changes its index's state moves neither
+    /// the focus nor the scroll.
+    /// </summary>
     private void ShowLocations()
     {
         _locations = Model.Locations;
-        LocationList.ItemsSource = _locations.Select(TextOf).ToArray();
+        // The list moves its selection while its items move; the Location is selected again at the end.
+        _isShowingLocations = true;
+        for (var position = _locationItems.Count - 1; position >= 0; position--)
+        {
+            if (!_locations.Any(location => SameFolder(location.Folder, _locationItems[position].Folder)))
+                _locationItems.RemoveAt(position);
+        }
+        for (var position = 0; position < _locations.Count; position++)
+        {
+            var location = _locations[position];
+            var found = -1;
+            for (var later = position; later < _locationItems.Count && found < 0; later++)
+            {
+                if (SameFolder(_locationItems[later].Folder, location.Folder))
+                    found = later;
+            }
+            if (found < 0)
+                _locationItems.Insert(position, new LocationItem(location.Folder));
+            else if (found != position)
+                _locationItems.Move(found, position);
+            _locationItems[position].Text = TextOf(location);
+        }
+        if (LocationList.ItemsSource is null)
+            LocationList.ItemsSource = _locationItems;
+        _isShowingLocations = false;
         SelectLocation();
     }
+
+    private static bool SameFolder(string? folder, string? other) => string.Equals(folder, other, StringComparison.OrdinalIgnoreCase);
 
     private void SelectLocation()
     {
@@ -653,9 +694,34 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    private void AddMenuItem(Func<string> text, string glyph, Commands.Shortcut? key, Func<bool> canRun, Action run)
+    /// <summary>When the row menu shows each item, from the settings. The window sets it.</summary>
+    internal static ImmutableDictionary<SearchMenuItem, MenuItemVisibility> RowMenuChoices { get; set; } =
+        ImmutableDictionary<SearchMenuItem, MenuItemVisibility>.Empty;
+
+    /// <summary>Shows the row menu's items that the settings show for the focused row, with Shift read now.</summary>
+    /// <returns>Whether any item shows; a menu without one does not open.</returns>
+    private bool ApplyRowMenuChoices()
+    {
+        var folder = Results.Selection.Current is ResultRow { Entry.IsDirectory: true };
+        var shown = RowMenu.Shown([.. _rowMenuEntries.Select(entry => entry.Item)], RowMenuChoices,
+            IsDown(VirtualKey.Shift), folder);
+        for (var position = 0; position < shown.Length; position++)
+            _rowMenuEntries[position].Entry.Visibility = shown[position] ? Visibility.Visible : Visibility.Collapsed;
+        return shown.Contains(true);
+    }
+
+    private void AddMenuSeparator()
+    {
+        var separator = new MenuFlyoutSeparator();
+        _rowMenu.Items.Add(separator);
+        _rowMenuEntries.Add((null, separator));
+    }
+
+    private void AddMenuItem(SearchMenuItem setting, Func<string> text, string glyph, Commands.Shortcut? key,
+        Func<bool> canRun, Action run)
     {
         var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
+        _rowMenuEntries.Add((setting, item));
         item.Click += (_, _) => run();
         // The menu shows the acts the selection allows when it opens, as a disabled item rather than a gap, in the
         // current language.
@@ -675,4 +741,29 @@ public sealed partial class SearchPage : UserControl
     /// facts its cells show and its export column. Name and Path are parts of the full path,
     /// which every export writes.</summary>
     private readonly record struct ColumnFacts(Column Column, SearchSortKey? Key, SearchFields Fields, SearchExportColumn? Export);
+}
+
+/// <summary>A row of Search's Location list: its folder, null for Everywhere, and its words, which change in place.</summary>
+public sealed class LocationItem(string? folder) : INotifyPropertyChanged
+{
+    private string _text = string.Empty;
+
+    internal string? Folder { get; } = folder;
+
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            if (_text == value)
+                return;
+            _text = value;
+            PropertyChanged?.Invoke(this, new(nameof(Text)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    // The list's item names its row to Narrator and to type-ahead by this text.
+    public override string ToString() => Text;
 }
