@@ -102,26 +102,34 @@ public sealed partial class ViewerWindow : Window
     internal Catalogue Catalogue => Catalogue.Shared;
 
     /// <summary>
-    /// Sets the captions that code builds: the tooltips with a key, the encoding menu's code pages, Go to's hint and
-    /// the document's text. The XAML's fixed captions follow the language through their bindings.
+    /// Sets the captions that code builds: the tooltips and menu items with a key name, the encoding menu's code pages,
+    /// Go to's hint and the document's text. The XAML's fixed captions follow the language through their bindings.
     /// </summary>
     private void ApplyText()
     {
-        ToolTipService.SetToolTip(FindPreviousButton, WithKey(Strings.Get("viewer", "find_previous"), "Shift+F3"));
-        ToolTipService.SetToolTip(FindNextButton,
-            WithKey(Strings.Get("viewer", "find_next"), Strings.Format("keys", "or", "F3", "Enter")));
-        ToolTipService.SetToolTip(CloseFindButton, WithKey(Strings.Get("viewer", "close_find"), "Esc"));
-        ToolTipService.SetToolTip(CloseGoToButton, WithKey(Strings.Get("viewer", "close_go_to"), "Esc"));
-        ToolTipService.SetToolTip(RetryButton, WithKey(Strings.Get("viewer", "retry_tip"), "F2"));
+        var escape = Strings.ShortcutText(VirtualKey.Escape);
+        ToolTipService.SetToolTip(FindPreviousButton, Strings.WithShortcut(Strings.Get("viewer", "find_previous"),
+            Strings.ShortcutText(VirtualKey.F3, VirtualKeyModifiers.Shift)));
+        ToolTipService.SetToolTip(FindNextButton, Strings.WithShortcut(Strings.Get("viewer", "find_next"),
+            Strings.Format("keys", "or", Strings.ShortcutText(VirtualKey.F3), Strings.ShortcutText(VirtualKey.Enter))));
+        ToolTipService.SetToolTip(CloseFindButton, Strings.WithShortcut(Strings.Get("viewer", "close_find"), escape));
+        ToolTipService.SetToolTip(CloseGoToButton, Strings.WithShortcut(Strings.Get("viewer", "close_go_to"), escape));
+        ToolTipService.SetToolTip(RetryButton, Strings.WithShortcut(Strings.Get("viewer", "retry_tip"),
+            Strings.ShortcutText(VirtualKey.F2)));
+        CloseItem.KeyboardAcceleratorTextOverride = escape;
+        CopyItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.C, VirtualKeyModifiers.Control);
+        SelectAllItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.A, VirtualKeyModifiers.Control);
+        FindPreviousItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.F3, VirtualKeyModifiers.Shift);
+        GoToItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.G, VirtualKeyModifiers.Control);
+        ZoomInItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Add, VirtualKeyModifiers.Control);
+        ZoomOutItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Subtract, VirtualKeyModifiers.Control);
+        ZoomResetItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Number0, VirtualKeyModifiers.Control);
         _otherCodePages.Text = Strings.Get("viewer", "other_code_pages");
         foreach (var (item, encoding) in _encodingItems)
             item.Text = EncodingText(encoding);
         ShowGoToHint();
         Model.RefreshText();
     }
-
-    /// <summary>A caption with its key, such as "Close Find (Esc)".</summary>
-    internal static string WithKey(string caption, string key) => Strings.Format("keys", "tip", caption, key);
 
     /// <summary>Opens a new Viewer of a file, below and to the right of the last one, so the two never
     /// cover each other exactly.</summary>

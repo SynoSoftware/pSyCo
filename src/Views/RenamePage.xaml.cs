@@ -128,17 +128,17 @@ public sealed partial class RenamePage : UserControl
 
         NameInsert.Flyout = InsertMenu(_historyBoxes[0], NamePlaceholders);
         ExtensionInsert.Flyout = InsertMenu(_historyBoxes[1], ExtensionPlaceholders);
-        _typeName = AddMenuItem(Segoe.Pencil, "F2", () => _ = Work.ObserveAsync(EditAsync(Entries.Selection.Current as RenameItem)));
-        _useRule = AddMenuItem(Segoe.RotateCcw, null, () =>
+        _typeName = AddMenuItem(Segoe.Pencil, () => _ = Work.ObserveAsync(EditAsync(Entries.Selection.Current as RenameItem)));
+        _useRule = AddMenuItem(Segoe.RotateCcw, () =>
         {
             if (Entries.Selection.Current is RenameItem current)
                 Model.SetEdit(current, null);
         });
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        _moveUp = AddMenuItem(Segoe.ArrowUp, "Alt+Up", () => MoveCurrent(-1));
-        _moveDown = AddMenuItem(Segoe.ArrowDown, "Alt+Down", () => MoveCurrent(1));
+        _moveUp = AddMenuItem(Segoe.ArrowUp, () => MoveCurrent(-1));
+        _moveDown = AddMenuItem(Segoe.ArrowDown, () => MoveCurrent(1));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        _remove = AddMenuItem(Segoe.ListX, "Delete", RemoveSelected);
+        _remove = AddMenuItem(Segoe.ListX, RemoveSelected);
 
         var names = new MenuFlyout();
         names.Items.Add(_editNames = NamesItem(Segoe.Pencil, () => EditNamesAsync(Model.ReadNamesAsync())));
@@ -169,10 +169,14 @@ public sealed partial class RenamePage : UserControl
         foreach (var (item, token, describe) in _placeholderItems)
             item.Text = Strings.Format("rename", "insert_item", token, describe());
         _typeName.Text = Strings.Get("rename", "type_new_name_item");
+        _typeName.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.F2);
         _useRule.Text = Strings.Get("rename", "use_rule");
         _moveUp.Text = Strings.Get("rename", "move_up");
+        _moveUp.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu);
         _moveDown.Text = Strings.Get("rename", "move_down");
+        _moveDown.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu);
         _remove.Text = Strings.Get("rename", "remove");
+        _remove.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.Delete);
         _editNames.Text = Strings.Get("rename", "edit_names_item");
         _loadNames.Text = Strings.Get("rename", "load_names_item");
         ShowChoices(CaseBox, [Strings.Get("rename", "case_unchanged"), Strings.Get("rename", "case_lower"),
@@ -532,11 +536,9 @@ public sealed partial class RenamePage : UserControl
         editor.Focus(FocusState.Programmatic);
     }
 
-    private MenuFlyoutItem AddMenuItem(string glyph, string? key, Action act)
+    private MenuFlyoutItem AddMenuItem(string glyph, Action act)
     {
         var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
-        if (key is not null)
-            item.KeyboardAcceleratorTextOverride = key;
         item.Click += (_, _) => act();
         _rowMenu.Items.Add(item);
         return item;

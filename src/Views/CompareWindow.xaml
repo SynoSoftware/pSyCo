@@ -72,7 +72,7 @@
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('compare', 'save_tip'), Mode=OneWay}">
                     <controls:ActionButton.Flyout>
                         <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                            <MenuFlyoutItem x:Name="SaveChangesItem" KeyboardAcceleratorTextOverride="Ctrl+S"
+                            <MenuFlyoutItem x:Name="SaveChangesItem"
                                             Text="{x:Bind Catalogue.Text.Get('compare', 'save_changes'), Mode=OneWay}"
                                             IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
@@ -110,9 +110,8 @@
                             <MenuFlyoutSubItem x:Name="RightEncodingMenu"
                                                IsEnabled="{x:Bind Model.CanChooseEncoding, Mode=OneWay}" />
                             <MenuFlyoutSeparator />
-                            <MenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('compare', 'swap'), Mode=OneWay}"
-                                            Command="{x:Bind Model.Swap, Mode=OneTime}"
-                                            KeyboardAcceleratorTextOverride="Ctrl+U" />
+                            <MenuFlyoutItem x:Name="SwapItem" Text="{x:Bind Catalogue.Text.Get('compare', 'swap'), Mode=OneWay}"
+                                            Command="{x:Bind Model.Swap, Mode=OneTime}" />
                         </MenuFlyout>
                     </controls:ActionButton.Flyout>
                 </controls:ActionButton>

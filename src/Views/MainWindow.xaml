@@ -30,6 +30,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition x:Name="RightInset" Width="0" />
             </Grid.ColumnDefinitions>
             <StackPanel x:Name="CaptionStart" Grid.Column="1" Orientation="Horizontal">
@@ -58,7 +59,16 @@
                                  AccessKey="{x:Bind Catalogue.Text.Get('menu', 'help_key'), Mode=OneWay}" />
                 </MenuBar>
             </StackPanel>
-            <Button x:Name="ThemeButton" Grid.Column="3" Style="{StaticResource CaptionButton}" Click="OnSwitchTheme"
+            <Button x:Name="LanguageButton" Grid.Column="3" Style="{StaticResource CaptionButton}"
+                    AutomationProperties.AutomationId="LanguageSwitcher"
+                    AutomationProperties.Name="{x:Bind Catalogue.Text.Get('languages', 'title'), Mode=OneWay}"
+                    ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('languages', 'title'), Mode=OneWay}">
+                <TextBlock x:Name="LanguageLabel" Style="{StaticResource CaptionTextBlockStyle}" />
+                <Button.Flyout>
+                    <MenuFlyout x:Name="LanguageFlyout" Opening="OnLanguageFlyoutOpening" />
+                </Button.Flyout>
+            </Button>
+            <Button x:Name="ThemeButton" Grid.Column="4" Style="{StaticResource CaptionButton}" Click="OnSwitchTheme"
                     AutomationProperties.AutomationId="SwitchTheme">
                 <FontIcon x:Name="ThemeIcon" FontFamily="{x:Bind icons:Segoe.Font}" FontSize="16" />
             </Button>

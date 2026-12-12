@@ -127,8 +127,8 @@ public sealed partial class MainWindow : Window
             NotificationMenu);
         ObservePresence();
         _settings = new SettingsCatalog(preferences,
-            new ShortcutEditor(_model.Commands, preferences, Strings.Caption, key => ShortcutText(key)), signIn,
-            new GlobalShortcutEditor(preferences, _globalShortcuts, key => ShortcutText(key)), index: _indexHealth,
+            new ShortcutEditor(_model.Commands, preferences, Strings.Caption, key => Strings.ShortcutText(key)), signIn,
+            new GlobalShortcutEditor(preferences, _globalShortcuts, key => Strings.ShortcutText(key)), index: _indexHealth,
             window: AppWindow.Id);
         preferences.Changed += ApplyPreferences;
         ApplyPreferences();
@@ -385,11 +385,9 @@ public sealed partial class MainWindow : Window
         if (_keyBarItem is { } keyBar)
             keyBar.Text = Strings.Get("menu", "key_bar");
         if (_languageMenu is { } languages)
-        {
             languages.Text = Strings.Get("languages", "title");
-            foreach (var item in languages.Items.OfType<RadioMenuFlyoutItem>())
-                item.Text = item.Tag is string tag ? Strings.LanguageName(tag) : Strings.Get("languages", "windows_default");
-        }
+        ShowLanguageChoice();
+        LanguageLabel.Text = Strings.Language.Split('-')[0].ToUpperInvariant();
         ShowThemeButton();
         ShowShortcuts();
     }
@@ -411,15 +409,15 @@ public sealed partial class MainWindow : Window
     private void ShowShortcuts()
     {
         var commands = _model.Commands;
-        ToolTipService.SetToolTip(BackButton, WithShortcut(Strings.Caption(CommandId.Back),
-            ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command))));
+        ToolTipService.SetToolTip(BackButton, Strings.WithShortcut(Strings.Caption(CommandId.Back),
+            Strings.ShortcutText(commands.PrimaryShortcut((Command)BackButton.Command))));
 
         foreach (var menu in new[] { FileMenu, EditMenu, ViewMenu, GoMenu, HelpMenu })
         {
             foreach (var item in menu.Items.OfType<MenuFlyoutItem>())
             {
                 if (item.Command is Command command)
-                    item.KeyboardAcceleratorTextOverride = ShortcutText(commands.PrimaryShortcut(command));
+                    item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(commands.PrimaryShortcut(command));
             }
         }
 
@@ -460,25 +458,31 @@ public sealed partial class MainWindow : Window
         or CommandId.FindDuplicates or CommandId.SelectDuplicates
         ? Strings.Caption(id) + "…" : Strings.Caption(id);
 
-    /// <summary>A caption with the shortcut that runs it, as a tooltip shows them.</summary>
-    private static string WithShortcut(string caption, string shortcut) =>
-        shortcut.Length == 0 ? caption : Strings.Format("keys", "tip", caption, shortcut);
-
-    /// <summary>View > Language: Windows default, then each shipped language. Both it and Settings write the setting.</summary>
+    /// <summary>View > Language; the caption's language button lists the same choices.</summary>
     private MenuFlyoutSubItem? _languageMenu;
 
-    private MenuFlyoutSubItem LanguageMenu()
+    private MenuFlyoutSubItem LanguageMenu() => _languageMenu = new MenuFlyoutSubItem();
+
+    /// <summary>
+    /// Fills a language list with <see cref="Strings.LanguageChoices"/>, the person's choice checked. View > Language and
+    /// the caption's language button show it, and each item writes the setting that Settings' Language row writes. WinUI
+    /// keeps one checked item per radio group name across menus, so each list passes its own group.
+    /// </summary>
+    private void FillLanguageItems(IList<MenuFlyoutItemBase> items, string group)
     {
-        var menu = new MenuFlyoutSubItem();
-        string?[] choices = [null, .. Strings.Languages];
-        foreach (var language in choices)
+        items.Clear();
+        var chosen = Strings.Match(_preferences.Current.Language);
+        foreach (var language in Strings.LanguageChoices)
         {
-            var item = new RadioMenuFlyoutItem { GroupName = "Language", Tag = language };
+            var item = new RadioMenuFlyoutItem
+            {
+                GroupName = group,
+                Text = Strings.LanguageName(language),
+                IsChecked = language == chosen,
+            };
             item.Click += (sender, args) => _ = Work.ObserveAsync(ChooseLanguageAsync(language));
-            menu.Items.Add(item);
+            items.Add(item);
         }
-        _languageMenu = menu;
-        return menu;
     }
 
     private async Task ChooseLanguageAsync(string? language)
@@ -490,9 +494,8 @@ public sealed partial class MainWindow : Window
 
     private void ShowLanguageChoice()
     {
-        var chosen = Strings.Match(_preferences.Current.Language);
-        foreach (var item in _languageMenu?.Items.OfType<RadioMenuFlyoutItem>() ?? [])
-            item.IsChecked = item.Tag as string == chosen;
+        if (_languageMenu is { } menu)
+            FillLanguageItems(menu.Items, "Language");
     }
 
     /// <summary>Lock tab with a check that shows whether the tab the menu acts on is locked.</summary>
@@ -552,7 +555,7 @@ public sealed partial class MainWindow : Window
             if (shortcuts.All.FirstOrDefault(command => command.Id == known) is not { } command)
                 continue;
             var item = known == CommandId.LockTab ? LockItem(command) : MenuItem(command);
-            item.KeyboardAcceleratorTextOverride = ShortcutText(shortcuts.PrimaryShortcut(command));
+            item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(shortcuts.PrimaryShortcut(command));
             menu.Items.Add(item);
         }
         if (position is { } point)
@@ -702,42 +705,9 @@ public sealed partial class MainWindow : Window
     {
         var command = (Command)button.Command;
         var caption = Strings.Caption(command.Id);
-        var shortcut = ShortcutText(_model.Commands.PrimaryShortcut(command));
+        var shortcut = Strings.ShortcutText(_model.Commands.PrimaryShortcut(command));
         button.Glyph = CommandIcons.For(command.Id);
         button.Text = shortcut.Length == 0 ? caption : Strings.Format("keys", "button", shortcut, caption);
         AutomationProperties.SetName(button, caption);
     }
-
-    private static string ShortcutText(Shortcut? shortcut) => shortcut switch
-    {
-        { } key => string.Concat(
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Control) ? Strings.Get("keys", "ctrl") : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? Strings.Get("keys", "alt") : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? Strings.Get("keys", "shift") : "",
-            key.Modifiers.HasFlag(VirtualKeyModifiers.Windows) ? Strings.Get("keys", "win") : "",
-            key.Key switch
-            {
-                VirtualKey.Back => Strings.Get("keys", "backspace"),
-                VirtualKey.PageUp => Strings.Get("keys", "page_up"),
-                VirtualKey.PageDown => Strings.Get("keys", "page_down"),
-                VirtualKey.Add => Strings.Get("keys", "num_add"),
-                VirtualKey.Subtract => Strings.Get("keys", "num_subtract"),
-                VirtualKey.Multiply => Strings.Get("keys", "num_multiply"),
-                VirtualKey.Divide => Strings.Get("keys", "num_divide"),
-                CommandTable.BackslashKey => "\\",
-                // The other punctuation keys, named as on the US layout, which the shortcut editor can give a command.
-                (VirtualKey)186 => ";",
-                (VirtualKey)187 => "=",
-                CommandTable.CommaKey => ",",
-                (VirtualKey)189 => "-",
-                (VirtualKey)190 => ".",
-                (VirtualKey)191 => "/",
-                (VirtualKey)192 => "`",
-                (VirtualKey)219 => "[",
-                (VirtualKey)221 => "]",
-                (VirtualKey)222 => "'",
-                _ => key.Key.ToString()
-            }),
-        null => string.Empty
-    };
 }

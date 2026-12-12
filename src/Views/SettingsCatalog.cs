@@ -82,8 +82,7 @@ internal sealed class SettingsCatalog
             [
                 new Card("general.language", Segoe.Languages, new Choice<string?>(Language, Strings.Get("languages", "title"),
                 [
-                    new(Strings.Get("languages", "windows_default"), null),
-                    .. Strings.Languages.Select(static tag => new Option<string?>(Strings.LanguageName(tag), tag)),
+                    .. Strings.LanguageChoices.Select(static choice => new Option<string?>(Strings.LanguageName(choice), choice)),
                 ])),
                 new Card("general.theme", Segoe.Palette, new Choice<Theme>(Theme, Strings.Get("settings", "theme"),
                 [

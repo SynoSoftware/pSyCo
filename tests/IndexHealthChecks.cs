@@ -1,4 +1,5 @@
 using Syno.Index;
+using Syno.SyCo;
 using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.ViewModels;
 
@@ -81,11 +82,36 @@ static class IndexHealthChecks
         await health.RefreshAsync();
         Require(health.Drives.Count == 4 && health.DriveSummary == "4 drives." && health.Report().Contains("Couldn't list the drives"),
             "When Windows could not list its drives, the service's drives were hidden or the error was not kept.");
+        CheckReportStaysEnglish(health);
 
         var reads = source.StatusReads;
         health.SetViewing(IndexViewer.DrivesTask, true);
         Require(source.StatusReads == reads, "The Drives and service task read the service while Settings was hidden.");
         health.SetViewing(IndexViewer.DrivesTask, false);
+    }
+
+    /// <summary>
+    /// The report is English in every shipped language, because a bug report quotes it, while the page follows the
+    /// language. Its first line holds the time, so the lines after it are compared.
+    /// </summary>
+    private static void CheckReportStaysEnglish(IndexHealth health)
+    {
+        var english = health.Report().Split('\n')[1..];
+        var headline = health.Headline;
+        try
+        {
+            foreach (var language in Strings.Languages.Where(static language => language != Strings.English))
+            {
+                Strings.Apply(language);
+                Require(Strings.Language == language && health.Report().Split('\n')[1..].SequenceEqual(english),
+                    $"The index service report followed the language {language} instead of staying English.");
+                Require(health.Headline != headline, $"The index service page did not follow the language {language}.");
+            }
+        }
+        finally
+        {
+            Strings.Apply(Strings.English);
+        }
     }
 
     private static IndexOutcome<IndexStatus> Unavailable() =>

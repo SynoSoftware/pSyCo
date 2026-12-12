@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Syno.SyCo.Commands;
+using Windows.System;
 
 namespace Syno.SyCo;
 
@@ -21,16 +23,26 @@ internal static partial class Strings
     internal const string Pseudo = "qps-ploc";
 #endif
 
-    /// <summary>The languages the window ships, in the order the language lists show them.</summary>
+    /// <summary>The languages the window ships, in the order the language lists show them, English first, as gozler-ui's.</summary>
     internal static ImmutableArray<string> Languages { get; } =
 #if DEBUG
-        [English, Pseudo];
+        [English, "es", "nl", "tr", Pseudo];
 #else
-        [English];
+        [English, "es", "nl", "tr"];
 #endif
 
-    private static Messages _current = Messages.Load(English);
+    /// <summary>The choices of every language list, in order: null for Windows default, then each shipped language.</summary>
+    internal static ImmutableArray<string?> LanguageChoices { get; } = [null, .. Languages];
+
+    private static readonly Messages _english = Messages.Load(English);
+    private static Messages _current = _english;
     private static Syno.TableView.Strings? _table;
+
+    [ThreadStatic]
+    private static bool t_inEnglish;
+
+    // English while this thread runs InEnglish; otherwise the window's language.
+    private static Messages Current => t_inEnglish ? _english : _current;
 
     /// <summary>The tag of the language the text is in.</summary>
     internal static string Language => _current.Language;
@@ -108,16 +120,34 @@ internal static partial class Strings
     }
 
     /// <summary>The message, or its dotted key, such as <c>menu.file</c>, when the language lacks it.</summary>
-    internal static string Get(string group, string key) => _current.Find(group, key)?.Format ?? group + "." + key;
+    internal static string Get(string group, string key) => Current.Find(group, key)?.Format ?? group + "." + key;
 
     /// <summary>The message with its numbered placeholders filled, formatted for the Windows region.</summary>
     internal static string Format(string group, string key, params object?[] values) =>
-        _current.Find(group, key) is { } format ? string.Format(CultureInfo.CurrentCulture, format, values) : group + "." + key;
+        Current.Find(group, key) is { } format ? string.Format(CultureInfo.CurrentCulture, format, values) : group + "." + key;
+
+    /// <summary>
+    /// The text that <paramref name="word"/> builds, with every message it reads in English whatever the language: for
+    /// text that a bug report quotes, such as the index service report. Only the calling thread reads English meanwhile.
+    /// </summary>
+    internal static string InEnglish(Func<string> word)
+    {
+        var outer = t_inEnglish;
+        t_inEnglish = true;
+        try
+        {
+            return word();
+        }
+        finally
+        {
+            t_inEnglish = outer;
+        }
+    }
 
     /// <summary>
     /// A counted message: <c>key_one</c> for a count of 1 and <c>key_other</c> otherwise, with the count as
-    /// <c>{0}</c> and <paramref name="values"/> after it. The rule holds for English and Spanish; a language with other
-    /// plural forms needs its rule first.
+    /// <c>{0}</c> and <paramref name="values"/> after it. The rule holds for English, Dutch, Spanish and Turkish; a
+    /// language with other plural forms needs its rule first.
     /// </summary>
     internal static string FormatCount(string group, string key, long count, params object?[] values) =>
         Format(group, key + (count == 1 ? "_one" : "_other"), [count, .. values]);
@@ -139,11 +169,14 @@ internal static partial class Strings
     }
 
     /// <summary>
-    /// A language as the language lists name it: in the current language, with its own name in brackets when that
-    /// differs, so a person who chose a language they cannot read still finds their own.
+    /// A choice of <see cref="LanguageChoices"/> as the language lists name it: a language in the current language, with
+    /// its own name in brackets when that differs, so a person who chose a language they cannot read still finds their
+    /// own. The own name comes from Windows, so listing the languages reads no other catalogue.
     /// </summary>
-    internal static string LanguageName(string tag)
+    internal static string LanguageName(string? choice)
     {
+        if (choice is not { } tag)
+            return Get("languages", "windows_default");
 #if DEBUG
         if (tag == Pseudo)
             return tag;
@@ -154,6 +187,64 @@ internal static partial class Strings
         own = char.ToUpperInvariant(own[0]) + own[1..];
         return name == own ? name : Format("languages", "choice", name, own);
     }
+
+    /// <summary>
+    /// A key combination as menus, tooltips and the shortcut editor show it, such as Ctrl+Shift+F5; empty for none.
+    /// A key whose name Windows translates, such as Delete or Home, takes it from the <c>keys</c> group.
+    /// </summary>
+    internal static string ShortcutText(Shortcut? shortcut) => shortcut switch
+    {
+        { } key => string.Concat(
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Control) ? Get("keys", "ctrl") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Menu) ? Get("keys", "alt") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Shift) ? Get("keys", "shift") : "",
+            key.Modifiers.HasFlag(VirtualKeyModifiers.Windows) ? Get("keys", "win") : "",
+            key.Key switch
+            {
+                VirtualKey.Back => Get("keys", "backspace"),
+                VirtualKey.Enter => Get("keys", "enter"),
+                VirtualKey.Escape => Get("keys", "escape"),
+                VirtualKey.Space => Get("keys", "space"),
+                VirtualKey.Insert => Get("keys", "insert"),
+                VirtualKey.Delete => Get("keys", "delete"),
+                VirtualKey.Home => Get("keys", "home"),
+                VirtualKey.End => Get("keys", "end"),
+                VirtualKey.PageUp => Get("keys", "page_up"),
+                VirtualKey.PageDown => Get("keys", "page_down"),
+                VirtualKey.Up => Get("keys", "up"),
+                VirtualKey.Down => Get("keys", "down"),
+                VirtualKey.Left => Get("keys", "left"),
+                VirtualKey.Right => Get("keys", "right"),
+                VirtualKey.Add => Get("keys", "num_add"),
+                VirtualKey.Subtract => Get("keys", "num_subtract"),
+                VirtualKey.Multiply => Get("keys", "num_multiply"),
+                VirtualKey.Divide => Get("keys", "num_divide"),
+                >= VirtualKey.Number0 and <= VirtualKey.Number9 => (key.Key - VirtualKey.Number0).ToString(CultureInfo.InvariantCulture),
+                >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9 => Format("keys", "num_digit", key.Key - VirtualKey.NumberPad0),
+                CommandTable.BackslashKey => "\\",
+                // The other punctuation keys, named as on the US layout, which the shortcut editor can give a command.
+                (VirtualKey)186 => ";",
+                (VirtualKey)187 => "=",
+                CommandTable.CommaKey => ",",
+                (VirtualKey)189 => "-",
+                (VirtualKey)190 => ".",
+                (VirtualKey)191 => "/",
+                (VirtualKey)192 => "`",
+                (VirtualKey)219 => "[",
+                (VirtualKey)221 => "]",
+                (VirtualKey)222 => "'",
+                _ => key.Key.ToString()
+            }),
+        null => string.Empty
+    };
+
+    /// <summary>A key with its modifiers as menus and tooltips show it, such as Shift+F3.</summary>
+    internal static string ShortcutText(VirtualKey key, VirtualKeyModifiers modifiers = VirtualKeyModifiers.None) =>
+        ShortcutText(new Shortcut(key, modifiers));
+
+    /// <summary>A caption with the keys that run it, as a tooltip shows them, such as "Close Find (Esc)"; the caption alone for no keys.</summary>
+    internal static string WithShortcut(string caption, string shortcut) =>
+        shortcut.Length == 0 ? caption : Format("keys", "tip", caption, shortcut);
 
     /// <summary>
     /// The embedded catalogue of <paramref name="language"/>, or null when the window does not embed one. A

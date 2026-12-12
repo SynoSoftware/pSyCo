@@ -105,18 +105,20 @@ public sealed partial class CompareWindow : Window
     /// </summary>
     private void ApplyText()
     {
-        ToolTipService.SetToolTip(PreviousButton, ViewerWindow.WithKey(Strings.Get("compare", "previous_difference"), "Alt+Up"));
-        ToolTipService.SetToolTip(NextButton, ViewerWindow.WithKey(Strings.Get("compare", "next_difference"), "Alt+Down"));
-        ToolTipService.SetToolTip(EditBox, ViewerWindow.WithKey(Strings.Get("compare", "edit_tip"), "F6"));
-        ToolTipService.SetToolTip(CopyLeftButton, ViewerWindow.WithKey(Strings.Get("compare", "copy_to_left"), "Alt+Left"));
-        ToolTipService.SetToolTip(CopyRightButton, ViewerWindow.WithKey(Strings.Get("compare", "copy_to_right"), "Alt+Right"));
-        ToolTipService.SetToolTip(UndoButton, ViewerWindow.WithKey(Strings.Get("compare", "undo_tip"), "Ctrl+Z"));
-        ToolTipService.SetToolTip(RedoButton, ViewerWindow.WithKey(Strings.Get("compare", "redo_tip"), "Ctrl+Y"));
-        ToolTipService.SetToolTip(FindButton, ViewerWindow.WithKey(Strings.Get("compare", "find_tip"), "Ctrl+F"));
-        ToolTipService.SetToolTip(FindPreviousButton, ViewerWindow.WithKey(Strings.Get("viewer", "find_previous"), "Shift+F3"));
-        ToolTipService.SetToolTip(FindNextButton,
-            ViewerWindow.WithKey(Strings.Get("viewer", "find_next"), Strings.Format("keys", "or", "F3", "Enter")));
-        ToolTipService.SetToolTip(CloseFindButton, ViewerWindow.WithKey(Strings.Get("viewer", "close_find"), "Esc"));
+        SetTip(PreviousButton, Strings.Get("compare", "previous_difference"), VirtualKey.Up, VirtualKeyModifiers.Menu);
+        SetTip(NextButton, Strings.Get("compare", "next_difference"), VirtualKey.Down, VirtualKeyModifiers.Menu);
+        SetTip(EditBox, Strings.Get("compare", "edit_tip"), VirtualKey.F6);
+        SetTip(CopyLeftButton, Strings.Get("compare", "copy_to_left"), VirtualKey.Left, VirtualKeyModifiers.Menu);
+        SetTip(CopyRightButton, Strings.Get("compare", "copy_to_right"), VirtualKey.Right, VirtualKeyModifiers.Menu);
+        SetTip(UndoButton, Strings.Get("compare", "undo_tip"), VirtualKey.Z, VirtualKeyModifiers.Control);
+        SetTip(RedoButton, Strings.Get("compare", "redo_tip"), VirtualKey.Y, VirtualKeyModifiers.Control);
+        SetTip(FindButton, Strings.Get("compare", "find_tip"), VirtualKey.F, VirtualKeyModifiers.Control);
+        SetTip(FindPreviousButton, Strings.Get("viewer", "find_previous"), VirtualKey.F3, VirtualKeyModifiers.Shift);
+        ToolTipService.SetToolTip(FindNextButton, Strings.WithShortcut(Strings.Get("viewer", "find_next"),
+            Strings.Format("keys", "or", Strings.ShortcutText(VirtualKey.F3), Strings.ShortcutText(VirtualKey.Enter))));
+        SetTip(CloseFindButton, Strings.Get("viewer", "close_find"), VirtualKey.Escape);
+        SaveChangesItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control);
+        SwapItem.KeyboardAcceleratorTextOverride = Strings.ShortcutText(VirtualKey.U, VirtualKeyModifiers.Control);
         foreach (var other in _otherCodePages)
             other.Text = Strings.Get("viewer", "other_code_pages");
         foreach (var (item, _, encoding) in _encodingItems)
@@ -126,6 +128,10 @@ public sealed partial class CompareWindow : Window
             NameEditor(open.Edit.Side, open.Box);
         Model.RefreshText();
     }
+
+    private static void SetTip(DependencyObject control, string caption, VirtualKey key,
+        VirtualKeyModifiers modifiers = VirtualKeyModifiers.None) =>
+        ToolTipService.SetToolTip(control, Strings.WithShortcut(caption, Strings.ShortcutText(key, modifiers)));
 
     /// <summary>Opens a Compare window of two files beside the main window, below and to the right of the last one.</summary>
     /// <param name="main">The window that activates when this one closes.</param>

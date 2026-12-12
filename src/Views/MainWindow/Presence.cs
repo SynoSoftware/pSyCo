@@ -58,7 +58,7 @@ public sealed partial class MainWindow
         new(Strings.Caption(CommandId.Exit), () => Post(RequestExit)),
     ];
 
-    private static string MenuText(string caption, Shortcut? key) => key is { } shortcut ? $"{caption}\t{ShortcutText(shortcut)}" : caption;
+    private static string MenuText(string caption, Shortcut? key) => key is { } shortcut ? $"{caption}\t{Strings.ShortcutText(shortcut)}" : caption;
 
     /// <summary>Shows the window on a page from the notification area or from behind other windows, with the page's own command.</summary>
     private void ShowFromAnywhere(CommandId page)

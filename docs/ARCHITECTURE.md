@@ -444,7 +444,7 @@ editor. The window always opens on the Commander page.
 
 ```text
 +----------------------------------------------------------------------+
-| Caption: [Back] menus (File Edit View ... Help)    [theme] [_][#][X] |
+| Caption: [Back] menus (File Edit View ... Help) [EN] [theme] [_][#][X] |
 +----------------------------------+-----------------------------------+
 | Left panel                       | Right panel, or Quick View        |
 |  [tabs, stage 6]                 |                                   |
@@ -472,7 +472,7 @@ label and preserve its accessible name.
 
 | Region | WinUI composition |
 | --- | --- |
-| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, and at the right the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The caption buttons use TinyTorrent2's caption button style. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. TinyTorrent2's page picker and caption search are not copied: there is no page picker, and search is a page. Its language button comes with the second language in stage 5; until then View > Language and Settings choose the language ([Language](#language)). |
+| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, and at the right the language button and then the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The language button is TinyTorrent2's `LanguageButton`: it shows the tag of the language the text is in, such as EN or NL, in caption text, and its menu, filled as it opens, lists the same choices as View > Language with the person's choice checked ([Language](#language)). The caption buttons use pSyCo's caption button style, and the drag region leaves out the Back button, the menus and both buttons. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. TinyTorrent2's page picker and caption search are not copied: there is no page picker, and search is a page. |
 | Pages | One `Grid` row. Each page is one `UserControl`, created when it first shows and then kept loaded, so returning keeps focus, scroll and selection. A hidden page's owners are inactive ([publication and activity](#publication-and-activity)). |
 | Panel path row | A `DropDownButton` with a `MenuFlyout` for drives and recent folders, and an `AutoSuggestBox` for the editable path and its completion. |
 | Panel listing | `Syno.TableView` `Table`, bound to the active tab's rows. An archive folder uses the same table. |
@@ -621,10 +621,28 @@ CommandId in snake_case>`.
   first Windows display language that ships or its parent, else English. A saved
   tag that does not ship counts as Windows default. A catalogue that does not
   parse, or repeats a key, fails `LanguageChecks`, which also finds every key the
-  C# calls and the XAML bindings ask for.
-- **Two places choose it:** View > Language and the first row of
-  Settings > General. Both list Windows default and every shipped language, also
-  while only English ships, and both write the same setting.
+  C# calls and the XAML bindings ask for. It fails too when a shipped catalogue
+  is missing, lacks an English key, holds a key English lacks, has other
+  placeholders than English, or has an access key longer than one character.
+- **Shipped languages:** English, Spanish, Dutch and Turkish, in that order
+  (`Strings.Languages`). Each language list names a language in the current
+  language with its own name in brackets when that differs, such as
+  "Dutch (Nederlands)". The current language's catalogue holds the names
+  (`languages.<tag>`), and the own name comes from Windows
+  (`CultureInfo.NativeName`), so listing the languages reads no other
+  catalogue. A new language needs its `<tag>.json`, its tag in
+  `Strings.Languages` and its name in every catalogue.
+- **Three places choose it:** View > Language, the title bar's language button
+  and the first row of Settings > General. All three list
+  `Strings.LanguageChoices`, Windows default and then every shipped language,
+  named by `Strings.LanguageName`, and all three write the same setting.
+- **Plural forms:** `_one` for a count of 1 and `_other` for every other count.
+  That rule holds for every shipped language; Turkish holds the same text in
+  both forms. A language with other plural forms needs its rule first.
+- **Key names** in menus, tooltips and the shortcut editor come from one
+  function, `Strings.ShortcutText`, with the names that Windows translates,
+  such as Delete and Home, in the `keys` group. A key named inside a sentence
+  stays part of that sentence's message.
 - **The model holds facts, the view asks the catalogue.** A view model or the
   engine gives a fact, a code or a typed outcome; the view turns it into text.
 - **A change of language changes every caption at once, and nothing else.** XAML
@@ -641,8 +659,10 @@ CommandId in snake_case>`.
   no text is looked up per frame; rows look their text up again only when the
   language changes.
 - **What stays English:** the search syntax, which means the same in every
-  language; paths, names and other data; the messages Windows and libraries
-  give; and Windows' own dialogs. Numbers and dates follow the Windows region,
+  language; the index service report, because a bug report quotes it, which
+  `Strings.InEnglish` words from the English catalogue that stays loaded while
+  the service page follows the language; paths, names and other data; the
+  messages Windows and libraries give; and Windows' own dialogs. Numbers and dates follow the Windows region,
   which the language does not change.
 - **The pseudo-language** `qps-ploc` exists only in Debug builds: English with
   accented letters, made longer, with placeholders and access keys kept. Choose

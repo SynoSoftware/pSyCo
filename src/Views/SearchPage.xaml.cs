@@ -91,26 +91,29 @@ public sealed partial class SearchPage : UserControl
         ShowFilters();
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
 
-        AddMenuItem(() => Strings.Get("search", "open"), Segoe.ExternalLink, "Enter", () => model.CanAct,
+        AddMenuItem(() => Strings.Get("search", "open"), Segoe.ExternalLink, new(VirtualKey.Enter), () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: false));
-        AddMenuItem(() => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed, "Ctrl+Enter", () => model.CanAct,
+        AddMenuItem(() => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed,
+            new(VirtualKey.Enter, VirtualKeyModifiers.Control), () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: true));
-        AddMenuItem(() => Strings.Get("search", "open_location"), Segoe.FolderOpen, "Ctrl+Shift+Enter", () => model.CanOpenLocation,
+        AddMenuItem(() => Strings.Get("search", "open_location"), Segoe.FolderOpen,
+            new(VirtualKey.Enter, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanOpenLocation,
             () => _ = Work.ObserveAsync(model.OpenLocationAsync()));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem(() => Strings.Caption(CommandId.CopyPaths), Segoe.Link, "Ctrl+Shift+C", () => model.CanCopy,
+        AddMenuItem(() => Strings.Caption(CommandId.CopyPaths), Segoe.Link,
+            new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanCopy,
             () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
-        AddMenuItem(() => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, string.Empty, () => model.CanCopy,
+        AddMenuItem(() => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, null, () => model.CanCopy,
             () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
-        AddMenuItem(() => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy), "F5", () => model.CanOperate,
-            () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
-        AddMenuItem(() => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move), "F6", () => model.CanOperate,
-            () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
-        AddMenuItem(() => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete), "F8", () => model.CanOperate,
-            () => _ = Work.ObserveAsync(model.DeleteAsync()));
+        AddMenuItem(() => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy), new(VirtualKey.F5),
+            () => model.CanOperate, () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
+        AddMenuItem(() => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move), new(VirtualKey.F6),
+            () => model.CanOperate, () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
+        AddMenuItem(() => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete), new(VirtualKey.F8),
+            () => model.CanOperate, () => _ = Work.ObserveAsync(model.DeleteAsync()));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
-        AddMenuItem(() => Strings.Caption(CommandId.ShowProperties), Segoe.Info, "Alt+Enter", () => model.CanShowProperties,
-            () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
+        AddMenuItem(() => Strings.Caption(CommandId.ShowProperties), Segoe.Info, new(VirtualKey.Enter, VirtualKeyModifiers.Menu),
+            () => model.CanShowProperties, () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
 
         model.PropertyChanged += OnModelChanged;
         model.SelectionReplaced += row => Results.Selection = row is null ? Selection.Empty : new Selection([row], row);
@@ -569,19 +572,16 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    private void AddMenuItem(Func<string> text, string glyph, string key, Func<bool> canRun, Action run)
+    private void AddMenuItem(Func<string> text, string glyph, Commands.Shortcut? key, Func<bool> canRun, Action run)
     {
-        var item = new MenuFlyoutItem
-        {
-            Icon = new FontIcon { Glyph = glyph },
-            KeyboardAcceleratorTextOverride = key,
-        };
+        var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
         item.Click += (_, _) => run();
         // The menu shows the acts the selection allows when it opens, as a disabled item rather than a gap, in the
         // current language.
         _rowMenu.Opening += (_, _) =>
         {
             item.Text = text();
+            item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(key);
             item.IsEnabled = canRun();
         };
         _rowMenu.Items.Add(item);

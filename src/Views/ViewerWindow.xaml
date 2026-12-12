@@ -24,25 +24,22 @@
                 <MenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'reload'), Mode=OneWay}"
                                 Command="{x:Bind Model.Reload, Mode=OneTime}" KeyboardAcceleratorTextOverride="F2" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem x:Name="CloseItem" Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Esc" />
+                <MenuFlyoutItem x:Name="CloseItem" Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}" />
             </MenuBarItem>
             <MenuBarItem Title="{x:Bind Catalogue.Text.Get('menu', 'edit'), Mode=OneWay}"
                          AccessKey="{x:Bind Catalogue.Text.Get('menu', 'edit_key'), Mode=OneWay}">
-                <MenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'copy'), Mode=OneWay}"
-                                Command="{x:Bind Model.Copy, Mode=OneTime}" KeyboardAcceleratorTextOverride="Ctrl+C" />
-                <MenuFlyoutItem Text="{x:Bind Catalogue.Text.Get('viewer', 'select_all'), Mode=OneWay}"
-                                Command="{x:Bind Model.SelectAll, Mode=OneTime}" KeyboardAcceleratorTextOverride="Ctrl+A" />
+                <MenuFlyoutItem x:Name="CopyItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'copy'), Mode=OneWay}"
+                                Command="{x:Bind Model.Copy, Mode=OneTime}" />
+                <MenuFlyoutItem x:Name="SelectAllItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'select_all'), Mode=OneWay}"
+                                Command="{x:Bind Model.SelectAll, Mode=OneTime}" />
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem x:Name="FindItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'find_menu'), Mode=OneWay}"
                                 KeyboardAcceleratorTextOverride="F7" />
                 <MenuFlyoutItem x:Name="FindNextItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'find_next'), Mode=OneWay}"
                                 KeyboardAcceleratorTextOverride="F3" />
-                <MenuFlyoutItem x:Name="FindPreviousItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'find_previous'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Shift+F3" />
+                <MenuFlyoutItem x:Name="FindPreviousItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'find_previous'), Mode=OneWay}" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem x:Name="GoToItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'go_to_menu'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Ctrl+G" />
+                <MenuFlyoutItem x:Name="GoToItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'go_to_menu'), Mode=OneWay}" />
             </MenuBarItem>
             <MenuBarItem Title="{x:Bind Catalogue.Text.Get('menu', 'view'), Mode=OneWay}"
                          AccessKey="{x:Bind Catalogue.Text.Get('menu', 'view_key'), Mode=OneWay}">
@@ -57,12 +54,9 @@
                                       Command="{x:Bind Model.ToggleWrap, Mode=OneTime}"
                                       KeyboardAcceleratorTextOverride="W" IsChecked="{x:Bind Model.Wrap, Mode=OneWay}" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem x:Name="ZoomInItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_in'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Ctrl+Plus" />
-                <MenuFlyoutItem x:Name="ZoomOutItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_out'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Ctrl+Minus" />
-                <MenuFlyoutItem x:Name="ZoomResetItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_reset'), Mode=OneWay}"
-                                KeyboardAcceleratorTextOverride="Ctrl+0" />
+                <MenuFlyoutItem x:Name="ZoomInItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_in'), Mode=OneWay}" />
+                <MenuFlyoutItem x:Name="ZoomOutItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_out'), Mode=OneWay}" />
+                <MenuFlyoutItem x:Name="ZoomResetItem" Text="{x:Bind Catalogue.Text.Get('viewer', 'zoom_reset'), Mode=OneWay}" />
             </MenuBarItem>
             <MenuBarItem x:Name="EncodingMenu" Title="{x:Bind Catalogue.Text.Get('viewer', 'encoding'), Mode=OneWay}"
                          AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'encoding_key'), Mode=OneWay}" />

@@ -164,13 +164,13 @@ public sealed partial class OperationsPage : UserControl
     /// </summary>
     private void ApplyText()
     {
-        SetMenuText(_pauseItem, Strings.Get("operations", "pause"), Strings.Get("operations", "pause_shortcut"));
-        SetMenuText(_resumeItem, Strings.Get("operations", "resume"), Strings.Get("operations", "resume_shortcut"));
-        SetMenuText(_stopItem, Strings.Get("operations", "stop"), Strings.Get("operations", "stop_shortcut"));
-        SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.Get("operations", "move_up_shortcut"));
-        SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.Get("operations", "move_down_shortcut"));
+        SetMenuText(_pauseItem, Strings.Get("operations", "pause"), Strings.ShortcutText(VirtualKey.P, VirtualKeyModifiers.Control));
+        SetMenuText(_resumeItem, Strings.Get("operations", "resume"), Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control));
+        SetMenuText(_stopItem, Strings.Get("operations", "stop"), Strings.ShortcutText(VirtualKey.Delete));
+        SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu));
+        SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu));
         SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), string.Empty);
-        SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.Get("operations", "clear_shortcut"));
+        SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.ShortcutText(VirtualKey.Delete, VirtualKeyModifiers.Control));
 
         foreach (var table in new[] { TransfersTable, DeletesTable, ConflictsTable, ReportTable })
             table.Strings = Strings.Table;

@@ -291,7 +291,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    Remember($"Couldn't list the drives: {error.Message}");
+                    Remember(() => $"Couldn't list the drives: {error.Message}");
                 }
                 break;
             case IndexOutcome<IndexStatus>.Failed { Failure: var problem }:
@@ -330,7 +330,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         _failure = failure;
         _isWindowsFailure = isWindowsFailure;
         if (changed)
-            Remember(FailureText.Length == 0 ? Headline : Strings.Format("index", "headline_reason", Headline, FailureText));
+            Remember(() => FailureText.Length == 0 ? Headline : Strings.Format("index", "headline_reason", Headline, FailureText));
         ShowDrives(status, windowsDrives);
         PropertyChanged?.Invoke(this, new(string.Empty));
         if (recovered)
@@ -409,7 +409,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
             case not ElevatedRun.Done:
                 _fixFailure = run;
                 ShowFix(FixStep.Failed);
-                Remember(FixMessage);
+                Remember(() => FixMessage);
                 return;
         }
 
@@ -426,7 +426,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
             if (DateTime.UtcNow >= deadline)
             {
                 ShowFix(FixStep.NoResponse);
-                Remember(FixMessage);
+                Remember(() => FixMessage);
                 return;
             }
             await Task.Delay(FixPoll);
@@ -439,15 +439,21 @@ internal sealed class IndexHealth : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(string.Empty));
     }
 
-    private void Remember(string error)
+    /// <summary>Keeps an error for the report, worded in English as the report is.</summary>
+    private void Remember(Func<string> error)
     {
-        _errors.Add($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {error}");
+        _errors.Add($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {Strings.InEnglish(error)}");
         if (_errors.Count > ErrorLimit)
             _errors.RemoveAt(0);
     }
 
-    /// <summary>The state of the service and its drives as text to paste into a bug report, from the latest read.</summary>
-    internal string Report()
+    /// <summary>
+    /// The state of the service and its drives as text to paste into a bug report, from the latest read. It is English
+    /// in every language, as gozler's report is, because a bug report quotes it; the page follows the language.
+    /// </summary>
+    internal string Report() => Strings.InEnglish(WordReport);
+
+    private string WordReport()
     {
         var text = new StringBuilder();
         text.AppendLine($"pSyCo index report, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
