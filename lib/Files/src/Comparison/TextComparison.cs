@@ -37,7 +37,9 @@ public sealed partial record TextComparison
     public const int MaxTextBytes = 32 * 1024 * 1024;
     public const int MaxTextLines = 1_000_000;
 
-    private ImmutableArray<TextLinePair> Anchors { get; init; } = [];
+    /// <summary>The lines that Resync paired, in order. Each pair shows in one row; the lines before and after it
+    /// are aligned among themselves. A change of either text forgets them.</summary>
+    public ImmutableArray<TextLinePair> Pairs { get; private init; } = [];
 
     private TextComparison(ComparisonText left, ComparisonText right, TextComparisonOptions options)
     {
@@ -72,25 +74,30 @@ public sealed partial record TextComparison
 
     private TextComparison Resync(TextLinePair pair, CancellationToken token)
     {
-        var anchors = ImmutableArray.CreateBuilder<TextLinePair>();
+        var pairs = ImmutableArray.CreateBuilder<TextLinePair>();
         var at = 0;
-        while (at < Anchors.Length && Anchors[at].Left < pair.Left && Anchors[at].Right < pair.Right)
+        while (at < Pairs.Length && Pairs[at].Left < pair.Left && Pairs[at].Right < pair.Right)
         {
             token.ThrowIfCancellationRequested();
-            anchors.Add(Anchors[at++]);
+            pairs.Add(Pairs[at++]);
         }
-        if (at < Anchors.Length && Anchors[at] == pair)
+        if (at < Pairs.Length && Pairs[at] == pair)
             return this;
-        anchors.Add(pair);
-        for (; at < Anchors.Length; at++)
+        pairs.Add(pair);
+        for (; at < Pairs.Length; at++)
         {
             token.ThrowIfCancellationRequested();
-            var anchor = Anchors[at];
-            if (anchor.Left > pair.Left && anchor.Right > pair.Right)
-                anchors.Add(anchor);
+            var kept = Pairs[at];
+            if (kept.Left > pair.Left && kept.Right > pair.Right)
+                pairs.Add(kept);
         }
-        return (this with { Anchors = anchors.ToImmutable() }).Align(token);
+        return (this with { Pairs = pairs.ToImmutable() }).Align(token);
     }
+
+    /// <summary>Forgets every pair that Resync made and aligns the lines again; the text and Undo stay.</summary>
+    public Task<TextComparison> ClearPairsAsync(CancellationToken cancellationToken = default) =>
+        Pairs.IsEmpty ? Task.FromResult(this)
+            : Task.Run(() => (this with { Pairs = [] }).Align(cancellationToken), cancellationToken);
 
     /// <summary>Returns a new comparison after an edit, leaving the previous revision available for undo.</summary>
     public Task<TextComparison> EditAsync(CompareSide side, string text, CancellationToken cancellationToken = default)

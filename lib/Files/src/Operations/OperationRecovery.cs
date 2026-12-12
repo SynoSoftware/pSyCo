@@ -10,7 +10,11 @@ namespace Syno.Files;
 
 public enum FileOperationKind { Sync, Mirror, Copy, Move, Delete, Rename, Extract, Attributes, Checksums, Pack, Test }
 
-public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination);
+public sealed record InterruptedOperation(Guid Id, FileOperationKind Kind, string Source, string? Destination)
+{
+    /// <summary>The copy filter of a Copy or Move, as the person wrote it, which Continue applies again; null without one.</summary>
+    public string? Filter { get; init; }
+}
 
 public sealed record OperationRecoveryIssue(Guid Id, int HResult);
 
@@ -199,7 +203,10 @@ internal sealed class OperationRecovery(string directory)
                     Saved.Transfer transfer => transfer.DestinationPath,
                     Saved.Extract extract => extract.Destination.Path,
                     _ => null
-                }));
+                })
+                {
+                    Filter = (saved as Saved.Transfer)?.Filter?.Text
+                });
             }
             catch (FileNotFoundException)
             {

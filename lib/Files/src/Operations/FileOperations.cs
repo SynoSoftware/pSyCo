@@ -58,7 +58,7 @@ public sealed class FileOperations
         _renames = new RenameOperation(recovery, _closing.Token);
         _checksums = new ChecksumOperation(queue);
         _archives = new ArchiveOperation(queue, recovery, recovery is null ? default : _closing.Token);
-        _attributes = new AttributeOperation(queue);
+        _attributes = new AttributeOperation(queue, index);
         _duplicates = new DuplicateOperation(queue, new FileSearch(index));
         _recovery = recovery;
     }

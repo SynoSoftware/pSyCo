@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Threading.Channels;
 
@@ -36,6 +37,9 @@ public sealed record TreeEntry(string Path, bool IsFolder, TreeDifference Differ
     public EntryEditOutcome? Failure { get; init; }
 }
 
+/// <summary>The files whose bytes By content compares, and their bytes.</summary>
+public readonly record struct ContentTotal(long Files, ulong Bytes);
+
 /// <summary>A comparison the person saw: its rule and every entry it listed. Sync and Mirror act on it.</summary>
 public sealed record ComparedTrees(FileMatch Match, IReadOnlyList<TreeEntry> Entries);
 
@@ -60,7 +64,14 @@ public abstract record TreeComparisonStep
     {
         /// <summary>The files By content compared so far, including the one it is reading.</summary>
         public long ContentFiles { get; init; }
+
+        /// <summary>The bytes of those files that By content is done with: the bytes it read, and the rest of a file
+        /// it found different or could not read.</summary>
         public ulong ContentBytes { get; init; }
+
+        /// <summary>The files and bytes By content reads, which a count beside the comparison finds; null until that
+        /// count ends, and without By content. Files that change during the comparison can make the work differ.</summary>
+        public ContentTotal? ContentTotal { get; init; }
     }
 
     public sealed record Compared(TreeTotals Totals) : TreeComparisonStep;
@@ -76,7 +87,9 @@ public abstract record TreeComparisonStep
 /// </summary>
 /// <remarks>Sizes and times come from the folder listings. Sync reads them from each file when it
 /// runs, so a file that is being written can compare differently then. By content reads one block of
-/// each file per step, so a large file does not hold the turn or the pages until it ends.</remarks>
+/// each file per step, so a large file does not hold the turn or the pages until it ends. Beside the
+/// comparison, By content's count walks the folders that both trees have with its own listings and
+/// counts the files the comparison reads, so the progress gets a total without a list of them.</remarks>
 [SupportedOSPlatform("windows")]
 internal sealed class TreeComparison : IDisposable
 {
@@ -85,12 +98,24 @@ internal sealed class TreeComparison : IDisposable
     private const int PageLimit = 4096;
     private const int ContentBlockSize = 1 << 20;
     private static readonly TimeSpan PageInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>Test seam: awaited before By content's count walks.</summary>
+    internal static Func<Task>? CountStarting;
+
+    /// <summary>Test seam: runs on the comparison's thread as a file's content read starts, with the count's task.</summary>
+    internal static Action<Task>? ContentStarting;
+
     private readonly Stack<Frame> _frames = new();
     private readonly string _sourceRoot;
     private readonly string _destinationRoot;
     private readonly bool _listSame;
     private readonly FileMatch _match;
     private readonly ImmutableArray<TreeEntry>.Builder _page = ImmutableArray.CreateBuilder<TreeEntry>();
+    // True for By content's count, which lists nothing and only sums the files the comparison reads into _counted.
+    private readonly bool _counting;
+    private ContentTotal _counted;
+    // The comparison's total, which the count publishes from its own thread when it ends.
+    private StrongBox<ContentTotal>? _total;
+    private Task _count = Task.CompletedTask;
     private long _items;
     private long _copyFiles;
     private ulong _copyBytes;
@@ -105,12 +130,13 @@ internal sealed class TreeComparison : IDisposable
     private byte[]? _sourceBlock;
     private byte[]? _destinationBlock;
 
-    private TreeComparison(SynchronizationRoots roots, bool listSame, FileMatch match)
+    private TreeComparison(SynchronizationRoots roots, bool listSame, FileMatch match, bool counting = false)
     {
         _sourceRoot = roots.Source.Path;
         _destinationRoot = roots.Destination.Path;
         _listSame = listSame;
         _match = match;
+        _counting = counting;
         _frames.Push(new PairFrame(roots.Source.Handle, roots.Destination.Handle, string.Empty));
     }
 
@@ -151,6 +177,9 @@ internal sealed class TreeComparison : IDisposable
     {
         using var stall = new TransferStallWatch(work, TimeProvider.System);
         using var comparison = new TreeComparison(roots, listSame, match);
+        using var stopCount = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (match.ByContent)
+            comparison._count = CountAsync(roots.Source.Path, roots.Destination.Path, match, comparison, stopCount.Token);
         var locations = new TransferLocations(roots.Source.Path, roots.Destination.Path);
         var delivered = Stopwatch.StartNew();
         try
@@ -189,8 +218,42 @@ internal sealed class TreeComparison : IDisposable
         {
             return new TreeComparisonStep.Failed(new EntryEditOutcome.UnresolvedPath(roots.Destination.Path));
         }
+        finally
+        {
+            // A count that ends after the comparison has no page left to reach.
+            await stopCount.CancelAsync().ConfigureAwait(false);
+            await comparison._count.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
         return null;
     }
+
+    /// <summary>
+    /// By content's count: walks the folders that both trees have with its own handles and listings, off the comparison's
+    /// thread, and gives <paramref name="comparison"/> the files and bytes it reads. It opens no file and keeps no pair.
+    /// A root it cannot open, or a count too large, leaves the comparison without a total.
+    /// </summary>
+    private static Task CountAsync(string source, string destination, FileMatch match, TreeComparison comparison,
+        CancellationToken token) => Task.Run(async () =>
+    {
+        if (CountStarting is { } starting)
+            await starting().WaitAsync(token).ConfigureAwait(false);
+        if (SynchronizationRoots.Open(source, destination, out var opened) is not null)
+            return;
+        using var roots = opened!;
+        using var count = new TreeComparison(roots, listSame: false, match, counting: true);
+        try
+        {
+            while (count.Advance(static () => { }, token))
+            {
+            }
+        }
+        catch (OverflowException)
+        {
+            return;
+        }
+        if (count.RootFailure is null)
+            Volatile.Write(ref comparison._total, new StrongBox<ContentTotal>(count._counted));
+    }, token);
 
     /// <summary>Compares up to <see cref="StepsPerTurn"/> entries or blocks of content.</summary>
     /// <param name="progressed">Tells the stall watch that a block was read.</param>
@@ -222,7 +285,8 @@ internal sealed class TreeComparison : IDisposable
     private TreeComparisonStep.Page TakePage() => new(_page.DrainToImmutable(), _items)
     {
         ContentFiles = _contentFiles,
-        ContentBytes = _contentBytes
+        ContentBytes = _contentBytes,
+        ContentTotal = Volatile.Read(ref _total)?.Value
     };
 
     /// <returns>False when the frame has no more entries or could not be read further.</returns>
@@ -272,6 +336,9 @@ internal sealed class TreeComparison : IDisposable
             case PairPhase.Source:
                 if (!pair.Source.MoveNext())
                 {
+                    // The count needs only the names that both folders have.
+                    if (_counting)
+                        return false;
                     pair.Remaining = pair.Listed.Values.GetEnumerator();
                     pair.Phase = PairPhase.Remaining;
                     return true;
@@ -300,11 +367,17 @@ internal sealed class TreeComparison : IDisposable
         }
         if (!pair.Listed.Remove(name, out var existing))
         {
-            ListSourceOnly(pair, source, tag);
+            if (!_counting)
+                ListSourceOnly(pair, source, tag);
             return;
         }
 
         var destination = TransferEntry.From(existing.Entry, existing.Tag);
+        if (_counting)
+        {
+            Count(pair, name, existing, tag, source, destination);
+            return;
+        }
         if (source.Kind != destination.Kind)
         {
             _conflicts++;
@@ -314,8 +387,7 @@ internal sealed class TreeComparison : IDisposable
         switch (source.Kind)
         {
             case TransferKind.File when _match.MetadataMatches(source, destination):
-                // An empty file has no bytes to compare.
-                if (_match.ByContent && FileTransfer.IsOrdinaryFile(tag) && source.Size > 0)
+                if (ReadsContent(source, tag))
                     StartContent(pair, name, existing.Entry.Name, source, destination);
                 else
                     Same(Path.Join(pair.Path, name), source, destination);
@@ -325,21 +397,40 @@ internal sealed class TreeComparison : IDisposable
                 List(new(Path.Join(pair.Path, name), IsFolder: false, TreeDifference.Changed, Side(source), Side(destination)));
                 break;
             case TransferKind.Folder:
-                var folder = Path.Join(pair.Path, name);
-                if (TryOpenFolder(pair.Source.Directory, name, tag, readsSource: true, folder) is not { } from)
-                    break;
-                if (TryOpenFolder(pair.Destination.Directory, existing.Entry.Name, existing.Tag, readsSource: false, folder) is not { } to)
-                {
-                    from.Dispose();
-                    break;
-                }
-                _frames.Push(new PairFrame(from, to, folder));
+                EnterPair(pair, name, tag, existing);
                 break;
             default:
                 var unsupported = Path.Join(pair.Path, name);
                 NotCompared(unsupported, row.IsDirectory, new EntryEditOutcome.UnsupportedEntry(Path.Join(_sourceRoot, unsupported)));
                 break;
         }
+    }
+
+    /// <summary>By content's count: counts a pair of files that the comparison reads, and enters a pair of folders.</summary>
+    private void Count(PairFrame pair, string name, Listed existing, EntryTag tag, TransferEntry source, TransferEntry destination)
+    {
+        if (source.Kind == TransferKind.Folder && destination.Kind == TransferKind.Folder)
+            EnterPair(pair, name, tag, existing);
+        else if (source.Kind == TransferKind.File && destination.Kind == TransferKind.File &&
+                 _match.MetadataMatches(source, destination) && ReadsContent(source, tag))
+            _counted = new(_counted.Files + 1, checked(_counted.Bytes + Bytes(source)));
+    }
+
+    // An empty file has no bytes to compare.
+    private bool ReadsContent(TransferEntry source, EntryTag tag) =>
+        _match.ByContent && FileTransfer.IsOrdinaryFile(tag) && source.Size > 0;
+
+    private void EnterPair(PairFrame pair, string name, EntryTag tag, Listed existing)
+    {
+        var folder = Path.Join(pair.Path, name);
+        if (TryOpenFolder(pair.Source.Directory, name, tag, readsSource: true, folder) is not { } from)
+            return;
+        if (TryOpenFolder(pair.Destination.Directory, existing.Entry.Name, existing.Tag, readsSource: false, folder) is not { } to)
+        {
+            from.Dispose();
+            return;
+        }
+        _frames.Push(new PairFrame(from, to, folder));
     }
 
     private void ListSourceOnly(PairFrame pair, TransferEntry source, EntryTag tag)
@@ -480,6 +571,9 @@ internal sealed class TreeComparison : IDisposable
 
     private void NotCompared(string path, bool isFolder, EntryEditOutcome reason)
     {
+        // The comparison meets the same entry and lists it.
+        if (_counting)
+            return;
         _notCompared++;
         List(new(path, isFolder, TreeDifference.NotCompared, null, null) { Failure = reason });
     }
@@ -494,6 +588,7 @@ internal sealed class TreeComparison : IDisposable
     /// <summary>Opens both files for By content. Later steps read them block by block.</summary>
     private void StartContent(PairFrame pair, string name, string destinationName, TransferEntry source, TransferEntry destination)
     {
+        ContentStarting?.Invoke(_count);
         const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
         var options = new EntryOpenOptions(Share: FileShare.ReadWrite | FileShare.Delete);
         var path = Path.Join(pair.Path, name);
@@ -559,13 +654,13 @@ internal sealed class TreeComparison : IDisposable
         }
         progressed();
         _contentBytes += (ulong)count;
+        content.Offset = offset + count;
         // A file that ends early was shortened during the comparison, so it differs.
         if (!full || !_sourceBlock.AsSpan(0, count).SequenceEqual(_destinationBlock.AsSpan(0, count)))
         {
             FinishContent(content, failure: null, same: false);
             return;
         }
-        content.Offset = offset + count;
         if (content.Offset == size)
             FinishContent(content, failure: null, same: true);
     }
@@ -588,6 +683,8 @@ internal sealed class TreeComparison : IDisposable
     {
         _content = null;
         content.Dispose();
+        // The bytes after a difference or a failure need no reading, so they count as done.
+        _contentBytes += Bytes(content.SourceEntry) - (ulong)content.Offset;
         if (same)
         {
             Same(content.Path, content.SourceEntry, content.DestinationEntry);

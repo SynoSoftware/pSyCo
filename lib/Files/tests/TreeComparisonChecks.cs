@@ -15,8 +15,10 @@ internal static class TreeComparisonChecks
         await CheckUnreadableFolderAsync();
         await CheckStopAsync();
         await CheckFileMatchAsync();
+        await CheckContentTotalAsync();
         await CheckUnreadableContentAsync();
         await CheckComparedSyncAsync();
+        await CheckLeftSourceAsync();
         await CheckContinuedMatchAsync();
         await CheckContinuedCutOffAsync();
         await CheckFailedCopyOutputAsync();
@@ -24,8 +26,9 @@ internal static class TreeComparisonChecks
         await CheckFolderAfterComparisonAsync();
         await CheckCaseRenameAfterComparisonAsync();
         await CheckMirrorIgnoringDatesAsync();
-        Console.WriteLine("PASS: tree comparison by Sync's rule, By content and Ignore date, past an unreadable folder or file, " +
-            "its Stop, a Sync that follows it past new folders and case renames, Continue by its rule, Continue with Ignore date " +
+        Console.WriteLine("PASS: tree comparison by Sync's rule, By content with its total, and Ignore date, past an unreadable " +
+            "folder or file, its Stop, a Sync that follows it past new folders and case renames and counts listed files that " +
+            "left the source, Continue by its rule, Continue with Ignore date " +
             "that reads only the file its record names, and Mirror with Ignore date.");
     }
 
@@ -54,6 +57,67 @@ internal static class TreeComparisonChecks
         }
         finally
         {
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// By content counts its files beside the comparison, so its progress gets a total while its rows arrive at once. A
+    /// file that differs early counts its unread rest as done, so the progress reaches the total, and the count lists nothing.
+    /// </summary>
+    private static async Task CheckContentTotalAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonTotal-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            var bytes = new byte[3 << 20];
+            var other = bytes.ToArray();
+            other[0] = 1;
+            WriteBoth(from, to, "big.bin", bytes, other, Time);
+            WriteBoth(from, to, "same.bin", [6], [6], Time);
+            Write(new(from), "new.bin", [1], Time);
+            Write(new(to), "old.bin", [2], Time);
+
+            // The count waits until the first rows arrive, so they must arrive without it.
+            var counting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            TreeComparison.CountStarting = () => counting.Task;
+            bool? rowsBeforeTotal = null;
+            await foreach (var step in new FileOperations().CompareTreesAsync(from, to, listSame: false, new(ByContent: true), deadline.Token))
+            {
+                if (step is TreeComparisonStep.Page { Entries.IsEmpty: false } page && rowsBeforeTotal is null)
+                {
+                    rowsBeforeTotal = page.ContentTotal is null;
+                    counting.TrySetResult();
+                }
+            }
+            counting.TrySetResult();
+            TreeComparison.CountStarting = null;
+            Check(rowsBeforeTotal == true, "By content's first rows waited for its count.");
+
+            // The comparison's content reads wait for the count here, so its last page carries the total.
+            TreeComparison.ContentStarting = count => count.Wait(deadline.Token);
+            TreeComparisonStep.Page? last = null;
+            List<string> listed = [];
+            await foreach (var step in new FileOperations().CompareTreesAsync(from, to, listSame: false, new(ByContent: true), deadline.Token))
+            {
+                if (step is not TreeComparisonStep.Page page)
+                    continue;
+                listed.AddRange(page.Entries.Select(static entry => entry.Path));
+                last = page;
+            }
+            var total = new ContentTotal(2, (ulong)bytes.Length + 1);
+            Check(last is { ContentFiles: 2 } && last.ContentTotal == total && last.ContentBytes == total.Bytes &&
+                  listed.Order(StringComparer.Ordinal).SequenceEqual(["big.bin", "new.bin", "old.bin"]),
+                "By content's total did not count the files it reads, its progress did not reach the total, " +
+                "or its count listed entries a second time.");
+        }
+        finally
+        {
+            TreeComparison.CountStarting = null;
+            TreeComparison.ContentStarting = null;
             root.Delete(recursive: true);
         }
     }
@@ -114,6 +178,42 @@ internal static class TreeComparisonChecks
                   File.ReadAllBytes(Path.Join(to, "seen.bin")) is [8] &&
                   File.ReadAllBytes(Path.Join(to, "late.bin")) is [7, 7],
                 "Sync did not copy exactly the files its comparison listed, or did not compare again and count a file that changed after it.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Listed files that leave the source before the Sync runs are counted, so its notice says what it did not copy.</summary>
+    private static async Task CheckLeftSourceAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonLeft-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            Write(new(from), "kept.bin", [1], Time);
+            Write(new(from), "gone.bin", [2], Time);
+            const string sub = "sub";
+            WriteBoth(Directory.CreateDirectory(Path.Join(from, sub)).FullName, Directory.CreateDirectory(Path.Join(to, sub)).FullName,
+                "a.bin", [1, 2], [9], Time);
+            Write(new(Path.Join(from, sub)), "b.bin", [3], Time);
+            WriteBoth(Directory.CreateDirectory(Path.Join(from, "folder")).FullName, Directory.CreateDirectory(Path.Join(to, "folder")).FullName,
+                "x.bin", [4, 5], [6], Time);
+            var operations = new FileOperations();
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token);
+
+            File.Delete(Path.Join(from, "gone.bin"));
+            File.Delete(Path.Join(from, sub, "b.bin"));
+            Directory.Delete(Path.Join(from, "folder"), recursive: true);
+            var report = await operations.StartSync(new FolderReference(from), to, new ComparedTrees(default, entries), deadline.Token)
+                .Completion.WaitAsync(deadline.Token);
+            Check(entries.Count == 5 && report is { Stopped: false, LeftSourceAfterComparison: 3, ChangedAfterComparison: 0 } &&
+                  File.ReadAllBytes(Path.Join(to, "kept.bin")) is [1] && File.ReadAllBytes(Path.Join(to, sub, "a.bin")) is [1, 2],
+                "Sync did not count the listed files that left the source before it ran: a file, a file in a folder, " +
+                "and a folder that left whole.");
         }
         finally
         {

@@ -8,27 +8,35 @@ namespace Syno.Files;
 /// that exclude. "*.jpg;*.png|thumb*" matches the pictures whose names do not start with "thumb".
 /// A part without "*" or "?" matches every name that contains it. An excluded part that ends in "\"
 /// names folders by their whole name: "*.*|obj\" leaves out every folder named obj, with its contents.
+/// The excluded part "**\" leaves out the folders that would stay empty: "*.jpg|**\" creates only the
+/// folders that receive a picture.
 /// </summary>
 public sealed class NameMask
 {
+    private const string EmptyFolders = @"**\";
     private readonly string[] _included;
     private readonly string[] _excluded;
     private readonly string[] _excludedFolders;
 
-    private NameMask(string text, string[] included, string[] excluded, string[] excludedFolders)
+    private NameMask(string text, string[] included, string[] excluded, string[] excludedFolders, bool skipsEmptyFolders)
     {
         Text = text;
         _included = included;
         _excluded = excluded;
         _excludedFolders = excludedFolders;
+        SkipsEmptyFolders = skipsEmptyFolders;
     }
 
     /// <summary>The mask as it was written.</summary>
     public string Text { get; }
 
+    /// <summary>A Copy or Move creates a destination folder only when its first entry other than a folder
+    /// arrives, so a folder that would stay empty is left out.</summary>
+    public bool SkipsEmptyFolders { get; }
+
     /// <returns>Null when <paramref name="text"/> names nothing to match, or names a folder where only
-    /// a file can match: before "|", or as a path, or as Total Commander's "\" and "**\", which mean
-    /// something else there.</returns>
+    /// a file can match: before "|", or as a path, or as Total Commander's "\", which means something
+    /// else there.</returns>
     public static NameMask? Parse(string text)
     {
         var bar = text.IndexOf('|');
@@ -38,9 +46,10 @@ public sealed class NameMask
         if (!Split(bar < 0 ? text : text[..bar], included, folders: null) ||
             bar >= 0 && !Split(text[(bar + 1)..], excluded, excludedFolders))
             return null;
-        if (included.Count == 0 && excluded.Count == 0 && excludedFolders.Count == 0)
+        var skipsEmptyFolders = excludedFolders.RemoveAll(static folder => folder == EmptyFolders) != 0;
+        if (included.Count == 0 && excluded.Count == 0 && excludedFolders.Count == 0 && !skipsEmptyFolders)
             return null;
-        return new(text, included.Count == 0 ? ["*"] : [.. included], [.. excluded], [.. excludedFolders]);
+        return new(text, included.Count == 0 ? ["*"] : [.. included], [.. excluded], [.. excludedFolders], skipsEmptyFolders);
     }
 
     /// <summary>Tests a name against the file parts; marking applies them to folders too.</summary>
@@ -76,9 +85,9 @@ public sealed class NameMask
                 files.Add(part == "*.*" ? "*" : part.AsSpan().IndexOfAny('*', '?') < 0 ? $"*{part}*" : part);
                 continue;
             }
-            if (folders is null || slash != part.Length - 1 || slash == 0 || part == @"**\")
+            if (folders is null || slash != part.Length - 1 || slash == 0)
                 return false;
-            folders.Add(part[..^1]);
+            folders.Add(part == EmptyFolders ? part : part[..^1]);
         }
         return true;
     }

@@ -30,6 +30,16 @@ internal static class RenameRuleChecks
             [RenameName.Invalid { Error: RenameNameError.MissingTaken }, RenameName.Changed { RelativePath: "20270101-0030-2.txt" }],
             "A missing capture date must leave one row alone and preserve the later row's counter.");
 
+        var stepped = sample with { Step = @"Sub\step.txt" };
+        Require(await Preview("[N]-[P]-[G]", stepped) is [RenameName.Changed { RelativePath: @"Sub\step-Trip-2026.txt" }],
+            "After a step into a subfolder, the name must come from the step and [P] and [G] from the folders on disk.");
+        var undated = sample with { Step = "20261231.txt" };
+        var dated = sample with { Entry = sample.Entry with { Name = "other.txt" }, Taken = midnight };
+        Require(await (await Read("[T4][YMD]")).PreviewAsync([undated, dated], context) is
+                [RenameName.Invalid { Error: RenameNameError.MissingTaken },
+                 RenameName.Numbered { RelativePath: "20261231 (2).txt", RequestedPath: "20261231.txt" }],
+            "A stepped row the rule cannot name must keep its step's name, so another row that wants it is numbered.");
+
         var captured = context with { Clipboard = "Blue?Red", Variables = context.Variables.Add("TEMP", @"C:\scratch\") };
         var values = await Read(@"[%temp%\]-[X]-[S]-[B+0]");
         Require(values.UsesClipboard && await values.PreviewAsync([photo], captured) is

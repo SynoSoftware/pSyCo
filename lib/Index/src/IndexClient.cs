@@ -36,10 +36,13 @@ public sealed partial class IndexClient
             return BrowseCoverage.Includes(status, path, descendants);
         }, cancellationToken), cancellationToken);
 
+    /// <param name="writes">Also asks for each entry's writes of the last hour, so the reply holds the files written in
+    /// that hour too, and only those, because a folder of a million files would otherwise send every one.</param>
     public Task<IndexOutcome<IndexedFolderSizes>> ReadFolderSizesAsync(
-        string folder, TimeSpan timeout, CancellationToken cancellationToken = default, IReadOnlyList<string>? names = null) =>
+        string folder, TimeSpan timeout, CancellationToken cancellationToken = default, IReadOnlyList<string>? names = null,
+        bool writes = false) =>
         Task.Run(() => ReadChildrenAsync(folder, timeout,
-            (frames, _, path, token) => ReadSizesAsync(frames, path, names, token), cancellationToken), cancellationToken);
+            (frames, _, path, token) => ReadSizesAsync(frames, path, names, writes, token), cancellationToken), cancellationToken);
 
     public Task<IndexOutcome<IReadOnlyList<IndexedEntry>>> ReadFolderAsync(
         string folder, TimeSpan timeout, CancellationToken cancellationToken = default) =>
@@ -91,7 +94,7 @@ public sealed partial class IndexClient
         if (names.Any(name => !BrowseCoverage.Includes(status, Path.Join(parent, name), descendants: true)))
             throw new IndexRequestException(IndexFailureKind.Refused, "The index cannot establish coverage of every requested tree.");
 
-        var sizes = await ReadSizesAsync(frames, parent, names, cancellationToken).ConfigureAwait(false);
+        var sizes = await ReadSizesAsync(frames, parent, names, writes: false, cancellationToken).ConfigureAwait(false);
         if (!sizes.IsComplete || sizes.MetadataPending)
             throw new IndexRequestException(IndexFailureKind.Refused, "The index returned incomplete folder totals.");
 
@@ -126,11 +129,16 @@ public sealed partial class IndexClient
         return ControlReplies.ReadStatus(reply.RootElement, greeting);
     }
 
-    private static byte[] FolderSearch(string folder, bool foldersOnly, string[] wants, IReadOnlyList<string>? names = null)
+    /// <param name="written">With <paramref name="foldersOnly"/>, also finds the files written in the last hour.</param>
+    private static byte[] FolderSearch(string folder, bool foldersOnly, string[] wants, IReadOnlyList<string>? names = null,
+        bool written = false)
     {
         List<QueryTerm[]> clauses = [[new(new QueryTest.Text(QueryField.Parent, folder))]];
-        if (foldersOnly)
-            clauses.Add([new(new QueryTest.Kind(EntryKind.Folder))]);
+        QueryTerm folders = new(new QueryTest.Kind(EntryKind.Folder));
+        if (foldersOnly && written)
+            clauses.Add([folders, new(new QueryTest.Numbers(QueryField.Writes, new(1, ulong.MaxValue)))]);
+        else if (foldersOnly)
+            clauses.Add([folders]);
         if (names is not null)
         {
             if (names.Count is 0 or > FolderSizeNameLimit)
@@ -170,14 +178,16 @@ public sealed partial class IndexClient
     }
 
     private static async Task<IndexedFolderSizes> ReadSizesAsync(
-        Frames frames, string folder, IReadOnlyList<string>? names, CancellationToken cancellationToken)
+        Frames frames, string folder, IReadOnlyList<string>? names, bool writes, CancellationToken cancellationToken)
     {
+        var fields = ResultPages<IndexedFolderSize>.Size | ResultPages<IndexedFolderSize>.Counts;
         using var pages = new ResultPages<IndexedFolderSize>(null,
-            ResultPages<IndexedFolderSize>.Size | ResultPages<IndexedFolderSize>.Counts,
-            entry => entry.IsDirectory ? new(entry.Name, entry.Bytes, entry.Files, entry.Folders)
+            (byte)(writes ? fields | ResultPages<IndexedFolderSize>.Writes : fields),
+            entry => entry.IsDirectory || writes ? new(entry.Name, entry.Bytes, entry.Files, entry.Folders, entry.Writes)
                 : throw new InvalidDataException("The index returned a file in a folder-size reply."));
-        await ReadPagesAsync(frames, FolderSearch(folder, foldersOnly: true, ["Size", "Counts"], names), pages, cancellationToken)
-            .ConfigureAwait(false);
+        var request = FolderSearch(folder, foldersOnly: true, writes ? ["Size", "Counts", "Writes"] : ["Size", "Counts"], names,
+            written: writes);
+        await ReadPagesAsync(frames, request, pages, cancellationToken).ConfigureAwait(false);
         return new IndexedFolderSizes(pages.Entries, pages.Total, pages.IsComplete, pages.HasPendingMetadata);
     }
 

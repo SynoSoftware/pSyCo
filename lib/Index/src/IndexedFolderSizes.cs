@@ -1,6 +1,9 @@
 namespace Syno.Index;
 
-public readonly record struct IndexedFolderSize(string Name, ulong? Bytes, uint? Files, uint? Folders);
+/// <summary>An entry of a folder-size reply: a folder with its size and counts, or, when the request asked for writes, a
+/// file written in the last hour.</summary>
+/// <param name="Writes">The entry's writes of the last hour; null when the request did not ask for them or the index sent none.</param>
+public readonly record struct IndexedFolderSize(string Name, ulong? Bytes, uint? Files, uint? Folders, SearchWrites? Writes = null);
 
 public sealed record IndexedFolderSizes(
     IReadOnlyList<IndexedFolderSize> Entries, ulong Total, bool IsComplete, bool MetadataPending);

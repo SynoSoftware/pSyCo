@@ -43,6 +43,8 @@ internal static class BinaryComparisonChecks
                 { Left: null, Right: { ByteCount: 8 }, ChangedBytes: 0x00ff }],
                 "An absent side and a short row must stay distinct from real zero bytes.");
 
+            await CheckFindAsync(root.FullName);
+
             await using var beforeTruncation = await ViewerFile.OpenAsync(rightPath);
             var stale = await BinaryComparison.ScanAsync(left, beforeTruncation);
             using (var writer = File.OpenHandle(rightPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
@@ -64,6 +66,47 @@ internal static class BinaryComparisonChecks
         {
             root.Delete(recursive: true);
         }
+    }
+
+    /// <summary>Find in a Hex comparison searches from the caret in its side, then the whole other side, and finds a
+    /// match that crosses the border between two blocks the Viewer reads.</summary>
+    private static async Task CheckFindAsync(string folder)
+    {
+        const int boundary = ViewerFile.BlockSize;
+        byte[] pattern = [0xde, 0xad, 0xbe, 0xef];
+        var a = new byte[2 * boundary];
+        var b = new byte[2 * boundary];
+        pattern.CopyTo(a, boundary - 2);
+        pattern.CopyTo(b, 10);
+        "needle"u8.CopyTo(b.AsSpan(boundary - 3));
+        var leftPath = Path.Join(folder, "find-left.bin");
+        var rightPath = Path.Join(folder, "find-right.bin");
+        await File.WriteAllBytesAsync(leftPath, a);
+        await File.WriteAllBytesAsync(rightPath, b);
+        await using var left = await ViewerFile.OpenAsync(leftPath);
+        await using var right = await ViewerFile.OpenAsync(rightPath);
+        var comparison = await BinaryComparison.ScanAsync(left, right);
+        if (!ViewerHexPattern.TryParse("DE AD be ef", out var bytes))
+            throw new InvalidOperationException("Hex pairs with spaces must parse.");
+
+        var forward = ViewerFindDirection.Forward;
+        var backward = ViewerFindDirection.Backward;
+        var acrossBorder = new BinaryComparisonMatch(CompareSide.Left, boundary - 2, boundary + 2);
+        Require(await comparison.FindAsync(bytes, CompareSide.Left, 0, forward) == acrossBorder &&
+            acrossBorder.Row == (boundary - 2) / ViewerHexRow.Width,
+            "Hex Find must find bytes that cross the border between two blocks.");
+        Require(await comparison.FindAsync(bytes, CompareSide.Left, a.Length, backward) == acrossBorder,
+            "Hex Find backward must find bytes that cross a block border.");
+        Require(await comparison.FindAsync(bytes, CompareSide.Left, boundary - 1, forward) ==
+            new BinaryComparisonMatch(CompareSide.Right, 10, 14),
+            "After the caret's side, Hex Find must search the other side from its start.");
+        Require(await comparison.FindAsync(bytes, CompareSide.Right, 10, backward) == acrossBorder,
+            "Backward, Hex Find must search the other side from its end.");
+        Require(await comparison.FindAsync(new TextFindQuery("NEEDLE"), CompareSide.Left, 0, forward) ==
+            new BinaryComparisonMatch(CompareSide.Right, boundary - 3, boundary + 3),
+            "Text Find in a Hex comparison must match the file's text across a block border, ignoring case.");
+        Require(await comparison.FindAsync(new TextFindQuery("NEEDLE", MatchCase: true), CompareSide.Left, 0, forward) is null,
+            "Text Find in a Hex comparison must honour Match case.");
     }
 
     private static void Require(bool condition, string message)

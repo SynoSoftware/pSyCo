@@ -8,6 +8,13 @@ namespace Syno.Files;
 public readonly record struct RenameRow(string Parent, FolderEntry Entry)
 {
     public DateTimeOffset? Taken { get; init; }
+
+    /// <summary>
+    /// The name that earlier steps of the batch gave the entry, as a path below <see cref="Parent"/>; null before the
+    /// first step. The name placeholders read it in place of the entry's name, and the new name keeps its folders in
+    /// front. The folder and path placeholders still read the entry on disk. A row that the rule cannot name keeps it.
+    /// </summary>
+    public string? Step { get; init; }
 }
 
 public sealed record RenameCounter(long Start = 1, long Step = 1, int? Digits = 1);
@@ -139,7 +146,13 @@ public sealed partial class RenameRule
                 }
                 var name = Name(new(row, new(index, rows.Length, _counter), captured), directory.Path, cancellationToken);
                 results.Add(name);
-                directory.Capture(row.Entry.Name, name is RenameName.Changed);
+                if (name is RenameName.Invalid && row.Step is { } step)
+                {
+                    directory.Capture(row.Entry.Name, vacates: true);
+                    names.Keep(directory, step);
+                }
+                else
+                    directory.Capture(row.Entry.Name, name is RenameName.Changed);
             }
             names.Place(rows, results);
             return results.MoveToImmutable();
@@ -166,7 +179,7 @@ public sealed partial class RenameRule
         var transformed = _transform.Apply(stem, suffix, entry.IsDirectory, token);
         if (transformed is Text.Invalid transformFailure)
             return new RenameName.Invalid(transformFailure.Error);
-        var path = Normalize(directory, ((Text.Made)transformed).Value);
+        var path = Normalize(directory, string.Concat(input.StepFolders, ((Text.Made)transformed).Value));
         if (path is null)
             return new RenameName.Invalid(RenameNameError.InvalidPath);
         return path == entry.Name ? new RenameName.Unchanged() : new RenameName.Changed(path);

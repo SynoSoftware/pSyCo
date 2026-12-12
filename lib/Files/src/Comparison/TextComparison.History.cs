@@ -91,7 +91,7 @@ public sealed partial record TextComparison
     private TextComparison WithEdit(CompareSide side, ComparisonText document, CancellationToken token)
     {
         var draft = side == CompareSide.Left ? this with { Left = document } : this with { Right = document };
-        return (draft with { Anchors = [] }).Align(token);
+        return (draft with { Pairs = [] }).Align(token);
     }
 
     private sealed class UndoStep(CompareSide side, int offset, int inserted, string removed)

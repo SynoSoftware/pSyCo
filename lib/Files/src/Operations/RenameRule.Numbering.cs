@@ -37,9 +37,7 @@ public sealed partial class RenameRule
             var requested = outcomes[index] is RenameName.Numbered numbered
                 ? numbered.RequestedPath : ((RenameName.Changed)outcomes[index]).RelativePath;
             var source = Source(row.Parent)!;
-            var separator = requested.LastIndexOf('\\');
-            var target = separator < 0 ? source : Destination(source, requested.AsSpan(0, separator));
-            var leaf = separator < 0 ? requested : requested[(separator + 1)..];
+            var (target, leaf) = Resolve(source, requested);
 
             if (target == source && leaf == row.Entry.Name)
                 outcomes[index] = new RenameName.Unchanged();
@@ -53,14 +51,29 @@ public sealed partial class RenameRule
             }
             else if (target.Number(leaf, row.Entry.IsDirectory, index, token) is { } available)
             {
-                outcomes[index] = new RenameName.Numbered(string.Concat(requested.AsSpan(0, separator + 1), available), requested);
+                outcomes[index] = new RenameName.Numbered(string.Concat(requested.AsSpan(0, requested.Length - leaf.Length), available), requested);
                 return null;
             }
             else
                 outcomes[index] = new RenameName.Invalid(RenameNameError.NumberingUnavailable);
 
-            // A row that keeps its old name can displace an earlier claim to that name.
-            return source.Hold(row.Entry.Name);
+            // A row that keeps its name can displace an earlier claim to that name.
+            return row.Step is { } step ? Keep(source, step) : source.Hold(row.Entry.Name);
+        }
+
+        /// <summary>Holds the name that earlier steps gave a row the rule cannot name, which the row keeps.</summary>
+        /// <returns>The row whose claim to that name it displaced.</returns>
+        internal int? Keep(PreviewDirectory source, string step)
+        {
+            var (target, leaf) = Resolve(source, step);
+            return target.Hold(leaf);
+        }
+
+        /// <summary>The directory and the name that a path below <paramref name="source"/> names.</summary>
+        private (PreviewDirectory Target, string Leaf) Resolve(PreviewDirectory source, string relative)
+        {
+            var separator = relative.LastIndexOf('\\');
+            return separator < 0 ? (source, relative) : (Destination(source, relative.AsSpan(0, separator)), relative[(separator + 1)..]);
         }
 
         private PreviewDirectory Destination(PreviewDirectory source, ReadOnlySpan<char> relative)

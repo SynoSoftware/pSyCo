@@ -27,15 +27,14 @@ public sealed class Folders(IndexClient? index)
     public Task<FolderMeasurement> MeasureAsync(string folder, CancellationToken cancellationToken = default) =>
         Task.Run(() => FolderMeasurement.Read(folder, cancellationToken), cancellationToken);
 
-    public async Task<IndexedFolderSizes?> ReadSizesAsync(
-        string folder, IReadOnlyList<string>? names, CancellationToken cancellationToken)
-    {
-        if (index is null)
-            return null;
-
-        var reply = await index.ReadFolderSizesAsync(folder, SizesTimeout, cancellationToken, names).ConfigureAwait(false);
-        return reply is IndexOutcome<IndexedFolderSizes>.Available available ? available.Value : null;
-    }
+    /// <summary>The sizes and counts of the folders in <paramref name="folder"/>, and with <paramref name="writes"/>
+    /// the writes of its entries, from the index. Without an index the answer fails as an index that does not answer.</summary>
+    public Task<IndexOutcome<IndexedFolderSizes>> ReadSizesAsync(
+        string folder, IReadOnlyList<string>? names, bool writes, CancellationToken cancellationToken) =>
+        index is null
+            ? Task.FromResult<IndexOutcome<IndexedFolderSizes>>(new IndexOutcome<IndexedFolderSizes>.Failed(
+                new(IndexFailureKind.Unavailable, "There is no index client.")))
+            : index.ReadFolderSizesAsync(folder, SizesTimeout, cancellationToken, names, writes);
 
     /// <summary>
     /// The names of the folders directly in <paramref name="folder"/>: from the index when it lists the folder, and from
@@ -216,7 +215,11 @@ public sealed class Folders(IndexClient? index)
             if (!children.MoveNext())
                 return new FolderContents(entries, ListingSource.Filesystem, Identity: reference.Identity) { ResolvedPath = reference.ResolvedPath };
             var entry = children.Current;
-            entries.Add(entry.IsDirectory ? entry with { Size = null } : entry);
+            entries.Add(entry with
+            {
+                Size = entry.IsDirectory ? null : entry.Size,
+                Created = EntryHandle.LastWriteTime(children.CreatedFileTime)
+            });
         }
     }
 
@@ -229,7 +232,7 @@ public sealed class Folders(IndexClient? index)
 
     private static FolderEntry ReadEntry(ref FileSystemEntry entry) => new(
         entry.FileName.ToString(), entry.Attributes, entry.IsDirectory ? null : entry.Length,
-        entry.LastWriteTimeUtc);
+        entry.LastWriteTimeUtc, Created: entry.CreationTimeUtc);
 
     internal static int CompareEntries(FolderEntry left, FolderEntry right)
     {

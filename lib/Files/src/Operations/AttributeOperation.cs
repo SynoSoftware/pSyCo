@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Runtime.Versioning;
+using Syno.Index;
 
 namespace Syno.Files;
 
@@ -16,8 +17,9 @@ public sealed record AttributeChange(FileAttributes Set, FileAttributes Clear, D
     public bool ChangesNothing => Set == 0 && Clear == 0 && Modified is null;
 }
 
-/// <param name="EstimatedItems">The number of marked entries when no folder contents are included; otherwise null.</param>
-public readonly record struct AttributeProgress(int Items, int? EstimatedItems);
+/// <param name="EstimatedItems">The marked entries and, from the index, the entries inside the marked folders that the
+/// walk enters; null until the index answers, and while it cannot answer.</param>
+public readonly record struct AttributeProgress(int Items, ulong? EstimatedItems);
 
 public abstract record AttributeFailure
 {
@@ -38,9 +40,10 @@ internal sealed record AttributeSelection(FolderReference Folder, ImmutableArray
 
 /// <summary>Changes the attributes and the modified time of a captured selection as one turn in the Transfers lane.</summary>
 [SupportedOSPlatform("windows")]
-internal sealed class AttributeOperation(OperationQueue queue)
+internal sealed class AttributeOperation(OperationQueue queue, IndexClient? index = null)
 {
     private const int InvalidData = 13;
+    private static readonly TimeSpan EstimateTimeout = TimeSpan.FromSeconds(3);
     private static readonly AttributeFailure Changed = new AttributeFailure.Changed();
     private static readonly AttributeFailure VolumeUnavailable = new AttributeFailure.VolumeUnavailable();
 
@@ -77,12 +80,42 @@ internal sealed class AttributeOperation(OperationQueue queue)
                 return Refused(folder.Path, Changed);
         }
 
-        if (!change.IncludeContents || !entries.Any(static entry => entry.IsDirectory))
-            operation.Update(entries.Length, static (progress, total) => progress with { EstimatedItems = total });
+        Estimate(folder.Path, entries, change.IncludeContents, operation, token);
         var id = queue.Enqueue(OperationLane.Transfers, volume.Devices, operation.Id);
         return await queue.RunAsync(id, (work, stop) =>
             Task.FromResult(new Walk(work, change, volume.VolumeGuid, operation).Run(parent, folder.Path, entries, stop)), token)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Publishes the planned item count: the marked entries and, with their contents, what the index holds
+    /// inside the marked folders, so the walk itself never counts ahead.</summary>
+    /// <remarks>A marked folder that is a reparse point gives no total: the walk enters some of them, such as cloud
+    /// placeholders, and not links, which the listing does not tell apart.</remarks>
+    private void Estimate(string folder, ImmutableArray<FolderEntry> entries, bool includeContents,
+        Operation<AttributeProgress, AttributeReport> operation, CancellationToken token)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        List<string> folders = [];
+        foreach (var entry in entries)
+        {
+            if (!names.Add(entry.Name) || !includeContents || !entry.IsDirectory)
+                continue;
+            if (index is null || folders.Count == IndexClient.FolderSizeNameLimit || !WindowsPath.IsLeaf(entry.Name) ||
+                (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                return;
+            folders.Add(entry.Name);
+        }
+
+        var selected = (ulong)names.Count;
+        if (folders.Count == 0)
+            operation.Update(selected, static (progress, total) => progress with { EstimatedItems = total });
+        else
+            operation.UpdateInBackground<ulong>(async stop =>
+            {
+                var result = await index!.ReadTreeTotalsAsync(folder, folders, EstimateTimeout, stop).ConfigureAwait(false);
+                return result is IndexOutcome<IndexedTreeTotals>.Available { Value.Items: var descendants } &&
+                    descendants <= ulong.MaxValue - selected ? selected + descendants : null;
+            }, static (progress, total) => progress with { EstimatedItems = total }, token);
     }
 
     private static AttributeReport Refused(string path, AttributeFailure failure) => new(0, [new(path, failure)], Stopped: false);

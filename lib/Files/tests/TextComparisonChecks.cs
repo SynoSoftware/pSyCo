@@ -122,8 +122,19 @@ internal static class TextComparisonChecks
             "A new pair must replace a previous pair that uses the same physical line.");
 
         var undone = await resynced.UndoAsync();
-        Require(!undone.Left.IsModified && !undone.CanUndo && undone.Changes.SequenceEqual(comparison.Changes),
-            "Undo must restore the text and discard manual pairs based on the edited lines.");
+        Require(!undone.Left.IsModified && !undone.CanUndo && undone.Changes.SequenceEqual(comparison.Changes) &&
+            undone.Pairs.IsEmpty, "Undo must restore the text and discard manual pairs based on the edited lines.");
+
+        // Left "{" (line 2) is paired with the inserted right line 3, so the right "{" before it has no partner.
+        var forced = await comparison.ResyncAsync(new(2, 3));
+        page = await forced.ReadPageAsync(0, forced.RowCount);
+        Require(forced.Pairs is [{ Left: 2, Right: 3 }] && page is
+            [{ Left.Number: 1, Right.Number: 1, Differs: false }, { Left: null, Right.Number: 2, Differs: true },
+             { Left.Number: 2, Right.Number: 3, Differs: true }, { Left.Number: 3, Right.Number: 4, Differs: false }, ..],
+            "The lines before a pair must align among themselves, and the pair must share one row.");
+        var cleared = await forced.ClearPairsAsync();
+        Require(cleared.Pairs.IsEmpty && cleared.Changes.SequenceEqual(comparison.Changes) && ReferenceEquals(cleared.Left, forced.Left),
+            "Clearing the pairs must align the same text as before Resync.");
     }
 
     private static async Task CheckEncodingAsync()

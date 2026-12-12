@@ -32,6 +32,13 @@ public sealed partial class RenameRule
 
     private readonly record struct MaskInput(RenameRow Row, CounterPosition Counter, RenameContext Context)
     {
+        /// <summary>The name the name placeholders read: the one the earlier steps gave, or the entry's own.</summary>
+        internal string Name => Row.Step is { } step ? step[(step.LastIndexOf('\\') + 1)..] : Row.Entry.Name;
+
+        /// <summary>The folders that the earlier steps put the entry in, each with its <c>\</c>; empty before a step.</summary>
+        internal ReadOnlySpan<char> StepFolders => Row.Step is { } step ? step.AsSpan(0, step.LastIndexOf('\\') + 1) : [];
+
+        /// <summary>A folder that holds the entry on disk, which earlier steps do not change.</summary>
         internal ReadOnlySpan<char> Folder(FolderPart folder)
         {
             var path = Row.Parent.AsSpan().TrimEnd('\\');
@@ -166,7 +173,7 @@ public sealed partial class RenameRule
 
         internal Text Render(MaskInput input, CancellationToken token)
         {
-            var name = input.Row.Entry.Name;
+            var name = input.Name;
             if (_compose)
             {
                 try

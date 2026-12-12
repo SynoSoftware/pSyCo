@@ -11,16 +11,16 @@ public sealed partial record TextComparison
     {
         var run = new TextAlignment.Run(left, right, token);
         bool[]? frequent = null;
-        if (Anchors.IsEmpty)
+        if (Pairs.IsEmpty)
             return (Compare(new(0, left.Length, 0, right.Length)), run.ReachedLimit);
 
         var changes = ImmutableArray.CreateBuilder<TextDifference>();
         var a = 0;
         var b = 0;
-        foreach (var anchor in Anchors)
+        foreach (var pair in Pairs)
         {
-            var x = anchor.Left - 1;
-            var y = anchor.Right - 1;
+            var x = pair.Left - 1;
+            var y = pair.Right - 1;
             changes.AddRange(Compare(new(a, x - a, b, y - b)));
             if (left[x] != right[y])
                 changes.Add(new(x, 1, y, 1));

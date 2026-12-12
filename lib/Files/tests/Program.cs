@@ -21,6 +21,7 @@ if (OperatingSystem.IsWindows())
     await CheckMoveMergeAsync();
     await CheckCopySelectionAsync();
     await CheckFilteredTransferAsync();
+    await EmptyFolderChecks.RunAsync();
     await CheckParallelCopyAsync();
     await CheckMissingDestinationAsync();
     await CheckNamedTransferAsync();
@@ -70,6 +71,8 @@ try
     File.WriteAllText(hidden, "alpha");
     File.WriteAllText(last, "zulu");
     File.SetAttributes(hidden, FileAttributes.Hidden);
+    var created = new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);
+    File.SetCreationTimeUtc(last, created.UtcDateTime);
 
     var folders = new Folders(index: null);
     await using var listing = await folders.OpenAsync(directory.FullName);
@@ -79,6 +82,8 @@ try
         first.Rows.Span[0].Entry.IsDirectory && first.Rows.Span[1].Entry.Name == "alpha.txt" &&
         first.Rows.Span[1].Entry.Attributes.HasFlag(FileAttributes.Hidden) &&
         lastPage.Rows.Span[0].Entry.Name == "zulu.txt", "The pages did not preserve ordered directory entries.");
+    Check(lastPage.Rows.Span[0].Entry.Created == created && first.Rows.Span[0].Entry.Created is not null,
+        "The listing did not carry the date each entry was created.");
 
     File.Delete(last);
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -1724,11 +1729,13 @@ static async Task CheckCopySelectionAsync()
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckFilteredTransferAsync()
 {
-    Check(NameMask.Parse(@"photos\") is null && NameMask.Parse(@"*.*|\") is null && NameMask.Parse(@"*.*|**\") is null &&
-          NameMask.Parse(@"*.*|a\b\") is null && NameMask.Parse(@"*.*|obj\") is { } folders &&
+    Check(NameMask.Parse(@"photos\") is null && NameMask.Parse(@"*.*|\") is null && NameMask.Parse(@"**\") is null &&
+          NameMask.Parse(@"*.*|a\b\") is null && NameMask.Parse(@"*.*|obj\") is { SkipsEmptyFolders: false } folders &&
           folders.Includes("x.txt", isFolder: false) && !folders.Includes("OBJ", isFolder: true) &&
-          folders.Includes("objects", isFolder: true),
-        "The copy filter accepted a folder part it cannot apply, or matched a folder name by part.");
+          folders.Includes("objects", isFolder: true) &&
+          NameMask.Parse(@"*.jpg|**\") is { SkipsEmptyFolders: true } skips && skips.Includes("any", isFolder: true) &&
+          !skips.Includes("x.txt", isFolder: false) && NameMask.Parse(@"|**\") is { SkipsEmptyFolders: true },
+        "The copy filter accepted a folder part it cannot apply, matched a folder name by part, or misread \"**\\\".");
 
     var root = Directory.CreateTempSubdirectory("pSyCo-FilteredTransfer-");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -1797,6 +1804,36 @@ static async Task CheckFilteredTransferAsync()
               !Directory.Exists(Path.Join(tree.FullName, "empty")) && !File.Exists(Path.Join(from.FullName, "a.jpg")),
             "A filtered Move removed a folder that holds left-out files, left a match behind, or kept an emptied folder.");
 
+        // "**\" creates a destination folder when its first file arrives, so a folder without a match is never made.
+        ImmutableArray<FolderEntry> sparseSelection =
+        [
+            new("deep", FileAttributes.Directory, null, null),
+            new("bare", FileAttributes.Directory, null, null)
+        ];
+        var sparse = Sparse("sparse");
+        var skipped = root.CreateSubdirectory("skipped").FullName;
+        var skipCopy = await operations.StartCopy(new TransferSelection(sparse, skipped, sparseSelection, ExistingFiles.UpdateChanged)
+        {
+            Filter = NameMask.Parse(@"*.jpg|**\")
+        }, deadline.Token).Completion.WaitAsync(deadline.Token);
+        Check(skipCopy is { Stopped: false, Details: [TransferItem.Folder { Completed: true }], Counts: { Completed: 4, LeftOut: 4 } } &&
+              File.Exists(Path.Join(skipped, "deep", "a", "b", "g.jpg")) && !Directory.Exists(Path.Join(skipped, "deep", "none")) &&
+              !Directory.Exists(Path.Join(skipped, "bare")) && File.Exists(Path.Join(sparse, "deep", "a", "b", "g.jpg")),
+            "A Copy that skips empty folders created a folder without a match, or missed the folders above a deep match.");
+
+        var sparseMoved = Sparse("sparse-move");
+        var movedSparse = root.CreateSubdirectory("moved-sparse").FullName;
+        var skipMove = await operations.StartMove(new TransferSelection(sparseMoved, movedSparse, sparseSelection, ExistingFiles.UpdateChanged)
+        {
+            Filter = NameMask.Parse(@"*.jpg|**\")
+        }, deadline.Token).Completion.WaitAsync(deadline.Token);
+        Check(skipMove is { Stopped: false, Counts.LeftOut: 4 } &&
+              File.Exists(Path.Join(movedSparse, "deep", "a", "b", "g.jpg")) && !Directory.Exists(Path.Join(movedSparse, "deep", "none")) &&
+              !Directory.Exists(Path.Join(movedSparse, "bare")) && !Directory.Exists(Path.Join(sparseMoved, "deep", "a")) &&
+              File.Exists(Path.Join(sparseMoved, "deep", "none", "h.txt")) && Directory.Exists(Path.Join(sparseMoved, "deep", "none", "inner")) &&
+              Directory.Exists(Path.Join(sparseMoved, "bare")),
+            "A Move that skips empty folders created an empty folder, removed a folder it left out, or kept an emptied one.");
+
         // An interrupted filtered Copy continues with the same filter after a restart.
         var storage = Path.Join(root.FullName, "recovery");
         var original = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
@@ -1808,12 +1845,13 @@ static async Task CheckFilteredTransferAsync()
         File.WriteAllText(Path.Join(source, "conflict.jpg"), "new");
         File.WriteAllText(Path.Join(target, "conflict.jpg"), "old");
         var interrupted = original.StartCopy(new TransferSelection(source, target, TransferEntries("x.jpg", "y.txt", "conflict.jpg"),
-            ExistingFiles.Ask) { Filter = NameMask.Parse("*.jpg") }, deadline.Token);
+            ExistingFiles.Ask) { Filter = NameMask.Parse(@"*.jpg|**\") }, deadline.Token);
         await WaitForTransferAsync(interrupted, static progress => progress is { Counts.Completed: 1, Questions.Count: 1 },
             deadline.Token);
         await interrupted.StopAsync();
         Check((await interrupted.Completion.WaitAsync(deadline.Token)).Stopped, "The filtered Copy did not stop.");
         var saved = (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+        Check(saved.Filter == @"*.jpg|**\", "The list of interrupted operations did not name the filter of a filtered Copy.");
         var resumed = restarted.ContinueTransfer(saved, deadline.Token);
         var waiting = await WaitForTransferAsync(resumed, static progress => progress.Questions.Count == 1, deadline.Token);
         Check(resumed.Answer(waiting.Questions.Keys.Single(), TransferDecision.KeepBoth), "The continued Copy lost its question.");
@@ -1822,13 +1860,27 @@ static async Task CheckFilteredTransferAsync()
               !File.Exists(Path.Join(target, "y.txt")) && File.ReadAllText(Path.Join(target, "conflict (2).jpg")) == "new" &&
               (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.IsEmpty,
             "A continued Copy lost its filter, or a left-out file kept its recovery record.");
+
+        // deep\a\b holds the only match; deep\none holds a left-out file and an empty folder; bare is empty.
+        string Sparse(string name)
+        {
+            var folder = root.CreateSubdirectory(name);
+            var deep = folder.CreateSubdirectory("deep");
+            File.WriteAllText(Path.Join(deep.CreateSubdirectory("a").CreateSubdirectory("b").FullName, "g.jpg"), "g");
+            var none = deep.CreateSubdirectory("none");
+            none.CreateSubdirectory("inner");
+            File.WriteAllText(Path.Join(none.FullName, "h.txt"), "h");
+            folder.CreateSubdirectory("bare");
+            return folder.FullName;
+        }
     }
     finally
     {
         root.Delete(recursive: true);
     }
 
-    Console.WriteLine("PASS: copy filter: include and exclude masks, excluded folders, filtered Move, and a continued filtered Copy.");
+    Console.WriteLine("PASS: copy filter: include and exclude masks, excluded folders, filtered Move, skipped empty folders, " +
+        "and a continued filtered Copy.");
 }
 
 // Copies between SSDs run on several workers; on a disk with a seek penalty the same contract holds one file at a time.
@@ -2374,7 +2426,8 @@ static async Task CheckNamedTransferAsync()
         Check((await named.Completion.WaitAsync(deadline.Token)).Stopped, "The named Copy did not stop at its unanswered question.");
 
         var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
-        Check(saved.Destination == target, "Recovery did not retain the resolved destination name.");
+        Check(saved is { Filter: null } && saved.Destination == target,
+            "Recovery did not retain the resolved destination name, or named a filter the Copy does not have.");
         var continued = operations.ContinueTransfer(saved, deadline.Token);
         var question = (await WaitForTransferAsync(continued, static progress => progress.Questions.Count == 1, deadline.Token))
             .Questions.Values.Single();
@@ -3053,7 +3106,9 @@ static async Task CheckSelectionRecoveryAsync()
         var continuingMove = restarted.ContinueTransfer(savedMove, deadline.Token);
         var moveScope = await continuingMove.DetachTakenAsync().WaitAsync(deadline.Token);
         Check(moveScope?.Folders is [var movedFolder] && movedFolder.Folder.Path == from.FullName &&
-            movedFolder.Entries.SequenceEqual(entries) && await continuingMove.DetachTakenAsync() is null,
+            // The record keeps what identifies an entry and what the transfer decides by, not the date it was created.
+            movedFolder.Entries.SequenceEqual(entries.Select(static entry => entry with { Created = null })) &&
+            await continuingMove.DetachTakenAsync() is null,
             "Continue did not hand off the saved Move entries exactly once.");
         var continuedMove = await continuingMove.Completion.WaitAsync(deadline.Token);
         Check(continuedMove.Counts.AlreadyCurrent == 1 && File.Exists(selected) &&

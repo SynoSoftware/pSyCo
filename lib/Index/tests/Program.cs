@@ -12,6 +12,7 @@ CheckExportFormats();
 CheckExportFolderTable();
 await CheckFolderSizesAsync();
 await CheckVisibleSizesAsync();
+await CheckWrittenSizesAsync();
 await CheckTreeTotalsAsync();
 await CheckFileHintsAsync();
 await CheckFolderListingAsync();
@@ -730,6 +731,68 @@ static async Task CheckVisibleSizesAsync()
             await frames.SendAsync(SizePage(first: false), token);
         });
     Require(result is IndexOutcome<IndexedFolderSizes>.Available, "Expected a reply to a visible-size request.");
+}
+
+static async Task CheckWrittenSizesAsync()
+{
+    var folder = Path.GetFullPath("indexed-folder");
+    var outcome = await ExchangeAsync(
+        (client, token) => client.ReadFolderSizesAsync(folder, TimeSpan.FromSeconds(5), token, writes: true),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            using var document = JsonDocument.Parse(await frames.ReceiveAsync(token));
+            var request = document.RootElement;
+            var terms = request.GetProperty("query").GetProperty("clauses")[1].GetProperty("terms");
+            var wants = request.GetProperty("returns").GetProperty("Rows").GetProperty("wants");
+            Require(terms.GetArrayLength() == 2 && terms[0].GetProperty("test").GetProperty("Kind").GetString() == "Folder" &&
+                terms[1].GetProperty("test").GetProperty("Writes").GetProperty("range").GetProperty("min").GetUInt64() == 1 &&
+                wants.GetArrayLength() == 3 && wants[2].GetString() == "Writes",
+                "A request for writes must ask for the folders and the files written in the last hour, with their writes.");
+            await frames.SendAsync(WrittenPage(), token);
+        });
+    Require(outcome is IndexOutcome<IndexedFolderSizes>.Available
+    {
+        Value.Entries:
+        [
+            { Name: "docs", Bytes: 40, Files: 2, Folders: 0, Writes: { Count: 3, Bytes: 4096, BytesAtLeast: false } },
+            { Name: "log.txt", Files: null, Writes: { Count: 7, Bytes: null } }
+        ]
+    }, "Expected a folder's counts and a written file's writes in one folder-size reply.");
+}
+
+static byte[] WrittenPage()
+{
+    using var stream = new MemoryStream();
+    using var writer = new BinaryWriter(stream);
+    writer.Write((byte)1);
+    writer.Write(2UL);
+    writer.Write(0UL);
+    writer.Write((byte)0);
+    writer.Write(2u);
+    writer.Write(uint.MaxValue);
+    WriteName(writer, "C:"u8);
+    writer.Write(0u);
+    WriteName(writer, "indexed-folder"u8);
+    writer.Write(2u);
+    writer.Write(1u);
+    WriteName(writer, "docs"u8);
+    writer.Write((byte)(1 | 2 | 64 | 128));
+    writer.Write(40UL);
+    writer.Write(2u);
+    writer.Write(0u);
+    writer.Write(3u);
+    writer.Write(4096UL);
+    writer.Write((byte)0);
+    writer.Write(1u);
+    WriteName(writer, "log.txt"u8);
+    writer.Write((byte)(2 | 128));
+    writer.Write(10UL);
+    writer.Write(7u);
+    writer.Write(0UL);
+    // The written bytes are only a least, and none is known.
+    writer.Write((byte)16);
+    return stream.ToArray();
 }
 
 static async Task CheckTreeTotalsAsync()

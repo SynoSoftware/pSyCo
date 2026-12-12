@@ -34,10 +34,12 @@ internal sealed class SyncPlan
                 folder = folder.Folders.GetOrAdd(names[index], static () => new());
             folder.Entries.Set(names[^1], entry);
         }
+        _listed = root;
         Root = new(this, SyncFolder.ListState.Listed, root);
     }
 
     private readonly IReadOnlySet<EntryIdentity>? _cutOff;
+    private readonly ListedFolder? _listed;
 
     internal FileMatch Match { get; }
     internal bool Continues { get; }
@@ -50,6 +52,12 @@ internal sealed class SyncPlan
 
     internal void NoteChanged() => Changed++;
 
+    /// <summary>
+    /// The listed entries to copy that the run did not find in the source folders it read to their end: they left the
+    /// source after the comparison. A folder the run could not read, or did not reach, counts none.
+    /// </summary>
+    internal long LeftSource => _listed is { IsRead: true } root ? root.CountLeft() : 0;
+
     /// <summary>Whether an interrupted run can have left this destination file as a partial copy at full size.</summary>
     internal bool MayBeCutOff(TransferEntry existing) =>
         Continues && (_cutOff is null || existing.Identity is not { } identity || _cutOff.Contains(identity));
@@ -59,8 +67,48 @@ internal sealed class SyncPlan
 /// hold listed entries.</summary>
 internal sealed class ListedFolder
 {
+    // The listed entries to copy whose names the run read in the source.
+    private HashSet<TreeEntry>? _seen;
+
     internal ListedNames<TreeEntry> Entries { get; } = new();
     internal ListedNames<ListedFolder> Folders { get; } = new();
+
+    /// <summary>The run read this folder's name in its source parent.</summary>
+    internal bool IsSeen { get; private set; }
+
+    /// <summary>The run read this folder in the source to its end.</summary>
+    internal bool IsRead { get; set; }
+
+    /// <summary>Notes a name the run read in this source folder. Names match without case, so a name that changed only
+    /// in case is not counted as gone.</summary>
+    internal void See(string name)
+    {
+        if (Entries.Find(name, ignoreCase: true) is { } entry && Copies(entry))
+            (_seen ??= new(ReferenceEqualityComparer.Instance)).Add(entry);
+        if (Folders.Find(name, ignoreCase: true) is { } folder)
+            folder.IsSeen = true;
+    }
+
+    /// <param name="gone">This folder itself left the source, and everything listed in it with it.</param>
+    internal long CountLeft(bool gone = false)
+    {
+        long left = 0;
+        foreach (var entry in Entries.Values)
+        {
+            if (Copies(entry) && (gone || _seen?.Contains(entry) != true))
+                left++;
+        }
+        foreach (var folder in Folders.Values)
+        {
+            if (folder.IsRead)
+                left += folder.CountLeft();
+            else if (gone || !folder.IsSeen)
+                left += folder.CountLeft(gone: true);
+        }
+        return left;
+    }
+
+    private static bool Copies(TreeEntry entry) => entry.Difference is TreeDifference.SourceOnly or TreeDifference.Changed;
 }
 
 /// <summary>Finds a listed name as the destination folder tells names apart, as the comparison matched them.</summary>
@@ -69,6 +117,8 @@ internal sealed class ListedNames<T> where T : class
     private readonly Dictionary<string, T> _exact = new(StringComparer.Ordinal);
     // A null value marks two listed names that differ only in case.
     private Dictionary<string, T?>? _folded;
+
+    internal IEnumerable<T> Values => _exact.Values;
 
     internal T GetOrAdd(string name, Func<T> create)
     {
@@ -193,6 +243,20 @@ internal sealed class SyncFolder
     }
 
     private static readonly ListedFolder Empty = new();
+
+    /// <summary>Notes a name the run read in this source folder, so a listed entry it never reads counts as gone from the source.</summary>
+    internal void NoteSeen(string name)
+    {
+        if (_state == ListState.Listed)
+            _listed!.See(name);
+    }
+
+    /// <summary>Notes that the run read this source folder to its end.</summary>
+    internal void NoteListed()
+    {
+        if (_state == ListState.Listed && _listed != Empty)
+            _listed!.IsRead = true;
+    }
 
     private SyncVerdict ByRule(bool matches, TransferEntry source, TransferEntry existing)
     {
