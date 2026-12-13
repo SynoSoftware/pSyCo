@@ -62,8 +62,11 @@ public sealed partial class MainWindow
             return;
         }
 
+        PlaceTitleSearch();
+        Caption.UpdateLayout();
+        FrameworkElement[] controls = [CaptionStart, SearchBox, SearchButton, LanguageButton, ThemeButton];
         _captionInput.SetRegionRects(NonClientRegionKind.Passthrough,
-            [CaptionRect(CaptionStart, scale), CaptionRect(LanguageButton, scale), CaptionRect(ThemeButton, scale)]);
+            [.. controls.Where(static control => control.Visibility == Visibility.Visible).Select(control => CaptionRect(control, scale))]);
     }
 
     private RectInt32 CaptionRect(FrameworkElement element, double scale)
@@ -78,7 +81,7 @@ public sealed partial class MainWindow
     }
 
     // Filled as it opens, as TinyTorrent2's language button is, so it always shows the current names and choice.
-    private void OnLanguageFlyoutOpening(object? sender, object args) => FillLanguageItems(LanguageFlyout.Items, "CaptionLanguage");
+    private void OnLanguageFlyoutOpening(object? sender, object args) => FillLanguageItems(LanguageFlyout.Items);
 
     // The theme setting owns the theme, so the button's choice is saved and Settings shows it.
     private void OnSwitchTheme(object sender, RoutedEventArgs args) => _ = Services.Work.ObserveAsync(

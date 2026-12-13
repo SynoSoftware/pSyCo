@@ -106,6 +106,7 @@
     "open_with": "Abrir con",
     "view_externally": "Ver con el visor externo",
     "show_settings": "Configuración",
+    "title_search": "Búsqueda en la barra de título",
     "pack": "Comprimir",
     "unpack": "Extraer",
     "branch_view": "Vista de rama",
@@ -154,8 +155,16 @@
     "go_key": "I",
     "help": "Ayuda",
     "help_key": "U",
-    "key_bar": "Barra de teclas de función",
-    "same_as_item": "Igual que este elemento"
+    "key_bar": "Barra de teclas de función"
+  },
+  "title_search": {
+    "placeholder": "Buscar comandos, carpetas, archivos",
+    "commands": "Comandos",
+    "recent_commands": "Comandos recientes",
+    "folders": "Carpetas",
+    "recent_folders": "Carpetas recientes",
+    "files": "Archivos",
+    "search_files": "Buscar “{0}” en todas las unidades"
   },
   "languages": {
     "title": "Idioma",

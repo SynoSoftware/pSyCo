@@ -113,6 +113,7 @@ public sealed partial class MainWindow : Window
                 Pack = _operations.PackAsync,
                 TestArchives = _operations.TestArchivesAsync,
                 FocusPathBar = FocusPathBar,
+                ShowTitleSearch = OpenTitleSearch,
                 RequestTabName = _dialogs.EditTabNameAsync,
                 ShowTabList = () => _commander.ShowTabList(),
                 TabFile = new TabFile(commander, ShowNoticeAsync, PickTabFileAsync),
@@ -126,6 +127,8 @@ public sealed partial class MainWindow : Window
                 CreateFolderInTarget = folder =>
                     _commander.SeparateTree.CreateFolderAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
             }, state.SearchInspector);
+        _titleSearch = new TitleSearch(_model.Commands, commander, state.RecentCommands);
+        InitializeTitleSearch();
         _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter, new Folders(index));
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
@@ -147,6 +150,7 @@ public sealed partial class MainWindow : Window
         };
         Root.PreviewKeyDown += (_, _) => _leavesMenus = false;
         _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
+        _status.RoomChanged += FitKeyBar;
         StatusHost.Children.Add(_status);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         _operations.PropertyChanged += OnOperationsChanged;
@@ -173,7 +177,7 @@ public sealed partial class MainWindow : Window
 
         InitializeCaption();
         AppWindow.Changed += OnWindowChanged;
-        Root.SizeChanged += OnRootSizeChanged;
+        Root.SizeChanged += (_, _) => FitKeyBar();
         RestorePlacement(state.Placement);
         ViewerWindow.Placement = state.ViewerPlacement;
         ViewModels.CompareDocument.Choices = state.Compare;
@@ -192,6 +196,8 @@ public sealed partial class MainWindow : Window
         Root.XamlRoot.Changed += OnRootChanged;
         FileIcons.Follow(Root.XamlRoot);
         UpdateCaption();
+        // Only buttons in the window have their final size.
+        MeasureKeyBar();
         _ = Work.ObserveAsync(ToolWindow.SetIconAsync(this));
         _commander.FocusActivePanel();
 #if DEBUG
@@ -268,209 +274,83 @@ public sealed partial class MainWindow : Window
 
     private Command CommandFor(CommandId id) => _model.Commands.All.Single(command => command.Id == id);
 
+    // The menus name what people look for in them. Every other command is in the title bar search, on its key, or in the
+    // menu of the row, the tab or the column header it acts on. A null is a separator.
+    private static readonly CommandId?[] FileItems =
+    [
+        CommandId.View, CommandId.Edit, CommandId.OpenWith, null,
+        CommandId.NewFolder, CommandId.NewFile, null,
+        CommandId.Copy, CommandId.Move, CommandId.Rename, CommandId.MultiRename, CommandId.Delete, null,
+        CommandId.Pack, CommandId.Unpack, null,
+        CommandId.CompareByContent, CommandId.SynchronizeFolders, null,
+        CommandId.ShowProperties, null,
+        CommandId.Exit,
+    ];
+
+    private static readonly CommandId?[] EditItems =
+    [
+        CommandId.CutToClipboard, CommandId.CopyToClipboard, CommandId.PasteFromClipboard, CommandId.CopyPaths, null,
+        CommandId.SelectAll, CommandId.ClearSelection, CommandId.InvertSelection, null,
+        CommandId.SelectByMask, CommandId.UnselectByMask,
+    ];
+
+    private static readonly CommandId?[] ViewItems =
+    [
+        CommandId.ShowSearch, CommandId.ShowOperations, CommandId.ShowSettings, null,
+        CommandId.QuickView, CommandId.TreeInPanel, CommandId.BranchView, CommandId.FilterByMask, null,
+        CommandId.VerticalArrangement, CommandId.ToggleHiddenFiles, null,
+        CommandId.RefreshFolder, CommandId.SwapPanels,
+    ];
+
+    private static readonly CommandId?[] GoItems =
+    [
+        CommandId.FolderBack, CommandId.FolderForward, CommandId.ParentFolder, null,
+        CommandId.Favorites, CommandId.FolderHistory, CommandId.FolderTree, CommandId.EditPath, null,
+        CommandId.LeftDrives, CommandId.RightDrives, null,
+        CommandId.NewTab, CommandId.CloseTab, CommandId.ReopenClosedTab, CommandId.TabList,
+    ];
+
+    private static readonly CommandId?[] HelpItems = [CommandId.SearchSyntax, CommandId.CheckForUpdates, CommandId.About];
+
     private void ConfigureCommands()
     {
-        var commands = _model.Commands.All;
-        foreach (var command in commands)
-        {
-            // The first item of a group of a long menu.
-            if (command.Id is CommandId.Rename or CommandId.ChangeAttributes or CommandId.SynchronizeFolders or CommandId.Pack or
-                CommandId.OpenTerminal)
-                FileMenu.Items.Add(new MenuFlyoutSeparator());
-            else if (command.Id is CommandId.FolderBack or CommandId.LeftDrives or CommandId.EditPath or CommandId.SaveTabs)
-                GoMenu.Items.Add(new MenuFlyoutSeparator());
-            else if (command.Id == CommandId.MarkDifferences)
-                ViewMenu.Items.Add(new MenuFlyoutSeparator());
-            switch (command.Id)
-            {
-                case CommandId.Back:
-                    BackButton.Command = command;
-                    break;
-                case CommandId.Rename:
-                case CommandId.View:
-                case CommandId.Copy:
-                case CommandId.Move:
-                case CommandId.NewFolder:
-                case CommandId.Delete:
-                    FileMenu.Items.Add(MenuItem(command));
-                    _commanderKeys[Array.IndexOf(KeyBarOrder, command.Id)].Command = command;
-                    break;
-                case CommandId.SearchSyntax:
-                case CommandId.CheckForUpdates:
-                case CommandId.About:
-                    HelpMenu.Items.Add(MenuItem(command));
-                    break;
-                // Only the menu of a panel's empty area shows these, where the person points at the folder itself.
-                case CommandId.OpenFolderInExplorer:
-                case CommandId.ShowFolderProperties:
-                    break;
-                // Keys only, as in Total Commander.
-                case CommandId.NameToCommandLine:
-                case CommandId.PathToCommandLine:
-                case CommandId.FolderToCommandLine:
-                    break;
-                // Only a folder tab's menu shows it, as in Total Commander.
-                case CommandId.CloseOtherTabs:
-                case CommandId.CloseDuplicateTabs:
-                case CommandId.LockTab:
-                case CommandId.LockTabAllowingFolderChanges:
-                case CommandId.RenameTab:
-                    break;
-                // Ten numbered items would crowd the Go menu; the tab strip and the tab list show tabs, the keys reach them.
-                case CommandId.ShowTab1:
-                case CommandId.ShowTab2:
-                case CommandId.ShowTab3:
-                case CommandId.ShowTab4:
-                case CommandId.ShowTab5:
-                case CommandId.ShowTab6:
-                case CommandId.ShowTab7:
-                case CommandId.ShowTab8:
-                case CommandId.ShowTab9:
-                case CommandId.ShowTab10:
-                    break;
-                case CommandId.NewTab:
-                    GoMenu.Items.Add(new MenuFlyoutSeparator());
-                    GoMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.Exit:
-                    FileMenu.Items.Add(new MenuFlyoutSeparator());
-                    FileMenu.Items.Add(MenuItem(command));
-                    break;
-                // Eight key-bar buttons with their words do not fit the narrowest window, so Edit has no button.
-                case CommandId.Edit:
-                case CommandId.MultiRename:
-                case CommandId.SaveListing:
-                case CommandId.ShowProperties:
-                case CommandId.ShowInExplorer:
-                case CommandId.CalculateFolderSizes:
-                case CommandId.CalculatePanelSizes:
-                case CommandId.OpenTerminal:
-                case CommandId.SynchronizeFolders:
-                case CommandId.CompareByContent:
-                case CommandId.NewFile:
-                case CommandId.ChangeAttributes:
-                case CommandId.CreateChecksums:
-                case CommandId.VerifyChecksums:
-                case CommandId.VerifyClipboardChecksum:
-                case CommandId.OpenWith:
-                case CommandId.ViewExternally:
-                case CommandId.CopyToSameFolder:
-                case CommandId.CreateShortcut:
-                case CommandId.Pack:
-                case CommandId.Unpack:
-                case CommandId.TestArchive:
-                case CommandId.OpenAsArchive:
-                    FileMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.SortByName:
-                case CommandId.SortByExtension:
-                case CommandId.SortByDate:
-                case CommandId.SortBySize:
-                case CommandId.ClearSort:
-                    ViewMenu.Items.Add(MenuItem(command));
-                    if (command.Id == CommandId.ClearSort)
-                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
-                    break;
-                case CommandId.VerticalArrangement:
-                    ViewMenu.Items.Add(PanelsItem(command, nameof(Commander.Arrangement),
-                        static commander => commander.Arrangement == PanelArrangement.Stacked));
-                    break;
-                case CommandId.SynchronousNavigation:
-                    ViewMenu.Items.Add(PanelsItem(command, nameof(Commander.FollowsFolderChanges),
-                        static commander => commander.FollowsFolderChanges));
-                    ViewMenu.Items.Add(new MenuFlyoutSeparator());
-                    break;
-                case CommandId.CutToClipboard:
-                case CommandId.CopyToClipboard:
-                case CommandId.PasteFromClipboard:
-                case CommandId.CopyPaths:
-                case CommandId.CopyNames:
-                case CommandId.CopyNetworkPaths:
-                case CommandId.CopyOtherPanelPath:
-                case CommandId.CopyDetails:
-                case CommandId.CopyNamesWithDetails:
-                case CommandId.SelectAll:
-                case CommandId.ClearSelection:
-                case CommandId.InvertSelection:
-                case CommandId.SelectByMask:
-                case CommandId.UnselectByMask:
-                    if (command.Id == CommandId.SelectAll)
-                        EditMenu.Items.Add(new MenuFlyoutSeparator());
-                    EditMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.SelectSameExtension:
-                case CommandId.UnselectSameExtension:
-                case CommandId.SelectSameName:
-                case CommandId.UnselectSameName:
-                case CommandId.SelectSameNameAndExtension:
-                case CommandId.UnselectSameNameAndExtension:
-                case CommandId.SelectSameFolder:
-                case CommandId.UnselectSameFolder:
-                    if (command.Id == CommandId.SelectSameExtension)
-                    {
-                        EditMenu.Items.Add(new MenuFlyoutSeparator());
-                        EditMenu.Items.Add(_sameMenu);
-                    }
-                    _sameMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.RestoreSelection:
-                case CommandId.SaveSelection:
-                case CommandId.SaveSelectionToFile:
-                case CommandId.LoadSelectionFromFile:
-                case CommandId.LoadSelectionFromClipboard:
-                case CommandId.GoToNextSelected:
-                case CommandId.GoToPreviousSelected:
-                case CommandId.SelectDuplicates:
-                    if (command.Id is CommandId.RestoreSelection or CommandId.GoToNextSelected)
-                        EditMenu.Items.Add(new MenuFlyoutSeparator());
-                    EditMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.QuickFilter:
-                case CommandId.FindInPanel:
-                case CommandId.FindDuplicates:
-                case CommandId.BranchView:
-                case CommandId.QuickView:
-                case CommandId.SeparateTree:
-                case CommandId.TreeInPanel:
-                case CommandId.Inspector:
-                case CommandId.ShowOnlyMarked:
-                case CommandId.HideEqualEntries:
-                case CommandId.ShowAllEntries:
-                    ViewMenu.Items.Add(MenuItem(command));
-                    if (command.Id == CommandId.ShowAllEntries)
-                        ViewMenu.Items.Add(new MenuFlyoutSeparator());
-                    break;
-                case CommandId.FilterByMask:
-                    ViewMenu.Items.Add(MaskFilterItem(command, static tab => tab.MaskFilter is not null && !tab.ShowsOnlyPrograms));
-                    break;
-                case CommandId.ShowOnlyPrograms:
-                    ViewMenu.Items.Add(MaskFilterItem(command, static tab => tab.ShowsOnlyPrograms));
-                    break;
-                case CommandId.ShowCommander:
-                case CommandId.ShowSearch:
-                case CommandId.ShowOperations:
-                case CommandId.ShowSettings:
-                case CommandId.RefreshFolder:
-                case CommandId.SwapPanels:
-                case CommandId.MarkDifferences:
-                    ViewMenu.Items.Add(MenuItem(command));
-                    break;
-                case CommandId.ToggleHiddenFiles:
-                    ViewMenu.Items.Add(PanelsItem(command, nameof(Commander.ShowHiddenFiles),
-                        static commander => commander.ShowHiddenFiles));
-                    ViewMenu.Items.Add(KeyBarItem());
-                    break;
-                default:
-                    GoMenu.Items.Add(MenuItem(command));
-                    break;
-            }
-        }
-        ViewMenu.Items.Add(new MenuFlyoutSeparator());
-        ViewMenu.Items.Add(LanguageMenu());
+        Fill(FileMenu, FileItems);
+        Fill(EditMenu, EditItems);
+        Fill(ViewMenu, ViewItems);
+        Fill(GoMenu, GoItems);
+        Fill(HelpMenu, HelpItems);
         foreach (var item in MenuItems())
             item.Click += (_, _) => _leavesMenus = true;
+        BackButton.Command = CommandFor(CommandId.Back);
+        for (var index = 0; index < KeyBarOrder.Length; index++)
+            _commanderKeys[index].Command = CommandFor(KeyBarOrder[index]);
         PageKey.Command = CommandFor(CommandId.ShowSearch);
+
+        void Fill(MenuBarItem menu, CommandId?[] items)
+        {
+            foreach (var id in items)
+            {
+                if (id is not { } known)
+                {
+                    menu.Items.Add(new MenuFlyoutSeparator());
+                    continue;
+                }
+                menu.Items.Add(MenuBarCommand(CommandFor(known)));
+                if (known == CommandId.ToggleHiddenFiles)
+                    menu.Items.Add(KeyBarItem());
+            }
+        }
     }
+
+    private MenuFlyoutItem MenuBarCommand(Command command) => command.Id switch
+    {
+        CommandId.VerticalArrangement => PanelsItem(command, nameof(Commander.Arrangement),
+            static commander => commander.Arrangement == PanelArrangement.Stacked),
+        CommandId.ToggleHiddenFiles => PanelsItem(command, nameof(Commander.ShowHiddenFiles),
+            static commander => commander.ShowHiddenFiles),
+        CommandId.FilterByMask => MaskFilterItem(command, static tab => tab.MaskFilter is not null && !tab.ShowsOnlyPrograms),
+        _ => MenuItem(command),
+    };
 
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
@@ -485,14 +365,10 @@ public sealed partial class MainWindow : Window
         foreach (var item in MenuItems())
         {
             if (item.Command is Command command)
-                item.Text = MenuText(command.Id);
+                item.Text = Strings.MenuText(command.Id);
         }
-        _sameMenu.Text = Strings.Get("menu", "same_as_item");
         if (_keyBarItem is { } keyBar)
             keyBar.Text = Strings.Get("menu", "key_bar");
-        if (_languageMenu is { } languages)
-            languages.Text = Strings.Get("languages", "title");
-        ShowLanguageChoice();
         LanguageLabel.Text = Strings.Language.Split('-')[0].ToUpperInvariant();
         ShowThemeButton();
         ShowShortcuts();
@@ -524,14 +400,14 @@ public sealed partial class MainWindow : Window
                 item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(commands.PrimaryShortcut(command));
         }
 
-        FitKeyBar();
+        var search = Strings.ShortcutText(commands.PrimaryShortcut(CommandFor(CommandId.TitleSearch)));
+        SearchBox.ShowKey(search);
+        ToolTipService.SetToolTip(SearchButton, Strings.WithShortcut(Strings.Caption(CommandId.TitleSearch), search));
+        MeasureKeyBar();
     }
 
-    /// <summary>Edit > Same as this item: the commands that mark what shares the name, extension or folder of the entry.</summary>
-    private readonly MenuFlyoutSubItem _sameMenu = new();
-
     private IEnumerable<MenuFlyoutItem> MenuItems() =>
-        new[] { FileMenu.Items, EditMenu.Items, ViewMenu.Items, GoMenu.Items, HelpMenu.Items, _sameMenu.Items }
+        new[] { FileMenu.Items, EditMenu.Items, ViewMenu.Items, GoMenu.Items, HelpMenu.Items }
             .SelectMany(items => items).OfType<MenuFlyoutItem>();
 
     // A menu item was chosen and the person has not pressed a key or the mouse in the window since.
@@ -570,32 +446,13 @@ public sealed partial class MainWindow : Window
 
     /// <param name="target">The folder the command acts on in place of the active panel; null for the active panel.</param>
     private static MenuFlyoutItem MenuItem(Command command, CommandTarget? target = null) =>
-        new() { CommandParameter = target, Command = command, Text = MenuText(command.Id) };
-
-    // An ellipsis marks a command that asks something before it acts.
-    private static string MenuText(CommandId id) => id is CommandId.Rename or CommandId.Copy or CommandId.Move
-        or CommandId.NewFolder or CommandId.Delete
-        or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
-        or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
-        or CommandId.OpenWith or CommandId.CopyToSameFolder or CommandId.CreateShortcut
-        or CommandId.CreateChecksums
-        or CommandId.Pack or CommandId.Unpack
-        or CommandId.RenameTab or CommandId.SaveTabs or CommandId.LoadTabs or CommandId.AddTabsFromFile
-        or CommandId.FindDuplicates or CommandId.SelectDuplicates or CommandId.FilterByMask
-        or CommandId.SaveSelectionToFile or CommandId.LoadSelectionFromFile
-        ? Strings.Caption(id) + "…" : Strings.Caption(id);
-
-    /// <summary>View > Language; the caption's language button lists the same choices.</summary>
-    private MenuFlyoutSubItem? _languageMenu;
-
-    private MenuFlyoutSubItem LanguageMenu() => _languageMenu = new MenuFlyoutSubItem();
+        new() { CommandParameter = target, Command = command, Text = Strings.MenuText(command.Id) };
 
     /// <summary>
-    /// Fills a language list with <see cref="Strings.LanguageChoices"/>, the person's choice checked. View > Language and
-    /// the caption's language button show it, and each item writes the setting that Settings' Language row writes. WinUI
-    /// keeps one checked item per radio group name across menus, so each list passes its own group.
+    /// Fills the caption's language list with <see cref="Strings.LanguageChoices"/>, the person's choice checked. Each item
+    /// writes the setting that Settings' Language row writes.
     /// </summary>
-    private void FillLanguageItems(IList<MenuFlyoutItemBase> items, string group)
+    private void FillLanguageItems(IList<MenuFlyoutItemBase> items)
     {
         items.Clear();
         var chosen = Strings.Match(_preferences.Current.Language);
@@ -603,30 +460,17 @@ public sealed partial class MainWindow : Window
         {
             var item = new RadioMenuFlyoutItem
             {
-                GroupName = group,
+                GroupName = "Language",
                 Text = Strings.LanguageName(language),
                 IsChecked = language == chosen,
             };
             item.Click += (sender, args) =>
             {
                 _leavesMenus = true;
-                _ = Work.ObserveAsync(ChooseLanguageAsync(language));
+                _ = Work.ObserveAsync(_settings.Language.Submit(language));
             };
             items.Add(item);
         }
-    }
-
-    private async Task ChooseLanguageAsync(string? language)
-    {
-        await _settings.Language.Submit(language);
-        // A save that failed keeps the language, so the items show it again.
-        ShowLanguageChoice();
-    }
-
-    private void ShowLanguageChoice()
-    {
-        if (_languageMenu is { } menu)
-            FillLanguageItems(menu.Items, "Language");
     }
 
     /// <summary>A lock of the tab menu, checked when the tab the menu acts on has that lock, as in Total Commander.</summary>
@@ -635,7 +479,7 @@ public sealed partial class MainWindow : Window
 
     private static ToggleMenuFlyoutItem ToggleItem(Command command, bool isChecked)
     {
-        var item = new ToggleMenuFlyoutItem { Command = command, Text = MenuText(command.Id), IsChecked = isChecked };
+        var item = new ToggleMenuFlyoutItem { Command = command, Text = Strings.MenuText(command.Id), IsChecked = isChecked };
         // WinUI's template starts a toggle item's shortcut where the column starts; every other item's ends where it ends.
         item.Loaded += (_, _) =>
         {
@@ -884,50 +728,5 @@ public sealed partial class MainWindow : Window
                     _commander.FocusInPlaceOf(_commanderFocus);
                 return true;
         }
-    }
-
-    private void SetPageKey(CommandId id)
-    {
-        PageKey.Command = CommandFor(id);
-        FitKeyBar();
-    }
-
-    private bool _keysShowWords = true;
-
-    /// <summary>A window too narrow for the key bar's words shows each button's icon and key alone, so no button is cut off.</summary>
-    private void FitKeyBar()
-    {
-        ShowWords(true);
-        KeyBar.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-        _keyBarWidth = KeyBar.DesiredSize.Width;
-        ShowWords(_keyBarWidth <= Root.ActualWidth || Root.ActualWidth == 0);
-
-        void ShowWords(bool shown)
-        {
-            _keysShowWords = shown;
-            foreach (var key in _commanderKeys)
-                UpdateKey(key);
-            UpdateKey(PageKey);
-        }
-    }
-
-    // The bar's width with its words.
-    private double _keyBarWidth;
-
-    private void OnRootSizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (_keysShowWords != _keyBarWidth <= args.NewSize.Width)
-            FitKeyBar();
-    }
-
-    private void UpdateKey(ActionButton button)
-    {
-        var command = (Command)button.Command;
-        var caption = Strings.Caption(command.Id);
-        var shortcut = Strings.ShortcutText(_model.Commands.PrimaryShortcut(command));
-        button.Glyph = CommandIcons.For(command.Id);
-        button.Text = shortcut.Length == 0 ? caption : _keysShowWords ? Strings.Format("keys", "button", shortcut, caption) : shortcut;
-        ToolTipService.SetToolTip(button, _keysShowWords ? null : caption);
-        AutomationProperties.SetName(button, caption);
     }
 }

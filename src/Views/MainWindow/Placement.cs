@@ -177,6 +177,7 @@ public sealed partial class MainWindow
             LeftMaskFilter = commander.Left.MaskFilter,
             RightMaskFilter = commander.Right.MaskFilter,
             Favorites = commander.Favorites,
+            RecentCommands = _titleSearch.Recent,
             ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter,
             Arrangement = commander.Arrangement,

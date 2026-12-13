@@ -444,7 +444,7 @@ editor. The window always opens on the Commander page.
 
 ```text
 +----------------------------------------------------------------------+
-| Caption: [Back] menus (File Edit View ... Help) [EN] [theme] [_][#][X] |
+| Caption: [Back] menus (File ... Help)  [search]  [EN] [theme] [_][#][X] |
 +----------------------------------+-----------------------------------+
 | Left panel                       | Right panel, or Quick View        |
 |  [tabs, stage 6]                 |                                   |
@@ -453,8 +453,7 @@ editor. The window always opens on the Commander page.
 |  summary: marks, sizes, free     |                                   |
 +----------------------------------+-----------------------------------+
 | Command line: C:\Work>  [                                          ] |
-| Key bar: F3 View  F4 Edit  F5 Copy  F6 Move  F7 New folder  F8 Delete|
-| Status bar: Copying 42 % [x] | Deleting [x] | 3 operations [v]         |
+| Key bar: F2 F3 F5 F6 F7 F8 | Status bar: Copying 42 % [x] [Operations]|
 +----------------------------------------------------------------------+
 ```
 
@@ -472,7 +471,7 @@ label and preserve its accessible name.
 
 | Region | WinUI composition |
 | --- | --- |
-| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, and at the right the language button and then the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The language button is TinyTorrent2's `LanguageButton`: it shows the tag of the language the text is in, such as EN or NL, in caption text, and its menu, filled as it opens, lists the same choices as View > Language with the person's choice checked ([Language](#language)). The caption buttons use pSyCo's caption button style, and the drag region leaves out the Back button, the menus and both buttons. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. TinyTorrent2's page picker and caption search are not copied: there is no page picker, and search is a page. |
+| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, the title bar search (`Views.TitleSearchBox`) centred in the window, and at the right the language button and then the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The language button is TinyTorrent2's `LanguageButton`: it shows the tag of the language the text is in, such as EN or NL, in caption text, and its menu, filled as it opens, lists the language choices with the person's choice checked ([Language](#language)). The caption buttons use pSyCo's caption button style, and the drag region leaves out the Back button, the menus, the search and both buttons. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. The search has the widths of TinyTorrent2's caption search. It finds commands and folders, and hands a text to the Search page; in a window too narrow for it, a button shows it in place of the menus. TinyTorrent2's page picker is not copied. |
 | Pages | One `Grid` row. Each page is one `UserControl`, created when it first shows and then kept loaded, so returning keeps focus, scroll and selection. A hidden page's owners are inactive ([publication and activity](#publication-and-activity)). |
 | Panel path row | A `DropDownButton` with a `MenuFlyout` for drives and recent folders, and an `AutoSuggestBox` for the editable path and its completion. |
 | Panel listing | `Syno.TableView` `Table`, bound to the active tab's rows. An archive folder uses the same table. |
@@ -632,10 +631,10 @@ CommandId in snake_case>`.
   (`CultureInfo.NativeName`), so listing the languages reads no other
   catalogue. A new language needs its `<tag>.json`, its tag in
   `Strings.Languages` and its name in every catalogue.
-- **Three places choose it:** View > Language, the title bar's language button
-  and the first row of Settings > General. All three list
+- **Two places choose it:** the title bar's language button and the first row
+  of Settings > General. Both list
   `Strings.LanguageChoices`, Windows default and then every shipped language,
-  named by `Strings.LanguageName`, and all three write the same setting.
+  named by `Strings.LanguageName`, and both write the same setting.
 - **Plural forms:** `_one` for a count of 1 and `_other` for every other count.
   That rule holds for every shipped language; Turkish holds the same text in
   both forms. A language with other plural forms needs its rule first.
@@ -666,7 +665,7 @@ CommandId in snake_case>`.
   which the language does not change.
 - **The pseudo-language** `qps-ploc` exists only in Debug builds: English with
   accented letters, made longer, with placeholders and access keys kept. Choose
-  it in View > Language to find clipped controls.
+  it with the title bar's language button to find clipped controls.
 
 ### One process, one main window
 
@@ -820,6 +819,7 @@ key is kept unless the table says otherwise.
 | Alt+Down | Folder history list | — | — |
 | Alt+Shift+Enter | Size all folders in the panel (A20) | — | — |
 | Ctrl+D | Favorites | — | — |
+| Ctrl+E | Title bar search | Same | Same |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New / close / next tab (A07) | — | — |
 | Ctrl+U | Swap panels (A10) | — | — |
 | Ctrl+C / X / V | File clipboard (A02); text in a text editor | Same | — |

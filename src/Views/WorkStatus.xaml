@@ -5,11 +5,9 @@
     xmlns:controls="using:Kit.Controls"
     xmlns:icons="using:Syno">
     <!-- The bar keeps its height while idle, so starting or ending work never moves the page above it. -->
-    <Grid Height="40" Padding="10,0,10,8" ColumnSpacing="8">
+    <Grid Height="32" ColumnSpacing="8">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
         <Grid x:Name="Summary" ColumnSpacing="8" Visibility="Collapsed">
@@ -29,18 +27,20 @@
                        MinWidth="36" TextAlignment="Right" AutomationProperties.AccessibilityView="Raw" />
             <controls:ActionButton x:Name="Act" Grid.Column="4" IconOnly="True" />
         </Grid>
-        <controls:ActionButton x:Name="Questions" Grid.Column="1" Visibility="Collapsed"
-                               Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
-                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'questions_tip'), Mode=OneWay}"
-                               AutomationProperties.AutomationId="OperationQuestions" />
-        <controls:ActionButton x:Name="Open" Grid.Column="2"
-                               Glyph="{x:Bind icons:Segoe.ListChecks, Mode=OneTime}"
-                               ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'open_tip'), Mode=OneWay}"
-                               AutomationProperties.AutomationId="ShowOperations" />
-        <!-- A newer release that the automatic check found: quiet, at the bar's right end, never a dialog. -->
-        <controls:ActionButton x:Name="Update" Grid.Column="3" Visibility="Collapsed"
-                               Text="{x:Bind Catalogue.Text.Get('status', 'update'), Mode=OneWay}"
-                               Glyph="{x:Bind icons:Segoe.Download, Mode=OneTime}"
-                               AutomationProperties.AutomationId="UpdateAvailable" />
+        <StackPanel x:Name="Buttons" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+            <controls:ActionButton x:Name="Questions" Visibility="Collapsed"
+                                   Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'questions_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="OperationQuestions" />
+            <controls:ActionButton x:Name="Open"
+                                   Glyph="{x:Bind icons:Segoe.ListChecks, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'open_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="ShowOperations" />
+            <!-- A newer release that the automatic check found: quiet, at the bar's right end, never a dialog. -->
+            <controls:ActionButton x:Name="Update" Visibility="Collapsed"
+                                   Text="{x:Bind Catalogue.Text.Get('status', 'update'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.Download, Mode=OneTime}"
+                                   AutomationProperties.AutomationId="UpdateAvailable" />
+        </StackPanel>
     </Grid>
 </UserControl>

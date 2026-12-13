@@ -155,6 +155,19 @@ internal static partial class Strings
     /// <summary>A command's caption, the message <c>commands.&lt;its name in snake_case&gt;</c>.</summary>
     internal static string Caption(CommandId id) => Get("commands", KeyOf(id));
 
+    /// <summary>A command's caption as a menu and the title bar search show it: an ellipsis marks one that asks something before it acts.</summary>
+    internal static string MenuText(CommandId id) => id is CommandId.Rename or CommandId.Copy or CommandId.Move
+        or CommandId.NewFolder or CommandId.Delete
+        or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
+        or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
+        or CommandId.OpenWith or CommandId.CopyToSameFolder or CommandId.CreateShortcut
+        or CommandId.CreateChecksums
+        or CommandId.Pack or CommandId.Unpack
+        or CommandId.RenameTab or CommandId.SaveTabs or CommandId.LoadTabs or CommandId.AddTabsFromFile
+        or CommandId.FindDuplicates or CommandId.SelectDuplicates or CommandId.FilterByMask
+        or CommandId.SaveSelectionToFile or CommandId.LoadSelectionFromFile
+        ? Caption(id) + "…" : Caption(id);
+
     internal static string KeyOf(CommandId id)
     {
         var name = id.ToString();

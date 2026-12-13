@@ -106,6 +106,7 @@
     "open_with": "Open with",
     "view_externally": "View with external viewer",
     "show_settings": "Settings",
+    "title_search": "Title bar search",
     "pack": "Pack",
     "unpack": "Unpack",
     "branch_view": "Branch view",
@@ -154,8 +155,16 @@
     "go_key": "G",
     "help": "Help",
     "help_key": "H",
-    "key_bar": "Function key bar",
-    "same_as_item": "Same as this item"
+    "key_bar": "Function key bar"
+  },
+  "title_search": {
+    "placeholder": "Search commands, folders, files",
+    "commands": "Commands",
+    "recent_commands": "Recent commands",
+    "folders": "Folders",
+    "recent_folders": "Recent folders",
+    "files": "Files",
+    "search_files": "Search all drives for “{0}”"
   },
   "languages": {
     "title": "Language",

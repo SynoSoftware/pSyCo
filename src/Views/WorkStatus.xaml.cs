@@ -42,6 +42,7 @@ public sealed partial class WorkStatus : UserControl
         {
             Strings.Changed += ApplyText;
             ApplyText();
+            MeasureButtons();
         };
         Unloaded += (sender, args) => Strings.Changed -= ApplyText;
         ApplyText();
@@ -69,6 +70,50 @@ public sealed partial class WorkStatus : UserControl
     /// </summary>
     internal event Action<int, string?>? WorkChanged;
 
+    /// <summary>Raised when a message appears or goes, or the buttons change their width, so the key bar beside them can fit.</summary>
+    internal event Action? RoomChanged;
+
+    internal bool HasMessage => Summary.Visibility == Visibility.Visible;
+
+    internal double ButtonsWidth { get; private set; }
+
+    /// <summary>The width while Operations shows its icon alone.</summary>
+    internal double WordlessButtonsWidth { get; private set; }
+
+    /// <summary>Whether Operations shows its word; the window takes it away where the key bar needs the room.</summary>
+    internal bool ShowsWords
+    {
+        get => !Open.IconOnly;
+        set => Open.IconOnly = !value;
+    }
+
+    // What decides the widths, so a progress report measures nothing.
+    private (bool, string, string, Visibility, Visibility) _room;
+
+    private void PublishRoom()
+    {
+        var room = (HasMessage, Open.Text, Questions.Text, Questions.Visibility, Update.Visibility);
+        if (room == _room)
+            return;
+        _room = room;
+        MeasureButtons();
+    }
+
+    private void MeasureButtons()
+    {
+        ShowsWords = false;
+        WordlessButtonsWidth = Measured();
+        ShowsWords = true;
+        ButtonsWidth = Measured();
+        RoomChanged?.Invoke();
+
+        double Measured()
+        {
+            Buttons.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            return Buttons.DesiredSize.Width;
+        }
+    }
+
     /// <summary>Shows a refusal of something the person asked for. It stays until the person closes it.</summary>
     internal void ShowNotice(string message)
     {
@@ -83,6 +128,7 @@ public sealed partial class WorkStatus : UserControl
         _updateVersion = version;
         ShowUpdateText();
         Update.Visibility = Visibility.Visible;
+        PublishRoom();
     }
 
     private void ShowUpdateText()
@@ -168,6 +214,7 @@ public sealed partial class WorkStatus : UserControl
             Summary.Visibility = Visibility.Collapsed;
         _unfinished = active;
         PublishWork();
+        PublishRoom();
     }
 
     private void PublishWork() => WorkChanged?.Invoke(_unfinished, _shown is { HasEnded: false } activity ? activity.Message : null);

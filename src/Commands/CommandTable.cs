@@ -157,6 +157,9 @@ internal sealed record CommandActions
     /// <summary>Puts the keyboard focus on the current folder in the path bar of the side's panel.</summary>
     internal Action<Side>? FocusPathBar { get; init; }
 
+    /// <summary>Puts the keyboard in the title bar search.</summary>
+    internal Action? ShowTitleSearch { get; init; }
+
     /// <summary>Asks for a tab's name, given its folder and its present name; null when the person cancels.</summary>
     internal Func<string, string?, Task<string?>>? RequestTabName { get; init; }
 
@@ -832,6 +835,14 @@ public sealed class CommandTable
                 // Ctrl+comma opens the settings of most Windows programs: VK_OEM_COMMA.
                 DefaultShortcuts = [new(CommaKey, VirtualKeyModifiers.Control)], RunsInEditor = true,
             },
+            // Ctrl+E reaches the search box of File Explorer and the browsers.
+            .. (actions.ShowTitleSearch is not { } showTitleSearch ? Array.Empty<Command>() :
+            [
+                new(CommandId.TitleSearch, showTitleSearch)
+                {
+                    DefaultShortcuts = [new(VirtualKey.E, VirtualKeyModifiers.Control)], RunsInEditor = true,
+                },
+            ]),
             .. (view is null ? Array.Empty<Command>() : new[] { view }),
             .. (edit is null ? Array.Empty<Command>() : new[] { edit }),
             .. (openWith is null ? Array.Empty<Command>() : new[] { openWith }),

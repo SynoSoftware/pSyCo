@@ -62,6 +62,9 @@ public sealed record ViewState
     /// <summary>The filter pane beside the Search results; a file saved before it was kept has it hidden and clear.</summary>
     public SearchFilterPane SearchFilterPane { get; init; } = SearchFilterPane.Default;
 
+    /// <summary>The commands last chosen in the title bar search, newest first; a file saved before it existed has none.</summary>
+    public ImmutableArray<CommandId> RecentCommands { get; init; } = [];
+
     /// <summary>The choices the next Compare window starts with; a file saved before Compare kept them has the defaults.</summary>
     public CompareChoices Compare { get; init; } = CompareChoices.Default;
 }

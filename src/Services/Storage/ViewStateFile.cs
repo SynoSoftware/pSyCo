@@ -66,6 +66,7 @@ public sealed class ViewStateFile(string directory)
                 LeftMaskFilter = ReadMaskFilter(Read(root, "leftMaskFilter")),
                 RightMaskFilter = ReadMaskFilter(Read(root, "rightMaskFilter")),
                 Favorites = ReadFavorites(Read(root, "favorites")),
+                RecentCommands = ReadCommands(Read(root, "recentCommands")),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
                 Splitter = splitter.ValueKind == JsonValueKind.Number &&
@@ -313,6 +314,23 @@ public sealed class ViewStateFile(string directory)
         return folders.ToImmutable();
     }
 
+    // A command that this version does not have leaves out only itself.
+    private static ImmutableArray<CommandId> ReadCommands(JsonElement array)
+    {
+        if (array.ValueKind != JsonValueKind.Array)
+            return [];
+        var commands = ImmutableArray.CreateBuilder<CommandId>();
+        foreach (var value in array.EnumerateArray())
+        {
+            if (value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } name && !char.IsAsciiDigit(name[0]) &&
+                Enum.TryParse<CommandId>(name, out var id) && Enum.IsDefined(id) && !commands.Contains(id))
+                commands.Add(id);
+            if (commands.Count == ViewModels.TitleSearch.RecentLimit)
+                break;
+        }
+        return commands.ToImmutable();
+    }
+
     private static ImmutableArray<FavoriteNode> ReadFavorites(JsonElement array)
     {
         var nodes = ImmutableArray.CreateBuilder<FavoriteNode>();
@@ -425,6 +443,10 @@ public sealed class ViewStateFile(string directory)
         WriteFolder(writer, "leftMaskFilter", state.LeftMaskFilter?.Text);
         WriteFolder(writer, "rightMaskFilter", state.RightMaskFilter?.Text);
         WriteFavorites(writer, "favorites", state.Favorites);
+        writer.WriteStartArray("recentCommands");
+        foreach (var command in state.RecentCommands)
+            writer.WriteStringValue(command.ToString());
+        writer.WriteEndArray();
         writer.WriteNumber("splitter", state.Splitter);
         writer.WriteString("arrangement", state.Arrangement.ToString());
         writer.WriteStartObject("searchInspector");

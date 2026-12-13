@@ -99,6 +99,11 @@ _Avoid_: Command bar, console
 The row of function-key buttons below the command line.
 _Avoid_: Button bar, F-key strip
 
+**Title bar search**:
+The box in the title bar that finds commands and folders, and hands a text to
+the Search page.
+_Avoid_: Command palette, Search page, quick search
+
 **Archive folder**:
 An archive opened in a panel and browsed like a read-only folder.
 _Avoid_: Packed folder, virtual folder

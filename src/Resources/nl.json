@@ -106,6 +106,7 @@
     "open_with": "Openen met",
     "view_externally": "Weergeven met externe viewer",
     "show_settings": "Instellingen",
+    "title_search": "Zoeken in titelbalk",
     "pack": "Inpakken",
     "unpack": "Uitpakken",
     "branch_view": "Vertakkingsweergave",
@@ -154,8 +155,16 @@
     "go_key": "G",
     "help": "Help",
     "help_key": "H",
-    "key_bar": "Functietoetsbalk",
-    "same_as_item": "Zelfde als dit item"
+    "key_bar": "Functietoetsbalk"
+  },
+  "title_search": {
+    "placeholder": "Opdrachten, mappen, bestanden zoeken",
+    "commands": "Opdrachten",
+    "recent_commands": "Recente opdrachten",
+    "folders": "Mappen",
+    "recent_folders": "Recente mappen",
+    "files": "Bestanden",
+    "search_files": "Op alle stations zoeken naar “{0}”"
   },
   "languages": {
     "title": "Taal",

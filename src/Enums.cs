@@ -135,6 +135,7 @@ public enum CommandId
     OpenWith,
     ViewExternally,
     ShowSettings,
+    TitleSearch,
     Pack,
     Unpack,
     BranchView,

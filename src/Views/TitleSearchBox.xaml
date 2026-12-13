@@ -1,0 +1,81 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.TitleSearchBox"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
+    IsTabStop="False">
+    <UserControl.Resources>
+        <CollectionViewSource x:Name="Sections" IsSourceGrouped="True" />
+    </UserControl.Resources>
+    <Grid>
+        <TextBox x:Name="Box" IsSpellCheckEnabled="False" Padding="36,5,8,6" VerticalAlignment="Center"
+                 AutomationProperties.AutomationId="TitleSearch"
+                 PlaceholderText="{x:Bind Catalogue.Text.Get('title_search', 'placeholder'), Mode=OneWay}"
+                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('title_search', 'placeholder'), Mode=OneWay}" />
+        <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}" FontSize="16"
+                  Margin="12,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
+        <TextBlock x:Name="KeyHint" Style="{StaticResource MetadataTextStyle}" Margin="0,0,12,0" HorizontalAlignment="Right"
+                   VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+        <Popup x:Name="Results">
+            <Border x:Name="Surface" Padding="0,4" BorderThickness="1" CornerRadius="{ThemeResource OverlayCornerRadius}"
+                    Background="{ThemeResource FlyoutPresenterBackground}" BorderBrush="{ThemeResource FlyoutBorderThemeBrush}">
+                <!-- The box keeps the keyboard, also while the person presses a row. -->
+                <ListView x:Name="Rows" IsItemClickEnabled="True" IsTabStop="False" AllowFocusOnInteraction="False"
+                          ItemsSource="{x:Bind Sections.View, Mode=OneWay}" ItemContainerTransitions="{x:Null}"
+                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('title_search', 'placeholder'), Mode=OneWay}">
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel AreStickyGroupHeadersEnabled="False" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="Padding" Value="12,0" />
+                            <Setter Property="IsTabStop" Value="False" />
+                            <Setter Property="AllowFocusOnInteraction" Value="False" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.GroupStyle>
+                        <GroupStyle>
+                            <GroupStyle.HeaderTemplate>
+                                <DataTemplate x:DataType="local:TitleSearchSection">
+                                    <TextBlock Text="{x:Bind Heading}" Style="{StaticResource MetadataTextStyle}" />
+                                </DataTemplate>
+                            </GroupStyle.HeaderTemplate>
+                            <GroupStyle.HeaderContainerStyle>
+                                <Style TargetType="ListViewHeaderItem">
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListViewHeaderItem">
+                                                <ContentPresenter Margin="16,8,16,4" />
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </GroupStyle.HeaderContainerStyle>
+                        </GroupStyle>
+                    </ListView.GroupStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:TitleSearchRow">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind Glyph}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Text}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind Keys}" Style="{StaticResource MetadataTextStyle}"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Border>
+        </Popup>
+    </Grid>
+</UserControl>

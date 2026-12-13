@@ -249,6 +249,16 @@ public sealed partial class SearchPage : UserControl
         return true;
     }
 
+    /// <summary>Searches for <paramref name="text"/> at once, as if the person typed it here and submitted it.</summary>
+    internal void Find(string text)
+    {
+        Query.Text = text;
+        FocusQuery();
+        // The box reports the text later; the model ignores that report, because it has the text already.
+        _ = Work.ObserveAsync(Model.FindAsync(text));
+        _ = Work.ObserveAsync(Model.SubmitAsync());
+    }
+
     /// <summary>The click that puts the caret in the search box selects its text. The window sets it from the settings.</summary>
     internal static bool SelectsQueryOnClick { get; set; }
 

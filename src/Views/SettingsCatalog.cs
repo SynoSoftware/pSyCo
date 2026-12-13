@@ -255,7 +255,7 @@ internal sealed class SettingsCatalog
     /// <summary>The theme, which the title bar's theme button also changes.</summary>
     internal Value<Theme> Theme { get; }
 
-    /// <summary>The language, which the View menu's Language items also change.</summary>
+    /// <summary>The language, which the title bar's language button also changes.</summary>
     internal Value<string?> Language { get; }
 
     /// <summary>Whether the Commander page shows the key bar, which the View menu also changes.</summary>

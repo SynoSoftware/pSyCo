@@ -99,6 +99,9 @@ Console.WriteLine("PASS: search in a panel, operations on results in their own f
 await Task.Factory.StartNew(TabChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: folder tabs from an older state file, saved tabs, Swap, closing, a closed tab's late listing, both locks, moving and copying a tab to the other side, and tab files.");
+await Task.Factory.StartNew(TitleSearchChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: the title bar search finds commands and folders, puts what can run first, and keeps the last commands after a restart.");
 await Task.Factory.StartNew(ArchiveFolderChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: an archive opens as a read-only folder, leaves to its folder, opens from a path inside it, and names Pack and Unpack outputs.");

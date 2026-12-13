@@ -106,6 +106,7 @@
     "open_with": "Birlikte aç",
     "view_externally": "Harici görüntüleyiciyle görüntüle",
     "show_settings": "Ayarlar",
+    "title_search": "Başlık çubuğunda ara",
     "pack": "Arşivle",
     "unpack": "Ayıkla",
     "branch_view": "Dal görünümü",
@@ -154,8 +155,16 @@
     "go_key": "G",
     "help": "Yardım",
     "help_key": "Y",
-    "key_bar": "İşlev tuşu çubuğu",
-    "same_as_item": "Bu öğeyle aynı"
+    "key_bar": "İşlev tuşu çubuğu"
+  },
+  "title_search": {
+    "placeholder": "Komut, klasör, dosya ara",
+    "commands": "Komutlar",
+    "recent_commands": "Son komutlar",
+    "folders": "Klasörler",
+    "recent_folders": "Son klasörler",
+    "files": "Dosyalar",
+    "search_files": "Tüm sürücülerde “{0}” ara"
   },
   "languages": {
     "title": "Dil",

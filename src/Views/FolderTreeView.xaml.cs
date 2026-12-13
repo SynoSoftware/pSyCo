@@ -21,6 +21,7 @@ public sealed partial class FolderTreeView : UserControl
 {
     // The dialog's tree stays; the separate tree's changes with the drive.
     private FolderTree? _tree;
+    private readonly SeparateTree? _separate;
 
     internal FolderTreeView(FolderTree tree)
     {
@@ -40,6 +41,7 @@ public sealed partial class FolderTreeView : UserControl
     /// </summary>
     internal FolderTreeView(SeparateTree separate)
     {
+        _separate = separate;
         InitializeComponent();
         AttachTree();
         SubscribeText();
@@ -107,11 +109,12 @@ public sealed partial class FolderTreeView : UserControl
     public static string GlyphFor(bool isRoot, string? reason) =>
         reason is not null ? Segoe.TriangleAlert : isRoot ? Segoe.HardDrive : Segoe.Folder;
 
-    // The keyboard was sent to the tree before it had a row, so the folder it selects next takes it.
+    // The keyboard was sent to the tree before it listed the folder to select, so that folder takes it. The rows that
+    // arrive until then replace the focused one, and WinUI gives the keyboard to another control of the window.
     private bool _awaitsKeyboard;
 
-    /// <summary>Puts the keyboard in the tree, on the folder it selects next while it has no row yet.</summary>
-    internal void FocusTree() => _awaitsKeyboard = !Tree.FocusRows(FocusState.Keyboard);
+    /// <summary>Puts the keyboard in the tree, on the folder it selects next while it still looks for it.</summary>
+    internal void FocusTree() => _awaitsKeyboard = !Tree.FocusRows(FocusState.Keyboard) || _separate is { IsRevealing: true };
 
     /// <summary>Files dropped on a folder of the tree go into it. A drag that rests on a closed folder opens it.</summary>
     internal void AcceptDrops(Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string> drop) =>
@@ -184,6 +187,12 @@ public sealed partial class FolderTreeView : UserControl
         // A tree just shown gets its height only with this layout, and the scroll needs it.
         Tree.UpdateLayout();
         Tree.ScrollIntoView(node);
+        // The first layout of the table gives its header room after this, which can cut the last row.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (ReferenceEquals(_revealing, node) && ReferenceEquals(SelectedNode, node))
+                Tree.ScrollIntoView(node);
+        });
         if (!keepsKeyboard || XamlRoot is not { } root)
             return;
         var focused = FocusManager.GetFocusedElement(root) as DependencyObject;

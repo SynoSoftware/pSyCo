@@ -33,6 +33,9 @@ internal sealed class SeparateTree(Folders folders, Func<bool> showHiddenFiles) 
     /// <summary>The folder the tree selects: the panel's folder, or the folder the person moved to.</summary>
     internal FolderNode? Selected { get; private set; }
 
+    /// <summary>The tree still opens the folders on the way to the panel's folder, and selects it after that.</summary>
+    internal bool IsRevealing => _folder is not null && _folderNode is null;
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>Follows the folder of <paramref name="source"/>; null while the tree does not show, which closes it.</summary>

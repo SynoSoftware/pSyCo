@@ -24,7 +24,6 @@ public sealed partial class MainWindow
     {
         var preferences = _preferences.Current;
         Strings.Apply(preferences.Language);
-        ShowLanguageChoice();
         Root.RequestedTheme = preferences.Theme switch
         {
             Theme.Light => ElementTheme.Light,
@@ -130,11 +129,10 @@ public sealed partial class MainWindow
         ApplyKeyBar();
     }
 
-    /// <summary>The setting hides the key bar on the Commander page only; the other pages keep their page key in it.</summary>
     private void ApplyKeyBar()
     {
         var shown = _preferences.Current.ShowKeyBar;
-        KeyBar.Visibility = shown || _model.Page != PageId.Commander ? Visibility.Visible : Visibility.Collapsed;
+        FitKeyBar();
         if (_keyBarItem is { } item)
             item.IsChecked = shown;
     }
