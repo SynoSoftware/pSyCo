@@ -186,6 +186,8 @@ CheckOperationRate();
 Console.WriteLine("PASS: operation rate sampling and reset after a pause.");
 CheckTaskbarProgress();
 Console.WriteLine("PASS: weighted taskbar progress, mixed units, and unknown totals.");
+OperationStateChecks.Check();
+Console.WriteLine("PASS: one order of precedence for an operation's state, and the ended state of an Unpack and a Pack of several archives.");
 StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
 await PresenceChecks.CheckAsync();
@@ -259,7 +261,7 @@ static async Task CheckDeleteCommandAsync()
     File.SetAttributes(marked, markedAttributes);
     File.SetAttributes(focused, FileAttributes.System);
     File.WriteAllText(Path.Join(right, "marked.txt"), "other panel");
-    var commander = new Commander(new ViewState { LeftFolder = left, RightFolder = right, ActiveSide = Side.Left },
+    var commander = new Commander(TabChecks.Opened(left, right),
         new Engine(new Folders(index: null)));
     var startup = new TaskCompletionSource<OpenedFileOperations>(TaskCreationOptions.RunContinuationsAsynchronously);
     var asked = new TaskCompletionSource<DeletePrompt>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -331,7 +333,7 @@ static async Task CheckTransferCommandsAsync()
     File.WriteAllText(Path.Join(left, "focused.txt"), "focused");
     File.WriteAllText(Path.Join(right, "move.txt"), "move");
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-    var commander = new Commander(new ViewState { LeftFolder = left, RightFolder = right, ActiveSide = Side.Left },
+    var commander = new Commander(TabChecks.Opened(left, right),
         new Engine(new Folders(index: null)));
     var copyPrompt = new TaskCompletionSource<TransferPrompt>(TaskCreationOptions.RunContinuationsAsynchronously);
     var copyAnswer = new TaskCompletionSource<TransferOptions?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -456,7 +458,7 @@ static async Task CheckSynchronizationCommandsAsync()
     Directory.CreateDirectory(Path.Join(destination, "extra-folder"));
     File.WriteAllBytes(Path.Join(source, "first.bin"), [4]);
 
-    var commander = new Commander(new ViewState { LeftFolder = left.FullName, RightFolder = right.FullName, ActiveSide = Side.Left },
+    var commander = new Commander(TabChecks.Opened(left.FullName, right.FullName),
         new Engine(new Folders(index: null)));
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var pending = new TaskCompletionSource<TransferActivity>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -530,7 +532,7 @@ static async Task CheckOperationRecoveryAsync()
     File.WriteAllBytes(Path.Join(left, "ready.bin"), [7]);
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     var previous = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
-    var commander = new Commander(new ViewState { LeftFolder = left, RightFolder = right }, new Engine(new Folders(index: null)));
+    var commander = new Commander(TabChecks.Opened(left, right), new Engine(new Folders(index: null)));
     var startup = new TaskCompletionSource<OpenedFileOperations>(TaskCreationOptions.RunContinuationsAsynchronously);
     var operations = new Operations(commander, startup.Task, _ => Task.FromResult(DeleteChoice.Cancel),
         message => throw new InvalidOperationException(message), prompt =>
@@ -556,11 +558,11 @@ static async Task CheckOperationRecoveryAsync()
             "Browsing could not open the fixture while recovery waited for decisions.");
         var ready = commander.Left.Rows.Single(static row => row.Name == "ready.bin");
         commander.Left.SetMarksAndFocus([], ready);
-        var recoveryRequired = 0;
-        operations.RecoveryRequired += () => recoveryRequired++;
         await operations.TransferAsync(commander.Left, FileOperationKind.Copy).WaitAsync(deadline.Token);
-        Check(recoveryRequired == 1 && operations.Items.Count == 0 && !File.Exists(Path.Join(right, "ready.bin")),
-            "Copy ran before the startup recovery decisions were made.");
+        Check(File.ReadAllBytes(Path.Join(right, "ready.bin")) is [7] && operations.Recovery is { Operations.Length: 2 },
+            "Interrupted operations that wait for a decision blocked an unrelated Copy.");
+        // The later check copies the same file again, so it must not meet this copy.
+        File.Delete(Path.Join(right, "ready.bin"));
 
         var pending = new TaskCompletionSource<TransferActivity>(TaskCreationOptions.RunContinuationsAsynchronously);
         operations.Items.CollectionChanged += (_, change) =>
@@ -659,7 +661,7 @@ static async Task CheckOperationQueuePresentationAsync()
         File.WriteAllBytes(Path.Join(right, name), [3]);
     }
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-    var commander = new Commander(new ViewState { LeftFolder = left, RightFolder = right, ActiveSide = Side.Left },
+    var commander = new Commander(TabChecks.Opened(left, right),
         new Engine(new Folders(index: null)));
     var opening = FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token);
     var operations = new Operations(commander, opening, prompt =>
@@ -769,7 +771,7 @@ static async Task CheckNewFolderAsync()
     var root = Directory.CreateTempSubdirectory("pSyCo-NewFolder-");
     var leftPath = root.CreateSubdirectory("left").FullName;
     var rightPath = root.CreateSubdirectory("right").FullName;
-    var commander = new Commander(new ViewState { LeftFolder = leftPath, RightFolder = rightPath },
+    var commander = new Commander(TabChecks.Opened(leftPath, rightPath),
         new Engine(new Folders(index: null)));
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var prompt = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -819,7 +821,7 @@ static async Task CheckRenameAsync()
     var root = Directory.CreateTempSubdirectory("pSyCo-Rename-");
     var leftPath = root.CreateSubdirectory("left").FullName;
     var rightPath = root.CreateSubdirectory("right").FullName;
-    var commander = new Commander(new ViewState { LeftFolder = leftPath, RightFolder = rightPath },
+    var commander = new Commander(TabChecks.Opened(leftPath, rightPath),
         new Engine(new Folders(index: null)));
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     var prompt = new TaskCompletionSource<EntryNamePrompt>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -996,7 +998,7 @@ static async Task CheckLiveFoldersAsync()
         var otherSize = names?.Contains("other") == true && File.Exists(nestedFile) ? 12UL : 9UL;
         return Task.FromResult<IndexedFolderSizes?>(new([new("other", otherSize, 1, 1)], 1, true, false));
     }));
-    var commander = new Commander(new ViewState { LeftFolder = first.FullName, RightFolder = second.FullName }, engine);
+    var commander = new Commander(TabChecks.Opened(first.FullName, second.FullName), engine);
     var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
     var left = commander.Left;
     var right = commander.Right;
@@ -1503,12 +1505,14 @@ static async Task CheckViewStateAsync()
         var missing = await file.LoadAsync();
         Check(missing == new ViewStateLoad(new ViewState()), "A missing view-state file did not use defaults.");
 
+        var leftFolder = @"C:\files";
+        var rightFolder = @"D:\files\" + '\uD800';
         var saved = new ViewState
         {
             Placement = new WindowPlacement { X = -1200, Y = 50, Width = 900, Height = 600, Maximized = true },
             ActiveSide = Side.Right,
-            LeftFolder = @"C:\files",
-            RightFolder = @"D:\files\" + '\uD800',
+            Left = new SavedSide(new SideTabs([new(leftFolder, null, null)], 0), []),
+            Right = new SavedSide(new SideTabs([new(rightFolder, null, null)], 0), []),
             ShowHiddenFiles = false,
             Splitter = 0.7
         };
@@ -1516,7 +1520,7 @@ static async Task CheckViewStateAsync()
         var latest = file.SaveAsync(saved);
         await Task.WhenAll(earlier, latest);
         var loaded = await file.LoadAsync();
-        Check(loaded == new ViewStateLoad(saved), "The latest view state did not round-trip exactly.");
+        Check(loaded.Error is null && TabChecks.Same(loaded.State, saved), "The latest view state did not round-trip exactly.");
         var restored = new MainViewModel(() => { }, new Commander(loaded.State, new Engine(new Folders(index: null))),
             (_, _) => { }, _ => Task.FromResult<string?>(null));
         Check(restored.Page == PageId.Commander && restored.Commander.ActiveSide == Side.Right &&
@@ -1530,7 +1534,7 @@ static async Task CheckViewStateAsync()
         catch (ArgumentException)
         {
         }
-        Check(await file.LoadAsync() == loaded, "A failed save replaced the last good state.");
+        Check(TabChecks.Same((await file.LoadAsync()).State, loaded.State), "A failed save replaced the last good state.");
         await file.SaveAsync(saved with { Splitter = 0.4 });
         Check((await file.LoadAsync()).State.Splitter == 0.4, "A failed save blocked the next save.");
 
@@ -1539,19 +1543,19 @@ static async Task CheckViewStateAsync()
         json["leftFolder"] = "!";
         await File.WriteAllTextAsync(path, json.ToJsonString());
         var recovered = await file.LoadAsync();
-        Check(recovered.State == saved with { LeftFolder = null, Splitter = 0.4 },
+        Check(TabChecks.Same(recovered.State, saved with { Left = SavedSide.Empty, Splitter = 0.4 }),
             "One unreadable field discarded other saved values.");
 
-        var places = saved with { LeftRecent = [saved.LeftFolder!], RightRecent = [saved.RightFolder!],
-            Favorites = [new Favorite("Work", saved.RightFolder!), new Favorite("Files", saved.LeftFolder!)] };
+        var places = saved with { Left = saved.Left with { Recent = [leftFolder] }, Right = saved.Right with { Recent = [rightFolder] },
+            Favorites = [new Favorite("Work", rightFolder), new Favorite("Files", leftFolder)] };
         await file.SaveAsync(places);
         json = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
         ((JsonArray)json["favorites"]!).Insert(1, "!");
         json.Remove("showHiddenFiles");
         await File.WriteAllTextAsync(path, json.ToJsonString());
         var loadedPlaces = (await file.LoadAsync()).State;
-        Check(loadedPlaces.LeftRecent.SequenceEqual(places.LeftRecent) &&
-            loadedPlaces.RightRecent.SequenceEqual(places.RightRecent) && loadedPlaces.Favorites.SequenceEqual(places.Favorites),
+        Check(loadedPlaces.Left.Recent.SequenceEqual(places.Left.Recent) &&
+            loadedPlaces.Right.Recent.SequenceEqual(places.Right.Recent) && loadedPlaces.Favorites.SequenceEqual(places.Favorites),
             "One unreadable favorite discarded another place or altered its path.");
         Check(loadedPlaces.ShowHiddenFiles, "An older view state hid hidden and system files by default.");
 
@@ -1644,9 +1648,13 @@ static async Task CheckPanelFiltersAsync()
             "Copy path with details did not end the line with the entry's full path.");
 
         var store = new ViewStateFile(root.CreateSubdirectory("state").FullName);
-        await store.SaveAsync(new ViewState { RightSort = new EntrySort(EntryColumn.Size, Descending: true) });
+        var sorted = TabChecks.Opened(root.FullName, root.FullName);
+        await store.SaveAsync(sorted with
+        {
+            Right = new SavedSide(new SideTabs([new(root.FullName, new EntrySort(EntryColumn.Size, Descending: true), null)], 0), [])
+        });
         var loaded = (await store.LoadAsync()).State;
-        Check(loaded.LeftSort is null && loaded.RightSort == new EntrySort(EntryColumn.Size, Descending: true),
+        Check(loaded.Left.Tabs.Tabs[0].Sort is null && loaded.Right.Tabs.Tabs[0].Sort == new EntrySort(EntryColumn.Size, Descending: true),
             "A panel's sort did not survive a restart.");
     }
     finally

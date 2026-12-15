@@ -682,6 +682,7 @@
     "join": "{0} · {1}",
     "preparing": "Hazırlanıyor: {0}…",
     "waiting_for_transfer": "Aktarım bekleniyor",
+    "waiting_for_interrupted_transfer": "Kesintiye uğrayan bir aktarım bekleniyor: Devam et veya Vazgeç",
     "stopping": "Durduruluyor: {0}",
     "paused": "Duraklatıldı: {0}",
     "queued": "Kuyrukta: {0}",
@@ -895,6 +896,10 @@
     "queued_move": "Bu öğelerin {0:N0} tanesi {1} konumuna taşınmak üzere kuyrukta.",
     "queued_mirror": "Bu öğelerin {0:N0} tanesi {1} konumuna yansıtılmak üzere kuyrukta.",
     "queued_sync": "Bu öğelerin {0:N0} tanesi {1} konumuna eşitlenmek üzere kuyrukta.",
+    "interrupted_copy": "Bu öğelerin {0:N0} tanesi, {1} konumuna yapılan ve kesilen kopyalamaya ait.",
+    "interrupted_move": "Bu öğelerin {0:N0} tanesi, {1} konumuna yapılan ve kesilen taşımaya ait.",
+    "interrupted_mirror": "Bu öğelerin {0:N0} tanesi, {1} konumuna yapılan ve kesilen yansıtmaya ait.",
+    "interrupted_sync": "Bu öğelerin {0:N0} tanesi, {1} konumuna yapılan ve kesilen eşitlemeye ait.",
     "continue_title": "Silmeye devam edilsin mi?",
     "continue_tip": "Kalanları sil. Hiçbir şey Geri Dönüşüm Kutusu’na gitmez."
   },

@@ -166,16 +166,20 @@ public sealed class OperationLanes : INotifyPropertyChanged
         var property = change.PropertyName;
         if (property == nameof(OperationActivity.OverallFraction))
             row.ReadDone();
-        else if (property is nameof(OperationActivity.Turn) or nameof(OperationActivity.Action) or nameof(OperationActivity.CanAct)
-            or nameof(OperationActivity.Message) or nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion))
+        else if (property == nameof(OperationActivity.State))
         {
-            var stateChanged = row.ReadState();
-            if (stateChanged)
+            if (row.ReadState())
+            {
                 PublishLanes();
-            if (stateChanged || property == nameof(OperationActivity.CanAct))
                 RefreshCommands();
-            if (stateChanged || property is nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion))
                 PublishSummary();
+            }
+        }
+        else if (property == nameof(OperationActivity.CanAct))
+            RefreshCommands();
+        else if (property is nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion))
+        {
+            PublishSummary();
             if (property == nameof(TransferActivity.MirrorQuestion))
                 PublishMirrorQuestions();
         }
@@ -311,8 +315,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
                     paused++;
                     break;
             }
-            if (row.Activity is { HasEnded: false } activity)
-                questions += activity.Questions.Count + (activity is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
+            questions += row.Activity.QuestionCount;
         }
 
         var counts = new OperationCounts(running, waiting, paused, questions, Interrupted.Count);
@@ -443,12 +446,11 @@ public sealed class OperationRow : INotifyPropertyChanged
     private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
     private static readonly PropertyChangedEventArgs DoneChanged = new(nameof(Done));
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
-    private IReadOnlyList<ReportLine>? _report;
 
     internal OperationRow(OperationActivity activity)
     {
         Activity = activity;
-        State = ReadCurrentState();
+        State = activity.State;
         Done = ReadDoneText();
     }
 
@@ -460,18 +462,15 @@ public sealed class OperationRow : INotifyPropertyChanged
     /// <summary>The overall percentage, or a dash while the total is unknown or the operation has ended.</summary>
     public string Done { get; private set; }
 
-    /// <summary>What an ended operation failed, skipped or left for attention. Empty while it runs.</summary>
-    internal IReadOnlyList<ReportLine> Report => Activity.HasEnded ? _report ??= OperationText.Report(Activity) : [];
-
     public event PropertyChangedEventHandler? PropertyChanged;
 
     // The table and UI Automation read a row's name from it.
     public override string ToString() => Title;
 
-    /// <summary>Returns whether the state changed.</summary>
+    /// <summary>Takes the activity's state. Returns whether it changed.</summary>
     internal bool ReadState()
     {
-        var state = ReadCurrentState();
+        var state = Activity.State;
         if (state == State)
             return false;
         State = state;
@@ -486,9 +485,7 @@ public sealed class OperationRow : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, TitleChanged);
         PropertyChanged?.Invoke(this, StatusTextChanged);
         ReadDone();
-        if (_report is null)
-            return;
-        foreach (var line in _report)
+        foreach (var line in Activity.ReportLines)
             line.RefreshText();
     }
 
@@ -502,59 +499,6 @@ public sealed class OperationRow : INotifyPropertyChanged
     }
 
     private string ReadDoneText() => Activity.OverallFraction is { } fraction ? OperationText.Percent(fraction) : OperationText.None;
-
-    // Follows the order of OperationActivity.State, so the word and the status line agree.
-    private OperationState ReadCurrentState()
-    {
-        var activity = Activity;
-        if (activity.HasEnded)
-            return Outcome();
-        if (activity.Turn is { Mode: TurnMode.WaitingForTransfer })
-            return OperationState.Waiting;
-        if (!activity.CanAct || activity.Turn is { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning })
-            return OperationState.Stopping;
-        if (activity.Turn is { IsPaused: true })
-            return OperationState.Paused;
-        if (activity is { Questions.IsEmpty: false } or TransferActivity { MirrorQuestion: not null })
-            return OperationState.Question;
-        return activity.Turn switch
-        {
-            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => OperationState.Queued,
-            { Mode: TurnMode.SetAside, StalledTransfer: not null } => OperationState.Waiting,
-            { Mode: TurnMode.SetAside } => OperationState.Question,
-            { Mode: TurnMode.Running } => OperationState.Running,
-            _ => activity.HasProgress ? OperationState.Running : OperationState.Preparing
-        };
-    }
-
-    private OperationState Outcome() => Activity switch
-    {
-        DeleteActivity { Report: null } or DeleteActivity { Report.Failure: not null } => OperationState.Failed,
-        DeleteActivity { Report.Stopped: true } => OperationState.Stopped,
-        RenameActivity { Report: null } => OperationState.Failed,
-        RenameActivity { Report.Stopped: true } => OperationState.Stopped,
-        AttributeActivity { Report: null } => OperationState.Failed,
-        AttributeActivity { Report.Stopped: true } => OperationState.Stopped,
-        ChecksumCreateActivity { Report: null } or ChecksumVerifyActivity { Report: null } => OperationState.Failed,
-        ChecksumCreateActivity { Report.Stopped: true } or ChecksumVerifyActivity { Report.Stopped: true } => OperationState.Stopped,
-        TransferActivity { Report: null } => OperationState.Failed,
-        TransferActivity { Report: { } report } when report.PreparationFailure is not null ||
-            report.RecoveryFailure is not null || report.Mirror?.Failure is not null => OperationState.Failed,
-        TransferActivity { Report.Stopped: true } => OperationState.Stopped,
-        // Of several archives, one that failed is an issue of the operation; it failed when none unpacked or was written.
-        ExtractActivity { Report: null } => OperationState.Failed,
-        ExtractActivity { Report: { } extracted } when extracted.All(static part => ExtractActivity.Failed(part.Report)) =>
-            OperationState.Failed,
-        ExtractActivity { Report: { } extracted } when extracted.Any(static part => part.Report.Stopped) => OperationState.Stopped,
-        PackActivity { Report: null } => OperationState.Failed,
-        PackActivity { Report: { } packed } when packed.Any(static part => part.Result is ArchiveWrite.Stopped) =>
-            OperationState.Stopped,
-        PackActivity { Report: { } packed } when packed.All(static part => part.Result is not ArchiveWrite.Written) =>
-            OperationState.Failed,
-        ArchiveTestActivity { Report: null } or ArchiveTestActivity { Report.Failure: not null } => OperationState.Failed,
-        ArchiveTestActivity { Report.Stopped: true } => OperationState.Stopped,
-        _ => Report.Count != 0 ? OperationState.Issues : OperationState.Finished
-    };
 }
 
 /// <summary>
@@ -640,21 +584,21 @@ public sealed class OperationDetail : INotifyPropertyChanged
         }
         if (property is null or nameof(OperationActivity.Message))
             Message = activity?.Message ?? OperationText.None;
-        if (property is null or nameof(OperationActivity.Overall) or nameof(OperationActivity.Turn) or nameof(OperationActivity.Action))
+        if (property is null or nameof(OperationActivity.Overall) or nameof(OperationActivity.IsAdvancing) or nameof(OperationActivity.Action))
             ReadOverall(activity);
         if (property is null or nameof(TransferActivity.CurrentFile))
             ReadFile(activity as TransferActivity);
         if (property is null or nameof(TransferActivity.Questions) or nameof(OperationActivity.Action))
             ReadConflicts(activity);
         if (property is null or nameof(OperationActivity.Action))
-            Report = Row?.Report ?? [];
+            Report = activity?.ReportLines ?? [];
     }
 
     private void ReadOverall(OperationActivity? activity)
     {
         var amount = activity?.Overall;
         Fraction = amount?.Fraction ?? (Row?.State == OperationState.Finished ? 1 : 0);
-        IsIndeterminate = amount is null && activity is { IsRunning: true };
+        IsIndeterminate = amount is null && activity is { IsAdvancing: true };
         Percent = amount is { } known ? OperationText.Percent(known.Fraction) : OperationText.None;
         Amount = amount switch
         {

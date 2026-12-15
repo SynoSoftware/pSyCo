@@ -23,9 +23,7 @@ public sealed partial class CommanderPage : UserControl
     private readonly CommandLine _commandLine;
     // A tab's panel is created when the tab first shows, and it keeps its scroll and focus while the tab is hidden.
     private readonly Dictionary<Tab, FolderPanel> _panels = [];
-    private readonly Inspector _inspector = new(listsMarkedNames: true);
     private readonly QuickViewPane _quickView;
-    private readonly SeparateTree _separateTree;
     private readonly FolderTreeView _treeView;
     private bool _isShowingTabs;
     // The tab a person drags out of a strip. While it is set, each side shows its strip, so the other side has a place
@@ -40,16 +38,15 @@ public sealed partial class CommanderPage : UserControl
     private double _dragStart;
     private bool _isComposing;
 
-    internal CommanderPage(Commander commander, CommandLine commandLine, double splitter, Syno.Files.Folders folders)
+    internal CommanderPage(Commander commander, CommandLine commandLine, double splitter)
     {
         InitializeComponent();
         _commander = commander;
         _commandLine = commandLine;
-        _quickView = new QuickViewPane(_inspector) { Visibility = Visibility.Collapsed };
+        _quickView = new QuickViewPane(commander.QuickView) { Visibility = Visibility.Collapsed };
         _quickView.PreviewKeyDown += OnCoverKey;
         PanelsGrid.Children.Add(_quickView);
-        _separateTree = new SeparateTree(folders, () => commander.ShowHiddenFiles);
-        _treeView = new FolderTreeView(_separateTree);
+        _treeView = new FolderTreeView(commander.FolderTree);
         _treeView.PreviewKeyDown += OnCoverKey;
         // Enter shows the folder in the active panel at once and gives the panel the keyboard.
         _treeView.Chosen += _ => FocusActivePanel();
@@ -147,9 +144,6 @@ public sealed partial class CommanderPage : UserControl
     /// <summary>Runs the command a key has, which the window knows; false when the key has none here.</summary>
     internal Func<Shortcut, bool>? RunShortcut { get; set; }
 
-    /// <summary>The folder tree beside the active panel, which also renames and creates its folders.</summary>
-    internal SeparateTree SeparateTree => _separateTree;
-
     /// <summary>
     /// The target of a key's command while the folder tree has the keyboard, possibly <see cref="CommandTarget.NoFolder"/>;
     /// null while the keyboard is elsewhere, so the command acts on the active panel.
@@ -176,15 +170,10 @@ public sealed partial class CommanderPage : UserControl
     internal void CancelFolderReads()
     {
         _commandLine.Close();
-        SetShown(false);
         _commander.Close();
     }
 
-    internal void SetShown(bool shown)
-    {
-        _commander.SetShown(shown);
-        ShowTabs();
-    }
+    internal void SetShown(bool shown) => _commander.SetShown(shown);
 
     internal double Splitter => _splitter;
 
@@ -214,9 +203,8 @@ public sealed partial class CommanderPage : UserControl
 
     /// <summary>
     /// Shows the tab each side shows, with its strip when the side has more than one tab, and hides the other tabs'
-    /// panels. Quick View or the folder tree takes the place of the covered side's panel and strip, and follows the
-    /// active panel while the page shows. A panel that held the keyboard focus hands it to the active panel before it
-    /// hides, and so does the panel that is no longer active.
+    /// panels. Quick View or the folder tree takes the place of the covered side's panel and strip. A panel that held
+    /// the keyboard focus hands it to the active panel before it hides, and so does the panel that is no longer active.
     /// </summary>
     private void ShowTabs()
     {
@@ -238,7 +226,6 @@ public sealed partial class CommanderPage : UserControl
             coveredHeldFocus |= isCovered && holdsFocus;
             losesFocus |= holdsFocus;
             panel.Visibility = isCovered ? Visibility.Collapsed : Visibility.Visible;
-            panel.SetShown(_commander.IsShown && !isCovered);
             var strip = StripAt(side);
             losesFocus |= !hasStrip && Holds(strip);
             ShowStrip(strip, tabs, hasStrip);
@@ -247,9 +234,6 @@ public sealed partial class CommanderPage : UserControl
         losesFocus |= cover != PanelCover.QuickView && Holds(_quickView) || cover != PanelCover.FolderTree && Holds(TreePane);
         ShowCover(_quickView, PanelCover.QuickView);
         ShowCover(TreePane, PanelCover.FolderTree);
-        var followed = _commander.IsShown ? _commander.ActiveTab : null;
-        _inspector.Follow(cover == PanelCover.QuickView ? followed : null);
-        _separateTree.Follow(cover == PanelCover.FolderTree ? followed : null);
 
         var hidden = _panels.Where(pair => !ReferenceEquals(pair.Key, _commander.Tabs(_commander.SideOf(pair.Key)).Active))
             .ToArray();
@@ -261,7 +245,6 @@ public sealed partial class CommanderPage : UserControl
             FocusShownPanel();
         foreach (var (tab, panel) in hidden)
         {
-            panel.SetShown(false);
             panel.Visibility = Visibility.Collapsed;
             if (!_commander.Tabs(_commander.SideOf(tab)).All.Contains(tab))
             {

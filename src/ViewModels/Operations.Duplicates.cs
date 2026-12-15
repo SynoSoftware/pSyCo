@@ -16,8 +16,9 @@ internal sealed partial class Operations
 
     private async Task<DuplicateFinding?> StartFindDuplicatesAsync(DuplicateSearch request, CancellationToken token)
     {
-        if (_closing.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+        if (_closing.IsCancellationRequested)
             return null;
+        var session = (await RestoreSessionAsync()).Operations;
         return await Task.Run(() => session.StartFindDuplicates(request, token), token);
     }
 }

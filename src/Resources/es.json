@@ -682,6 +682,7 @@
     "join": "{0} · {1}",
     "preparing": "{0}: preparando…",
     "waiting_for_transfer": "Esperando a la transferencia",
+    "waiting_for_interrupted_transfer": "Esperando una transferencia interrumpida: Continuar o Descartar",
     "stopping": "{0}: deteniendo",
     "paused": "{0}: en pausa",
     "queued": "{0}: en cola",
@@ -895,6 +896,10 @@
     "queued_move": "{0:N0} de estos elementos están en cola para moverse a {1}.",
     "queued_mirror": "{0:N0} de estos elementos están en cola para reflejarse en {1}.",
     "queued_sync": "{0:N0} de estos elementos están en cola para sincronizarse con {1}.",
+    "interrupted_copy": "{0:N0} de estos elementos pertenecen a una copia a {1} que se interrumpió.",
+    "interrupted_move": "{0:N0} de estos elementos pertenecen a un movimiento a {1} que se interrumpió.",
+    "interrupted_mirror": "{0:N0} de estos elementos pertenecen a un reflejo en {1} que se interrumpió.",
+    "interrupted_sync": "{0:N0} de estos elementos pertenecen a una sincronización con {1} que se interrumpió.",
     "continue_title": "¿Continuar eliminando?",
     "continue_tip": "Eliminar lo que queda. Nada va a la Papelera de reciclaje."
   },

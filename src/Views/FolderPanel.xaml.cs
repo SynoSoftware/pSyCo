@@ -27,7 +27,8 @@ public sealed partial class FolderPanel : UserControl
     private readonly Tab _tab;
     private readonly PanelSummary _summary = new();
     private bool _summaryRecountQueued;
-    private bool _isShown = true;
+    // The tab's activity as the panel last applied it.
+    private bool _isShown;
     private VirtualKey _lastKey;
     // The cursor's row before a plain Up reached the table; null for any other key.
     private object? _upFrom;
@@ -47,6 +48,7 @@ public sealed partial class FolderPanel : UserControl
     public FolderPanel(Tab tab)
     {
         _tab = tab;
+        _isShown = tab.IsActive;
         InitializeComponent();
         ShowSegments();
         ShowPathArea(editing: false);
@@ -343,10 +345,11 @@ public sealed partial class FolderPanel : UserControl
         ResultsFolder.Text = _tab.Path;
     }
 
-    internal void SetShown(bool shown)
+    /// <summary>The panel shows while its tab is active.</summary>
+    private void FollowTabActivity()
     {
-        _isShown = shown;
-        if (!shown)
+        _isShown = _tab.IsActive;
+        if (!_isShown)
         {
             _tab.StopMeasuring();
             _driveStatus = null;
@@ -799,6 +802,9 @@ public sealed partial class FolderPanel : UserControl
                 break;
             case nameof(Tab.FreeBytes):
                 ShowFreeSpace();
+                break;
+            case nameof(Tab.IsActive):
+                FollowTabActivity();
                 break;
             case nameof(Tab.Message) or nameof(Tab.IndexGap):
                 ShowStatus();

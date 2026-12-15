@@ -327,13 +327,18 @@ internal sealed partial class Dialogs(FrameworkElement host)
         if (overlaps.Transfers is not [var transfer])
             return Strings.Format("delete", "used_by_transfers", overlaps.SelectedEntries, overlaps.Transfers.Length);
 
-        return transfer.Kind switch
+        var key = (transfer.Kind, transfer.Interrupted.HasValue) switch
         {
-            FileOperationKind.Copy => Strings.Format("delete", "queued_copy", transfer.SelectedEntries, transfer.Destination),
-            FileOperationKind.Move => Strings.Format("delete", "queued_move", transfer.SelectedEntries, transfer.Destination),
-            FileOperationKind.Mirror => Strings.Format("delete", "queued_mirror", transfer.SelectedEntries, transfer.Destination),
-            _ => Strings.Format("delete", "queued_sync", transfer.SelectedEntries, transfer.Destination)
+            (FileOperationKind.Copy, false) => "queued_copy",
+            (FileOperationKind.Move, false) => "queued_move",
+            (FileOperationKind.Mirror, false) => "queued_mirror",
+            (_, false) => "queued_sync",
+            (FileOperationKind.Copy, true) => "interrupted_copy",
+            (FileOperationKind.Move, true) => "interrupted_move",
+            (FileOperationKind.Mirror, true) => "interrupted_mirror",
+            (_, true) => "interrupted_sync"
         };
+        return Strings.Format("delete", key, transfer.SelectedEntries, transfer.Destination);
     }
 
     /// <returns>The protected kinds among <paramref name="attributes"/> as words, such as "read-only and hidden".</returns>

@@ -47,7 +47,7 @@ static class IndexColumnChecks
             return Task.FromResult<IndexOutcome<IndexedFolderSizes>>(
                 new IndexOutcome<IndexedFolderSizes>.Available(new(entries, (ulong)entries.Length, true, false)));
         });
-        var commander = new Commander(new ViewState { LeftFolder = main, RightFolder = other }, engine);
+        var commander = new Commander(TabChecks.Opened(main, other), engine);
         var tab = commander.Left;
         try
         {

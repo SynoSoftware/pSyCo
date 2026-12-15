@@ -30,8 +30,8 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
             var items = parts.SelectMany(static part => part.Report.Items).ToArray();
             var files = Strings.FormatCount("operations", "files", items.Count(static item => item.Outcome is ExtractOutcome.Written));
             var failed = parts.Count(static part => Failed(part.Report));
-            var message = failed == parts.Length ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "unpacked", files))
-                : parts.Any(static part => part.Report.Stopped) ? OperationText.Join(StoppedText, Strings.Format("operations", "unpacked", files))
+            var message = State == OperationState.Failed ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "unpacked", files))
+                : State == OperationState.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "unpacked", files))
                 : Strings.Format("operations", "unpacked_files", files);
             if (parts.Length > 1)
             {
@@ -65,6 +65,17 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
 
     /// <summary>The archive could not be unpacked to its end, or its recovery record failed.</summary>
     internal static bool Failed(ExtractReport report) => report.Failure is not null || report.RecoveryFailure is not null;
+
+    /// <summary>
+    /// Whether the Unpack failed, stopped or finished. Of several archives, one that failed is an issue of the
+    /// operation; it failed when every archive failed.
+    /// </summary>
+    internal static OperationState ReadEndedState(ImmutableArray<ExtractedArchive>? parts) =>
+        parts is not { } archives || archives.All(static part => Failed(part.Report)) ? OperationState.Failed
+        : archives.Any(static part => part.Report.Stopped) ? OperationState.Stopped
+        : OperationState.Finished;
+
+    protected override OperationState ReadEndedState() => ReadEndedState(Report);
 
     private static int NeedAttention(ExtractReport report) => report.Items.Count(static item => NeedsAttention(item.Outcome));
 
@@ -112,8 +123,8 @@ internal sealed class ArchiveTestActivity(Operation<ArchiveProgress, ArchiveTest
             if (Report is not { } report)
                 return CouldNotFinishText;
             var files = Strings.FormatCount("operations", "files", report.Files);
-            var message = report.Failure is not null ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "read", files))
-                : report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "read", files))
+            var message = State == OperationState.Failed ? OperationText.Join(CouldNotFinishText, Strings.Format("operations", "read", files))
+                : State == OperationState.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "read", files))
                 : report.Problems.IsEmpty ? Strings.Format("operations", "no_damage", files)
                 : Strings.Format("operations", "tested", files);
             if (!report.Problems.IsEmpty)
@@ -127,6 +138,13 @@ internal sealed class ArchiveTestActivity(Operation<ArchiveProgress, ArchiveTest
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override OperationState ReadEndedState() => Report switch
+    {
+        null or { Failure: not null } => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
 
     private void Publish(ArchiveProgress progress)
     {
@@ -173,22 +191,21 @@ internal sealed class PackActivity(Operation<ArchiveProgress, ImmutableArray<Arc
             string message;
             if (parts is [var report])
             {
-                message = report.Result switch
+                message = State switch
                 {
-                    ArchiveWrite.Written => Strings.Format("operations", "packed_into", files, Path.GetFileName(report.Target)),
-                    ArchiveWrite.NameInUse => OperationText.Join(CouldNotFinishText,
+                    OperationState.Stopped => OperationText.Join(StoppedText, Strings.Get("operations", "no_archive_written")),
+                    OperationState.Failed when report.Result is ArchiveWrite.NameInUse => OperationText.Join(CouldNotFinishText,
                         Strings.Format("operations", "already_exists", Path.GetFileName(report.Target))),
-                    ArchiveWrite.Stopped => OperationText.Join(StoppedText, Strings.Get("operations", "no_archive_written")),
-                    _ => nothingWritten
+                    OperationState.Failed => nothingWritten,
+                    _ => Strings.Format("operations", "packed_into", files, Path.GetFileName(report.Target))
                 };
             }
             else
             {
                 var archives = Strings.Format("operations", "archives_of", written, parts.Length);
-                message = parts.Any(static part => part.Result is ArchiveWrite.Stopped)
-                    ? OperationText.Join(StoppedText, Strings.Format("operations", "written", archives))
+                message = State == OperationState.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "written", archives))
+                    : State == OperationState.Failed ? nothingWritten
                     : written == parts.Length ? Strings.Format("operations", "packed_into_archives", files, parts.Length)
-                    : written == 0 ? nothingWritten
                     : Strings.Format("operations", "packed_into", files, archives);
             }
             return skipped == 0 ? message : OperationText.Join(message, Strings.Format("operations", "left_out", skipped));
@@ -197,6 +214,18 @@ internal sealed class PackActivity(Operation<ArchiveProgress, ImmutableArray<Arc
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    /// <summary>
+    /// Whether the Pack failed, stopped or finished. A stopped archive makes the operation stopped; it failed when no
+    /// archive was written.
+    /// </summary>
+    internal static OperationState ReadEndedState(ImmutableArray<ArchiveCreateReport>? parts) =>
+        parts is not { } archives ? OperationState.Failed
+        : archives.Any(static part => part.Result is ArchiveWrite.Stopped) ? OperationState.Stopped
+        : archives.All(static part => part.Result is not ArchiveWrite.Written) ? OperationState.Failed
+        : OperationState.Finished;
+
+    protected override OperationState ReadEndedState() => ReadEndedState(Report);
 
     private void Publish(ArchiveProgress progress)
     {

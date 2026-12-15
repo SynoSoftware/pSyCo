@@ -157,13 +157,13 @@ public sealed partial class WorkStatus : UserControl
         var activity = (OperationActivity)sender!;
         switch (change.PropertyName)
         {
-            // An operation raises Action when it ends, and Turn when the engine starts, pauses or queues it.
+            // An operation raises Action when it ends, and IsAdvancing when the engine starts, pauses or queues it.
             case nameof(OperationActivity.Action):
                 if (activity.HasEnded)
                     _latestResult = activity;
                 Show();
                 break;
-            case nameof(OperationActivity.Turn):
+            case nameof(OperationActivity.IsAdvancing):
             case nameof(TransferActivity.Questions):
             case nameof(TransferActivity.MirrorQuestion):
                 Show();
@@ -189,11 +189,11 @@ public sealed partial class WorkStatus : UserControl
             if (item.HasEnded)
                 continue;
             active++;
-            if (item.IsRunning)
+            if (item.IsAdvancing)
                 running ??= item;
             else
                 waiting ??= item;
-            questions += item.Questions.Count + (item is TransferActivity { MirrorQuestion: not null } ? 1 : 0);
+            questions += item.QuestionCount;
         }
 
         Open.Text = active == 0 ? Strings.Get("status", "operations") : Strings.FormatCount("status", "operations", active);
@@ -227,7 +227,7 @@ public sealed partial class WorkStatus : UserControl
         SetText(activity.Message);
 
         var fraction = activity.OverallFraction;
-        Progress.Visibility = fraction is not null || activity.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+        Progress.Visibility = fraction is not null || activity.IsAdvancing ? Visibility.Visible : Visibility.Collapsed;
         Progress.IsIndeterminate = fraction is null;
         Progress.Value = fraction ?? 0;
         Percent.Visibility = Progress.Visibility;

@@ -69,17 +69,34 @@ static class InspectorChecks
                     "A file that cannot be read did not show its facts and the reason.");
             }
 
-            var active = commander.ActiveTab;
-            var covered = ReferenceEquals(active, commander.Left) ? commander.Right : commander.Left;
+            // Commander's Quick View: a cursor move shows in it only while it follows the tab.
+            var quickView = commander.QuickView;
+            commander.Activate(commander.SideOf(tab));
+            var covered = commander.OtherTab;
             commander.ToggleQuickView();
+            Check(quickView.Title == "locked.txt", "Quick View did not follow the active panel when it opened.");
             commander.SetShown(false);
+            tab.SetMarksAndFocus([], Row("alpha.txt"));
+            Check(quickView.Title == "locked.txt", "Quick View followed the panel while the page was hidden.");
             commander.SetShown(true);
-            Check(active.IsActive && !covered.IsActive, "The panel Quick View covers became active again when the page showed.");
+            Check(tab.IsActive && !covered.IsActive, "The panel Quick View covers became active again when the page showed.");
+            Check(quickView.Title == "alpha.txt", "Quick View did not follow the active panel when the page showed again.");
+
             commander.SwapPanels();
-            Check(active.IsActive && !covered.IsActive && commander.CoveredSide != commander.ActiveSide,
-                "Swap panels left Quick View over the active panel.");
+            tab.SetMarksAndFocus([], Row("beta.txt"));
+            Check(tab.IsActive && !covered.IsActive && commander.CoveredSide != commander.ActiveSide &&
+                quickView.Title == "beta.txt", "Swap panels left Quick View over the active panel, or Quick View stopped following it.");
+
+            var staying = commander.OpenTab(commander.SideOf(tab), root.FullName, activate: false);
+            commander.MoveTabToOtherSide(tab);
+            tab.SetMarksAndFocus([], Row("alpha.txt"));
+            Check(ReferenceEquals(commander.ActiveTab, tab) && tab.IsActive && !staying.IsActive &&
+                quickView.Title == "alpha.txt", "Quick View did not follow the active tab to the other side.");
+
             commander.CloseCover();
-            Check(active.IsActive && covered.IsActive, "Closing Quick View did not make the covered panel active again.");
+            tab.SetMarksAndFocus([], Row("beta.txt"));
+            Check(tab.IsActive && staying.IsActive && quickView.Title == "alpha.txt",
+                "Closing Quick View did not make the covered panel active again, or Quick View still followed the panel.");
         }
         finally
         {

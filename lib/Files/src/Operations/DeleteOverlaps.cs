@@ -4,7 +4,12 @@ using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
-public sealed record DeleteTransferOverlap(OperationId Transfer, FileOperationKind Kind, string Destination, int SelectedEntries);
+/// <param name="Transfer">The transfer of this session; null for an interrupted one, which <see cref="Interrupted"/> names.</param>
+public sealed record DeleteTransferOverlap(OperationId? Transfer, FileOperationKind Kind, string Destination, int SelectedEntries)
+{
+    /// <summary>The interrupted transfer, as <see cref="InterruptedOperation.Id"/> names it, that waits for Continue or Dismiss.</summary>
+    public Guid? Interrupted { get; init; }
+}
 
 public sealed record DeleteOverlaps(int SelectedEntries, ImmutableArray<DeleteTransferOverlap> Transfers)
 {
@@ -115,7 +120,79 @@ internal sealed class ReviewedDelete(FileOperations session, FolderReference fol
     private readonly record struct SingleHold(TransferDependency Transfer, DeleteRoot? Parent);
 }
 
-internal sealed record ActiveTransfer(TransferScope Scope, Task<TransferReport> Completion);
+/// <summary>A transfer that has not ended, whose entries a new Delete can share.</summary>
+internal abstract record ActiveTransfer(TransferScope Scope)
+{
+    /// <summary>Waits until the transfer has read the entries of <paramref name="source"/>.</summary>
+    internal abstract TransferDependency Reads(TransferSource.Selection source);
+
+    /// <summary>Waits until the transfer has written into the folder <paramref name="folderId"/>.</summary>
+    internal abstract TransferDependency Writes(UInt128 folderId);
+
+    internal abstract DeleteTransferOverlap Name(string destination, int selectedEntries);
+}
+
+/// <summary>A transfer that this session accepted.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed record RunningTransfer(TransferScope Scope, Task<TransferReport> Completion) : ActiveTransfer(Scope)
+{
+    internal override TransferDependency Reads(TransferSource.Selection source) =>
+        new TransferDependency.Read(new(Scope.Id), Completion, source) { Recovery = Link(OperationRecovery.TransferAccess.Read) };
+
+    internal override TransferDependency Writes(UInt128 folderId) =>
+        new TransferDependency.Write(new(Scope.Id), Completion, folderId) { Recovery = Link(OperationRecovery.TransferAccess.Write) };
+
+    internal override DeleteTransferOverlap Name(string destination, int selectedEntries) =>
+        new(Scope.Id, Scope.Kind, destination, selectedEntries);
+
+    private OperationRecovery.SavedDependency? Link(OperationRecovery.TransferAccess access) =>
+        Scope.RecoveryId is { } id ? new(id, access) : null;
+}
+
+/// <summary>A Copy, Move, Sync or Mirror of an earlier session that waits for Continue or Dismiss.</summary>
+/// <param name="Decision">Ends when a continued run of the record finishes, or when the record is dismissed.</param>
+[SupportedOSPlatform("windows")]
+internal sealed record InterruptedTransfer(TransferScope Scope, Guid Id, OperationRecovery.Saved.Transfer Saved,
+    Task<OperationRecovery.CompletedTransfer?> Decision) : ActiveTransfer(Scope)
+{
+    /// <remarks>The scope's operation ID is unset, because no operation of this session runs the record.</remarks>
+    internal static InterruptedTransfer From(Guid id, OperationRecovery.Saved.Transfer saved,
+        Task<OperationRecovery.CompletedTransfer?> decision)
+    {
+        var source = saved.DescribeSource();
+        if (source is TransferSource.Selections several)
+            source = new TransferSource.Selections([.. several.Folders.Select((folder, index) =>
+                folder with { Identity = Identify(saved.Sources[index].Root, saved.Sources[index].Volume) })]);
+        var scope = new TransferScope(default, saved.Kind, source, saved.Destination.Path)
+        {
+            SourceIdentity = source is TransferSource.Selections ? null : Identify(saved.Source, saved.SourceVolume),
+            DestinationIdentity = Identify(saved.Destination, saved.DestinationVolume),
+            DestinationName = saved.DestinationName
+        };
+        return new(scope, id, saved, decision);
+    }
+
+    // A continued run reports the selection it read, so the dependency does not keep the captured one.
+    internal override TransferDependency Reads(TransferSource.Selection source) =>
+        Hold(OperationRecovery.TransferAccess.Read, Saved.Source.Identity);
+
+    internal override TransferDependency Writes(UInt128 folderId) => Hold(OperationRecovery.TransferAccess.Write,
+        new EntryIdentity(Saved.Destination.Identity.Volume, unchecked((ulong)folderId), (ulong)(folderId >> 64)));
+
+    internal override DeleteTransferOverlap Name(string destination, int selectedEntries) =>
+        new(null, Scope.Kind, destination, selectedEntries) { Interrupted = Id };
+
+    private TransferDependency.Restored Hold(OperationRecovery.TransferAccess access, EntryIdentity parent)
+    {
+        var link = new OperationRecovery.SavedDependency(Id, access);
+        return new TransferDependency.Restored(link, Decision, parent) { Recovery = link };
+    }
+
+    /// <returns>Null on a share, which has no volume GUID, as for a transfer of this session.</returns>
+    private static FileIdentity? Identify(TransferRoot root, VolumeId volume) =>
+        // A local volume's ID is its volume GUID path without the final separator.
+        WindowsPath.VolumeRootLength(volume.Value + '\\', out var guid) > 0 ? new FileIdentity(guid, root.Identity.FileId) : null;
+}
 
 internal sealed record TransferScope(OperationId Id, FileOperationKind Kind, TransferSource Source, string Destination)
 {
@@ -128,7 +205,7 @@ internal sealed record TransferScope(OperationId Id, FileOperationKind Kind, Tra
     internal Guid? RecoveryId { get; init; }
 }
 
-/// <summary>Compares a captured Delete selection with the scopes submitted to this session.</summary>
+/// <summary>Compares a captured Delete selection with the transfers that have not ended, interrupted ones included.</summary>
 [SupportedOSPlatform("windows")]
 internal static class DeleteOverlapReview
 {
@@ -189,17 +266,9 @@ internal static class DeleteOverlapReview
             var canHold = holds is not null && transfer.Kind is (FileOperationKind.Copy or FileOperationKind.Move) &&
                 transfer.SourceIdentity.HasValue && transfer.DestinationIdentity.HasValue &&
                 transfer.SourceIdentity != transfer.DestinationIdentity;
-            var reader = canHold && reads is not null && source is not null
-                ? new TransferDependency.Read(new(transfer.Id), active.Completion, source)
-                {
-                    Recovery = transfer.RecoveryId is { } readId ? new(readId, OperationRecovery.TransferAccess.Read) : null
-                } : null;
+            var reader = canHold && reads is not null && source is not null ? active.Reads(source) : null;
             var directDestination = captured.Identity == transfer.DestinationIdentity;
-            var writer = canHold && captured.Identity is { } folderId
-                ? new TransferDependency.Write(new(transfer.Id), active.Completion, folderId.FileId)
-                {
-                    Recovery = transfer.RecoveryId is { } writeId ? new(writeId, OperationRecovery.TransferAccess.Write) : null
-                } : null;
+            var writer = canHold && captured.Identity is { } folderId ? active.Writes(folderId.FileId) : null;
             var count = 0;
             for (var index = 0; index < selection.Length; index++)
             {
@@ -227,7 +296,7 @@ internal static class DeleteOverlapReview
                 }
             }
             if (count != 0)
-                result.Add(new(transfer.Id, transfer.Kind, transfer.DestinationName is { } renamed
+                result.Add(active.Name(transfer.DestinationName is { } renamed
                     ? Path.Join(transfer.Destination, renamed) : transfer.Destination, count));
         }
         return new(total, result.ToImmutable())

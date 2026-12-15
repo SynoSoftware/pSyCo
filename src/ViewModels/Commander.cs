@@ -30,17 +30,24 @@ public sealed class Commander : INotifyPropertyChanged
         ShowHiddenFiles = state.ShowHiddenFiles;
         Arrangement = state.Arrangement;
         Favorites = state.Favorites;
-        var left = NewTab(state.LeftFolder ?? string.Empty, state.LeftRecent, state.LeftSort, state.LeftColumns);
-        left.SetName(state.LeftTabName);
-        left.SetLock(state.LeftTabLock);
-        left.SetMaskFilter(state.LeftMaskFilter);
-        var right = NewTab(state.RightFolder ?? string.Empty, state.RightRecent, state.RightSort, state.RightColumns);
-        right.SetName(state.RightTabName);
-        right.SetLock(state.RightTabLock);
-        right.SetMaskFilter(state.RightMaskFilter);
-        _left = RestoreTabs(left, state.LeftInactiveTabs, state.LeftActiveTabIndex);
-        _right = RestoreTabs(right, state.RightInactiveTabs, state.RightActiveTabIndex);
+        _left = Restored(state.Left);
+        _right = Restored(state.Right);
+        FolderTree = new SeparateTree(engine.Folders, () => ShowHiddenFiles);
     }
+
+    /// <summary>
+    /// The view state with what Commander keeps of it: the active side, both sides' tabs and history, the hidden-files
+    /// choice, the arrangement and the favorites. The caller keeps the window's own fields.
+    /// </summary>
+    internal ViewState Save(ViewState state) => state with
+    {
+        ActiveSide = ActiveSide,
+        Left = Saved(Side.Left),
+        Right = Saved(Side.Right),
+        ShowHiddenFiles = ShowHiddenFiles,
+        Arrangement = Arrangement,
+        Favorites = Favorites
+    };
 
     public Side ActiveSide { get; private set; }
 
@@ -49,9 +56,6 @@ public sealed class Commander : INotifyPropertyChanged
 
     /// <summary>The tab that the right side shows.</summary>
     public Tab Right => _right.Active;
-    /// <summary>The folder the view state keeps for the tab the left side shows: a tab's saved folder.</summary>
-    public string LeftFolder => Left.SavedFolder;
-    public string RightFolder => Right.SavedFolder;
     internal Tab ActiveTab => Tab(ActiveSide);
 
     /// <summary>The tab shown on the side that is not active.</summary>
@@ -75,6 +79,12 @@ public sealed class Commander : INotifyPropertyChanged
     /// <summary>The side whose panel <see cref="Cover"/> replaces; null while nothing covers a side.</summary>
     internal Side? CoveredSide => Cover == PanelCover.None ? null : Opposite(ActiveSide);
 
+    /// <summary>The inspector that Quick View shows. Only <see cref="ApplyActivity"/> sets the tab it follows.</summary>
+    internal Inspector QuickView { get; } = new(listsMarkedNames: true);
+
+    /// <summary>The folder tree that covers a side. Only <see cref="ApplyActivity"/> sets the tab it follows.</summary>
+    internal SeparateTree FolderTree { get; }
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>A side's tabs, their order or the tab it shows changed, or Swap exchanged the sides' tabs.</summary>
@@ -93,6 +103,7 @@ public sealed class Commander : INotifyPropertyChanged
         _operations = operations;
         foreach (var tab in AllTabs)
             tab.ObserveOperations(operations);
+        FolderTree.ObserveOperations(operations);
     }
 
     public void Activate(Side side)
@@ -162,13 +173,17 @@ public sealed class Commander : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// The one rule for the shown tabs: a tab is active while the page shows and no cover replaces its side.
-    /// A tab that a side does not show is made inactive where it stops showing.
+    /// The one rule for the shown tabs and the covers: a tab is active while the page shows and no cover replaces its
+    /// side, and the cover that shows follows the active tab while the page shows. A tab that a side does not show is
+    /// made inactive where it stops showing.
     /// </summary>
     private void ApplyActivity()
     {
         Left.SetActive(IsShown && CoveredSide != Side.Left);
         Right.SetActive(IsShown && CoveredSide != Side.Right);
+        var followed = IsShown ? ActiveTab : null;
+        QuickView.Follow(Cover == PanelCover.QuickView ? followed : null);
+        FolderTree.Follow(Cover == PanelCover.FolderTree ? followed : null);
     }
 
     private static Side Opposite(Side side) => side == Side.Left ? Side.Right : Side.Left;
@@ -435,27 +450,19 @@ public sealed class Commander : INotifyPropertyChanged
     {
         if (_closed.Count == ClosedTabLimit)
             _closed.RemoveAt(0);
-        _closed.Add(new ClosedTab(side, index, Save(tab)));
+        _closed.Add(new ClosedTab(side, index, Saved(tab)));
     }
 
-    /// <summary>Ends the reads and deliveries of every tab, at Exit.</summary>
+    /// <summary>Ends the reads and deliveries of every tab, Quick View and the folder tree, at Exit.</summary>
     internal void Close()
     {
-        CancelComparison();
+        // Before the tabs close, because a closed tab ignores a change of its activity.
+        SetShown(false);
         foreach (var tab in AllTabs)
             tab.Close();
     }
 
-    /// <summary>The tabs of the side that it does not show, as the view state saves them.</summary>
-    internal ImmutableArray<SavedTab> InactiveTabs(Side side)
-    {
-        var tabs = Tabs(side);
-        return [.. tabs.All.Where(tab => !ReferenceEquals(tab, tabs.Active)).Select(Save)];
-    }
-
-    internal int ActiveTabIndex(Side side) => Tabs(side).All.IndexOf(Tabs(side).Active);
-
-    private static SavedTab Save(Tab tab) => new(tab.SavedFolder, tab.SavedSort, tab.Columns, tab.Name, tab.Lock, tab.MaskFilter);
+    private static SavedTab Saved(Tab tab) => new(tab.SavedFolder, tab.SavedSort, tab.Columns, tab.Name, tab.Lock, tab.MaskFilter);
 
     private Tab Restore(SavedTab saved, ImmutableArray<string> recent)
     {
@@ -469,7 +476,10 @@ public sealed class Commander : INotifyPropertyChanged
     /// <summary>Both sides' tabs as Save tabs to file writes them.</summary>
     internal TabSet CaptureTabs() => new(Capture(Side.Left), Capture(Side.Right));
 
-    private SideTabs Capture(Side side) => new([.. Tabs(side).All.Select(Save)], ActiveTabIndex(side));
+    private SideTabs Capture(Side side) =>
+        new([.. Tabs(side).All.Select(tab => Saved(tab))], Tabs(side).All.IndexOf(Tabs(side).Active));
+
+    private SavedSide Saved(Side side) => new(Capture(side), Tabs(side).Active.Recent);
 
     /// <summary>
     /// Replaces each side's tabs with that side's tabs from a tab file, as Total Commander's "Load tabs from file, replace
@@ -528,18 +538,22 @@ public sealed class Commander : INotifyPropertyChanged
         return tab;
     }
 
-    /// <summary>The saved tabs stay inactive, and read nothing, until they first show.</summary>
-    private PanelTabs RestoreTabs(Tab shown, ImmutableArray<SavedTab> inactive, int shownIndex)
+    /// <summary>
+    /// A side's tabs from the view state. The tabs but the one the side shows stay inactive, and read nothing, until they
+    /// first show. A side with no saved tab gets one tab at an empty folder.
+    /// </summary>
+    private PanelTabs Restored(SavedSide saved)
     {
-        var tabs = ImmutableArray.CreateBuilder<Tab>(inactive.Length + 1);
-        foreach (var saved in inactive)
+        if (saved.Tabs.Tabs.IsEmpty)
         {
-            var tab = Restore(saved, shown.Recent);
-            tab.SetActive(false);
-            tabs.Add(tab);
+            var empty = NewTab(string.Empty, saved.Recent, null, null);
+            return new([empty], empty);
         }
-        tabs.Insert(Math.Clamp(shownIndex, 0, inactive.Length), shown);
-        return new(tabs.MoveToImmutable(), shown);
+        var tabs = saved.Tabs.Tabs.Select(tab => Restore(tab, saved.Recent)).ToImmutableArray();
+        var shown = tabs[Math.Clamp(saved.Tabs.ActiveIndex, 0, tabs.Length - 1)];
+        foreach (var tab in tabs.Where(tab => !ReferenceEquals(tab, shown)))
+            tab.SetActive(false);
+        return new(tabs, shown);
     }
 
     /// <summary>The one place a side's tabs change, so the tab it stops showing always becomes inactive.</summary>

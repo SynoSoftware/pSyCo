@@ -121,7 +121,6 @@ public sealed partial class MainWindow
             return;
 
         _isClosing = true;
-        _operations.RecoveryRequired -= ShowInterruptedOperations;
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
         _preferences.Changed -= ApplyPreferences;
         Strings.Changed -= ApplyText;
@@ -145,7 +144,7 @@ public sealed partial class MainWindow
             xaml.Changed -= OnRootChanged;
 
         var commander = _model.Commander;
-        var state = new ViewState
+        var state = commander.Save(new ViewState
         {
             Placement = _restoredBounds is { } bounds ? new WindowPlacement
             {
@@ -157,34 +156,12 @@ public sealed partial class MainWindow
             } : null,
             // Exit closed the Viewers above, so this is the place of the last one that closed.
             ViewerPlacement = ViewerWindow.Placement,
-            ActiveSide = commander.ActiveSide,
-            LeftFolder = commander.LeftFolder,
-            RightFolder = commander.RightFolder,
-            LeftRecent = commander.Left.Recent,
-            RightRecent = commander.Right.Recent,
-            LeftSort = commander.Left.SavedSort,
-            RightSort = commander.Right.SavedSort,
-            LeftColumns = commander.Left.Columns,
-            RightColumns = commander.Right.Columns,
-            LeftInactiveTabs = commander.InactiveTabs(Side.Left),
-            RightInactiveTabs = commander.InactiveTabs(Side.Right),
-            LeftActiveTabIndex = commander.ActiveTabIndex(Side.Left),
-            RightActiveTabIndex = commander.ActiveTabIndex(Side.Right),
-            LeftTabName = commander.Left.Name,
-            RightTabName = commander.Right.Name,
-            LeftTabLock = commander.Left.Lock,
-            RightTabLock = commander.Right.Lock,
-            LeftMaskFilter = commander.Left.MaskFilter,
-            RightMaskFilter = commander.Right.MaskFilter,
-            Favorites = commander.Favorites,
             RecentCommands = _titleSearch.Recent,
-            ShowHiddenFiles = commander.ShowHiddenFiles,
             Splitter = _commander.Splitter,
-            Arrangement = commander.Arrangement,
             SearchInspector = _model.SearchInspector,
             Compare = ViewModels.CompareDocument.Choices,
             SearchFilterPane = _searchModel?.SavedFilterPane ?? _searchFilterPane
-        };
+        });
         AppWindow.Hide();
         _ = FinishExitAsync(state);
     }

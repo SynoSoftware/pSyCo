@@ -252,10 +252,9 @@ internal sealed partial class Operations
         _confirming = true;
         try
         {
-            if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
+            if (await ask(token) is not { } start || token.IsCancellationRequested)
                 return;
-            if (await ask(token) is not { } start || token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
-                return;
+            var session = (await RestoreSessionAsync()).Operations;
             await start(session, activity =>
                 _ = Work.ObserveAsync(ObserveAsync(activity, session, [new FolderReference(activity.Source ?? string.Empty)], token)));
         }

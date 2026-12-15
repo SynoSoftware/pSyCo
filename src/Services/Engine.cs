@@ -29,6 +29,9 @@ public sealed class Engine
     /// <summary>The index-first search that answers a panel's branch view.</summary>
     internal FileSearch Search { get; }
 
+    /// <summary>The folder reads of the panels, which the folder tree shares.</summary>
+    internal Folders Folders => _folders;
+
     /// <summary>The folder below which a file of an archive is written for the Viewer or for its program; null leaves
     /// those files unreadable. The application empties it at start.</summary>
     internal string? ViewFolder { get; init; }

@@ -18,9 +18,8 @@ static class TitleSearchChecks
             var backup = root.CreateSubdirectory("Backup").FullName;
             var commander = new Commander(new ViewState
             {
-                LeftFolder = reports,
-                RightFolder = reports,
-                LeftRecent = [reports, photos],
+                Left = new SavedSide(new SideTabs([new(reports, null, null)], 0), [reports, photos]),
+                Right = new SavedSide(new SideTabs([new(reports, null, null)], 0), []),
                 Favorites = [new FavoriteGroup("Work", [new Favorite("Copies", backup)])]
             }, new Engine(new Folders(index: null)));
             var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));

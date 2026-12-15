@@ -34,6 +34,7 @@ static class TabChecks
             await CheckParentFolderAsync(first, deadline.Token);
             await CheckMaskFilterAsync(root.CreateSubdirectory("mask"), deadline.Token);
             await CheckSavedMaskFilterAsync(root.CreateSubdirectory("maskState").FullName, first, second);
+            await CheckRoundTripAsync(root.CreateSubdirectory("roundTrip").FullName, first, second, third);
         }
         finally
         {
@@ -49,16 +50,14 @@ static class TabChecks
         var older = await store.LoadAsync();
         var commander = new Commander(older.State, NewEngine());
         Check(older.Error is null && commander.Tabs(Side.Left).All.Length == 1 && commander.Tabs(Side.Right).All.Length == 1 &&
-            commander.Left.Path == first && commander.Right.Path == second && commander.InactiveTabs(Side.Left).IsEmpty,
+            commander.Left.Path == first && commander.Right.Path == second,
             "A view state saved before tabs did not load as one tab per side.");
         commander.Close();
 
         var sort = new EntrySort(EntryColumn.Size, Descending: true);
         await store.SaveAsync(new ViewState
         {
-            LeftFolder = second,
-            LeftInactiveTabs = [new(first, sort, null), new(third, null, null)],
-            LeftActiveTabIndex = 1
+            Left = new SavedSide(new SideTabs([new(first, sort, null), new(second, null, null), new(third, null, null)], 1), [])
         });
         commander = new Commander((await store.LoadAsync()).State, NewEngine());
         var left = commander.Tabs(Side.Left).All;
@@ -74,16 +73,24 @@ static class TabChecks
             {"leftFolder":"{{Encoded(second)}}","leftActiveTabIndex":2,
              "leftInactiveTabs":[{"folder":"{{Encoded(first)}}"},{"folder":7},{"folder":"{{Encoded(third)}}"}]}
             """);
-        var damaged = (await store.LoadAsync()).State;
-        Check(damaged.LeftInactiveTabs.Select(tab => tab.Folder).SequenceEqual([first, third]) && damaged.LeftActiveTabIndex == 1,
+        var damaged = (await store.LoadAsync()).State.Left.Tabs;
+        Check(damaged.Tabs.Select(tab => tab.Folder).SequenceEqual([first, second, third]) && damaged.ActiveIndex == 1,
             "One unreadable saved tab discarded the other tabs or moved the shown tab.");
+
+        await File.WriteAllTextAsync(path, $$"""
+            {"leftFolder":7,"leftActiveTabIndex":1,
+             "leftInactiveTabs":[{"folder":"{{Encoded(first)}}"},{"folder":"{{Encoded(third)}}"}]}
+            """);
+        var unreadableShown = (await store.LoadAsync()).State.Left.Tabs;
+        Check(unreadableShown.Tabs.Select(tab => tab.Folder).SequenceEqual([first, third]) && unreadableShown.ActiveIndex == 1,
+            "An unreadable shown folder discarded the other tabs, or the side did not show its neighbouring tab.");
 
         await File.WriteAllTextAsync(path, $$"""
             {"leftFolder":"{{Encoded(second)}}","leftTabLocked":true,
              "leftInactiveTabs":[{"folder":"{{Encoded(first)}}","locked":true}]}
             """);
-        var earlierLocks = (await store.LoadAsync()).State;
-        Check(earlierLocks.LeftTabLock == TabLock.Locked && earlierLocks.LeftInactiveTabs[0].Lock == TabLock.Locked,
+        var earlierLocks = (await store.LoadAsync()).State.Left.Tabs.Tabs;
+        Check(earlierLocks is [{ Lock: TabLock.Locked }, { Lock: TabLock.Locked }],
             "A lock saved before tabs had two lock kinds did not load as the lock that keeps the folder.");
     }
 
@@ -93,7 +100,7 @@ static class TabChecks
     /// </summary>
     private static async Task CheckLockReturnAsync(string first, string second, string third, CancellationToken token)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         try
         {
             var project = commander.Left;
@@ -102,7 +109,7 @@ static class TabChecks
             commander.ToggleLock(project, TabLock.FolderChangesAllowed);
             Check(await project.NavigateAsync(third) && project.Path == third && commander.Tabs(Side.Left).All.Length == 2,
                 "A tab locked with folder changes allowed did not change its folder in place.");
-            Check(commander.LeftFolder == first && Saved(commander).LeftTabLock == TabLock.FolderChangesAllowed,
+            Check(commander.Left.SavedFolder == first && Shown(commander.Save(new ViewState()).Left).Lock == TabLock.FolderChangesAllowed,
                 "A tab locked with folder changes allowed was not saved at its locked folder.");
 
             commander.ShowTab(other);
@@ -126,7 +133,7 @@ static class TabChecks
     /// <summary>Move and Copy tab to other panel, which a drag of a tab to the other strip also runs.</summary>
     private static void CheckMoveAndCopy(string first, string second, string third)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = third }, NewEngine());
+        var commander = new Commander(Opened(first, third), NewEngine());
         try
         {
             var shown = commander.Left;
@@ -173,7 +180,7 @@ static class TabChecks
     /// </summary>
     private static void CheckDuplicatesAndNumbers(string first, string second, string third)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         try
         {
             var shown = commander.Left;
@@ -217,7 +224,7 @@ static class TabChecks
     /// <summary>Go to locked folder brings a tab locked with folder changes allowed home, and is off while it is home.</summary>
     private static async Task CheckGoToLockedFolderAsync(string first, string third, CancellationToken token)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         try
         {
             var project = commander.Left;
@@ -243,7 +250,7 @@ static class TabChecks
         var gone = Path.Join(directory, "gone");
         var file = Path.Join(directory, "tabs.json");
         var notices = new List<string>();
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = second }, NewEngine());
+        var commander = new Commander(Opened(first, second), NewEngine());
         try
         {
             var project = commander.OpenTab(Side.Left, third, activate: true);
@@ -258,7 +265,7 @@ static class TabChecks
             commander.Close();
         }
 
-        commander = new Commander(new ViewState { LeftFolder = second, RightFolder = second }, NewEngine());
+        commander = new Commander(Opened(second, second), NewEngine());
         try
         {
             var tabFile = TabFileOf(commander);
@@ -335,7 +342,7 @@ static class TabChecks
 
     private static async Task CheckClosingAsync(string first, string second, string third, CancellationToken token)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         try
         {
             var shown = commander.Left;
@@ -369,7 +376,7 @@ static class TabChecks
 
     private static async Task CheckLockNameOrderAsync(string directory, string first, string second, string third)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         var shown = commander.Left;
         var locked = commander.OpenTab(Side.Left, second, activate: false);
         var other = commander.OpenTab(Side.Left, third, activate: false);
@@ -392,7 +399,7 @@ static class TabChecks
             "A tab did not move to its new place, or a given name kept its spaces.");
         commander.ShowTab(locked);
         var store = new ViewStateFile(directory);
-        await store.SaveAsync(Saved(commander));
+        await store.SaveAsync(commander.Save(new ViewState()));
         commander.Close();
 
         commander = new Commander((await store.LoadAsync()).State, NewEngine());
@@ -412,22 +419,56 @@ static class TabChecks
         }
     }
 
-    /// <summary>The tab part of the view state, as the window saves it at Exit.</summary>
-    private static ViewState Saved(Commander commander) => new()
+    /// <summary>A view state with one tab per side, at the given folders.</summary>
+    internal static ViewState Opened(string left, string right) => new()
     {
-        LeftFolder = commander.LeftFolder,
-        RightFolder = commander.RightFolder,
-        LeftInactiveTabs = commander.InactiveTabs(Side.Left),
-        RightInactiveTabs = commander.InactiveTabs(Side.Right),
-        LeftActiveTabIndex = commander.ActiveTabIndex(Side.Left),
-        RightActiveTabIndex = commander.ActiveTabIndex(Side.Right),
-        LeftTabName = commander.Left.Name,
-        RightTabName = commander.Right.Name,
-        LeftTabLock = commander.Left.Lock,
-        RightTabLock = commander.Right.Lock,
-        LeftMaskFilter = commander.Left.MaskFilter,
-        RightMaskFilter = commander.Right.MaskFilter,
+        Left = new SavedSide(new SideTabs([new(left, null, null)], 0), []),
+        Right = new SavedSide(new SideTabs([new(right, null, null)], 0), [])
     };
+
+    private static SavedTab Shown(SavedSide side) => side.Tabs.Tabs[side.Tabs.ActiveIndex];
+
+    /// <summary>
+    /// Commander, the view-state file and Commander again: every tab, its name, lock, mask, sort and columns, the shown
+    /// tab and the history come back as they were saved at Exit.
+    /// </summary>
+    private static async Task CheckRoundTripAsync(string directory, string first, string second, string third)
+    {
+        var columns = new PanelColumns(["Size", "Name"], ImmutableDictionary<string, bool>.Empty.Add("Size", false).Add("Name", true));
+        var left = new SavedSide(new SideTabs(
+            [new(first, new EntrySort(EntryColumn.Size, Descending: true), columns, "Work", TabLock.Locked, NameMask.Parse("*.txt|old*")),
+             new(second, null, null, null, TabLock.FolderChangesAllowed),
+             new(third, new EntrySort(EntryColumn.Name), null)], 1), [third, first]);
+        var right = new SavedSide(new SideTabs([new(second, null, columns, "Other"), new(third, null, null, MaskFilter: NameMask.Parse("*.log"))], 0), [first]);
+        var commander = new Commander(new ViewState { Left = left, Right = right, ActiveSide = Side.Right }, NewEngine());
+        var store = new ViewStateFile(directory);
+        await store.SaveAsync(commander.Save(new ViewState()));
+        commander.Close();
+
+        commander = new Commander((await store.LoadAsync()).State, NewEngine());
+        var saved = commander.Save(new ViewState());
+        commander.Close();
+        Check(saved.ActiveSide == Side.Right && Same(saved.Left, left) && Same(saved.Right, right),
+            "A tab, its name, lock, mask, sort, columns or history was lost or changed between Exit and the next start.");
+    }
+
+    /// <summary>Whether two view states hold the same values; the sides compare tab by tab, the rest by value.</summary>
+    internal static bool Same(ViewState a, ViewState b) =>
+        a with { Left = SavedSide.Empty, Right = SavedSide.Empty } == b with { Left = SavedSide.Empty, Right = SavedSide.Empty } &&
+        Same(a.Left, b.Left) && Same(a.Right, b.Right);
+
+    // Immutable arrays and dictionaries compare by reference, so the sides compare tab by tab.
+    private static bool Same(SavedSide a, SavedSide b) =>
+        a.Tabs.ActiveIndex == b.Tabs.ActiveIndex && a.Recent.SequenceEqual(b.Recent) &&
+        a.Tabs.Tabs.Length == b.Tabs.Tabs.Length && a.Tabs.Tabs.Zip(b.Tabs.Tabs, (x, y) => Same(x, y)).All(same => same);
+
+    private static bool Same(SavedTab a, SavedTab b) =>
+        a.Folder == b.Folder && a.Sort == b.Sort && a.Name == b.Name && a.Lock == b.Lock &&
+        a.MaskFilter?.Text == b.MaskFilter?.Text && Same(a.Columns, b.Columns);
+
+    private static bool Same(PanelColumns? a, PanelColumns? b) => a is null || b is null
+        ? a is null && b is null
+        : a.Order.SequenceEqual(b.Order) && a.Shown.Count == b.Shown.Count && a.Shown.All(pair => b.Shown.TryGetValue(pair.Key, out var shown) && shown == pair.Value);
 
     /// <summary>
     /// The `..` line shows where Backspace goes up: in a folder, not at a drive's root, and not over results, whose
@@ -511,11 +552,11 @@ static class TabChecks
 
     private static async Task CheckSavedMaskFilterAsync(string directory, string first, string second)
     {
-        var commander = new Commander(new ViewState { LeftFolder = first, RightFolder = first }, NewEngine());
+        var commander = new Commander(Opened(first, first), NewEngine());
         commander.Left.SetMaskFilter(NameMask.Parse("*.txt|old*"));
         commander.OpenTab(Side.Left, second, activate: false).ToggleOnlyPrograms();
         var store = new ViewStateFile(directory);
-        await store.SaveAsync(Saved(commander));
+        await store.SaveAsync(commander.Save(new ViewState()));
         commander.Close();
 
         commander = new Commander((await store.LoadAsync()).State, NewEngine());
@@ -527,9 +568,8 @@ static class TabChecks
             {"leftFolder":"{{Encoded(first)}}","leftMaskFilter":"{{Encoded(";")}}",
              "leftInactiveTabs":[{"folder":"{{Encoded(second)}}","name":"{{Encoded("Work")}}","maskFilter":"{{Encoded(@"a\b")}}"}]}
             """);
-        var damaged = (await store.LoadAsync()).State;
-        Check(damaged.LeftFolder == first && damaged.LeftMaskFilter is null &&
-            damaged.LeftInactiveTabs is [{ Name: "Work", MaskFilter: null } kept] && kept.Folder == second,
+        var damaged = (await store.LoadAsync()).State.Left.Tabs.Tabs;
+        Check(damaged is [{ MaskFilter: null } shown, { Name: "Work", MaskFilter: null } kept] && shown.Folder == first && kept.Folder == second,
             "A saved mask that does not parse took its tab with it.");
     }
 

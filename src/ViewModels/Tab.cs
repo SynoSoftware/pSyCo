@@ -573,19 +573,22 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             var lockedFolder = TakeReturn();
             if (_search is null)
                 _ = Work.ObserveAsync(lockedFolder is null ? ReadAgainAsync(reveal: null) : ReturnToLockedFolderAsync(lockedFolder));
-            return;
         }
-
-        StopMeasuring();
-        var request = _request;
-        _request = null;
-        request?.Cancel();
-        if (_visit is not { } visit)
-            return;
-        // Commands that act on the folder stay off until the new read is accepted, because the listing is released.
-        visit.IsAvailable = false;
-        _unwatched = visit;
-        visit.Stop.Cancel();
+        else
+        {
+            StopMeasuring();
+            var request = _request;
+            _request = null;
+            request?.Cancel();
+            if (_visit is { } visit)
+            {
+                // Commands that act on the folder stay off until the new read is accepted, because the listing is released.
+                visit.IsAvailable = false;
+                _unwatched = visit;
+                visit.Stop.Cancel();
+            }
+        }
+        PropertyChanged?.Invoke(this, new(nameof(IsActive)));
     }
 
     /// <summary>Reads the folder of an inactive tab again, as a visit of the same place in its history.</summary>

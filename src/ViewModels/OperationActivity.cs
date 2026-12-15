@@ -17,6 +17,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     private const int ProgressIntervalMilliseconds = 100;
     private string _message = string.Empty;
     private string? _messageLanguage;
+    private OperationState _endedState;
 
     internal FileOperationKind Kind { get; } = kind;
     internal OperationId Id { get; } = id;
@@ -26,11 +27,19 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool HasProgress => ProgressText is not null;
     internal bool HasEnded { get; private set; }
     internal OperationTurn? Turn { get; private set; }
-    internal bool IsRunning => Turn is { Mode: TurnMode.Running, IsPaused: false };
+    /// <summary>The one word for the operation's status. The lanes show it, and the status line is worded from it.</summary>
+    internal OperationState State { get; private set; } = OperationState.Preparing;
+    /// <summary>
+    /// The engine works on the operation now: it has not ended, and it has no turn or its turn runs unpaused. Stop does
+    /// not change it, because the engine works until it reports Stopping.
+    /// </summary>
+    internal bool IsAdvancing { get; private set; } = true;
+    /// <summary>What the ended operation failed, skipped or left for attention, built once when it ends. Empty while it runs.</summary>
+    internal IReadOnlyList<ReportLine> ReportLines { get; private set; } = [];
     internal OperationAmount? Overall => HasEnded ? null : Amount;
     internal double? OverallFraction => Overall?.Fraction;
     /// <summary>
-    /// The status line, worded from the turn, the progress and the report. It is worded once when they change, for
+    /// The status line, worded from the state, the progress and the report. It is worded once when they change, for
     /// every reader, and again on the first read after the language changed, so no reader depends on the order in
     /// which the views hear of the change.
     /// </summary>
@@ -43,6 +52,9 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal virtual ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
 
+    /// <summary>Every question that waits for the person; 0 once the operation ended.</summary>
+    internal virtual int QuestionCount => Questions.Count;
+
     /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
     internal virtual Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) => Task.CompletedTask;
 
@@ -50,6 +62,11 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     protected abstract string? ProgressText { get; }
     /// <summary>The ended operation's result, from its report; an operation without a report could not finish.</summary>
     protected abstract string Outcome { get; }
+    /// <summary>
+    /// Whether the ended operation failed, stopped or finished, read once from its report when it ends. An operation
+    /// without a report failed.
+    /// </summary>
+    protected abstract OperationState ReadEndedState();
     protected abstract bool HasDetails { get; }
     protected abstract OperationAmount? Amount { get; }
 
@@ -77,7 +94,6 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         if (!HasEnded && Turn != turn)
         {
             Turn = turn;
-            OnTurnChanged();
             PublishMessage();
             Notify(nameof(Turn));
         }
@@ -119,7 +135,8 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         }
     }
 
-    protected virtual void OnTurnChanged() { }
+    /// <summary>Runs when <see cref="IsAdvancing"/> changed, before the status line is worded again.</summary>
+    protected virtual void OnAdvancingChanged() { }
 
     protected virtual void OnEnded() { }
 
@@ -127,6 +144,9 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     {
         var amount = Overall;
         HasEnded = true;
+        ReportLines = OperationText.Report(this);
+        var ended = ReadEndedState();
+        _endedState = ended == OperationState.Finished && ReportLines.Count != 0 ? OperationState.Issues : ended;
         var wasQueued = Turn is not null;
         Turn = null;
         PublishMessage();
@@ -138,35 +158,80 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         OnEnded();
     }
 
-    /// <summary>Words the status line again after its facts changed, and announces it when its text changed.</summary>
+    /// <summary>
+    /// Reads <see cref="State"/>, <see cref="IsAdvancing"/> and the status line again after one of their facts changed:
+    /// the turn, Stop, the end, the progress or the questions. It announces each value that changed.
+    /// </summary>
     protected void PublishMessage()
     {
+        var advancing = !HasEnded && (Turn is null or { Mode: TurnMode.Running, IsPaused: false });
+        var advancingChanged = advancing != IsAdvancing;
+        if (advancingChanged)
+        {
+            IsAdvancing = advancing;
+            OnAdvancingChanged();
+        }
+        var state = HasEnded ? _endedState : ReadState(Turn, CanAct, HasProgress, QuestionCount);
+        var stateChanged = state != State;
+        State = state;
         var previous = _message;
-        if (WordMessage() != previous)
+        var messageChanged = WordMessage() != previous;
+
+        if (stateChanged)
+            Notify(nameof(State));
+        if (advancingChanged)
+            Notify(nameof(IsAdvancing));
+        if (messageChanged)
             Notify(nameof(Message));
+    }
+
+    /// <summary>The status of an operation that has not ended. This is the one order of precedence.</summary>
+    /// <param name="canAct">False after Stop, until the operation ends.</param>
+    internal static OperationState ReadState(OperationTurn? turn, bool canAct, bool hasProgress, int questionCount)
+    {
+        if (turn is { Mode: TurnMode.WaitingForTransfer })
+            return OperationState.Waiting;
+        if (!canAct || turn is { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning })
+            return OperationState.Stopping;
+        if (turn is { IsPaused: true })
+            return OperationState.Paused;
+        if (questionCount != 0)
+            return OperationState.Question;
+        return turn switch
+        {
+            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => OperationState.Queued,
+            { Mode: TurnMode.SetAside, StalledTransfer: not null } => OperationState.Waiting,
+            { Mode: TurnMode.SetAside } => OperationState.Question,
+            { Mode: TurnMode.Running } => OperationState.Running,
+            _ => hasProgress ? OperationState.Running : OperationState.Preparing
+        };
     }
 
     private string WordMessage()
     {
-        _message = HasEnded ? Outcome : State();
+        _message = HasEnded ? Outcome : WordState();
         _messageLanguage = Strings.Language;
         return _message;
     }
 
-    private string State()
+    private string WordState()
     {
         var progress = ProgressText;
         var name = OperationText.Name(Kind);
-        var state = Turn switch
+        var state = State switch
         {
-            { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
-            { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning } => Strings.Format("operations", "stopping", name),
-            { IsPaused: true } => Strings.Format("operations", "paused", name),
-            { Mode: TurnMode.Waiting or TurnMode.Yielding or TurnMode.Yielded } => Strings.Format("operations", "queued", name),
-            { Mode: TurnMode.SetAside, StalledTransfer: not null } => Strings.Get("operations", "waiting_for_folder_access"),
-            { Mode: TurnMode.SetAside } => Strings.Get("operations", "waiting_for_answer"),
-            { Mode: TurnMode.Running } => Running,
-            _ when progress is not null => Running,
+            OperationState.Waiting => Turn switch
+            {
+                { Mode: TurnMode.WaitingForTransfer, BlockingRecovery: not null } =>
+                    Strings.Get("operations", "waiting_for_interrupted_transfer"),
+                { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
+                _ => Strings.Get("operations", "waiting_for_folder_access")
+            },
+            OperationState.Stopping => Strings.Format("operations", "stopping", name),
+            OperationState.Paused => Strings.Format("operations", "paused", name),
+            OperationState.Queued => Strings.Format("operations", "queued", name),
+            OperationState.Question => IsAdvancing ? Running : Strings.Get("operations", "waiting_for_answer"),
+            OperationState.Running => Running,
             _ => Strings.Format("operations", "preparing", name)
         };
         return progress is null ? state : OperationText.Join(state, progress);
@@ -189,6 +254,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         if (CanAct != value)
         {
             CanAct = value;
+            PublishMessage();
             Notify(nameof(CanAct));
         }
     }
@@ -221,8 +287,8 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
         {
             if (Report is not { } report)
                 return CouldNotFinishText;
-            var message = report.Failure is not null ? CouldNotFinishText
-                : report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "removed", report.Items))
+            var message = State == OperationState.Failed ? CouldNotFinishText
+                : State == OperationState.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "removed", report.Items))
                 : Strings.FormatCount("operations", "deleted", (long)report.Items);
             return report.Issues.Count == 0 ? message : OperationText.Join(message, NeedAttentionText(report.Issues.Count));
         }
@@ -232,13 +298,18 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
 
-    protected override void OnTurnChanged()
+    protected override OperationState ReadEndedState() => Report switch
     {
-        if (!IsRunning)
+        null or { Failure: not null } => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
+
+    protected override void OnAdvancingChanged()
+    {
+        if (!IsAdvancing)
             _rate.Reset();
     }
-
-    protected override void OnEnded() => _rate.Reset();
 
     private void Publish(DeleteProgress progress)
     {
@@ -249,7 +320,7 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
         Progress = progress;
         if (itemsChanged)
         {
-            if (Turn is null || IsRunning)
+            if (IsAdvancing)
                 _rate.Observe(progress.Items);
             PublishMessage();
         }
@@ -281,7 +352,8 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
             if (Report is not { } report)
                 return CouldNotFinishText;
             var renamed = report.Outcomes.Count(static result => result is RenameOutcome.Renamed);
-            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "renamed", renamed))
+            var message = State == OperationState.Stopped
+                ? OperationText.Join(StoppedText, Strings.Format("operations", "renamed", renamed))
                 : Strings.FormatCount("operations", "renamed_items", renamed);
             return NeedAttention(report) is var failed and not 0 ? OperationText.Join(message, NeedAttentionText(failed)) : message;
         }
@@ -290,6 +362,13 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override OperationState ReadEndedState() => Report switch
+    {
+        null => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
 
     private static int NeedAttention(RenameReport report) =>
         report.Outcomes.Count(static result => result is RenameOutcome.Failed or RenameOutcome.Duplicate);
@@ -338,7 +417,8 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
         {
             if (Report is not { } report)
                 return CouldNotFinishText;
-            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "changed", report.Items))
+            var message = State == OperationState.Stopped
+                ? OperationText.Join(StoppedText, Strings.Format("operations", "changed", report.Items))
                 : Strings.FormatCount("operations", "changed_attributes", report.Items);
             return report.Issues.IsEmpty ? message : OperationText.Join(message, NeedAttentionText(report.Issues.Length));
         }
@@ -347,6 +427,13 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override OperationState ReadEndedState() => Report switch
+    {
+        null => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
 
     private void Publish(AttributeProgress progress)
     {
@@ -383,7 +470,8 @@ internal sealed class ChecksumCreateActivity(Operation<ChecksumProgress, Checksu
             if (Report is not { } report)
                 return CouldNotFinishText;
             var written = report.Outputs.Count(static output => output.Write is ChecksumWrite.Written);
-            var message = report.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "files_read", report.Files))
+            var message = State == OperationState.Stopped
+                ? OperationText.Join(StoppedText, Strings.Format("operations", "files_read", report.Files))
                 : written == 0 ? Strings.Get("operations", "no_checksum_file_written")
                 : Strings.FormatCount("operations", "created_checksums", written, Strings.FormatCount("operations", "files", report.Files));
             return NeedAttention(report) is var attention and not 0 ? OperationText.Join(message, NeedAttentionText(attention)) : message;
@@ -393,6 +481,13 @@ internal sealed class ChecksumCreateActivity(Operation<ChecksumProgress, Checksu
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override OperationState ReadEndedState() => Report switch
+    {
+        null => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
 
     private static int NeedAttention(ChecksumCreateReport report) =>
         report.Issues.Length + report.Outputs.Count(static output => output.Write is not ChecksumWrite.Written);
@@ -431,7 +526,7 @@ internal sealed class ChecksumVerifyActivity(Operation<ChecksumProgress, Checksu
             if (Report is not { } report)
                 return CouldNotFinishText;
             var totals = _tally.ToString();
-            return report.Stopped ? totals.Length == 0 ? Strings.Get("operations", "verify_stopped")
+            return State == OperationState.Stopped ? totals.Length == 0 ? Strings.Get("operations", "verify_stopped")
                     : OperationText.Join(Strings.Get("operations", "verify_stopped"), totals)
                 : _tally.Count == 0 ? Strings.Get("operations", "no_files_listed")
                 : _tally.Problems == 0 ? Strings.Format("operations", "all_match", _tally.Count)
@@ -442,6 +537,13 @@ internal sealed class ChecksumVerifyActivity(Operation<ChecksumProgress, Checksu
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
+
+    protected override OperationState ReadEndedState() => Report switch
+    {
+        null => OperationState.Failed,
+        { Stopped: true } => OperationState.Stopped,
+        _ => OperationState.Finished
+    };
 
     private void Count(IReadOnlyList<ChecksumCheck> checks)
     {
@@ -480,6 +582,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
     internal MirrorQuestion? MirrorQuestion => HasEnded ? null : Progress.MirrorQuestion;
+    internal override int QuestionCount => base.QuestionCount + (MirrorQuestion is null ? 0 : 1);
 
     protected override string Running => Kind switch
     {
@@ -520,9 +623,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         {
             if (Report is not { } report)
                 return CouldNotFinishText;
-            var message = report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror?.Failure is not null
-                ? CouldNotFinishText
-                : report.Stopped ? StoppedText : Strings.Format("operations", "finished", OperationText.Name(Kind));
+            var message = State == OperationState.Failed ? CouldNotFinishText
+                : State == OperationState.Stopped ? StoppedText : Strings.Format("operations", "finished", OperationText.Name(Kind));
             message = OperationText.Join(message, Strings.Format("operations", "completed", report.Counts.Completed));
             if (report.Counts.Skipped != 0)
                 message = OperationText.Join(message, Strings.Format("operations", "skipped", report.Counts.Skipped));
@@ -572,15 +674,20 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal Task<bool> AnswerAsync(MirrorDecision decision) =>
         operation is MirrorOperation mirror ? Task.Run(() => mirror.Answer(decision)) : Task.FromResult(false);
 
-    protected override void OnTurnChanged()
+    protected override OperationState ReadEndedState() =>
+        Report is not { } report || report.PreparationFailure is not null || report.RecoveryFailure is not null ||
+        report.Mirror?.Failure is not null ? OperationState.Failed
+        : report.Stopped ? OperationState.Stopped
+        : OperationState.Finished;
+
+    protected override void OnAdvancingChanged()
     {
-        if (!IsRunning)
+        if (!IsAdvancing)
             _rate.Reset();
     }
 
     protected override void OnEnded()
     {
-        _rate.Reset();
         if (Progress.CurrentFile is not null)
             Notify(nameof(CurrentFile));
         if (!Progress.Questions.IsEmpty)
@@ -598,10 +705,12 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         var previous = Progress;
         Progress = progress;
         var previousRate = _rate.PerSecond;
-        if (previous.BytesTransferred != progress.BytesTransferred && (Turn is null || IsRunning))
+        if (previous.BytesTransferred != progress.BytesTransferred && IsAdvancing)
             _rate.Observe(progress.BytesTransferred);
         var fileChanged = previous.CurrentFile != progress.CurrentFile;
-        if (previous.MirrorCleanup != progress.MirrorCleanup ||
+        var questionsChanged = !ReferenceEquals(previous.Questions, progress.Questions);
+        var mirrorQuestionChanged = previous.MirrorQuestion != progress.MirrorQuestion;
+        if (questionsChanged || mirrorQuestionChanged || previous.MirrorCleanup != progress.MirrorCleanup ||
             previous.Counts.Completed != progress.Counts.Completed || previousRate != _rate.PerSecond ||
             previous.CurrentFile?.Name != progress.CurrentFile?.Name ||
             (previous.CurrentFile?.BytesVerified is null) != (progress.CurrentFile?.BytesVerified is null))
@@ -609,9 +718,9 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         if (fileChanged)
             Notify(nameof(CurrentFile));
         NotifyProgress(amount);
-        if (!ReferenceEquals(previous.Questions, progress.Questions))
+        if (questionsChanged)
             Notify(nameof(Questions));
-        if (previous.MirrorQuestion != progress.MirrorQuestion)
+        if (mirrorQuestionChanged)
             Notify(nameof(MirrorQuestion));
         Notify(nameof(Progress));
     }

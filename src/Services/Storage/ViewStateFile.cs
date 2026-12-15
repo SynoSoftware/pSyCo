@@ -39,32 +39,14 @@ public sealed class ViewStateFile(string directory)
             var activeSide = Read(root, "activeSide");
             var splitter = Read(root, "splitter");
             var showHidden = Read(root, "showHiddenFiles");
-            var (leftTabs, leftActiveTab) = ReadTabs(Read(root, "leftInactiveTabs"), Read(root, "leftActiveTabIndex"));
-            var (rightTabs, rightActiveTab) = ReadTabs(Read(root, "rightInactiveTabs"), Read(root, "rightActiveTabIndex"));
             return new(new ViewState
             {
                 Placement = ReadPlacement(Read(root, "placement")),
                 ViewerPlacement = ReadPlacement(Read(root, "viewerPlacement")),
                 ActiveSide = activeSide.ValueKind == JsonValueKind.String && activeSide.ValueEquals(nameof(Side.Right))
                     ? Side.Right : Side.Left,
-                LeftFolder = ReadFolder(Read(root, "leftFolder")),
-                RightFolder = ReadFolder(Read(root, "rightFolder")),
-                LeftRecent = ReadFolders(Read(root, "leftRecent"), ViewState.SavedRecentLimit),
-                RightRecent = ReadFolders(Read(root, "rightRecent"), ViewState.SavedRecentLimit),
-                LeftSort = ReadSort(Read(root, "leftSort")),
-                RightSort = ReadSort(Read(root, "rightSort")),
-                LeftColumns = ReadColumns(Read(root, "leftColumns")),
-                RightColumns = ReadColumns(Read(root, "rightColumns")),
-                LeftInactiveTabs = leftTabs,
-                RightInactiveTabs = rightTabs,
-                LeftActiveTabIndex = leftActiveTab,
-                RightActiveTabIndex = rightActiveTab,
-                LeftTabName = ReadTabName(Read(root, "leftTabName")),
-                RightTabName = ReadTabName(Read(root, "rightTabName")),
-                LeftTabLock = ReadLock(root, "leftTabLock", "leftTabLocked"),
-                RightTabLock = ReadLock(root, "rightTabLock", "rightTabLocked"),
-                LeftMaskFilter = ReadMaskFilter(Read(root, "leftMaskFilter")),
-                RightMaskFilter = ReadMaskFilter(Read(root, "rightMaskFilter")),
+                Left = ReadSide(root, "left"),
+                Right = ReadSide(root, "right"),
                 Favorites = ReadFavorites(Read(root, "favorites")),
                 RecentCommands = ReadCommands(Read(root, "recentCommands")),
                 ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -89,6 +71,26 @@ public sealed class ViewStateFile(string directory)
 
     private static JsonElement Read(JsonElement parent, string name) =>
         parent.TryGetProperty(name, out var value) ? value : default;
+
+    /// <summary>
+    /// A side as the file keeps it: the tab the side shows in flat keys, which a file saved before tabs holds alone, and
+    /// the other tabs in <c>InactiveTabs</c>. The shown tab goes back to its place among them. A shown folder that
+    /// cannot be read leaves out only that tab, so the side shows a neighbour; a side with no readable tab has none.
+    /// </summary>
+    /// <param name="prefix">"left" or "right", the start of each of the side's keys.</param>
+    private static SavedSide ReadSide(JsonElement root, string prefix)
+    {
+        var (tabs, shownIndex) = ReadTabs(Read(root, prefix + "InactiveTabs"), Read(root, prefix + "ActiveTabIndex"));
+        var recent = ReadFolders(Read(root, prefix + "Recent"), ViewState.SavedRecentLimit);
+        if (ReadFolder(Read(root, prefix + "Folder")) is not { } folder)
+            return new(new SideTabs(tabs, Math.Clamp(shownIndex, 0, Math.Max(0, tabs.Length - 1))), recent);
+
+        var shown = new SavedTab(folder, ReadSort(Read(root, prefix + "Sort")), ReadColumns(Read(root, prefix + "Columns")),
+            ReadTabName(Read(root, prefix + "TabName")), ReadLock(root, prefix + "TabLock", prefix + "TabLocked"),
+            ReadMaskFilter(Read(root, prefix + "MaskFilter")));
+        shownIndex = Math.Clamp(shownIndex, 0, tabs.Length);
+        return new(new SideTabs(tabs.Insert(shownIndex, shown), shownIndex), recent);
+    }
 
     private static int? ReadInt(JsonElement parent, string name)
     {
@@ -424,24 +426,8 @@ public sealed class ViewStateFile(string directory)
         writer.WriteStartObject();
         writer.WriteString("activeSide", state.ActiveSide.ToString());
         writer.WriteBoolean("showHiddenFiles", state.ShowHiddenFiles);
-        WriteFolder(writer, "leftFolder", state.LeftFolder);
-        WriteFolder(writer, "rightFolder", state.RightFolder);
-        WriteFolders(writer, "leftRecent", state.LeftRecent);
-        WriteFolders(writer, "rightRecent", state.RightRecent);
-        WriteSort(writer, "leftSort", state.LeftSort);
-        WriteSort(writer, "rightSort", state.RightSort);
-        WriteColumns(writer, "leftColumns", state.LeftColumns);
-        WriteColumns(writer, "rightColumns", state.RightColumns);
-        WriteTabs(writer, "leftInactiveTabs", state.LeftInactiveTabs);
-        WriteTabs(writer, "rightInactiveTabs", state.RightInactiveTabs);
-        writer.WriteNumber("leftActiveTabIndex", state.LeftActiveTabIndex);
-        writer.WriteNumber("rightActiveTabIndex", state.RightActiveTabIndex);
-        WriteFolder(writer, "leftTabName", state.LeftTabName);
-        WriteFolder(writer, "rightTabName", state.RightTabName);
-        writer.WriteString("leftTabLock", state.LeftTabLock.ToString());
-        writer.WriteString("rightTabLock", state.RightTabLock.ToString());
-        WriteFolder(writer, "leftMaskFilter", state.LeftMaskFilter?.Text);
-        WriteFolder(writer, "rightMaskFilter", state.RightMaskFilter?.Text);
+        WriteSide(writer, "left", state.Left);
+        WriteSide(writer, "right", state.Right);
         WriteFavorites(writer, "favorites", state.Favorites);
         writer.WriteStartArray("recentCommands");
         foreach (var command in state.RecentCommands)
@@ -463,6 +449,26 @@ public sealed class ViewStateFile(string directory)
         WritePlacement(writer, "placement", state.Placement);
         WritePlacement(writer, "viewerPlacement", state.ViewerPlacement);
         writer.WriteEndObject();
+    }
+
+    /// <summary>The tab the side shows in flat keys, and the other tabs in <c>InactiveTabs</c>, as <see cref="ReadSide"/> reads them.</summary>
+    private static void WriteSide(Utf8JsonWriter writer, string prefix, SavedSide side)
+    {
+        var tabs = side.Tabs.Tabs;
+        var shownIndex = tabs.IsEmpty ? 0 : Math.Clamp(side.Tabs.ActiveIndex, 0, tabs.Length - 1);
+        WriteFolders(writer, prefix + "Recent", side.Recent);
+        if (!tabs.IsEmpty)
+        {
+            var shown = tabs[shownIndex];
+            WriteFolder(writer, prefix + "Folder", shown.Folder);
+            WriteSort(writer, prefix + "Sort", shown.Sort);
+            WriteColumns(writer, prefix + "Columns", shown.Columns);
+            WriteFolder(writer, prefix + "TabName", shown.Name);
+            writer.WriteString(prefix + "TabLock", shown.Lock.ToString());
+            WriteFolder(writer, prefix + "MaskFilter", shown.MaskFilter?.Text);
+        }
+        WriteTabs(writer, prefix + "InactiveTabs", tabs.IsEmpty ? tabs : tabs.RemoveAt(shownIndex));
+        writer.WriteNumber(prefix + "ActiveTabIndex", shownIndex);
     }
 
     private static void WriteSearchFilterPane(Utf8JsonWriter writer, SearchFilterPane pane)

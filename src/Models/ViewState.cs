@@ -16,38 +16,8 @@ public sealed record ViewState
     /// <summary>Where the last Viewer window was; null, as in a file saved before Viewers kept it, places a Viewer on the main window.</summary>
     public WindowPlacement? ViewerPlacement { get; init; }
     public Side ActiveSide { get; init; } = Side.Left;
-    public string? LeftFolder { get; init; }
-    public string? RightFolder { get; init; }
-    public ImmutableArray<string> LeftRecent { get; init; } = [];
-    public ImmutableArray<string> RightRecent { get; init; } = [];
-
-    /// <summary>The panel's order; null is the listing's own order, which a file saved before panels kept a sort also gives.</summary>
-    public EntrySort? LeftSort { get; init; }
-    public EntrySort? RightSort { get; init; }
-
-    /// <summary>The panel's column order and shown columns; null, as in a file saved before panels kept them, is the default.</summary>
-    public PanelColumns? LeftColumns { get; init; }
-    public PanelColumns? RightColumns { get; init; }
-
-    /// <summary>
-    /// The side's other folder tabs, in their order. The tab the side shows is the one the folder, sort and columns
-    /// above describe, and it stands at the active tab index among them. A file saved before tabs has none, so each
-    /// side opens with one tab.
-    /// </summary>
-    public ImmutableArray<SavedTab> LeftInactiveTabs { get; init; } = [];
-    public ImmutableArray<SavedTab> RightInactiveTabs { get; init; } = [];
-    public int LeftActiveTabIndex { get; init; }
-    public int RightActiveTabIndex { get; init; }
-
-    /// <summary>The name the person gave the tab each side shows; null, as in a file saved before tabs had names, shows the folder's name.</summary>
-    public string? LeftTabName { get; init; }
-    public string? RightTabName { get; init; }
-    public TabLock LeftTabLock { get; init; }
-    public TabLock RightTabLock { get; init; }
-
-    /// <summary>The filter by mask of the tab each side shows; null, as in a file saved before panels kept one, shows every entry.</summary>
-    public NameMask? LeftMaskFilter { get; init; }
-    public NameMask? RightMaskFilter { get; init; }
+    public SavedSide Left { get; init; } = SavedSide.Empty;
+    public SavedSide Right { get; init; } = SavedSide.Empty;
     public ImmutableArray<FavoriteNode> Favorites { get; init; } = [];
     public bool ShowHiddenFiles { get; init; } = DefaultShowHiddenFiles;
     /// <summary>The left panel's part of the two, in either arrangement.</summary>
@@ -123,7 +93,16 @@ public sealed record SavedTab(string Folder, EntrySort? Sort, PanelColumns? Colu
 internal sealed record TabSet(SideTabs? Left, SideTabs? Right);
 
 /// <summary>A side's tabs in their order, and the index of the one it shows.</summary>
-internal sealed record SideTabs(ImmutableArray<SavedTab> Tabs, int ActiveIndex);
+public sealed record SideTabs(ImmutableArray<SavedTab> Tabs, int ActiveIndex);
+
+/// <summary>
+/// What the view state keeps of one side: its tabs, and the history of the tab it shows, which every tab of the side
+/// starts with. A side with no tab, as in a file that holds no readable folder for it, opens with one tab.
+/// </summary>
+public sealed record SavedSide(SideTabs Tabs, ImmutableArray<string> Recent)
+{
+    internal static readonly SavedSide Empty = new(new SideTabs([], 0), []);
+}
 
 public sealed record WindowPlacement
 {

@@ -66,11 +66,13 @@ static class PanelViewChecks
             var file = new ViewStateFile(directory.FullName);
             await file.SaveAsync(new ViewState
             {
-                Arrangement = PanelArrangement.Stacked, Splitter = 0.3, RightSort = new EntrySort(EntryColumn.Name),
+                Arrangement = PanelArrangement.Stacked, Splitter = 0.3,
+                Left = new SavedSide(new SideTabs([new(@"C:\files", null, null)], 0), []),
+                Right = new SavedSide(new SideTabs([new(@"C:\files", new EntrySort(EntryColumn.Name), null)], 0), [])
             });
             var loaded = (await file.LoadAsync()).State;
-            Check(loaded.Arrangement == PanelArrangement.Stacked && loaded.Splitter == 0.3 && loaded.LeftSort is null &&
-                loaded.RightSort == new EntrySort(EntryColumn.Name),
+            Check(loaded.Arrangement == PanelArrangement.Stacked && loaded.Splitter == 0.3 && loaded.Left.Tabs.Tabs[0].Sort is null &&
+                loaded.Right.Tabs.Tabs[0].Sort == new EntrySort(EntryColumn.Name),
                 "A restart lost the panels' arrangement or the divider's place, or gave a panel without a sort one.");
 
             var path = Path.Join(directory.FullName, "view-state.json");

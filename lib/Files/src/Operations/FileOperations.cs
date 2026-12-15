@@ -341,16 +341,25 @@ public sealed class FileOperations
         }, static operation => operation.Completion,
             operation => Describe(operation, FileOperationKind.Delete, review.Reviewed!.Folder.Path, null));
 
-    /// <summary>Counts overlaps using held folder identities and paths known when the review starts.</summary>
-    /// <remarks>Pass the folder reference captured with the selection. The review opens neither folder.</remarks>
+    /// <summary>Counts overlaps with the transfers of this session and the interrupted Copy, Move, Sync and Mirror
+    /// operations, using held folder identities and paths known when the review starts.</summary>
+    /// <remarks>Pass the folder reference captured with the selection. The review opens neither folder; it reads
+    /// the recovery records of interrupted operations.</remarks>
     public Task<DeleteOverlaps> ReviewDeleteAsync(FolderReference folder, ImmutableArray<FolderEntry> entries,
         CancellationToken cancellationToken = default) => RequestAsync(stop =>
     {
-        ImmutableArray<ActiveTransfer> snapshot;
+        ImmutableArray<ActiveTransfer> running;
         lock (_submissions)
-            snapshot = [.. _active.Where(static entry => !entry.Key.IsCompleted && entry.Value?.Transfer is not null)
-                .Select(static entry => new ActiveTransfer(entry.Value!.Transfer!, (Task<TransferReport>)entry.Key))];
-        return Task.Run(() => DeleteOverlapReview.Read(folder, entries, snapshot, this, stop), stop);
+            running = [.. _active.Where(static entry => !entry.Key.IsCompleted && entry.Value?.Transfer is not null)
+                .Select(static entry => new RunningTransfer(entry.Value!.Transfer!, (Task<TransferReport>)entry.Key))];
+        return Task.Run(() =>
+        {
+            ImmutableArray<ActiveTransfer> interrupted = _recovery is { } recovery
+                ? [.. recovery.ReadInterruptedTransfers(stop).Select(record =>
+                    InterruptedTransfer.From(record.Id, record.Saved, recovery.ObserveTransfer(record.Id)))]
+                : [];
+            return DeleteOverlapReview.Read(folder, entries, running.AddRange(interrupted), this, stop);
+        }, stop);
     }, cancellationToken);
 
     private void PublishScope(Operation<TransferProgress, TransferReport> operation, TransferScope scope)

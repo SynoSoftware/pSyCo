@@ -87,8 +87,8 @@ public sealed partial class App : Application
 
         var state = loaded.State with
         {
-            LeftFolder = loaded.State.LeftFolder ?? directories.Home,
-            RightFolder = loaded.State.RightFolder ?? directories.Home
+            Left = WithHome(loaded.State.Left, directories.Home),
+            Right = WithHome(loaded.State.Right, directories.Home)
         };
         // One index connection serves the folder panels, Search and the operations' size totals.
         var index = new IndexClient();
@@ -105,6 +105,10 @@ public sealed partial class App : Application
 
     private static string KnownFolder(Environment.SpecialFolder folder) =>
         Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+
+    /// <summary>A side with no saved tab opens at the user's home folder, which only App knows.</summary>
+    private static SavedSide WithHome(SavedSide side, string home) =>
+        side.Tabs.Tabs.IsEmpty ? side with { Tabs = new SideTabs([new SavedTab(home, null, null)], 0) } : side;
 
     private static void EmptyViewFolder(string folder)
     {

@@ -165,7 +165,7 @@ static class SearchChecks
             File.WriteAllText(Path.Join(folder, name), name);
         string FileOf(string name) => Path.Join(folder, name);
 
-        var commander = new Commander(new ViewState { LeftFolder = root.FullName, RightFolder = root.FullName },
+        var commander = new Commander(TabChecks.Opened(root.FullName, root.FullName),
             new Engine(new Folders(index: null)));
         List<DeletePrompt> prompts = [];
         var operations = new Operations(commander, FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"),

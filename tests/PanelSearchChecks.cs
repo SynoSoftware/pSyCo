@@ -136,7 +136,7 @@ static class PanelSearchChecks
         File.WriteAllText(Path.Join(accounts.FullName, "report.txt"), "deep");
         File.WriteAllText(Path.Join(accounts.Parent!.FullName, "report.md"), "deep md");
 
-        var commander = new Commander(new ViewState { LeftFolder = work.FullName, RightFolder = target.FullName },
+        var commander = new Commander(TabChecks.Opened(work.FullName, target.FullName),
             new Engine(new Folders(index: null)));
         var operations = new Operations(commander,
             FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token),
@@ -316,21 +316,27 @@ static class PanelSearchChecks
         var store = new ViewStateFile(directory);
         var columns = new PanelColumns(["Name", "Attributes", "Extension", "Folder", "Size", "Modified"],
             ImmutableDictionary<string, bool>.Empty.Add("Attributes", true).Add("Size", false));
-        await store.SaveAsync(new ViewState { LeftColumns = columns });
+        const string folder = @"C:\files";
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(folder));
+        await store.SaveAsync(new ViewState
+        {
+            Left = new SavedSide(new SideTabs([new(folder, null, columns)], 0), []),
+            Right = new SavedSide(new SideTabs([new(folder, null, null)], 0), [])
+        });
         var loaded = (await store.LoadAsync()).State;
-        Check(loaded.LeftColumns is { } left && left.Order.SequenceEqual(columns.Order) && left.Shown.Count == 2 &&
-            left.Shown["Attributes"] && !left.Shown["Size"] && loaded.RightColumns is null,
+        Check(loaded.Left.Tabs.Tabs[0].Columns is { } left && left.Order.SequenceEqual(columns.Order) && left.Shown.Count == 2 &&
+            left.Shown["Attributes"] && !left.Shown["Size"] && loaded.Right.Tabs.Tabs[0].Columns is null,
             "A panel's columns did not survive a restart.");
 
         var path = Path.Join(directory, "view-state.json");
-        await File.WriteAllTextAsync(path, """{"activeSide":"Right","leftSort":{"column":"Size","descending":true}}""");
+        await File.WriteAllTextAsync(path, $$"""{"activeSide":"Right","leftFolder":"{{encoded}}","leftSort":{"column":"Size","descending":true}}""");
         var older = await store.LoadAsync();
-        Check(older.Error is null && older.State.LeftColumns is null && older.State.ActiveSide == Side.Right &&
-            older.State.LeftSort == new EntrySort(EntryColumn.Size, Descending: true),
+        Check(older.Error is null && older.State.Left.Tabs.Tabs[0].Columns is null && older.State.ActiveSide == Side.Right &&
+            older.State.Left.Tabs.Tabs[0].Sort == new EntrySort(EntryColumn.Size, Descending: true),
             "A view state saved before panels kept their columns did not load.");
 
-        await File.WriteAllTextAsync(path, """{"leftColumns":{"order":["Name",7,"Size"],"shown":{"Size":"yes","Attributes":true}}}""");
-        var damaged = (await store.LoadAsync()).State.LeftColumns;
+        await File.WriteAllTextAsync(path, $$"""{"leftFolder":"{{encoded}}","leftColumns":{"order":["Name",7,"Size"],"shown":{"Size":"yes","Attributes":true}}}""");
+        var damaged = (await store.LoadAsync()).State.Left.Tabs.Tabs[0].Columns;
         Check(damaged is { } kept && kept.Order.SequenceEqual(["Name", "Size"]) && kept.Shown.Count == 1 && kept.Shown["Attributes"],
             "One unreadable column name discarded the panel's other columns.");
     }

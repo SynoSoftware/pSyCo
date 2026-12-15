@@ -177,7 +177,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private readonly CancellationTokenSource _closing = new();
     private readonly HashSet<Guid> _resolving = [];
     private readonly Dictionary<OperationId, OperationActivity> _active = [];
-    private readonly HashSet<OperationActivity> _running = [];
+    private readonly HashSet<OperationActivity> _advancing = [];
     private Dictionary<OperationId, OperationTurn> _turns = [];
     private bool _confirming;
     private Task? _shutdown;
@@ -192,7 +192,6 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         ImmutableDictionary<OperationId, OperationFolders>.Empty;
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    internal event Action? RecoveryRequired;
     internal event Action<OperationFolders>? EntriesTaken;
     internal event Action<OperationFolders>? Ended;
     /// <summary>A Multi-Rename batch or its Undo ended; its report names each rename it made on the disk.</summary>
@@ -246,9 +245,9 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         return RequestAsync(tab, async (selection, token) =>
         {
             var prompt = new AttributesPrompt(selection.Folder, selection.Entries) { Cursor = cursor, Folders = selection.Sources.Length };
-            if (await ask(prompt) is not { } change ||
-                token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+            if (await ask(prompt) is not { } change || token.IsCancellationRequested)
                 return null;
+            var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartChangeAttributes(selection.Sources, change, token), token);
             return new AttributeActivity(operation) { Source = selection.Folder.Path };
         });
@@ -259,8 +258,9 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         RequestAsync(tab, async (selection, token) =>
         {
             if (await ask(new ChecksumPrompt(selection.Folder, selection.Entries, selection.Sources)) is not { } request ||
-                token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } session)
+                token.IsCancellationRequested)
                 return null;
+            var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartCreateChecksums(request, token), token);
             return new ChecksumCreateActivity(operation) { Source = selection.Folder.Path };
         });
@@ -281,8 +281,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 await showFailure(Strings.Get("operations", "select_checksum_file"));
                 return null;
             }
-            if (await OpenForNewWorkAsync() is not { } session)
-                return null;
+            var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
             var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
             show(activity, sources is [ChecksumSource.Listed only] ? Path.GetFileName(only.ChecksumFile)
@@ -311,8 +310,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 await showFailure(Strings.Get("operations", "select_one_file"));
                 return null;
             }
-            if (await OpenForNewWorkAsync() is not { } session)
-                return null;
+            var session = (await RestoreSessionAsync()).Operations;
             ImmutableArray<ChecksumSource> sources =
                 [new ChecksumSource.Typed(Path.Join(selection.Sources[0].Folder.Path, file.Name), checksum.Value, checksum.Kinds)];
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
@@ -512,9 +510,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         _confirming = true;
         try
         {
-            if (await OpenForNewWorkAsync() is not { } opened)
-                return null;
-            session = opened;
+            session = (await RestoreSessionAsync()).Operations;
             (started, skipped) = await Task.Run(() => StartTransfer(session, kind, paths, destination, token), token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -571,7 +567,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     }
 
     /// <summary>Starts the Sync or Mirror that Synchronize folders asks for.</summary>
-    /// <returns>False when File operations did not accept it, such as while interrupted operations wait.</returns>
+    /// <returns>False when the window is closing or the recovery folder cannot be used.</returns>
     internal async Task<bool> SynchronizeAsync(SynchronizeRequest request)
     {
         var token = _closing.Token;
@@ -587,7 +583,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     }
 
     /// <summary>Starts an operation that asks the person nothing, off the UI thread.</summary>
-    /// <returns>Null when File operations did not accept new work or the window is closing.</returns>
+    /// <returns>Null when the window is closing or the recovery folder cannot be used.</returns>
     private async Task<(TActivity Activity, FileOperations Session)?> StartAsync<TActivity>(
         Func<FileOperations, TActivity> start) where TActivity : OperationActivity
     {
@@ -596,8 +592,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             return null;
         try
         {
-            if (await OpenForNewWorkAsync() is not { } session)
-                return null;
+            var session = (await RestoreSessionAsync()).Operations;
             var activity = await Task.Run(() => start(session), token);
             return token.IsCancellationRequested ? null : (activity, session);
         }
@@ -674,13 +669,11 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         _confirming = true;
         try
         {
-            if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
+            if (await ask() is not { } accepted || token.IsCancellationRequested)
                 return null;
-            if (await ask() is not { } accepted || token.IsCancellationRequested || await OpenForNewWorkAsync() is not { } opened)
-                return null;
-            session = opened;
+            session = (await RestoreSessionAsync()).Operations;
             start = accepted;
-            started = await Task.Run(() => accepted.Start(opened, token), token);
+            started = await Task.Run(() => accepted.Start(session, token), token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -815,8 +808,6 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         _confirming = true;
         try
         {
-            if (opening.IsCompleted && await OpenForNewWorkAsync() is null)
-                return;
             selection = await Task.Run(() => capture(token), token);
             if (token.IsCancellationRequested || selection.Entries.IsEmpty)
                 return;
@@ -853,6 +844,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         {
             if (_turns.TryGetValue(activity.Id, out var turn))
                 activity.PublishTurn(turn);
+            if (activity.IsAdvancing && _advancing.Add(activity))
+                ScheduleTaskbar();
             Items.Add(activity);
             _queueObserver ??= Work.ObserveAsync(ObserveQueueAsync(session, token));
             await Task.WhenAll(PublishTakenAsync(), activity.ObserveAsync(token));
@@ -863,7 +856,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         finally
         {
             activity.PropertyChanged -= OnActivityChanged;
-            if (_running.Remove(activity))
+            if (_advancing.Remove(activity))
                 ScheduleTaskbar();
             _active.Remove(activity.Id);
             Taken = Taken.Remove(activity.Id);
@@ -900,12 +893,12 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     {
         if (sender is not OperationActivity activity)
             return;
-        if (args.PropertyName == nameof(OperationActivity.Turn))
+        if (args.PropertyName == nameof(OperationActivity.IsAdvancing))
         {
-            if (activity.IsRunning ? _running.Add(activity) : _running.Remove(activity))
+            if (activity.IsAdvancing ? _advancing.Add(activity) : _advancing.Remove(activity))
                 ScheduleTaskbar();
         }
-        else if (args.PropertyName == nameof(OperationActivity.Overall) && _running.Contains(activity))
+        else if (args.PropertyName == nameof(OperationActivity.Overall) && _advancing.Contains(activity))
             ScheduleTaskbar();
     }
 
@@ -922,7 +915,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         await Task.Yield();
         _taskbarPending = false;
         if (!_closing.IsCancellationRequested)
-            SetTaskbar(TaskbarProgress.Combine(_running.Select(static activity => activity.Overall)));
+            SetTaskbar(TaskbarProgress.Combine(_advancing.Select(static activity => activity.Overall)));
     }
 
     private void SetTaskbar(TaskbarProgress? progress)
@@ -938,8 +931,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var prompt = new DeletePrompt(selection.Folder, selection.Entries, selection.Attributes);
         if (opening.IsCompleted)
         {
-            if (await OpenForNewWorkAsync() is not { } session)
-                return null;
+            var session = (await RestoreSessionAsync()).Operations;
             var overlaps = await Task.Run(() => session.ReviewDeleteAsync(selection.Folder, selection.Entries, token), token);
             prompt = prompt with { Overlaps = overlaps };
         }
@@ -949,8 +941,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (choice == DeleteChoice.Cancel || token.IsCancellationRequested)
             return null;
 
-        if (await OpenForNewWorkAsync() is not { } operations)
-            return null;
+        var operations = (await RestoreSessionAsync()).Operations;
         var operation = await Task.Run(() => choice switch
         {
             DeleteChoice.Queue when prompt.Overlaps is { } review => operations.QueueDelete(review, token),
@@ -978,8 +969,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             return null;
         }
 
-        if (await OpenForNewWorkAsync() is not { } session)
-            return null;
+        var session = (await RestoreSessionAsync()).Operations;
         return await Task.Run(() => StartTransfer(session, prompt, new TransferChoice(options, accepted.Destination), token), token);
     }
 
@@ -1034,17 +1024,6 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (Recovery is null)
             PublishRecovery(opened.Interrupted);
         return opened;
-    }
-
-    private async Task<FileOperations?> OpenForNewWorkAsync()
-    {
-        var opened = await RestoreSessionAsync();
-        if (Recovery is { Operations.IsEmpty: false })
-        {
-            RecoveryRequired?.Invoke();
-            return null;
-        }
-        return opened.Operations;
     }
 
     private async Task ResolveAsync(Guid id, RecoveryChoice choice, Func<InterruptedOperation, Task<bool>>? confirmDelete)

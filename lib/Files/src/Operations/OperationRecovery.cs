@@ -55,12 +55,15 @@ internal sealed class OperationRecovery(string directory)
     private const int MaxPathLength = 32_767;
     private const int SharingViolation = unchecked((int)0x80070020);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<CompletedTransfer?>> _transfers = new();
+    // The transfers that this engine session started or continued. Their records are not interrupted work of an earlier session.
+    private readonly ConcurrentDictionary<Guid, byte> _ownTransfers = new();
 
     /// <param name="sources">Every source folder with its selected entries; a Sync's one folder has none.</param>
     internal Lease Prepare(TransferScope scope, ImmutableArray<SavedSource> sources, TransferRoot destination,
         VolumeId destinationVolume, ExistingFiles policy, CancellationToken token)
     {
         var id = Guid.NewGuid();
+        _ownTransfers.TryAdd(id, 0);
         var completion = _transfers.GetOrAdd(id, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
         var saved = new Saved.Transfer(scope.Kind, sources, destination, destinationVolume, policy)
         {
@@ -101,6 +104,8 @@ internal sealed class OperationRecovery(string directory)
                     stream.Position = stream.Length;
                     stream.Flush(flushToDisk: true);
                 }
+                if (saved is Saved.Transfer)
+                    _ownTransfers.TryAdd(id, 0);
                 var completion = saved is Saved.Transfer ? _transfers.AddOrUpdate(id,
                     static _ => new(TaskCreationOptions.RunContinuationsAsynchronously),
                     static (_, waiting) => waiting.Task.IsCompleted
@@ -228,6 +233,35 @@ internal sealed class OperationRecovery(string directory)
             }
         }
         return new(operations.ToImmutable(), issues.ToImmutable());
+    }
+
+    /// <summary>Reads, with their selections, the Copy, Move, Sync and Mirror records of an earlier session that
+    /// no run continues and Dismiss has not removed.</summary>
+    /// <remarks>A record that cannot be read is left out; <see cref="Read(CancellationToken)"/> reports it.</remarks>
+    internal List<(Guid Id, Saved.Transfer Saved)> ReadInterruptedTransfers(CancellationToken token)
+    {
+        List<(Guid, Saved.Transfer)> transfers = [];
+        if (!Directory.Exists(directory))
+            return transfers;
+        foreach (var path in Directory.EnumerateFiles(directory, "*.transfer"))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) || _ownTransfers.ContainsKey(id))
+                continue;
+            try
+            {
+                // A record that a run claims refuses to open, so a continued transfer is left out.
+                using var stream = Open(path);
+                if (Read(stream, includeSelection: false, token) is not Saved.Transfer)
+                    continue;
+                stream.Position = 0;
+                transfers.Add((id, (Saved.Transfer)Read(stream, includeSelection: true, token)));
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+            }
+        }
+        return transfers;
     }
 
     /// <param name="restore">

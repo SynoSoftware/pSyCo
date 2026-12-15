@@ -587,7 +587,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `Views.WorkStatus` | The status bar. It reads the ordered items of `Services.Work` and `Operations.State` and owns only how they look. |
 | `CommandTable` | The one command table: identity, which names the caption ([Language](#language)), the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
 | `ViewModels.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
-| `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. |
+| `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. It also owns what covers the side opposite the active panel, and the two covers as its parts: the Quick View inspector and the folder tree. One rule decides which tabs are active and which tab each cover follows; the Commander page only places the panes and moves focus. |
 | `Panels.Panel` | One side: its ordered tabs and the active tab. |
 | `ViewModels.Tab` | One retained view. Its location is a folder, with its accepted rows, or a scoped search, with its `Search.Results`. It also holds history, sort, quick filter, focus, marks, scroll place and a generation number that rejects late results. |
 | `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
@@ -858,6 +858,7 @@ and Library.
 | Publisher and state | Consumers that observe it |
 | --- | --- |
 | `ViewModels.Tab` and Search results: accepted selection and focus | `ViewModels.Inspector`, `CommandTable` availability, the status bar |
+| `Panels.Commander`: active side, cover and whether the Commander page shows | each tab's activity, and which tab Quick View and the folder tree follow |
 | `ViewModels.MainViewModel`: shown page and active list | `ViewModels.Inspector`, `CommandTable`, each tab's activity |
 | `Services.Engine`: accepted and finished operations with their affected folders | `Operations.State`, which publishes the queue, the status items and the taken entries |
 | `Operations.State`: queue, status items, reports and taken entries | `Views.WorkStatus` on every page, `Operations.Page` while it shows, and each `ViewModels.Tab` for its rows and its own folder |
@@ -977,7 +978,8 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   reads its sources when it runs (goz D11). So when the person deletes
   entries that a transfer that has not ended still reads or writes, the
   one Delete question the person already gets says so, such as "12 of these
-  items are queued to be copied to D:\Backup", below its usual text. The
+  items are queued to be copied to D:\Backup" or "3 of these items belong to
+  the interrupted Move to D:\Photos", below its usual text. The
   buttons are aligned right, in the order Queue, Delete, Cancel. Queue and
   the note appear only when entries are queued, and then Queue is the
   default, so Enter queues. Otherwise the question shows Delete and Cancel,
@@ -996,7 +998,7 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
     not empty (goz D3). After the Copy, the Delete removes
     `C:\Work\Photos`, and then `C:\Work`. The engine compares identities it already holds, those of
     the panel's folder and of each transfer's captured entries, so the check
-    reads no disk.
+    reads no disk except the recovery records of interrupted transfers.
   - **Queue** keeps the held part in the Delete's own operation,
     whose status item says what it waits for, such as "Waiting for the copy
     to D:\Backup". It holds no disk and blocks nothing while it waits.
@@ -1105,7 +1107,7 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   change, an answer from the question list, a location that stops and
   starts answering, the end of a transfer that a queued Delete part waits
   for, Exit, Continue,
-  Dismiss, a new request during recovery) and checks after each step: no
+  Dismiss, a new request while interrupted records wait) and checks after each step: no
   lane runs more moving operations on a disk than its limit, except while a
   lowered limit drains or while an operation that moved again finishes its
   current file; a person's pause survives every event except Stop and Cancel
@@ -1115,8 +1117,10 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   without progress of that part in between; a
   Mirror deletes nothing before its answer; Exit saves exactly the operations
   with a recovery record, except one handed to a restarted process; one
-  recovery record is held by one process only; no new request runs before
-  recovery ends; every
+  recovery record is held by one process only; the interrupted records are
+  read before the engine accepts its first request, and new work runs beside
+  them; a Delete of entries that an interrupted transfer still holds asks, as
+  for a transfer that has not ended; every
   ended operation has a report.
 - **An action that outlives its dialog belongs to an owner that outlives the
   dialog,** and it ends in a typed outcome: done, cancelled, refused, or failed

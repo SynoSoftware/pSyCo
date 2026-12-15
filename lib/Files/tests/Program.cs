@@ -53,6 +53,7 @@ if (OperatingSystem.IsWindows())
     await CheckHeldDeleteAsync();
     await CheckReviewedDeleteAsync();
     await CheckLiveTransferRecoveryAsync();
+    await CheckInterruptedTransferDeleteAsync();
     await CheckNestedReviewedDeleteAsync();
     await CheckDeleteAdmissionAsync();
 }
@@ -701,6 +702,97 @@ static async Task CheckLiveTransferRecoveryAsync()
     {
         if (operations is not null)
             await operations.ShutdownAsync();
+        root.Delete(recursive: true);
+    }
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static async Task CheckInterruptedTransferDeleteAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-InterruptedTransferDelete-");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    FileOperations? original = null;
+    FileOperations? restarted = null;
+    try
+    {
+        var from = root.CreateSubdirectory("source").FullName;
+        var to = root.CreateSubdirectory("destination").FullName;
+        var storage = Path.Join(root.FullName, "recovery");
+        File.WriteAllBytes(Path.Join(from, "a.bin"), [1]);
+        File.WriteAllBytes(Path.Join(from, "b.bin"), [2]);
+        File.WriteAllBytes(Path.Join(from, "other.bin"), [3]);
+        File.WriteAllBytes(Path.Join(to, "a.bin"), [4]);
+        File.WriteAllBytes(Path.Join(to, "b.bin"), [5]);
+        await using var listing = await new Folders(index: null).RefreshAsync(from, deadline.Token);
+        var rows = listing.ReadPage(0, FolderListing.PageLimit).Rows.ToArray().Select(static row => row.Entry).ToImmutableArray();
+        var shared = rows.Where(static row => row.Name != "other.bin").ToImmutableArray();
+        Check(rows.Length == 3 && rows.All(static row => row.Identity.HasValue), "The fixture did not capture listing identities.");
+
+        original = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+        var savedMove = await InterruptMoveAsync(original, "first.bin");
+        restarted = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+
+        var copyFrom = root.CreateSubdirectory("copy-source").FullName;
+        var copyTo = root.CreateSubdirectory("copy-destination").FullName;
+        File.WriteAllBytes(Path.Join(copyFrom, "unrelated.bin"), [6]);
+        var copy = restarted.StartCopy(new(copyFrom, copyTo,
+            [new FolderEntry("unrelated.bin", FileAttributes.Normal, null, null)], ExistingFiles.Ask), deadline.Token);
+        Check(await copy.Completion.WaitAsync(deadline.Token) is { Stopped: false, Counts.Completed: 1 } &&
+              File.Exists(Path.Join(copyTo, "unrelated.bin")), "An interrupted Move kept an unrelated Copy from running.");
+
+        var review = await restarted.ReviewDeleteAsync(listing.Reference, rows, deadline.Token);
+        Check(review is { SelectedEntries: 2, CanQueue: true, Transfers: [{ Transfer: null, Kind: FileOperationKind.Move, SelectedEntries: 2 } overlap] } &&
+              overlap.Interrupted == savedMove.Id && overlap.Destination == to,
+            "Delete review did not name the interrupted Move that has not moved the selected entries yet.");
+        var queued = restarted.QueueDelete(review, deadline.Token);
+        while (true)
+        {
+            var snapshot = restarted.ReadQueue();
+            if (snapshot.Turns.Any(turn => turn.Id == queued.Id && turn.BlockingRecovery == savedMove.Id))
+                break;
+            Check(!queued.Completion.IsCompleted, "The queued Delete ended instead of waiting for the interrupted Move.");
+            await Task.WhenAny(restarted.WaitForQueueChangeAsync(snapshot.Sequence, deadline.Token), queued.Completion);
+            deadline.Token.ThrowIfCancellationRequested();
+        }
+        Check(!File.Exists(Path.Join(from, "other.bin")) && File.Exists(Path.Join(from, "a.bin")) && File.Exists(Path.Join(from, "b.bin")),
+            "The queued Delete did not remove the other entry at once, or removed an entry the interrupted Move still holds.");
+        Check(await restarted.DismissOperationAsync(savedMove.Id, deadline.Token) == InterruptedDismissal.Dismissed,
+            "Could not dismiss the interrupted Move.");
+        // The dismissed Move never read a.bin or b.bin, so the Delete keeps them, as for a transfer that stopped first.
+        Check(await queued.Completion.WaitAsync(deadline.Token) is { Stopped: false, Items: 1, Issues: [_, _] issues } &&
+              issues.All(static issue => issue.Outcome is DeleteOutcome.KeptForTransfer) &&
+              File.Exists(Path.Join(from, "a.bin")) && File.Exists(Path.Join(from, "b.bin")),
+            "The queued Delete kept waiting after Dismiss, or removed entries the dismissed Move never read.");
+
+        var secondMove = await InterruptMoveAsync(original, "second.bin");
+        Check(await restarted.ReviewDeleteAsync(listing.Reference, shared, deadline.Token) is
+                  { SelectedEntries: 2, Transfers: [{ Interrupted: var named }] } && named == secondMove.Id,
+            "Delete review did not name the second interrupted Move.");
+        Check(await restarted.StartDelete(listing.Reference, shared, deadline.Token).Completion.WaitAsync(deadline.Token) is
+                  { Stopped: false, Items: 2, Issues.Count: 0 } &&
+              !File.Exists(Path.Join(from, "a.bin")) && !File.Exists(Path.Join(from, "b.bin")),
+            "Delete now waited for the interrupted Move or kept its entries.");
+
+        // The Move moves its first entry, which saves its record, and asks about a.bin and b.bin, which the destination holds.
+        async Task<InterruptedOperation> InterruptMoveAsync(FileOperations session, string first)
+        {
+            File.WriteAllBytes(Path.Join(from, first), [7]);
+            var move = session.StartMove(new(from, to, shared.Add(new FolderEntry(first, FileAttributes.Normal, null, null)),
+                ExistingFiles.Ask), deadline.Token);
+            await WaitForTransferAsync(move, static progress => progress is { Counts.Completed: 1, Questions.Count: 2 }, deadline.Token);
+            await move.StopAsync();
+            Check((await move.Completion.WaitAsync(deadline.Token)).Stopped && !File.Exists(Path.Join(from, first)),
+                "The Move did not move its first entry before it stopped.");
+            return (await session.ReadInterruptedOperationsAsync(deadline.Token)).Operations
+                .Single(static record => record.Kind == FileOperationKind.Move);
+        }
+    }
+    finally
+    {
+        if (restarted is not null)
+            await restarted.ShutdownAsync();
+        if (original is not null)
+            await original.ShutdownAsync();
         root.Delete(recursive: true);
     }
 }

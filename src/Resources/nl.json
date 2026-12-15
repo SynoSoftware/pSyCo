@@ -682,6 +682,7 @@
     "join": "{0} · {1}",
     "preparing": "{0} voorbereiden…",
     "waiting_for_transfer": "Wachten op overdracht",
+    "waiting_for_interrupted_transfer": "Wachten op een onderbroken overdracht: Doorgaan of Negeren",
     "stopping": "{0} stoppen",
     "paused": "{0} gepauzeerd",
     "queued": "{0} in wachtrij",
@@ -895,6 +896,10 @@
     "queued_move": "{0:N0} van deze items staan in de wachtrij om naar {1} te worden verplaatst.",
     "queued_mirror": "{0:N0} van deze items staan in de wachtrij om naar {1} te worden gespiegeld.",
     "queued_sync": "{0:N0} van deze items staan in de wachtrij om naar {1} te worden gesynchroniseerd.",
+    "interrupted_copy": "{0:N0} van deze items horen bij de onderbroken kopieerbewerking naar {1}.",
+    "interrupted_move": "{0:N0} van deze items horen bij de onderbroken verplaatsing naar {1}.",
+    "interrupted_mirror": "{0:N0} van deze items horen bij de onderbroken spiegeling naar {1}.",
+    "interrupted_sync": "{0:N0} van deze items horen bij de onderbroken synchronisatie naar {1}.",
     "continue_title": "Doorgaan met verwijderen?",
     "continue_tip": "Verwijderen wat over is. Er gaat niets naar de Prullenbak."
   },

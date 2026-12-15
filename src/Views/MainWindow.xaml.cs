@@ -123,20 +123,19 @@ public sealed partial class MainWindow : Window
                 RequestDuplicateKeep = _dialogs.EditDuplicateKeepAsync,
                 TransferTarget = _operations.TransferEntryAsync,
                 DeleteTarget = _operations.DeleteEntryAsync,
-                RenameTarget = folder => _commander.SeparateTree.RenameAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
+                RenameTarget = folder => commander.FolderTree.RenameAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
                 CreateFolderInTarget = folder =>
-                    _commander.SeparateTree.CreateFolderAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
+                    commander.FolderTree.CreateFolderAsync(folder, _dialogs.EditNameAsync, ShowNoticeAsync),
             }, state.SearchInspector);
         _titleSearch = new TitleSearch(_model.Commands, commander, state.RecentCommands);
         InitializeTitleSearch();
-        _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter, new Folders(index));
+        _commander = new CommanderPage(commander, _model.CommandLine, state.Splitter);
         _commander.GotFocus += RememberCommanderFocus;
         _commander.EntryMenuRequested += ShowEntryMenu;
         _commander.FolderAreaMenuRequested += ShowFolderAreaMenu;
         _commander.TabMenuRequested += ShowTabMenu;
         _commander.TreeMenuRequested += ShowTreeMenu;
         _commander.RunShortcut = RunShortcut;
-        _commander.SeparateTree.ObserveOperations(_operations);
         _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
         Menus.GettingFocus += OnMenusGettingFocus;
@@ -154,7 +153,6 @@ public sealed partial class MainWindow : Window
         StatusHost.Children.Add(_status);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         _operations.PropertyChanged += OnOperationsChanged;
-        _operations.RecoveryRequired += ShowInterruptedOperations;
         ConfigureCommands();
         _indexHealth = new IndexHealth(index);
         _globalShortcuts = new GlobalShortcuts(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
@@ -218,13 +216,6 @@ public sealed partial class MainWindow : Window
     {
         if (change.PropertyName == nameof(Operations.Taskbar))
             _taskbar.Show(_operations.Taskbar is not null, _operations.Taskbar?.Fraction);
-    }
-
-    // New work waits until the person continues or dismisses what the last exit interrupted.
-    private void ShowInterruptedOperations()
-    {
-        if (!_isClosing)
-            _model.Show(PageId.Operations);
     }
 
     // Commander shows first, because a hidden panel does not move its cursor to the entry.
