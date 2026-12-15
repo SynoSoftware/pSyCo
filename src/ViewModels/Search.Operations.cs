@@ -43,9 +43,10 @@ public sealed partial class Search
         var hasUnseen = HasUnseen(rows);
         if (await CaptureAsync(rows) is not { } targets || _isClosed)
             return;
-        var size = ByteSize.Total(targets.Files, targets.UnknownSizes, targets.Bytes);
-        var started = await operations.DeleteEntriesAsync(targets.Selection,
-            new ResultsDelete(targets.Selection.Folders.Length, size, hasUnseen, unlisted));
+        var selection = targets.Selection;
+        var started = await operations.DeleteEntriesAsync(selection,
+            new ResultsDelete(selection.Folders.Length,
+                ByteSize.Total(selection.Files, selection.UnknownSizes, selection.Bytes), hasUnseen, unlisted));
         if (started is not null && !_isClosed)
             Take(started.Started, targets.Paths);
     }
@@ -88,8 +89,7 @@ public sealed partial class Search
         for (var index = 0; index < rows.Length; index++)
             entries[index] = rows[index].Entry;
         var taken = _taken.Snapshot;
-        var targets = await Task.Run(() => ResultTargets.Capture(entries, taken));
-        return targets.Selection.Folders.IsEmpty ? null : targets;
+        return await Task.Run(() => ResultTargets.Capture(entries, taken));
     }
 
     /// <summary>Strikes the accepted entries through at once, before the operations publish what they
@@ -208,17 +208,13 @@ public sealed partial class Search
     }
 
     /// <param name="Paths">Every captured path, which a Move or Delete strikes through when it is accepted.</param>
-    /// <param name="Files">The captured files, whose known total size, <paramref name="Bytes"/>, the Delete question names.</param>
-    private sealed record ResultTargets(ResultSelection Selection, HashSet<string> Paths, int Files, int UnknownSizes, ulong Bytes)
+    private sealed record ResultTargets(ResultSelection Selection, HashSet<string> Paths)
     {
-        internal static ResultTargets Capture(SearchRow?[] rows, ImmutableArray<HashSet<string>> taken)
+        /// <returns>Null when no entry is left to act on.</returns>
+        internal static ResultTargets? Capture(SearchRow?[] rows, ImmutableArray<HashSet<string>> taken)
         {
-            Dictionary<string, ImmutableArray<FolderEntry>.Builder> folders = new(StringComparer.OrdinalIgnoreCase);
-            var entries = ImmutableArray.CreateBuilder<FolderEntry>();
+            ResultSelection.Builder builder = new();
             HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
-            FileAttributes attributes = 0;
-            int files = 0, unknownSizes = 0;
-            ulong bytes = 0;
             foreach (var row in rows)
             {
                 if (row is not { Path: { } path } || TakenPaths.Contains(taken, path))
@@ -231,23 +227,10 @@ public sealed partial class Search
                 var entry = new FolderEntry(Path.GetFileName(entryPath),
                     row.IsDirectory ? (row.Attributes ?? 0) | FileAttributes.Directory : row.Attributes ?? FileAttributes.Normal,
                     row.IsDirectory || row.Bytes is not { } size ? null : (long)Math.Min(size, long.MaxValue), row.Modified);
-                if (!folders.TryGetValue(folder, out var group))
-                    folders.Add(folder, group = ImmutableArray.CreateBuilder<FolderEntry>());
-                group.Add(entry);
-                entries.Add(entry);
-                attributes |= entry.Attributes;
-                if (row.IsDirectory)
-                    continue;
-                files++;
-                if (row.Bytes is { } known)
-                    bytes += known;
-                else
-                    unknownSizes++;
+                builder.Add(folder, entry);
             }
 
-            ImmutableArray<SourceFolder> groups =
-                [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
-            return new(new ResultSelection(groups, entries.ToImmutable(), attributes), paths, files, unknownSizes, bytes);
+            return builder.Build() is { } selection ? new(selection, paths) : null;
         }
     }
 }

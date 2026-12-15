@@ -14,13 +14,14 @@ static class SearchChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
 
-        var offline = new Search(new FileSearch(index: null), _ => Task.CompletedTask);
+        var offline = new Search(new FileSearch(index: null), OnSearchPage(), _ => Task.CompletedTask);
         await offline.FindAsync("report").WaitAsync(token);
         Check(offline.State == SearchState.Unavailable && offline.CanRetry && offline.Rows.Count == 0 &&
               offline.EmptyDetail.Length > 0, "A search without the index did not say why it can't search.");
 
         var index = new FakeIndex(total: 1_000);
-        var search = new Search(index, _ => Task.CompletedTask);
+        var shell = OnSearchPage();
+        var search = new Search(index, shell, _ => Task.CompletedTask);
         await search.FindAsync("report").WaitAsync(token);
         Check(search.State == SearchState.Found && search.Rows.Count == 1_000 && search.Summary == $"{1_000:N0} results" &&
               search.Rows[0].Name == "0.txt" && search.Rows[999].Name.Length == 0,
@@ -50,11 +51,11 @@ static class SearchChecks
         held = index.Hold();
         var hidden = search.FindAsync("gamma");
         await held.Started.Task.WaitAsync(token);
-        search.SetShown(false);
+        shell.Show(PageId.Settings);
         held.Reply.SetResult(index.Answer(0, label: "hidden"));
         await hidden.WaitAsync(token);
         Check(ReferenceEquals(search.Rows, shown), "A reply that arrived while Search was hidden was shown.");
-        search.SetShown(true);
+        shell.Back();
         await WaitUntilAsync(() => search.Text == "gamma" && !ReferenceEquals(search.Rows, shown), token);
         Check(search.State == SearchState.Found, "Showing Search again did not search for the typed text.");
 
@@ -63,7 +64,7 @@ static class SearchChecks
         Check(index.Sorts == 1 && search.ListVersion == version + 1,
             "A new order did not reorder the answer through the index as a new list.");
 
-        var broad = new Search(new FakeIndex(total: 250_000), _ => Task.CompletedTask);
+        var broad = new Search(new FakeIndex(total: 250_000), OnSearchPage(), _ => Task.CompletedTask);
         await broad.FindAsync("a").WaitAsync(token);
         Check(broad.Rows.Count == Search.RowLimit && broad.Summary == $"First {Search.RowLimit:N0} of {250_000:N0} results",
             "A broad answer held more rows than the limit or hid how many it left out.");
@@ -106,7 +107,7 @@ static class SearchChecks
         File.WriteAllText(Path.Join(first, "1.txt"), "one");
         File.WriteAllText(Path.Join(first, "2.txt"), "two");
         File.WriteAllText(Path.Join(later, "300.txt"), "three hundred");
-        var search = new Search(new FakeIndex(total: 1_000) { Root = root.FullName }, _ => Task.CompletedTask);
+        var search = new Search(new FakeIndex(total: 1_000) { Root = root.FullName }, OnSearchPage(), _ => Task.CompletedTask);
         var inspector = new Inspector(offersPanelCommands: false);
         List<string> pages = [];
         inspector.PropertyChanged += (_, args) =>
@@ -175,7 +176,7 @@ static class SearchChecks
             return Task.FromResult(prompt.Results is { HasUnseen: true } ? DeleteChoice.Cancel : DeleteChoice.Delete);
         }, message => throw new InvalidOperationException(message));
         var index = new FakeIndex(total: 10) { Root = root.FullName };
-        var search = new Search(index, _ => Task.CompletedTask, operations);
+        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask, operations);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         operations.Ended += _ => ended.TrySetResult();
         try
@@ -217,7 +218,7 @@ static class SearchChecks
     private static async Task CheckSelectionAsync(CancellationToken token)
     {
         var index = new FakeIndex(total: 1_000);
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask);
         await search.FindAsync("report").WaitAsync(token);
         var rows = search.Rows;
         await search.SelectAsync([rows[1], rows[2], rows[99], rows[600]], rows[1]).WaitAsync(token);
@@ -236,7 +237,7 @@ static class SearchChecks
     private static async Task CheckFiltersAsync(CancellationToken token)
     {
         var index = new FakeIndex(total: 10);
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask);
         await search.FindAsync("report").WaitAsync(token);
         await search.SetFiltersAsync(search.Filters with { Location = @"C:\Work", DirectChildren = true, Kind = KindFilter.Folders })
             .WaitAsync(token);
@@ -262,7 +263,7 @@ static class SearchChecks
         var root = Directory.CreateTempSubdirectory("pSyCo-SearchFilters-");
         Directory.CreateDirectory(Path.Join(root.FullName, "sub"));
         File.WriteAllText(Path.Join(root.FullName, "a.txt"), "a");
-        var disk = new Search(new FileSearch(index: null), _ => Task.CompletedTask);
+        var disk = new Search(new FileSearch(index: null), OnSearchPage(), _ => Task.CompletedTask);
         try
         {
             await disk.SetFiltersAsync(SearchFilters.None with { Location = root.FullName }).WaitAsync(token);
@@ -284,7 +285,7 @@ static class SearchChecks
     {
         var root = Directory.CreateTempSubdirectory("pSyCo-SearchSavedFilters-");
         var index = new FakeIndex(total: 10);
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask);
         Search? restored = null;
         try
         {
@@ -311,7 +312,7 @@ static class SearchChecks
             var file = new ViewStateFile(root.FullName);
             await file.SaveAsync(new ViewState { SearchFilterPane = search.SavedFilterPane }).WaitAsync(token);
             var load = await file.LoadAsync().WaitAsync(token);
-            restored = new Search(index, _ => Task.CompletedTask, filterPane: load.State.SearchFilterPane);
+            restored = new Search(index, OnSearchPage(), _ => Task.CompletedTask, filterPane: load.State.SearchFilterPane);
             Check(load.Error is null && restored.FilterText == query && restored.IsFilterPaneOpen &&
                   restored.SavedFilterPane.LatestFolders.SequenceEqual(search.SavedFilterPane.LatestFolders),
                 "The filter pane kept across a restart restored another query, or a start request's filters were kept: " +
@@ -333,7 +334,7 @@ static class SearchChecks
     private static async Task CheckRefreshAsync(CancellationToken token)
     {
         var index = new FakeIndex(total: 1_000);
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask);
         await search.FindAsync("report").WaitAsync(token);
         var version = search.ListVersion;
         var rows = search.Rows;
@@ -347,6 +348,15 @@ static class SearchChecks
             "A refresh replaced the rows instead of taking the new matches into them.");
         Check(replaced is { Position: 6, Name: "5.txt" }, "A refresh lost the focused file that is still listed.");
         await search.CloseAsync();
+    }
+
+    /// <summary>A window model on the Search page, so a Search built with it works.</summary>
+    internal static MainViewModel OnSearchPage()
+    {
+        var shell = new MainViewModel(() => { }, new Commander(new ViewState(), new Engine(new Folders(index: null))),
+            (_, _) => { }, _ => Task.FromResult<string?>(null));
+        shell.Show(PageId.Search);
+        return shell;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)

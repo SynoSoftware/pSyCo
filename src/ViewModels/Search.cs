@@ -48,6 +48,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     internal const int RowLimit = 100_000;
 
     private readonly IResultSource _source;
+    private readonly MainViewModel _shell;
     private readonly Func<string, Task> _showInCommander;
     private ReadCancellation? _request;
     private ReadCancellation? _ticks;
@@ -66,20 +67,22 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     private SelectionFacts _selection;
     private IReadOnlyList<object> _realized = [];
     private bool _isSearching;
-    private bool _isShown = true;
+    private bool _isShown;
     private bool _isClosed;
 
-    internal Search(FileSearch files, Func<string, Task> showInCommander, Operations? operations = null,
-        SearchFilterPane? filterPane = null, IndexHealth? index = null)
-        : this(new FileSearchSource(files), showInCommander, operations, filterPane, index) { }
+    internal Search(FileSearch files, MainViewModel shell, Func<string, Task> showInCommander,
+        Operations? operations = null, SearchFilterPane? filterPane = null, IndexHealth? index = null)
+        : this(new FileSearchSource(files), shell, showInCommander, operations, filterPane, index) { }
 
+    /// <param name="shell">The window's model, whose visible page decides whether Search works.</param>
     /// <param name="operations">The window's file operations; null leaves Copy to folder, Move to folder and Delete out.</param>
     /// <param name="filterPane">The filter pane as the last run kept it; null starts it hidden and clear.</param>
     /// <param name="index">The index service's state, whose volumes the Location list names; null lists no volume.</param>
-    internal Search(IResultSource source, Func<string, Task> showInCommander, Operations? operations = null,
-        SearchFilterPane? filterPane = null, IndexHealth? index = null)
+    internal Search(IResultSource source, MainViewModel shell, Func<string, Task> showInCommander,
+        Operations? operations = null, SearchFilterPane? filterPane = null, IndexHealth? index = null)
     {
         _source = source;
+        _shell = shell;
         _showInCommander = showInCommander;
         _operations = operations;
         _index = index;
@@ -89,16 +92,16 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             _latestFolders = filterPane.LatestFolders;
             _isFilterPaneOpen = filterPane.IsOpen;
         }
-        FollowVolumes();
         Strings.Changed += ApplyText;
-        if (ListsEverythingWhenEmpty && _filters.IsClear)
-            _ = Work.ObserveAsync(CatchUpAsync());
-        if (operations is null)
-            return;
-        operations.EntriesTaken += OnEntriesTaken;
-        operations.Ended += OnOperationEnded;
-        if (!operations.Taken.IsEmpty)
-            PublishTaken();
+        if (operations is not null)
+        {
+            operations.EntriesTaken += OnEntriesTaken;
+            operations.Ended += OnOperationEnded;
+            if (!operations.Taken.IsEmpty)
+                PublishTaken();
+        }
+        shell.PropertyChanged += OnShellChanged;
+        SetShown(shell.VisiblePage == PageId.Search);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -369,22 +372,32 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
 
     private static string[] TargetPaths(ResultRow[] rows) => [.. rows.Select(row => row.Entry?.Path).OfType<string>()];
 
+    /// <summary>The Search page is the window's visible page, so Search works.</summary>
+    internal bool IsShown => _isShown;
+
+    private void OnShellChanged(object? sender, PropertyChangedEventArgs change)
+    {
+        if (change.PropertyName == nameof(MainViewModel.VisiblePage))
+            SetShown(_shell.VisiblePage == PageId.Search);
+    }
+
     /// <summary>While hidden the page does no work, and replies that arrive are dropped. Shown
     /// again, it searches for text that has no outcome yet and reads the rows on screen.</summary>
-    internal void SetShown(bool shown)
+    private void SetShown(bool shown)
     {
         if (_isClosed || shown == _isShown)
             return;
         _isShown = shown;
         if (!shown)
-        {
             Stop();
-            return;
+        else
+        {
+            StartTicks();
+            FollowVolumes();
+            _ = Work.ObserveAsync(CatchUpAsync());
+            _ = Work.ObserveAsync(ReadWindowsAsync());
         }
-        StartTicks();
-        FollowVolumes();
-        _ = Work.ObserveAsync(CatchUpAsync());
-        _ = Work.ObserveAsync(ReadWindowsAsync());
+        Raise(nameof(IsShown));
     }
 
     /// <summary>Cancels every search, read and export, and stops observing file operations. Nothing is
@@ -393,6 +406,7 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
     internal Task CloseAsync()
     {
         _isClosed = true;
+        _shell.PropertyChanged -= OnShellChanged;
         Strings.Changed -= ApplyText;
         Stop();
         CancelExport();

@@ -859,7 +859,8 @@ and Library.
 | --- | --- |
 | `ViewModels.Tab` and Search results: accepted selection and focus | `ViewModels.Inspector`, `CommandTable` availability, the status bar |
 | `Panels.Commander`: active side, cover and whether the Commander page shows | each tab's activity, and which tab Quick View and the folder tree follow |
-| `ViewModels.MainViewModel`: shown page and active list | `ViewModels.Inspector`, `CommandTable`, each tab's activity |
+| `ViewModels.MainViewModel`: shown page and active list | `ViewModels.Inspector`, `CommandTable`, `Panels.Commander`, which derives each tab's activity |
+| `ViewModels.MainViewModel`: visible page, which is no page while the window is in the notification area | `Search`, `Operations.Page` and the Settings page's index viewer, which each work only while their page is visible |
 | `Services.Engine`: accepted and finished operations with their affected folders | `Operations.State`, which publishes the queue, the status items and the taken entries |
 | `Operations.State`: queue, status items, reports and taken entries | `Views.WorkStatus` on every page, `Operations.Page` while it shows, and each `ViewModels.Tab` for its rows and its own folder |
 

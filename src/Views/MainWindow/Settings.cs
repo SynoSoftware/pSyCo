@@ -162,7 +162,6 @@ public sealed partial class MainWindow
             if (_settingsView is null)
                 PageHost.Children.Add(_settingsView = created);
         }
-        _indexHealth.SetViewing(IndexViewer.SettingsPage, shown);
         if (_settingsView is not { } view)
             return;
         view.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;

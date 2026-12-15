@@ -1,5 +1,8 @@
+using Syno.Files;
+using Syno.SyCo;
 using Syno.SyCo.Commands;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
@@ -7,7 +10,8 @@ using Windows.System;
 
 /// <summary>
 /// The window's presence in Windows: the notification icon's tooltip names the running work, a shortcut from any
-/// program cannot take a key from every program, and the sign-in entry and the settings keep what the person chose.
+/// program cannot take a key from every program, the sign-in entry and the settings keep what the person chose, and
+/// a window in the notification area stops the work of the page it hides.
 /// </summary>
 static class PresenceChecks
 {
@@ -20,6 +24,7 @@ static class PresenceChecks
         try
         {
             await CheckSavedSettingsAsync(root.FullName);
+            await CheckVisiblePageAsync(root.FullName);
         }
         finally
         {
@@ -77,6 +82,53 @@ static class PresenceChecks
         Check(!reopened.Current.KeepRunning && reopened.Current.ShowSearchShortcut == searchKey &&
             reopened.Current.ShowCommanderShortcut == commanderKey,
             "Keep-running or a shortcut from any program did not survive a restart.");
+    }
+
+    /// <summary>
+    /// A page's model works only while its page is the visible one, and a window in the notification area shows no
+    /// page. The Commander page keeps its work there.
+    /// </summary>
+    private static async Task CheckVisiblePageAsync(string folder)
+    {
+        var commander = new Commander(TabChecks.Opened(folder, folder), new Engine(new Folders(index: null)));
+        var shell = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
+        var operations = new Operations(commander, FileOperations.OpenAsync(Path.Join(folder, "recovery")),
+            _ => Task.FromResult(DeleteChoice.Cancel), _ => Task.CompletedTask);
+        var lanes = new OperationLanes(operations, shell, _ => Task.FromResult(false));
+        Search? search = null;
+        try
+        {
+            shell.Show(PageId.Search);
+            search = new Search(new FileSearch(index: null), shell, _ => Task.CompletedTask);
+            Check(search.IsShown && !commander.IsShown && !lanes.IsAttached,
+                "A Search created on the Search page did not start, or a hidden page kept working.");
+            shell.SetInNotificationArea(true);
+            Check(shell.VisiblePage is null && !search.IsShown, "Search kept working while the window was in the notification area.");
+            shell.Show(PageId.Commander);
+            Check(commander.IsShown && shell.VisiblePage is null,
+                "The Commander page stopped its work in the notification area, or a page showed there.");
+            shell.SetInNotificationArea(false);
+            Check(shell.VisiblePage == PageId.Commander && !search.IsShown,
+                "Returning from the notification area showed another page than Commander.");
+
+            shell.Show(PageId.Operations);
+            Check(lanes.IsAttached && !commander.IsShown, "File operations did not observe the operations while it showed.");
+            shell.Back();
+            Check(!lanes.IsAttached && commander.IsShown, "File operations kept observing the operations after Back.");
+
+            shell.Show(PageId.Settings);
+            Check(shell.VisiblePage == PageId.Settings, "The Settings page did not count as visible while it showed.");
+            shell.SetInNotificationArea(true);
+            Check(shell.VisiblePage is null,
+                "The Settings page counted as visible in the notification area, so its index reads went on.");
+        }
+        finally
+        {
+            if (search is not null)
+                await search.CloseAsync();
+            await operations.CloseAsync();
+            commander.Close();
+        }
     }
 
     private static void Check(bool condition, string message)

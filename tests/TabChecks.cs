@@ -504,7 +504,7 @@ static class TabChecks
             File.WriteAllText(Path.Join(sub.FullName, name), name);
         var tab = new Tab(NewEngine(), root.FullName, [], () => false);
         // The panel's table does this with the marks it is asked for.
-        tab.MarksRequested += (_, marks) => tab.SetMarksAndFocus([.. marks], null);
+        tab.MarksRequested += (_, marks) => tab.SetMarksAndFocus([.. marks], tab.Current);
         try
         {
             await tab.NavigateAsync(root.FullName).WaitAsync(token);

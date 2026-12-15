@@ -23,6 +23,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public PageId Page => _history[^1];
     public bool CanGoBack => _history.Count > 1;
+
+    /// <summary>The person closed the window and it stays hidden in the notification area until it returns.</summary>
+    internal bool IsInNotificationArea { get; private set; }
+
+    /// <summary>
+    /// The page the person sees: <see cref="Page"/>, or null while the window is in the notification area. A page's
+    /// model works only while this is its page.
+    /// </summary>
+    internal PageId? VisiblePage => IsInNotificationArea ? null : Page;
+
     public Commander Commander { get; }
     internal CommandLine CommandLine { get; }
     public CommandTable Commands { get; }
@@ -74,10 +84,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PublishPage(couldGoBack: true);
     }
 
+    internal void SetInNotificationArea(bool isInNotificationArea)
+    {
+        if (IsInNotificationArea == isInNotificationArea)
+            return;
+        IsInNotificationArea = isInNotificationArea;
+        PropertyChanged?.Invoke(this, new(nameof(IsInNotificationArea)));
+        PropertyChanged?.Invoke(this, new(nameof(VisiblePage)));
+    }
+
     private void PublishPage(bool couldGoBack)
     {
+        // Commander follows Page, not VisiblePage: in the notification area a size calculation or a comparison the
+        // person started goes on, and its folder watches do no work while nothing changes.
+        Commander.SetShown(Page == PageId.Commander);
         PropertyChanged?.Invoke(this, new(nameof(Page)));
         if (CanGoBack != couldGoBack)
             PropertyChanged?.Invoke(this, new(nameof(CanGoBack)));
+        if (!IsInNotificationArea)
+            PropertyChanged?.Invoke(this, new(nameof(VisiblePage)));
     }
 }

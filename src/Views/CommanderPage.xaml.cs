@@ -173,8 +173,6 @@ public sealed partial class CommanderPage : UserControl
         _commander.Close();
     }
 
-    internal void SetShown(bool shown) => _commander.SetShown(shown);
-
     internal double Splitter => _splitter;
 
     internal void ShowFolderMenu(Side side, FolderMenu menu)

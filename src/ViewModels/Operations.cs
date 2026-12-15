@@ -69,8 +69,48 @@ internal sealed record ResultsDelete(int Folders, string? Size, bool HasUnseen, 
 
 /// <summary>Search results that one operation request acts on: their entries, and the same entries
 /// grouped by the folder that holds them.</summary>
+/// <param name="Files">The entries that are not directories.</param>
+/// <param name="UnknownSizes">The files whose size is not known.</param>
+/// <param name="Bytes">The total of the known file sizes.</param>
 internal sealed record ResultSelection(ImmutableArray<SourceFolder> Folders, ImmutableArray<FolderEntry> Entries,
-    FileAttributes Attributes);
+    FileAttributes Attributes, int Files, int UnknownSizes, ulong Bytes)
+{
+    /// <summary>Groups entries by the folder that holds them, and counts them.</summary>
+    internal sealed class Builder
+    {
+        private readonly Dictionary<string, ImmutableArray<FolderEntry>.Builder> _folders = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ImmutableArray<FolderEntry>.Builder _entries = ImmutableArray.CreateBuilder<FolderEntry>();
+        private FileAttributes _attributes;
+        private int _files, _unknownSizes;
+        private ulong _bytes;
+
+        internal void Add(string folder, FolderEntry entry)
+        {
+            if (!_folders.TryGetValue(folder, out var group))
+                _folders.Add(folder, group = ImmutableArray.CreateBuilder<FolderEntry>());
+            group.Add(entry);
+            _entries.Add(entry);
+            _attributes |= entry.Attributes;
+            if (entry.IsDirectory)
+                return;
+            _files++;
+            if (entry.Size is { } size)
+                _bytes += (ulong)size;
+            else
+                _unknownSizes++;
+        }
+
+        /// <returns>The selection; null when no entry was added.</returns>
+        internal ResultSelection? Build()
+        {
+            if (_folders.Count == 0)
+                return null;
+            ImmutableArray<SourceFolder> groups =
+                [.. _folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
+            return new(groups, _entries.ToImmutable(), _attributes, _files, _unknownSizes, _bytes);
+        }
+    }
+}
 
 /// <summary>The operations that started for search results, and the folder a Copy or Move goes to.</summary>
 internal sealed record ResultOperations(ImmutableArray<OperationFolders> Started, string? Destination);
@@ -409,8 +449,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     /// </summary>
     private async Task TransferResultsAsync(Tab tab, ResultSnapshot snapshot, FileOperationKind kind, string destination)
     {
-        if (await GroupResultsAsync(snapshot) is not { } targets ||
-            await TransferEntriesAsync(kind, targets.Selection, destination, tab.Search?.Folder ?? tab.Path) is not { } started)
+        if (await GroupResultsAsync(snapshot) is not { } selection ||
+            await TransferEntriesAsync(kind, selection, destination, tab.Search?.Folder ?? tab.Path) is not { } started)
             return;
         if (kind == FileOperationKind.Move)
             tab.TakeResults(started.Started);
@@ -421,15 +461,16 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     /// <remarks>Every marked row was marked in the panel, as in a folder, so the question asks no typed word.</remarks>
     private async Task DeleteResultsAsync(Tab tab, ResultSnapshot snapshot)
     {
-        if (await GroupResultsAsync(snapshot) is not { } targets ||
-            await DeleteEntriesAsync(targets.Selection, new ResultsDelete(targets.Selection.Folders.Length, targets.Size,
+        if (await GroupResultsAsync(snapshot) is not { } selection ||
+            await DeleteEntriesAsync(selection, new ResultsDelete(selection.Folders.Length,
+                ByteSize.Total(selection.Files, selection.UnknownSizes, selection.Bytes),
                 HasUnseen: false, Unlisted: null)) is not { } started)
             return;
         tab.TakeResults(started.Started);
     }
 
     /// <returns>The selected rows grouped by the folder that holds each; null when no row is selected.</returns>
-    private async Task<ResultTargets?> GroupResultsAsync(ResultSnapshot snapshot)
+    private async Task<ResultSelection?> GroupResultsAsync(ResultSnapshot snapshot)
     {
         var token = _closing.Token;
         if (token.IsCancellationRequested || _confirming)
@@ -444,34 +485,12 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         }
     }
 
-    private static ResultTargets? GroupResults(ResultSnapshot snapshot, CancellationToken token)
+    private static ResultSelection? GroupResults(ResultSnapshot snapshot, CancellationToken token)
     {
-        Dictionary<string, ImmutableArray<FolderEntry>.Builder> folders = new(StringComparer.OrdinalIgnoreCase);
-        var entries = ImmutableArray.CreateBuilder<FolderEntry>();
-        FileAttributes attributes = 0;
-        int files = 0, unknownSizes = 0;
-        ulong bytes = 0;
+        ResultSelection.Builder builder = new();
         foreach (var row in snapshot.SelectedRows(token))
-        {
-            if (!folders.TryGetValue(row.Folder, out var group))
-                folders.Add(row.Folder, group = ImmutableArray.CreateBuilder<FolderEntry>());
-            group.Add(row.Entry);
-            entries.Add(row.Entry);
-            attributes |= row.Entry.Attributes;
-            if (row.Entry.IsDirectory)
-                continue;
-            files++;
-            if (row.Entry.Size is { } size)
-                bytes += (ulong)size;
-            else
-                unknownSizes++;
-        }
-        if (folders.Count == 0)
-            return null;
-        ImmutableArray<SourceFolder> groups =
-            [.. folders.Select(static pair => new SourceFolder(new FolderReference(pair.Key), pair.Value.ToImmutable()))];
-        return new ResultTargets(new ResultSelection(groups, entries.ToImmutable(), attributes),
-            ByteSize.Total(files, unknownSizes, bytes));
+            builder.Add(row.Folder, row.Entry);
+        return builder.Build();
     }
 
     /// <summary>Copies the panel's selection into its own folder, as Total Commander's Shift+F5 does: the question offers
@@ -1209,7 +1228,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     {
         if (snapshot is not FolderSnapshot folders)
         {
-            if (GroupResults((ResultSnapshot)snapshot, token) is not { Selection: var results })
+            if (GroupResults((ResultSnapshot)snapshot, token) is not { } results)
                 return new(default, [], 0, []);
             var common = SourceFolder.CommonFolder(results.Folders.Select(static source => source.Folder.Path));
             return new(new FolderReference(common), results.Entries, results.Attributes, results.Folders);
@@ -1231,8 +1250,6 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes,
         ImmutableArray<SourceFolder> Sources);
 
-    /// <param name="Size">The files' known total size, as the Delete question names it.</param>
-    private sealed record ResultTargets(ResultSelection Selection, string? Size);
     private sealed record TransferChoice(TransferOptions Options, TransferDestination Destination);
     private sealed record EntriesStart(Func<FileOperations, CancellationToken, ImmutableArray<OperationFolders>> Start,
         string? Destination);

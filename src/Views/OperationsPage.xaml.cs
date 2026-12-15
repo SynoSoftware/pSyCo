@@ -28,9 +28,9 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _runNowItem;
     private readonly MenuFlyoutItem _clearItem;
 
-    internal OperationsPage(Operations operations, Func<InterruptedOperation, Task<bool>> confirmDelete)
+    internal OperationsPage(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete)
     {
-        Model = new OperationLanes(operations, confirmDelete);
+        Model = new OperationLanes(operations, shell, confirmDelete);
         InitializeComponent();
 
         foreach (var (table, lane) in new[] { (TransfersTable, OperationLane.Transfers), (DeletesTable, OperationLane.Deletes) })
@@ -56,6 +56,11 @@ public sealed partial class OperationsPage : UserControl
         {
             TransfersTable.Release(rows);
             DeletesTable.Release(rows);
+        };
+        Model.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(OperationLanes.IsAttached) && !Model.IsAttached)
+                _rowMenu.Hide();
         };
         Main.SizeChanged += (_, size) => PlaceDetails(size.NewSize.Width >= SideBySideWidth);
         _pauseItem = AddMenuItem(Segoe.Pause, Model.Pause);
@@ -83,18 +88,6 @@ public sealed partial class OperationsPage : UserControl
     internal Catalogue Catalogue => Catalogue.Shared;
 
     public static string StopGlyph => CommandIcons.Stop;
-
-    /// <summary>Observes the operations while the page shows; when it shows again it reads their current state.</summary>
-    internal void SetShown(bool shown)
-    {
-        if (shown)
-            Model.Attach();
-        else
-        {
-            Model.Detach();
-            _rowMenu.Hide();
-        }
-    }
 
     /// <summary>
     /// Focuses what the person acts on first: a Mirror question on its Keep them, an interrupted operation on its

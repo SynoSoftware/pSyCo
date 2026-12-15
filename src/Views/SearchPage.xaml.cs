@@ -56,7 +56,6 @@ public sealed partial class SearchPage : UserControl
     private bool _isShowingLocations;
     private long _shownList;
     private bool _isPicking;
-    private bool _isShown;
 
     /// <param name="shell">The window's model, which holds whether the inspector shows and its height.</param>
     /// <param name="window">The window that owns the Save dialog.</param>
@@ -209,6 +208,7 @@ public sealed partial class SearchPage : UserControl
             ApplyText();
         };
         Unloaded += (sender, args) => Strings.Changed -= ApplyText;
+        FollowShown();
     }
 
     internal Search Model { get; }
@@ -287,13 +287,11 @@ public sealed partial class SearchPage : UserControl
         return Model.TakeRequestAsync(request);
     }
 
-    internal void SetShown(bool shown)
+    private void FollowShown()
     {
-        if (!shown)
+        if (!Model.IsShown)
             _rowMenu.Hide();
-        Model.SetShown(shown);
-        IndexRepair.SetShown(shown);
-        _isShown = shown;
+        IndexRepair.SetShown(Model.IsShown);
         ShowInspector();
     }
 
@@ -311,7 +309,7 @@ public sealed partial class SearchPage : UserControl
         var room = Math.Max(0, ResultsArea.ActualHeight - ResultsMinHeight - InspectorSplit.Height);
         InspectorSplit.SetBounds(Math.Min(InspectorMinHeight, room), room, layout.Height);
         InspectorRow.Height = new GridLength(layout.IsOpen ? InspectorSplit.Value : 0);
-        _inspector.Follow(layout.IsOpen && _isShown ? Model : null);
+        _inspector.Follow(layout.IsOpen && Model.IsShown ? Model : null);
         if (losesFocus)
             FocusResults();
     }
@@ -367,6 +365,9 @@ public sealed partial class SearchPage : UserControl
                 return;
             case nameof(Search.CanAct) or nameof(Search.CanCopy):
                 _inspectorPane.EnableActions(Model.CanAct, Model.CanCopy);
+                return;
+            case nameof(Search.IsShown):
+                FollowShown();
                 return;
             case nameof(Search.Match) or nameof(Search.MatchCase) or nameof(Search.MatchPath):
                 // The toggles first, so the list's change reads the new options.

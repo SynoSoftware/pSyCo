@@ -188,6 +188,8 @@ CheckTaskbarProgress();
 Console.WriteLine("PASS: weighted taskbar progress, mixed units, and unknown totals.");
 OperationStateChecks.Check();
 Console.WriteLine("PASS: one order of precedence for an operation's state, and the ended state of an Unpack and a Pack of several archives.");
+ResultSelectionChecks.Check();
+Console.WriteLine("PASS: result grouping counts the same files, sizes and attributes for every Delete question.");
 StartRequestChecks.Check();
 Console.WriteLine("PASS: start arguments, named problems, handoff message, and one instance per user and data folder.");
 await PresenceChecks.CheckAsync();

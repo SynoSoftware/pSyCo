@@ -11,11 +11,12 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>
 /// The File operations page's state: the Transfers and Deletes lanes in the engine's queue order, the selection in
 /// them, the selected operation's details, and what waits for the person. <see cref="Operations"/> stays the owner
-/// of every operation; this state observes it only between <see cref="Attach"/> and <see cref="Detach"/>.
+/// of every operation; this state observes it only while the File operations page is the window's visible page.
 /// </summary>
 public sealed class OperationLanes : INotifyPropertyChanged
 {
     private readonly Operations _operations;
+    private readonly MainViewModel _shell;
     private readonly Func<InterruptedOperation, Task<bool>> _confirmDelete;
     private readonly Dictionary<OperationActivity, OperationRow> _rows = [];
     private readonly OperationCommand[] _commands;
@@ -25,9 +26,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private OperationCounts _counts;
     private bool _isAttached;
 
-    internal OperationLanes(Operations operations, Func<InterruptedOperation, Task<bool>> confirmDelete)
+    /// <param name="shell">The window's model, whose visible page decides whether the lanes observe.</param>
+    internal OperationLanes(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete)
     {
         _operations = operations;
+        _shell = shell;
         _confirmDelete = confirmDelete;
         Pause = new(() => SetPaused(true), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
         Resume = new(() => SetPaused(false), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: true }));
@@ -43,6 +46,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Replace = new(() => Answer(TransferDecision.Replace),
             () => _selectedConflicts.Count != 0 && _selectedConflicts.All(static row => row.Question.CanReplace));
         _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes, Skip, KeepBoth, Replace];
+        shell.PropertyChanged += OnShellChanged;
+        FollowVisiblePage();
     }
 
     public IReadOnlyList<OperationRow> Transfers { get; private set; } = [];
@@ -76,8 +81,25 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// <summary>Raised before Clear removes rows, so the view can apply the removal at once.</summary>
     internal event Action<IReadOnlyList<OperationRow>>? Clearing;
 
+    /// <summary>The lanes observe the operations, because the File operations page is the window's visible page.</summary>
+    internal bool IsAttached => _isAttached;
+
+    private void OnShellChanged(object? sender, PropertyChangedEventArgs change)
+    {
+        if (change.PropertyName == nameof(MainViewModel.VisiblePage))
+            FollowVisiblePage();
+    }
+
+    private void FollowVisiblePage()
+    {
+        if (_shell.VisiblePage == PageId.Operations)
+            Attach();
+        else
+            Detach();
+    }
+
     /// <summary>Starts observing, after reading the current state, so nothing missed while detached is replayed.</summary>
-    internal void Attach()
+    private void Attach()
     {
         if (_isAttached)
             return;
@@ -89,9 +111,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
         ReadItems();
         PublishInterrupted();
         Detail.Read(property: null);
+        Notify(nameof(IsAttached));
     }
 
-    internal void Detach()
+    private void Detach()
     {
         if (!_isAttached)
             return;
@@ -100,6 +123,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _operations.Items.CollectionChanged -= OnItemsChanged;
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged -= OnActivityChanged;
+        Notify(nameof(IsAttached));
     }
 
     /// <summary>Announces every text of the page's rows and details again, after the language changed.</summary>

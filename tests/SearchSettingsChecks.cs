@@ -144,7 +144,7 @@ static class SearchSettingsChecks
     {
         Search.SearchesAsYouType = false;
         var index = new FakeIndex();
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, SearchChecks.OnSearchPage(), _ => Task.CompletedTask);
         try
         {
             await search.FindAsync("report").WaitAsync(token);
@@ -169,7 +169,7 @@ static class SearchSettingsChecks
     {
         Search.ListsEverythingWhenEmpty = true;
         var index = new FakeIndex();
-        var search = new Search(index, _ => Task.CompletedTask);
+        var search = new Search(index, SearchChecks.OnSearchPage(), _ => Task.CompletedTask);
         try
         {
             await WaitUntilAsync(() => search.State == SearchState.Found, token);

@@ -642,23 +642,23 @@ public sealed partial class MainWindow : Window
         _commanderFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
 
     /// <summary>
-    /// Tells each page whether it is the one shown. Search, File operations and Multi-Rename also count as not shown
-    /// while the window is hidden in the notification area, which stops their timed reads. The Commander page keeps
-    /// its state there: a size calculation or a comparison the person started goes on, and its folder watches do no
-    /// work while nothing changes.
+    /// The window's own parts that work only while their page is the visible one: the Settings page's view of the
+    /// index service, and Multi-Rename's open menus. Search and File operations follow the visible page themselves.
     /// </summary>
-    private void ApplyShown()
+    private void OnVisiblePageChanged()
     {
-        var page = _model.Page;
-        var isVisible = !_isInNotificationArea;
-        _search?.SetShown(isVisible && page == PageId.Search);
-        _operationsPage?.SetShown(isVisible && page == PageId.Operations);
-        _renamePage?.SetShown(isVisible && page == PageId.MultiRename);
-        _commander.SetShown(page == PageId.Commander);
+        var page = _model.VisiblePage;
+        _indexHealth.SetViewing(IndexViewer.SettingsPage, page == PageId.Settings);
+        _renamePage?.SetShown(page == PageId.MultiRename);
     }
 
     private void OnPageChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(MainViewModel.VisiblePage))
+        {
+            OnVisiblePageChanged();
+            return;
+        }
         if (args.PropertyName != nameof(MainViewModel.Page))
             return;
 
@@ -666,12 +666,13 @@ public sealed partial class MainWindow : Window
         // A page is created when it first shows and then stays loaded, so returning keeps its focus and scroll.
         if (page == PageId.Search && _search is null)
         {
-            _searchModel = new Search(new FileSearch(_index), ShowInCommanderAsync, _operations, _searchFilterPane, _indexHealth);
+            _searchModel = new Search(new FileSearch(_index), _model, ShowInCommanderAsync, _operations, _searchFilterPane,
+                _indexHealth);
             PageHost.Children.Add(_search = new SearchPage(_searchModel, _model, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
             _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)
-            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _dialogs.ConfirmContinueDeleteAsync));
+            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _model, _dialogs.ConfirmContinueDeleteAsync));
 
         var onCommander = Shown(page == PageId.Commander);
         _commander.Visibility = onCommander;
@@ -687,7 +688,6 @@ public sealed partial class MainWindow : Window
             _operationsPage.Visibility = Shown(page == PageId.Operations);
         if (_renamePage is not null)
             _renamePage.Visibility = Shown(page == PageId.MultiRename);
-        ApplyShown();
         ShowSettingsPage(page == PageId.Settings);
 
         // A page shown for the first time takes focus only after its first layout.
