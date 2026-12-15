@@ -105,6 +105,9 @@ Console.WriteLine("PASS: the title bar search finds commands and folders, puts w
 await Task.Factory.StartNew(ArchiveFolderChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: an archive opens as a read-only folder, leaves to its folder, opens from a path inside it, and names Pack and Unpack outputs.");
+await Task.Factory.StartNew(CommandAvailabilityChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: menus and keys follow every command's answer and check through a folder, a file, marks, an archive, hidden files, Quick View, a branch view, a lock and the Search page, and an unchanged answer announces nothing.");
 await Task.Factory.StartNew(PathBarChecks.CheckAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: path bar segments of a drive, a share, a long path and an archive, the folder each opens, and a segment's subfolders.");

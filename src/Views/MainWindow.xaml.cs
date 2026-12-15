@@ -324,22 +324,12 @@ public sealed partial class MainWindow : Window
                     menu.Items.Add(new MenuFlyoutSeparator());
                     continue;
                 }
-                menu.Items.Add(MenuBarCommand(CommandFor(known)));
+                menu.Items.Add(MenuItem(CommandFor(known), followsState: true));
                 if (known == CommandId.ToggleHiddenFiles)
                     menu.Items.Add(KeyBarItem());
             }
         }
     }
-
-    private MenuFlyoutItem MenuBarCommand(Command command) => command.Id switch
-    {
-        CommandId.VerticalArrangement => PanelsItem(command, nameof(Commander.Arrangement),
-            static commander => commander.Arrangement == PanelArrangement.Stacked),
-        CommandId.ToggleHiddenFiles => PanelsItem(command, nameof(Commander.ShowHiddenFiles),
-            static commander => commander.ShowHiddenFiles),
-        CommandId.FilterByMask => MaskFilterItem(command, static tab => tab.MaskFilter is not null && !tab.ShowsOnlyPrograms),
-        _ => MenuItem(command),
-    };
 
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
@@ -433,9 +423,35 @@ public sealed partial class MainWindow : Window
             _commander.FocusPathBar(side);
     }
 
+    /// <summary>A command's menu item; a command that switches a state gets a check item, checked while the state is on.</summary>
     /// <param name="target">The folder the command acts on in place of the active panel; null for the active panel.</param>
-    private static MenuFlyoutItem MenuItem(Command command, CommandTarget? target = null) =>
-        new() { CommandParameter = target, Command = command, Text = Strings.MenuText(command.Id) };
+    /// <param name="followsState">
+    /// The item lives as long as the window, so its check follows the state. A context menu's item shows the state of the
+    /// moment it was built and does not subscribe, so a closed menu is not kept alive.
+    /// </param>
+    private static MenuFlyoutItem MenuItem(Command command, CommandTarget? target = null, bool followsState = false)
+    {
+        if (command.IsOn is not { } isOn)
+            return new() { CommandParameter = target, Command = command, Text = Strings.MenuText(command.Id) };
+
+        var item = new ToggleMenuFlyoutItem
+        {
+            CommandParameter = target, Command = command, Text = Strings.MenuText(command.Id), IsChecked = isOn,
+        };
+        void ShowState() => item.IsChecked = command.IsOn == true;
+        // WinUI turns the check over by itself, also when the command is cancelled or still asks, so the state decides it.
+        item.Click += (_, _) => ShowState();
+        if (followsState)
+            command.PropertyChanged += (_, _) => ShowState();
+        // WinUI's template starts a toggle item's shortcut where the column starts; every other item's ends where it ends.
+        item.Loaded += (_, _) =>
+        {
+            if (VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is FrameworkElement template &&
+                template.FindName("KeyboardAcceleratorTextBlock") is TextBlock shortcut)
+                shortcut.TextAlignment = TextAlignment.Right;
+        };
+        return item;
+    }
 
     /// <summary>
     /// Fills the caption's language list with <see cref="Strings.LanguageChoices"/>, the person's choice checked. Each item
@@ -460,23 +476,6 @@ public sealed partial class MainWindow : Window
             };
             items.Add(item);
         }
-    }
-
-    /// <summary>A lock of the tab menu, checked when the tab the menu acts on has that lock, as in Total Commander.</summary>
-    private ToggleMenuFlyoutItem LockItem(Command command, TabLock kind) =>
-        ToggleItem(command, _model.Commander.ActiveTab.Lock == kind);
-
-    private static ToggleMenuFlyoutItem ToggleItem(Command command, bool isChecked)
-    {
-        var item = new ToggleMenuFlyoutItem { Command = command, Text = Strings.MenuText(command.Id), IsChecked = isChecked };
-        // WinUI's template starts a toggle item's shortcut where the column starts; every other item's ends where it ends.
-        item.Loaded += (_, _) =>
-        {
-            if (VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is FrameworkElement template &&
-                template.FindName("KeyboardAcceleratorTextBlock") is TextBlock shortcut)
-                shortcut.TextAlignment = TextAlignment.Right;
-        };
-        return item;
     }
 
     /// <summary>The menu of a panel's rows.</summary>
@@ -551,12 +550,7 @@ public sealed partial class MainWindow : Window
             }
             if (shortcuts.All.FirstOrDefault(command => command.Id == known) is not { } command)
                 continue;
-            MenuFlyoutItem item = known switch
-            {
-                CommandId.LockTab => LockItem(command, TabLock.Locked),
-                CommandId.LockTabAllowingFolderChanges => LockItem(command, TabLock.FolderChangesAllowed),
-                _ => MenuItem(command, folder),
-            };
+            var item = MenuItem(command, folder);
             item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(shortcuts.PrimaryShortcut(command));
             menu.Items.Add(item);
         }
@@ -564,32 +558,6 @@ public sealed partial class MainWindow : Window
             menu.ShowAt(target, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
         else
             menu.ShowAt(target);
-    }
-
-    /// <summary>A command that sets the filter by mask, checked while the active tab has the filter it sets.</summary>
-    private ToggleMenuFlyoutItem MaskFilterItem(Command command, Func<Tab, bool> isOn)
-    {
-        var item = ToggleItem(command, isOn(_model.Commander.ActiveTab));
-        void ShowCheck() => item.IsChecked = isOn(_model.Commander.ActiveTab);
-        // The command table raises this when the active tab or its filter changes.
-        command.CanExecuteChanged += (_, _) => ShowCheck();
-        // A click turns the check over by itself, also when the person then cancels the question for the mask.
-        item.Click += (_, _) => ShowCheck();
-        return item;
-    }
-
-    /// <summary>A command that switches a state of both panels, checked while <paramref name="isOn"/> holds.</summary>
-    /// <param name="property">The commander's property that the state is read from.</param>
-    private ToggleMenuFlyoutItem PanelsItem(Command command, string property, Func<Commander, bool> isOn)
-    {
-        var commander = _model.Commander;
-        var item = ToggleItem(command, isOn(commander));
-        commander.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == property)
-                item.IsChecked = isOn(commander);
-        };
-        return item;
     }
 
     private void InstallAccelerator(Shortcut shortcut)

@@ -1496,6 +1496,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
             if (_visit == visit && !Equals(previous?.Gap, visit.Gap))
                 PropertyChanged?.Invoke(this, new(nameof(IndexGap)));
         }
+        if (previous is null && _visit == visit)
+            PropertyChanged?.Invoke(this, new(nameof(HasFolder)));
         if (pathChanged && _visit == visit)
             PropertyChanged?.Invoke(this, new(nameof(Path)));
         if (historyChanged && _visit == visit)
@@ -1682,9 +1684,12 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                     if (_visit == visit)
                     {
                         var wasComparable = CanCompare;
+                        var hadSelection = HasSelection;
                         visit.IsAvailable = false;
                         if (wasComparable)
                             PropertyChanged?.Invoke(this, new(nameof(CanCompare)));
+                        if (hadSelection)
+                            PropertyChanged?.Invoke(this, new(nameof(HasSelection)));
                         if (_visit == visit && _request is null)
                             SetStatus(ref _listingMessage, new PanelStatus.FolderUnavailable());
                     }

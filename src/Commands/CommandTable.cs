@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Windows.Input;
 using Syno.Files;
 using Syno.SyCo.Models;
@@ -20,16 +21,21 @@ public readonly record struct Shortcut(VirtualKey Key, VirtualKeyModifiers Modif
     };
 }
 
-public sealed class Command : ICommand
+public sealed class Command : ICommand, INotifyPropertyChanged
 {
     private readonly Action _execute;
     private readonly Func<bool>? _canExecute;
+    private readonly Func<bool>? _isOn;
 
-    internal Command(CommandId id, Action execute, Func<bool>? canExecute = null)
+    /// <param name="isOn">Whether the state the command switches is on; null for a command that switches no state.</param>
+    internal Command(CommandId id, Action execute, Func<bool>? canExecute = null, Func<bool>? isOn = null)
     {
         Id = id;
         _execute = execute;
         _canExecute = canExecute;
+        _isOn = isOn;
+        LastAnswer = canExecute?.Invoke() ?? true;
+        IsOn = ReadIsOn();
     }
 
     /// <summary>The command's identity, which also names its caption (<see cref="Strings.Caption"/>).</summary>
@@ -51,6 +57,24 @@ public sealed class Command : ICommand
 
     public event EventHandler? CanExecuteChanged;
 
+    /// <summary>
+    /// <see cref="CanExecute"/> for the active panel as the last <see cref="Refresh"/> found it.
+    /// <see cref="CanExecuteChanged"/> is raised only when a refresh changes it. <see cref="CanExecute"/> asks the
+    /// predicate each time, so a change that no refresh saw delays only how a menu item looks, never what a key does.
+    /// </summary>
+    internal bool LastAnswer { get; private set; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>
+    /// Whether the state the command switches is on, as the last <see cref="Refresh"/> found it; null for a command that
+    /// switches no state. A menu shows it as the item's check.
+    /// </summary>
+    public bool? IsOn { get; private set; }
+
+    /// <returns>Whether the state the command switches is on now; null for a command that switches no state.</returns>
+    internal bool? ReadIsOn() => _isOn?.Invoke();
+
     /// <param name="parameter">A <see cref="CommandTarget"/>, or null for the active panel.</param>
     public bool CanExecute(object? parameter) => parameter is CommandTarget target
         ? ForTarget is not null ? target.HasFolder && (CanTarget?.Invoke(target) ?? true) : !ActsOnSelection && (_canExecute?.Invoke() ?? true)
@@ -69,8 +93,16 @@ public sealed class Command : ICommand
 
     internal void Refresh()
     {
-        if (_canExecute is not null)
+        if (_canExecute?.Invoke() is { } answer && answer != LastAnswer)
+        {
+            LastAnswer = answer;
             CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+        }
+        if (ReadIsOn() is { } isOn && isOn != IsOn)
+        {
+            IsOn = isOn;
+            PropertyChanged?.Invoke(this, new(nameof(IsOn)));
+        }
     }
 }
 
@@ -209,6 +241,8 @@ public sealed class CommandTable
     {
         var commander = window.Commander;
         actions ??= new();
+        // Every change the window, Commander or a shown tab publishes runs every predicate and every isOn (see the
+        // subscriptions below), so these read fields and the tab lists only and never enumerate rows or marks.
         bool IsCommander() => window.Page == PageId.Commander;
         bool HasFolder() => IsCommander() && commander.ActiveTab.HasFolder;
         // An archive folder is read only: there only View, Copy and the commands that read names act. Its status line says so.
@@ -382,8 +416,11 @@ public sealed class CommandTable
         };
         // Total Commander's keys. The filter by mask leaves search results whole, so both act while the folder shows.
         bool ShowsFolder() => HasFolder() && commander.ActiveTab.Search is null;
+        // Filter by mask is no switch, because a second press asks for a new mask; its check says that the panel has a
+        // mask other than Show only programs' own.
         var filterByMask = actions.RequestFilterMask is not { } requestFilterMask ? null
-            : new Command(CommandId.FilterByMask, () => _ = Work.ObserveAsync(FilterByMaskAsync(requestFilterMask)), ShowsFolder)
+            : new Command(CommandId.FilterByMask, () => _ = Work.ObserveAsync(FilterByMaskAsync(requestFilterMask)), ShowsFolder,
+                isOn: () => commander.ActiveTab is { MaskFilter: not null, ShowsOnlyPrograms: false })
             {
                 DefaultShortcuts = [new(VirtualKey.F12, VirtualKeyModifiers.Control)],
             };
@@ -397,6 +434,7 @@ public sealed class CommandTable
             if (await requestFilterMask(tab.MaskFilter?.Text) is { } mask)
                 tab.SetMaskFilter(mask);
         }
+        bool IsTreeShown() => commander.Cover == PanelCover.FolderTree;
         Command[] panelView =
         [
             selectSameExtension,
@@ -423,11 +461,12 @@ public sealed class CommandTable
             .. (actions.FindDuplicates is not { } findDuplicates ? Array.Empty<Command>() :
                 [new(CommandId.FindDuplicates, () => _ = Work.ObserveAsync(findDuplicates(commander.ActiveTab)), HasDiskFolder)]),
             .. (selectDuplicates is null ? Array.Empty<Command>() : [selectDuplicates]),
-            new(CommandId.BranchView, () => _ = Work.ObserveAsync(commander.ActiveTab.ToggleBranchAsync()), HasDiskFolder)
+            new(CommandId.BranchView, () => _ = Work.ObserveAsync(commander.ActiveTab.ToggleBranchAsync()), HasDiskFolder,
+                isOn: () => commander.ActiveTab.Search is { IsBranch: true })
             {
                 DefaultShortcuts = [new(VirtualKey.B, VirtualKeyModifiers.Control)],
             },
-            new(CommandId.QuickView, commander.ToggleQuickView, IsCommander)
+            new(CommandId.QuickView, commander.ToggleQuickView, IsCommander, isOn: () => commander.Cover == PanelCover.QuickView)
             {
                 DefaultShortcuts = [new(VirtualKey.Q, VirtualKeyModifiers.Control)],
             },
@@ -436,7 +475,7 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.F8, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
             },
-            new(CommandId.TreeInPanel, commander.ToggleTreeInPanel, IsCommander)
+            new(CommandId.TreeInPanel, commander.ToggleTreeInPanel, IsCommander, isOn: IsTreeShown)
             {
                 DefaultShortcuts = [new(VirtualKey.F8, VirtualKeyModifiers.Control)],
             },
@@ -486,7 +525,8 @@ public sealed class CommandTable
         // No default keys: Total Commander gives Vertical arrangement and synchronous folder changing none.
         Command[] panels =
         [
-            new(CommandId.VerticalArrangement, commander.ToggleArrangement, IsCommander),
+            new(CommandId.VerticalArrangement, commander.ToggleArrangement, IsCommander,
+                isOn: () => commander.Arrangement == PanelArrangement.Stacked),
             new(CommandId.SynchronousNavigation, commander.ToggleFollowFolderChanges, IsCommander),
         ];
 
@@ -648,9 +688,11 @@ public sealed class CommandTable
             // panel and the tab files none.
             new(CommandId.CloseDuplicateTabs, () => commander.CloseDuplicateTabs(commander.ActiveSide),
                 () => IsCommander() && commander.HasDuplicateTabs(commander.ActiveSide)),
-            new(CommandId.LockTab, () => commander.ToggleLock(commander.ActiveTab, TabLock.Locked), IsCommander),
+            new(CommandId.LockTab, () => commander.ToggleLock(commander.ActiveTab, TabLock.Locked), IsCommander,
+                isOn: () => commander.ActiveTab.Lock == TabLock.Locked),
             new(CommandId.LockTabAllowingFolderChanges,
-                () => commander.ToggleLock(commander.ActiveTab, TabLock.FolderChangesAllowed), IsCommander),
+                () => commander.ToggleLock(commander.ActiveTab, TabLock.FolderChangesAllowed), IsCommander,
+                isOn: () => commander.ActiveTab.Lock == TabLock.FolderChangesAllowed),
             new(CommandId.GoToLockedFolder, () => _ = Work.ObserveAsync(commander.ActiveTab.GoToLockedFolderAsync()),
                 () => IsCommander() && commander.ActiveTab.IsAwayFromLockedFolder),
             .. (actions.RequestTabName is not { } requestTabName ? Array.Empty<Command>() :
@@ -879,7 +921,7 @@ public sealed class CommandTable
             {
                 DefaultShortcuts = [new(VirtualKey.R, VirtualKeyModifiers.Control)], RunsInEditor = true,
             },
-            new(CommandId.ToggleHiddenFiles, commander.ToggleHiddenFiles, IsCommander),
+            new(CommandId.ToggleHiddenFiles, commander.ToggleHiddenFiles, IsCommander, isOn: () => commander.ShowHiddenFiles),
             new(CommandId.SwapPanels, commander.SwapPanels, IsCommander)
             {
                 DefaultShortcuts = [new(VirtualKey.U, VirtualKeyModifiers.Control)], RunsInEditor = true,
@@ -959,92 +1001,25 @@ public sealed class CommandTable
             .ToDictionary(group => group.Key, group => group.ToArray());
         _shortcuts = _defaults;
 
-        window.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == nameof(MainViewModel.Page))
-            {
-                Refresh();
-            }
-        };
-        commander.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == nameof(Commander.ActiveSide))
-                Refresh();
-        };
+        // Any change that a predicate may read runs every predicate, so no list of which fact refreshes which command can
+        // fall out of step with the predicates; each command announces only an answer or a state that changed. A tab that
+        // no side shows is ignored, because its Find still publishes results that no predicate reads.
+        window.PropertyChanged += (_, _) => Refresh();
+        commander.PropertyChanged += (_, _) => Refresh();
+        commander.TabsChanged += (_, _) => Refresh();
         foreach (var tab in commander.Tabs(Side.Left).All.Concat(commander.Tabs(Side.Right).All))
             Observe(tab);
         commander.TabOpened += (_, tab) => Observe(tab);
-        commander.TabsChanged += (_, _) => Refresh();
 
         void Observe(Tab tab)
         {
-            tab.HistoryChanged += (_, _) => Refresh();
-            tab.PropertyChanged += OnTabChanged;
-            tab.PropertyChanged += OnPanelViewChanged;
+            tab.PropertyChanged += (_, _) => RefreshShown(tab);
+            tab.HistoryChanged += (_, _) => RefreshShown(tab);
         }
 
-        void OnPanelViewChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+        void RefreshShown(Tab tab)
         {
-            if (change.PropertyName is nameof(Tab.Rows) or nameof(Tab.CanCompare))
-                hideEqual.Refresh();
-            if (!ReferenceEquals(sender, commander.ActiveTab))
-                return;
-            if (change.PropertyName is nameof(Tab.Current) or nameof(Tab.Rows))
-            {
-                selectSameExtension.Refresh();
-                unselectSameExtension.Refresh();
-            }
-            if (change.PropertyName is nameof(Tab.HasMarks) or nameof(Tab.Rows))
-                showOnlyMarked.Refresh();
-            if (change.PropertyName is nameof(Tab.Rows))
-            {
-                showAll.Refresh();
-                filterByMask?.Refresh();
-                showOnlyPrograms.Refresh();
-            }
-            if (change.PropertyName is nameof(Tab.Search) or nameof(Tab.Rows))
-                selectDuplicates?.Refresh();
-            if (change.PropertyName is nameof(Tab.Current) or nameof(Tab.Search) or nameof(Tab.Rows))
-            {
-                foreach (var command in sameEntries)
-                    command.Refresh();
-            }
-            if (change.PropertyName is nameof(Tab.HasMarks) or nameof(Tab.Search) or nameof(Tab.Rows))
-            {
-                clearSelection.Refresh();
-                foreach (var command in savedMarks.Concat(markSteps))
-                    command.Refresh();
-            }
-        }
-
-        void OnTabChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
-        {
-            if (change.PropertyName is nameof(Tab.Rows) or nameof(Tab.CanCompare))
-                markDifferences.Refresh();
-            if (!ReferenceEquals(sender, commander.ActiveTab))
-                return;
-            if (change.PropertyName is nameof(Tab.Current) or nameof(Tab.Rows))
-            {
-                rename.Refresh();
-                view?.Refresh();
-                edit?.Refresh();
-                openWith?.Refresh();
-                viewExternally?.Refresh();
-                openAsArchive.Refresh();
-            }
-            if (change.PropertyName is nameof(Tab.HasSelection) or nameof(Tab.Rows) or nameof(Tab.CanCompare))
-            {
-                delete?.Refresh();
-                foreach (var command in onTargets)
-                    command.Refresh();
-            }
-            if (change.PropertyName is nameof(Tab.IsMeasuring) or nameof(Tab.Rows))
-            {
-                calculateSizes.Refresh();
-                calculatePanelSizes.Refresh();
-            }
-            // Entering or leaving an archive turns the commands that write on or off.
-            if (change.PropertyName is nameof(Tab.Path))
+            if (ReferenceEquals(tab, commander.Left) || ReferenceEquals(tab, commander.Right))
                 Refresh();
         }
     }
