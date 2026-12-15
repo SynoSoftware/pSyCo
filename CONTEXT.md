@@ -115,8 +115,9 @@ _Avoid_: Plugin, packer
 ## Operations
 
 **Operation**:
-One accepted Copy, Move, Sync, Mirror or Delete request, with its own progress
-and its own Stop.
+One accepted file request, with its own progress and its own Stop: Copy, Move,
+Sync, Mirror, Delete, Rename, a change of attributes, a checksum, Pack, Unpack
+or an archive test. A Rename and a Move within one volume never wait in a lane.
 _Avoid_: Process, job, task, transfer
 
 **Transfer**:
