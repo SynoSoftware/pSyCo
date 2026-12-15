@@ -56,7 +56,8 @@ The panel that commands act on.
 _Avoid_: Source panel, current panel
 
 **Other panel**:
-The panel that is not active; its folder is the default destination.
+The panel that is not active. Its folder is the default destination; when it
+shows an archive, the folder that holds the archive is.
 _Avoid_: Target panel, inactive panel
 
 **Tab**:
