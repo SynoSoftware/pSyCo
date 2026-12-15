@@ -938,12 +938,17 @@ TinyTorrent2 in `11be2e8`. These rules follow from those changes.
   is released when the first complete listing after the operation's end is
   applied. TinyTorrent2's `deleted` flag had 44 reads in 12 files, and one
   reader forgot it (`14-removed-torrents-plan.md`).
-- **A search list shows a taken entry struck through at once** and keeps
+- **The Search page shows a taken entry struck through at once** and keeps
   gozlerd's count and positions, because gozlerd renumbers its results when
-  it applies the change. Each search list keeps the ended operations it shows
-  and releases them at its own next search, or when a panel leaves its
-  search, so one list's search never shows another list's deleted files as
-  present again (goz DESIGN "The person never waits for the disk"). Marks
+  it applies the change. At an operation's end it shows again the entries
+  still on disk. It keeps the rest struck through until its own next answer,
+  because gozlerd lists a removed file until it applies the change, so one
+  list's search never shows another list's deleted files as present again
+  (goz DESIGN "The person never waits for the disk").
+- **A panel's search list removes taken rows,** whichever panel or page
+  started the operation. At the operation's end it shows again, in their
+  places, the rows whose entries are still on disk.
+- In both search lists, an entry below a taken folder counts as taken. Marks
   leave taken entries out.
 - **One owner decides the operation's presentation lifecycle,** in
   `Operations`. A person's acknowledgement of a report never delays the

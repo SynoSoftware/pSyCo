@@ -54,7 +54,7 @@ internal sealed partial class Operations
         if (archives.IsEmpty)
             return showFailure(Strings.Get("operations", "select_archives_to_unpack"));
 
-        var prompt = new UnpackPrompt(archives, [], OtherFolder(tab));
+        var prompt = new UnpackPrompt(archives, [], commander.DefaultDestination);
         return AskAndStartAsync(async token =>
         {
             if (await questions.ConfirmUnpack(prompt) is not { } options)
@@ -154,7 +154,7 @@ internal sealed partial class Operations
             return;
         var folder = snapshot.Folder.ArchiveFolder;
         var prompt = new UnpackPrompt([archive.Path], [.. snapshot.SelectedRows(_closing.Token).Select(static row => row.Name)],
-            OtherFolder(tab));
+            commander.DefaultDestination);
         if (prompt.Entries.IsEmpty)
             return;
 
@@ -201,7 +201,7 @@ internal sealed partial class Operations
             : ArchiveNames.ArchiveName(Path.GetFileName(source.Path) is { Length: > 0 } folderName ? folderName
                 : Strings.Get("operations", "archive_name"),
                 isFolder: true, ArchiveFormat.Zip);
-        var offered = OtherFolder(tab);
+        var offered = commander.DefaultDestination;
         var prompt = new PackPrompt(source.Path, entries, Path.Join(offered.Length == 0 ? source.Path : offered, name));
         return AskAndStartAsync(async token =>
         {
@@ -270,14 +270,6 @@ internal sealed partial class Operations
         {
             _confirming = false;
         }
-    }
-
-    /// <summary>The folder Copy, Move, Unpack and Pack offer: the other panel's, or the folder that holds the archive it
-    /// shows, because nothing can be written into an archive.</summary>
-    internal string OtherFolder(Tab tab)
-    {
-        var other = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
-        return other.Archive is { } archive ? Path.GetDirectoryName(archive.DiskPath) ?? string.Empty : other.Path;
     }
 
     /// <returns>The folder that receives the entries of <paramref name="archive"/>: next to it when the text is empty, as

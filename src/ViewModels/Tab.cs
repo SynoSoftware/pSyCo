@@ -616,9 +616,11 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// the entries have now.</summary>
     private void OnRenamed(RenameReport report) => _search?.Rename(report.Renames);
 
-    /// <summary>An operation took entries of this folder, so their rows leave the panel and Num / can mark them again.</summary>
+    /// <summary>An operation took entries of this folder, so their rows leave the panel and Num / can mark them again.
+    /// The search's rows hear of every operation, whichever panel or page started it.</summary>
     private void OnEntriesTaken(OperationFolders folders)
     {
+        _search?.Take([folders]);
         if (_visit is not { } visit || !folders.IsSource(visit.Folder.Listing.Reference))
             return;
         if (folders.TakenIn(visit.Folder.Listing.Reference) is { } taken)

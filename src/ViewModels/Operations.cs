@@ -368,8 +368,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         // Rows from below the folder lie in folders whose names no panel lists, so the preview knows only the
         // folders that the panels show; the rename itself checks every name.
         var source = (snapshot as FolderSnapshot)?.Folder.Listing;
-        var opposite = ReferenceEquals(tab, commander.Left) ? commander.Right : commander.Left;
-        var other = (opposite.CaptureSelection() as FolderSnapshot)?.Folder.Listing;
+        var other = (commander.OtherTab.CaptureSelection() as FolderSnapshot)?.Folder.Listing;
         var known = CaptureKnownNames(source, other);
         return Task.Run<RenameDraft?>(() =>
         {
@@ -399,7 +398,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (tab.Archive is not null)
             return kind == FileOperationKind.Copy ? CopyOutAsync(tab) : Task.CompletedTask;
 
-        var destination = OtherFolder(tab);
+        var destination = commander.DefaultDestination;
         return tab.CaptureSelection() is ResultSnapshot results
             ? TransferResultsAsync(tab, results, kind, destination)
             : RequestAsync(tab, (selection, token) => PrepareTransferAsync(selection, kind, destination, token));
@@ -414,7 +413,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     {
         if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
             throw new ArgumentOutOfRangeException(nameof(kind));
-        var destination = OtherFolder(commander.ActiveTab);
+        var destination = commander.DefaultDestination;
         if (await CaptureEntryAsync(path) is { } selection)
             await RequestAsync(_ => selection, (selected, token) => PrepareTransferAsync(selected, kind, destination, token));
     }

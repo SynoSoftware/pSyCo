@@ -40,6 +40,9 @@ internal sealed class PanelSearch
     // took while the walk still runs, never comes back as a row.
     private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _folders = new(StringComparer.OrdinalIgnoreCase);
+    // Every folder that holds a row read, and each folder above it, so an operation that took a folder above no row
+    // costs a lookup instead of a pass over the rows.
+    private readonly HashSet<string> _branches = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<EntryRow> _shown = [];
     private IReadOnlyList<EntryRow> _shownOrdinary = [];
     private RowOrigin _origin;
@@ -117,9 +120,9 @@ internal sealed class PanelSearch
     }
 
     /// <summary>
-    /// Takes out the rows of the entries that operations took, so a moved or deleted file leaves the list without a
-    /// new search. When an operation ends, <see cref="ReturnLeftAsync"/> shows again, in its place, each row whose entry
-    /// it left where it was.
+    /// Takes out the rows of the entries that operations took, and the rows below a taken folder, so a moved or deleted
+    /// file leaves the list without a new search, whichever panel or page started the operation. When an operation ends,
+    /// <see cref="ReturnLeftAsync"/> shows again, in its place, each row whose entry it left where it was.
     /// </summary>
     internal void Take(IEnumerable<OperationFolders> started)
     {
@@ -127,14 +130,9 @@ internal sealed class PanelSearch
         List<OperationActivity> ended = [];
         foreach (var folders in started)
         {
-            HashSet<string> taken = new(folders.TakenPaths, StringComparer.OrdinalIgnoreCase);
-            if (taken.Count == 0)
+            if (folders.Taken is not { } taken || !Reaches(taken))
                 continue;
-            foreach (var row in _found)
-            {
-                if (_held.Contains(row) && taken.Contains(Path.Join(row.Folder, row.Name)))
-                    _taken[row] = folders.Activity.Id;
-            }
+            TakeRows(taken, folders.Activity.Id);
             // An operation can end before its rows are taken, and then its end has passed without returning any.
             if (folders.Activity.HasEnded)
                 ended.Add(folders.Activity);
@@ -147,6 +145,69 @@ internal sealed class PanelSearch
         Publish();
         foreach (var activity in ended)
             _ = Work.ObserveAsync(ReturnLeftAsync(activity.Id));
+    }
+
+    /// <returns>True when a shown row lies in a folder that <paramref name="taken"/> took from, or a row read lies below
+    /// a folder that it took a folder from.</returns>
+    private bool Reaches(TakenEntries taken)
+    {
+        foreach (var source in taken.Folders)
+        {
+            if (_folders.Contains(source.Folder.Path) ||
+                _branches.Contains(source.Folder.Path) && source.Entries.Any(static entry => entry.IsDirectory))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Takes each shown row whose entry <paramref name="operation"/> took, or whose folder it took or lies below
+    /// one it took. Rows are compared by folder and name, so the pass builds no path per row.</summary>
+    private void TakeRows(TakenEntries taken, OperationId operation)
+    {
+        Dictionary<string, HashSet<string>> names = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> takenFolders = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var source in taken.Folders)
+        {
+            if (!names.TryGetValue(source.Folder.Path, out var named))
+                names[source.Folder.Path] = named = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in source.Entries)
+            {
+                named.Add(entry.Name);
+                if (entry.IsDirectory)
+                    takenFolders.Add(Path.Join(source.Folder.Path, entry.Name));
+            }
+        }
+        var folderLookup = takenFolders.GetAlternateLookup<ReadOnlySpan<char>>();
+        // A path shorter than every taken folder lies above them all, so the walk up from a row's folder stops there.
+        var shortest = takenFolders.Count == 0 ? int.MaxValue : takenFolders.Min(static path => path.Length);
+
+        // Rows are read folder by folder, so the folder's answer is kept for the rows after it.
+        string? folder = null;
+        HashSet<string>? folderNames = null;
+        var isBelowTaken = false;
+        foreach (var row in _found)
+        {
+            if (!_held.Contains(row))
+                continue;
+            if (!string.Equals(row.Folder, folder, StringComparison.Ordinal))
+            {
+                folder = row.Folder;
+                folderNames = names.GetValueOrDefault(folder);
+                isBelowTaken = IsTakenOrBelow(folder);
+            }
+            if (isBelowTaken || folderNames is not null && folderNames.Contains(row.Name))
+                _taken[row] = operation;
+        }
+
+        bool IsTakenOrBelow(ReadOnlySpan<char> path)
+        {
+            for (; path.Length >= shortest; path = Path.GetDirectoryName(path))
+            {
+                if (folderLookup.Contains(path))
+                    return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>
@@ -245,6 +306,7 @@ internal sealed class PanelSearch
                 ? new DuplicateRow(entry, folder, LocationOf(folder), copy.Group)
                 : new FoundRow(entry, folder, LocationOf(folder));
             _paths.Add(after);
+            AddBranch(folder);
         }
         if (replaced.Count == 0)
             return replaced;
@@ -493,6 +555,7 @@ internal sealed class PanelSearch
                 _found.Add(row);
                 _held.Add(row);
                 _folders.Add(parent);
+                AddBranch(parent);
                 if (!row.IsHiddenOrSystem)
                     _ordinary.Add(row);
             }
@@ -619,10 +682,23 @@ internal sealed class PanelSearch
             _found.Add(row);
             _held.Add(row);
             _folders.Add(parent);
+            AddBranch(parent);
             if (!row.IsHiddenOrSystem)
                 _ordinary.Add(row);
             _rowsChanged = true;
         }
+    }
+
+    /// <summary>Adds <paramref name="folder"/> and each folder above it to <see cref="_branches"/>; the walk up stops at
+    /// the first folder already there.</summary>
+    private void AddBranch(string folder)
+    {
+        if (!_branches.Add(folder))
+            return;
+        var lookup = _branches.GetAlternateLookup<ReadOnlySpan<char>>();
+        var parent = Path.GetDirectoryName(folder.AsSpan());
+        while (!parent.IsEmpty && lookup.Add(parent))
+            parent = Path.GetDirectoryName(parent);
     }
 
     private void End(PanelSearchState state, Problem? problem = null)

@@ -8,8 +8,9 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>
 /// Copy to folder, Move to folder and Delete of the selected results, and the rows that Moves and
 /// Deletes have taken. <see cref="Operations"/> owns what waiting and running operations take. This
-/// list also keeps its own accepted requests until they end, and every ended Move or Delete until its
-/// next answer, because the index lists a moved or deleted file until its journal applies the change.
+/// list also keeps its own accepted requests until they end, and the entries that each ended Move or
+/// Delete removed from the disk until its next answer, because the index lists a moved or deleted file
+/// until its journal applies the change.
 /// </summary>
 public sealed partial class Search
 {
@@ -94,10 +95,14 @@ public sealed partial class Search
 
     /// <summary>Strikes the accepted entries through at once, before the operations publish what they
     /// took, so no second request takes them.</summary>
-    private void Take(ImmutableArray<OperationFolders> started, HashSet<string> paths)
+    private void Take(ImmutableArray<OperationFolders> started, TakenPaths.Set paths)
     {
         foreach (var folders in started)
-            _kept.TryAdd(folders.Activity.Id, folders);
+        {
+            // An operation can end before this list hears that it started, and then its end has passed unchecked.
+            if (_kept.TryAdd(folders.Activity.Id, folders) && folders.Activity.HasEnded && folders.Taken is { } taken)
+                _ = Work.ObserveAsync(KeepGoneAsync(folders, taken));
+        }
         ShowTaken(() => _taken.Add(paths));
         PublishTaken();
     }
@@ -106,11 +111,48 @@ public sealed partial class Search
 
     private void OnOperationEnded(OperationFolders folders)
     {
-        if (folders.Taken is null || _answer is null)
+        if (folders.Taken is not { } taken || _answer is null)
+        {
+            _kept.Remove(folders.Activity.Id);
+            PublishTaken();
+            return;
+        }
+        _kept[folders.Activity.Id] = folders;
+        PublishTaken();
+        _ = Work.ObserveAsync(KeepGoneAsync(folders, taken));
+    }
+
+    /// <summary>Keeps struck through only the entries that the ended operation removed from the disk, until the next
+    /// answer. An entry it refused, skipped or did not reach shows plain at once; the index is not asked, because it
+    /// may still list the removed entries.</summary>
+    private async Task KeepGoneAsync(OperationFolders folders, TakenEntries taken)
+    {
+        var gone = await Task.Run(() => Gone(taken));
+        // A new answer or the list's end has released the operation while the disk was read.
+        if (_isClosed || ReferenceEquals(gone, taken) ||
+            !_kept.TryGetValue(folders.Activity.Id, out var kept) || !ReferenceEquals(kept, folders))
+            return;
+        if (gone.Folders.IsEmpty)
             _kept.Remove(folders.Activity.Id);
         else
-            _kept[folders.Activity.Id] = folders;
+            _kept[folders.Activity.Id] = folders with { Taken = gone };
         PublishTaken();
+    }
+
+    /// <returns>The entries of <paramref name="taken"/> that are no longer on the disk; <paramref name="taken"/> itself
+    /// when all are gone.</returns>
+    private static TakenEntries Gone(TakenEntries taken)
+    {
+        var allGone = true;
+        var folders = ImmutableArray.CreateBuilder<SourceFolder>(taken.Folders.Length);
+        foreach (var source in taken.Folders)
+        {
+            var entries = source.Entries.RemoveAll(entry => Path.Exists(Path.Join(source.Folder.Path, entry.Name)));
+            allGone &= entries.Length == source.Entries.Length;
+            if (!entries.IsEmpty)
+                folders.Add(source with { Entries = entries });
+        }
+        return allGone ? taken : new TakenEntries(folders.ToImmutable());
     }
 
     /// <summary>A new answer lists what the index holds now, so the rows of ended operations are released.</summary>
@@ -161,8 +203,8 @@ public sealed partial class Search
         }
     }
 
-    private static HashSet<string> PathsOf(OperationFolders[] sources) =>
-        new(sources.SelectMany(static folders => folders.TakenPaths), StringComparer.OrdinalIgnoreCase);
+    private static TakenPaths.Set PathsOf(OperationFolders[] sources) =>
+        new(new HashSet<string>(sources.SelectMany(static folders => folders.TakenPaths), StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Applies a change of the taken paths. The rows on screen whose look changes are told;
     /// the others read it when they show. The selection leaves taken rows out.</summary>
@@ -204,14 +246,14 @@ public sealed partial class Search
             operations.Ended -= OnOperationEnded;
         }
         _kept.Clear();
-        _taken.Replace([]);
+        _taken.Clear();
     }
 
     /// <param name="Paths">Every captured path, which a Move or Delete strikes through when it is accepted.</param>
-    private sealed record ResultTargets(ResultSelection Selection, HashSet<string> Paths)
+    private sealed record ResultTargets(ResultSelection Selection, TakenPaths.Set Paths)
     {
         /// <returns>Null when no entry is left to act on.</returns>
-        internal static ResultTargets? Capture(SearchRow?[] rows, ImmutableArray<HashSet<string>> taken)
+        internal static ResultTargets? Capture(SearchRow?[] rows, ImmutableArray<TakenPaths.Set> taken)
         {
             ResultSelection.Builder builder = new();
             HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
@@ -221,7 +263,8 @@ public sealed partial class Search
                     continue;
                 // A drive's root has no folder that holds it, so no operation takes it.
                 var entryPath = Path.TrimEndingDirectorySeparator(path);
-                if (Path.GetDirectoryName(entryPath) is not { Length: > 0 } folder || !paths.Add(path))
+                // Without the ending separator, the path is also the folder above the entries below it.
+                if (Path.GetDirectoryName(entryPath) is not { Length: > 0 } folder || !paths.Add(entryPath))
                     continue;
 
                 var entry = new FolderEntry(Path.GetFileName(entryPath),
@@ -230,7 +273,7 @@ public sealed partial class Search
                 builder.Add(folder, entry);
             }
 
-            return builder.Build() is { } selection ? new(selection, paths) : null;
+            return builder.Build() is { } selection ? new(selection, new TakenPaths.Set(paths)) : null;
         }
     }
 }

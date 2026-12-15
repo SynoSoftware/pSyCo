@@ -53,7 +53,16 @@ static class ArchiveFolderChecks
             Check(other.Archive is not null && Names(other).SequenceEqual(["inside.txt"]),
                 "A path inside an archive, as the folder history keeps it, did not open the archive.");
 
-            Check(ArchiveNames.FolderName("photos.tar.gz") == "photos" && ArchiveNames.Opens("Backup.TGZ") &&
+            // Left shows a folder and is active; right shows the archive.
+            Check(commander.ActiveTab == tab && commander.DefaultDestination == root.FullName &&
+                commander.ActiveDiskFolder?.Path == root.FullName,
+                "With the archive in the other panel, the default destination was not the folder that holds the archive.");
+            commander.SwitchSide();
+            Check(commander.DefaultDestination == root.FullName && commander.ActiveDiskFolder is null,
+                "After a switch of sides the default destination or the active folder did not follow the active panel.");
+            commander.SwitchSide();
+
+            Check(ArchiveNames.FolderName("photos.tar.gz") == "photos"&& ArchiveNames.Opens("Backup.TGZ") &&
                 !ArchiveNames.Opens("notes.gz") && ArchiveNames.WithFormat("photos.zip", ArchiveFormat.SevenZip) == "photos.7z" &&
                 ArchiveNames.ArchiveName("report.final.pdf", isFolder: false, ArchiveFormat.Zip) == "report.final.zip",
                 "Unpack's folder names or Pack's archive names lost or kept the wrong extension.");

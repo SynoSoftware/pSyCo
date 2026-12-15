@@ -60,6 +60,16 @@ public sealed class Commander : INotifyPropertyChanged
 
     /// <summary>The tab shown on the side that is not active.</summary>
     internal Tab OtherTab => Tab(Opposite(ActiveSide));
+
+    /// <summary>The folder that Copy, Move, Unpack, Pack and Synchronize offer: the other panel's, or the folder that holds
+    /// the archive it shows, because nothing can be written into an archive.</summary>
+    internal string DefaultDestination =>
+        OtherTab.Archive is { } archive ? Path.GetDirectoryName(archive.DiskPath) ?? string.Empty : OtherTab.Path;
+
+    /// <summary>The active panel's folder; null when it shows an archive or no folder, because an archive's inner path is
+    /// no folder on disk.</summary>
+    internal Syno.Files.FolderReference? ActiveDiskFolder =>
+        ActiveTab is { HasFolder: true, Archive: null } tab ? new Syno.Files.FolderReference(tab.Path) : null;
     internal bool ShowHiddenFiles { get; private set; }
     internal ImmutableArray<FavoriteNode> Favorites { get; private set; }
 
@@ -585,9 +595,8 @@ public sealed class Commander : INotifyPropertyChanged
     internal Task<CompareTargets> CaptureCompareTargetsAsync(CancellationToken cancellationToken = default)
     {
         var active = ActiveTab;
-        var other = ReferenceEquals(active, Left) ? Right : Left;
         return active.CaptureSelection() is { } selection
-            ? Engine.ResolveCompareTargetsAsync(selection, other.CaptureSelection(), cancellationToken)
+            ? Engine.ResolveCompareTargetsAsync(selection, OtherTab.CaptureSelection(), cancellationToken)
             : Task.FromResult<CompareTargets>(new CompareTargets.None());
     }
 

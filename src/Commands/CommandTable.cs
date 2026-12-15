@@ -462,9 +462,8 @@ public sealed class CommandTable
             new(CommandId.ShowFolderInOtherPanel, () =>
             {
                 var source = commander.ActiveTab;
-                var other = ReferenceEquals(source, commander.Left) ? commander.Right : commander.Left;
                 commander.CloseCover();
-                _ = Work.ObserveAsync(other.NavigateAsync(source.Path));
+                _ = Work.ObserveAsync(commander.OtherTab.NavigateAsync(source.Path));
             }, HasFolder),
         ];
         // Total Commander's keys; the same key again reverses the order, as a second click on the header does.

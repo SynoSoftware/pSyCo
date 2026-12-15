@@ -111,20 +111,20 @@ public sealed class ResultRow : INotifyPropertyChanged
 
 /// <summary>
 /// The paths of the entries that Moves and Deletes have taken, which a search list shows struck
-/// through. Each set is complete before it is added and never changes after, so a snapshot can be
-/// read off the UI thread.
+/// through. An entry below a taken folder counts as taken. Each set is complete before it is added
+/// and never changes after, so a snapshot can be read off the UI thread.
 /// </summary>
 internal sealed class TakenPaths
 {
-    private ImmutableArray<HashSet<string>> _sets = [];
+    private ImmutableArray<Set> _sets = [];
 
-    internal ImmutableArray<HashSet<string>> Snapshot => _sets;
+    internal ImmutableArray<Set> Snapshot => _sets;
 
     internal bool IsEmpty => _sets.IsEmpty;
 
     internal bool Contains(string path) => Contains(_sets, path);
 
-    internal static bool Contains(ImmutableArray<HashSet<string>> sets, string path)
+    internal static bool Contains(ImmutableArray<Set> sets, string path)
     {
         foreach (var set in sets)
         {
@@ -135,8 +135,39 @@ internal sealed class TakenPaths
     }
 
     /// <summary>Adds the paths that one request has taken until the next <see cref="Replace"/>.</summary>
-    internal void Add(HashSet<string> paths) => _sets = _sets.Add(paths);
+    internal void Add(Set paths) => _sets = _sets.Add(paths);
 
-    internal void Replace(HashSet<string> paths) =>
-        _sets = paths.Count == 0 ? ImmutableArray<HashSet<string>>.Empty : ImmutableArray.Create(paths);
+    internal void Replace(Set paths) => _sets = paths.IsEmpty ? ImmutableArray<Set>.Empty : ImmutableArray.Create(paths);
+
+    internal void Clear() => _sets = [];
+
+    /// <summary>One complete set of taken paths. Build it off the UI thread: it measures every path once.</summary>
+    internal sealed class Set
+    {
+        private readonly HashSet<string> _paths;
+        // A folder shorter than every path lies above them all, so the walk up from an entry stops there.
+        private readonly int _shortest;
+
+        /// <param name="paths">Compared without case; never changed after.</param>
+        internal Set(HashSet<string> paths)
+        {
+            _paths = paths;
+            // At least 1: the walk ends at an empty name, which has no folder above it.
+            _shortest = paths.Count == 0 ? int.MaxValue : Math.Max(1, paths.Min(static path => path.Length));
+        }
+
+        internal bool IsEmpty => _paths.Count == 0;
+
+        /// <returns>True when the set holds <paramref name="path"/> or a folder above it. Allocates nothing.</returns>
+        internal bool Contains(string path)
+        {
+            var lookup = _paths.GetAlternateLookup<ReadOnlySpan<char>>();
+            for (ReadOnlySpan<char> entry = path; entry.Length >= _shortest; entry = Path.GetDirectoryName(entry))
+            {
+                if (lookup.Contains(entry))
+                    return true;
+            }
+            return false;
+        }
+    }
 }

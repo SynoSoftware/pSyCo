@@ -204,6 +204,35 @@ static class SearchChecks
             Check(prompts is [_, { Results.HasUnseen: true }] && File.Exists(FileOf("0.txt")) && File.Exists(FileOf("1.txt")) &&
                   ResultsDelete.Confirms(" Delete") && !ResultsDelete.Confirms("delet"),
                 "A Delete of rows that were not on screen skipped the typed word.");
+
+            // The index may list a deleted file until it applies the change, so only an entry still on disk shows plain.
+            await search.ReadVisibleAsync([.. rows]).WaitAsync(token);
+            var locked = rows.Single(row => row.Name == "8.txt");
+            var deleted = rows.Single(row => row.Name == "5.txt");
+            var opened = index.Opened;
+            ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (File.Open(FileOf("8.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await search.SelectAsync([locked], locked).WaitAsync(token);
+                await search.DeleteAsync().WaitAsync(token);
+                await ended.Task.WaitAsync(token);
+                await WaitUntilAsync(() => !locked.IsTaken, token);
+                Check(prompts.Count == 3 && File.Exists(FileOf("8.txt")) && deleted.IsTaken && index.Opened == opened,
+                    "After a Delete that left its file on disk, the row stayed struck through until the next search, " +
+                    "or a deleted file's row lost its strike.");
+            }
+
+            // A Delete of the folder from a panel strikes through the results below it.
+            var below = rows.Single(row => row.Name == "0.txt");
+            var panel = commander.Left;
+            Check(await panel.NavigateAsync(root.FullName).WaitAsync(token), "The folder above the results did not open.");
+            var holder = panel.Rows.Single(row => row.Name == "open1");
+            panel.SetMarksAndFocus([holder], holder);
+            ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await operations.DeleteAsync(panel).WaitAsync(token);
+            await ended.Task.WaitAsync(token);
+            Check(!Directory.Exists(folder), "The panel's Delete did not delete the folder of the results.");
+            await WaitUntilAsync(() => below.IsTaken, token);
         }
         finally
         {

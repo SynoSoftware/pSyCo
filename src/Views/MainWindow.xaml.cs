@@ -106,7 +106,7 @@ public sealed partial class MainWindow : Window
                             ChecksumWindow.Open(activity, file, tab, this, expected);
                     }),
                 CopyToSameFolder = _operations.CopyToSameFolderAsync,
-                CreateShortcuts = tab => shell.CreateShortcutsAsync(tab, _operations.OtherFolder(tab), _dialogs.EditShortcutsAsync),
+                CreateShortcuts = tab => shell.CreateShortcutsAsync(tab, commander.DefaultDestination, _dialogs.EditShortcutsAsync),
                 ViewArchiveFiles = (archive, files, index) =>
                     ViewerWindow.Open(files, index, this, new ViewedArchive(archive, viewFolder)),
                 Unpack = _operations.UnpackAsync,
@@ -250,10 +250,8 @@ public sealed partial class MainWindow : Window
         }
 
         var commander = _model.Commander;
-        var active = commander.ActiveTab;
-        var other = ReferenceEquals(active, commander.Left) ? commander.Right : commander.Left;
         var model = new Synchronize(_operations.CompareTreesAsync, _operations.SynchronizeAsync,
-            active.HasFolder ? new FolderReference(active.Path) : null, other.HasFolder ? other.Path : string.Empty);
+            commander.ActiveDiskFolder, commander.DefaultDestination);
         var window = new SynchronizeWindow(model);
         ToolWindow.FollowTheme(window, this);
         ToolWindow.Place(window, this, 1100, 700);

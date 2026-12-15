@@ -63,6 +63,7 @@ static class PanelSearchChecks
             root.Delete(recursive: true);
         }
         await CheckResultOperationsAsync();
+        await CheckOtherPanelTakesAsync();
         await CheckBranchViewAsync();
         await CheckDuplicatesAsync();
     }
@@ -226,46 +227,136 @@ static class PanelSearchChecks
         bool HoldOwnFiles() => tab.Rows.Where(row => row.Location.Length == 0).All(row =>
             File.Exists(Path.Join(row.Folder, row.Name)) && new FileInfo(Path.Join(row.Folder, row.Name)).Length == row.Entry.Size);
 
-        int IndexOf(EntryRow row)
+        int IndexOf(EntryRow row) => PanelSearchChecks.IndexOf(tab, row);
+
+        Task RowsChange(Func<bool> condition) => PanelSearchChecks.RowsChange(tab, condition);
+
+        Task RunAsync(Func<Task> request) => PanelSearchChecks.RunAsync(operations, request, deadline.Token);
+    }
+
+    /// <summary>
+    /// A Delete started from the other panel takes the rows of Find in folder: a deleted file's row and the rows below a
+    /// deleted folder leave the list, and a row whose file the Delete could not remove comes back in its place.
+    /// </summary>
+    private static async Task CheckOtherPanelTakesAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-PanelTakes-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var work = root.CreateSubdirectory("work");
+        var old = work.CreateSubdirectory("Old");
+        var oldInner = old.CreateSubdirectory("Inner");
+        var kept = work.CreateSubdirectory("Kept");
+        var keptInner = kept.CreateSubdirectory("Inner");
+        File.WriteAllText(Path.Join(work.FullName, "note1.txt"), "1");
+        File.WriteAllText(Path.Join(work.FullName, "note2.txt"), "2");
+        File.WriteAllText(Path.Join(oldInner.FullName, "note3.txt"), "3");
+        File.WriteAllText(Path.Join(oldInner.FullName, "note4.txt"), "4");
+        File.WriteAllText(Path.Join(keptInner.FullName, "note5.txt"), "5");
+        File.WriteAllText(Path.Join(keptInner.FullName, "note6.txt"), "6");
+
+        var commander = new Commander(TabChecks.Opened(work.FullName, work.FullName), new Engine(new Folders(index: null)));
+        var operations = new Operations(commander,
+            FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token),
+            _ => Task.FromResult(DeleteChoice.Delete), message => throw new InvalidOperationException(message));
+        commander.ObserveOperations(operations);
+        var tab = commander.Left;
+        var other = commander.Right;
+        try
         {
-            for (var index = 0; index < tab.Rows.Count; index++)
+            Check(await tab.NavigateAsync(work.FullName).WaitAsync(deadline.Token) &&
+                await other.NavigateAsync(work.FullName).WaitAsync(deadline.Token), "The panels' folder did not open.");
+            await tab.FindAsync("note").WaitAsync(deadline.Token);
+            Check(tab.Rows.Count == 6, "The search did not list the six notes below the folder.");
+
+            await DeleteInOtherAsync("note1.txt");
+            Check(tab.Rows.Count == 5 && !tab.Rows.Any(row => row.Name == "note1.txt"),
+                "A Delete from the other panel left the deleted file's row in the search.");
+
+            var locked = tab.Rows.Single(row => row.Name == "note2.txt");
+            var place = IndexOf(tab, locked);
+            var returned = RowsChange(tab, () => tab.Rows.Contains(locked));
+            using (File.Open(Path.Join(work.FullName, "note2.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                if (ReferenceEquals(tab.Rows[index], row))
-                    return index;
+                await DeleteInOtherAsync("note2.txt");
+                await returned.WaitAsync(deadline.Token);
             }
-            return -1;
+            Check(IndexOf(tab, locked) == place && tab.Rows.Count == 5,
+                "A row whose Delete from the other panel failed did not come back in its place.");
+
+            // The other panel's folder holds no row of the search, only the folders above the rows.
+            Check(await other.NavigateAsync(old.FullName).WaitAsync(deadline.Token), "The folder of the deleted folder did not open.");
+            await DeleteInOtherAsync("Inner");
+            Check(tab.Rows.Count == 3 && !tab.Rows.Any(row => row.Name is "note3.txt" or "note4.txt"),
+                "A Delete of a folder left the rows below it in the search.");
+
+            Check(await other.NavigateAsync(kept.FullName).WaitAsync(deadline.Token), "The kept folder did not open.");
+            var lockedBelow = tab.Rows.Single(row => row.Name == "note5.txt");
+            returned = RowsChange(tab, () => tab.Rows.Contains(lockedBelow));
+            using (File.Open(Path.Join(keptInner.FullName, "note5.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await DeleteInOtherAsync("Inner");
+                await returned.WaitAsync(deadline.Token);
+            }
+            Check(!File.Exists(Path.Join(keptInner.FullName, "note6.txt")) && tab.Rows.Count == 2 &&
+                !tab.Rows.Any(row => row.Name == "note6.txt"),
+                "A Delete of a folder with a locked file below it did not return only the locked file's row.");
+        }
+        finally
+        {
+            await operations.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            tab.Close();
+            other.Close();
+            root.Delete(recursive: true);
         }
 
-        // Completes when the tab publishes rows for which the condition holds.
-        Task RowsChange(Func<bool> condition)
+        Task DeleteInOtherAsync(string name)
         {
-            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            tab.PropertyChanged += OnChanged;
-            return changed.Task;
-
-            void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
-            {
-                if (args.PropertyName != nameof(Tab.Rows) || !condition())
-                    return;
-                tab.PropertyChanged -= OnChanged;
-                changed.TrySetResult();
-            }
+            var row = other.Rows.Single(row => row.Name == name);
+            other.SetMarksAndFocus([row], row);
+            return RunAsync(operations, () => operations.DeleteAsync(other), deadline.Token);
         }
+    }
 
-        async Task RunAsync(Func<Task> request)
+    private static int IndexOf(Tab tab, EntryRow row)
+    {
+        for (var index = 0; index < tab.Rows.Count; index++)
         {
-            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnEnded(OperationFolders _) => ended.TrySetResult();
-            operations.Ended += OnEnded;
-            try
-            {
-                await request().WaitAsync(deadline.Token);
-                await ended.Task.WaitAsync(deadline.Token);
-            }
-            finally
-            {
-                operations.Ended -= OnEnded;
-            }
+            if (ReferenceEquals(tab.Rows[index], row))
+                return index;
+        }
+        return -1;
+    }
+
+    /// <summary>Completes when the tab publishes rows for which the condition holds.</summary>
+    private static Task RowsChange(Tab tab, Func<bool> condition)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tab.PropertyChanged += OnChanged;
+        return changed.Task;
+
+        void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName != nameof(Tab.Rows) || !condition())
+                return;
+            tab.PropertyChanged -= OnChanged;
+            changed.TrySetResult();
+        }
+    }
+
+    /// <summary>Starts the request and completes when an operation ends.</summary>
+    private static async Task RunAsync(Operations operations, Func<Task> request, CancellationToken token)
+    {
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnEnded(OperationFolders _) => ended.TrySetResult();
+        operations.Ended += OnEnded;
+        try
+        {
+            await request().WaitAsync(token);
+            await ended.Task.WaitAsync(token);
+        }
+        finally
+        {
+            operations.Ended -= OnEnded;
         }
     }
 
