@@ -420,13 +420,13 @@ static class PanelSearchChecks
             "A panel's columns did not survive a restart.");
 
         var path = Path.Join(directory, "view-state.json");
-        await File.WriteAllTextAsync(path, $$"""{"activeSide":"Right","leftFolder":"{{encoded}}","leftSort":{"column":"Size","descending":true}}""");
+        await File.WriteAllTextAsync(path, $$$"""{"activeSide":"Right","leftFolder":"{{{encoded}}}","leftSort":{"column":"Size","descending":true}}""");
         var older = await store.LoadAsync();
         Check(older.Error is null && older.State.Left.Tabs.Tabs[0].Columns is null && older.State.ActiveSide == Side.Right &&
             older.State.Left.Tabs.Tabs[0].Sort == new EntrySort(EntryColumn.Size, Descending: true),
             "A view state saved before panels kept their columns did not load.");
 
-        await File.WriteAllTextAsync(path, $$"""{"leftFolder":"{{encoded}}","leftColumns":{"order":["Name",7,"Size"],"shown":{"Size":"yes","Attributes":true}}}""");
+        await File.WriteAllTextAsync(path, $$$$"""{"leftFolder":"{{{{encoded}}}}","leftColumns":{"order":["Name",7,"Size"],"shown":{"Size":"yes","Attributes":true}}}""");
         var damaged = (await store.LoadAsync()).State.Left.Tabs.Tabs[0].Columns;
         Check(damaged is { } kept && kept.Order.SequenceEqual(["Name", "Size"]) && kept.Shown.Count == 1 && kept.Shown["Attributes"],
             "One unreadable column name discarded the panel's other columns.");

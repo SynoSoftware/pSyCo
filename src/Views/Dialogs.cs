@@ -327,18 +327,18 @@ internal sealed partial class Dialogs(FrameworkElement host)
         if (overlaps.Transfers is not [var transfer])
             return Strings.Format("delete", "used_by_transfers", overlaps.SelectedEntries, overlaps.Transfers.Length);
 
-        var key = (transfer.Kind, transfer.Interrupted.HasValue) switch
+        var (entries, destination) = (transfer.SelectedEntries, transfer.Destination);
+        return (transfer.Kind, transfer.Interrupted.HasValue) switch
         {
-            (FileOperationKind.Copy, false) => "queued_copy",
-            (FileOperationKind.Move, false) => "queued_move",
-            (FileOperationKind.Mirror, false) => "queued_mirror",
-            (_, false) => "queued_sync",
-            (FileOperationKind.Copy, true) => "interrupted_copy",
-            (FileOperationKind.Move, true) => "interrupted_move",
-            (FileOperationKind.Mirror, true) => "interrupted_mirror",
-            (_, true) => "interrupted_sync"
+            (FileOperationKind.Copy, false) => Strings.Format("delete", "queued_copy", entries, destination),
+            (FileOperationKind.Move, false) => Strings.Format("delete", "queued_move", entries, destination),
+            (FileOperationKind.Mirror, false) => Strings.Format("delete", "queued_mirror", entries, destination),
+            (_, false) => Strings.Format("delete", "queued_sync", entries, destination),
+            (FileOperationKind.Copy, true) => Strings.Format("delete", "interrupted_copy", entries, destination),
+            (FileOperationKind.Move, true) => Strings.Format("delete", "interrupted_move", entries, destination),
+            (FileOperationKind.Mirror, true) => Strings.Format("delete", "interrupted_mirror", entries, destination),
+            (_, true) => Strings.Format("delete", "interrupted_sync", entries, destination)
         };
-        return Strings.Format("delete", key, transfer.SelectedEntries, transfer.Destination);
     }
 
     /// <returns>The protected kinds among <paramref name="attributes"/> as words, such as "read-only and hidden".</returns>

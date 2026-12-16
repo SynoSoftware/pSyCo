@@ -18,7 +18,8 @@ static class CommandAvailabilityChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
         var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null),
-            _ => Task.CompletedTask, (_, _) => Task.CompletedTask);
+            _ => Task.CompletedTask, (_, _) => Task.CompletedTask,
+            actions: new CommandActions { RequestFilterMask = _ => Task.FromResult<NameMask?>(null) });
         var commands = window.Commands.All;
         var announced = commands.ToDictionary(command => command, _ => 0);
         foreach (var command in commands)
