@@ -16,7 +16,7 @@ static class SeparateTreeChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
         var commander = new Commander(new ViewState { ActiveSide = Side.Left }, new Engine(new Folders(index: null)));
-        var separate = new SeparateTree(new Folders(index: null), () => commander.ShowHiddenFiles);
+        var separate = commander.FolderTree;
         try
         {
             var first = Directory.CreateDirectory(Path.Join(root.FullName, "first")).FullName;
@@ -27,7 +27,9 @@ static class SeparateTreeChecks
 
             commander.ToggleSeparateTree();
             Check(commander.Cover == PanelCover.FolderTree, "The folder tree did not open.");
+            await WaitUntilAsync(() => SamePath(separate.Selected?.Path, root.FullName), token);
             commander.ToggleQuickView();
+            Check(separate.Tree is null, "The folder tree kept following the panel after Quick View took its place.");
             Check(commander.Cover == PanelCover.QuickView, "Quick View did not take the tree's place.");
             commander.ToggleSeparateTree();
             Check(commander.Cover == PanelCover.FolderTree, "The tree did not take Quick View's place.");
@@ -45,7 +47,7 @@ static class SeparateTreeChecks
             Check(commander.Cover == PanelCover.FolderTree && commander.ActiveTab == tab && !other.IsActive,
                 "Folder tree in this panel did not cover the active panel and make the other one active.");
 
-            separate.Follow(tab);
+            // Ctrl+F8 made the tab active again, so the tree follows it.
             await WaitUntilAsync(() => SamePath(separate.Selected?.Path, root.FullName), token);
             await tab.NavigateAsync(deep).WaitAsync(token);
             await WaitUntilAsync(() => SamePath(separate.Selected?.Path, deep), token);
@@ -56,7 +58,7 @@ static class SeparateTreeChecks
             var tree = separate.Tree!;
             var firstNode = await FindAsync(tree, first, token);
             separate.Choose(firstNode, rest: true);
-            separate.Follow(null);
+            commander.CloseCover();
             await Task.Delay(SeparateTree.RestDelay * 3, token);
             Check(SamePath(tab.Path, deep) && separate.Tree is null,
                 "Closing the tree did not cancel the panel move the person's selection waited for.");
@@ -65,7 +67,6 @@ static class SeparateTreeChecks
         }
         finally
         {
-            separate.Follow(null);
             commander.Close();
             root.Delete(recursive: true);
         }
@@ -83,7 +84,7 @@ static class SeparateTreeChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var token = deadline.Token;
         var commander = new Commander(new ViewState { ActiveSide = Side.Left }, new Engine(new Folders(index: null)));
-        var separate = new SeparateTree(new Folders(index: null), () => commander.ShowHiddenFiles);
+        var separate = commander.FolderTree;
         Task Refuse(string message) => throw new InvalidOperationException(message);
         try
         {
@@ -91,7 +92,7 @@ static class SeparateTreeChecks
             var renamed = Path.Join(root.FullName, "new");
             var tab = commander.ActiveTab;
             Check(await tab.NavigateAsync(old).WaitAsync(token), "The fixture folder did not open.");
-            separate.Follow(tab);
+            commander.ToggleSeparateTree();
             await WaitUntilAsync(() => SamePath(separate.Selected?.Path, old), token);
 
             string? offered = null;
@@ -138,7 +139,6 @@ static class SeparateTreeChecks
         }
         finally
         {
-            separate.Follow(null);
             commander.Close();
             root.Delete(recursive: true);
         }
