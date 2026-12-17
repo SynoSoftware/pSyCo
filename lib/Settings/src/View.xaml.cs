@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using SystemTask = System.Threading.Tasks.Task;
 
@@ -31,10 +30,29 @@ public sealed partial class View : UserControl
     {
         InitializeComponent();
         Advanced.Icon = Icon(Segoe.Square, 24);
-        AutomationProperties.SetItemStatus(Advanced, "Off");
+        ApplyText();
         PageHost.SizeChanged += Controls.Motion.Clip;
         Loaded += (_, _) => Attach();
         Unloaded += (_, _) => Detach();
+    }
+
+    /// <summary>The component's own text. Set it before <see cref="Configure"/>, which builds the rows with it.</summary>
+    public Strings Strings
+    {
+        get;
+        set
+        {
+            field = value;
+            ApplyText();
+        }
+    } = Strings.English;
+
+    private void ApplyText()
+    {
+        Search.PlaceholderText = Strings.FindSetting;
+        AdvancedLabel.Text = Strings.AdvancedMode;
+        AutomationProperties.SetName(Advanced, Strings.AdvancedMode);
+        AutomationProperties.SetItemStatus(Advanced, _advanced ? Strings.On : Strings.Off);
     }
 
     public void Configure(Catalog catalog, IReadOnlyDictionary<string, Func<FrameworkElement>>? tasks = null)
@@ -174,7 +192,7 @@ public sealed partial class View : UserControl
                     var title = Heading(expander.Title);
                     title.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
                     heading.Children.Add(title);
-                    var detail = new TextBlock { FontSize = 14, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"], TextTrimming = TextTrimming.CharacterEllipsis };
+                    var detail = new TextBlock { Style = (Style)Resources["Detail"] };
                     heading.Children.Add(detail);
                     var subject = Subject(expander.Icon, heading);
                     subject.MinHeight = 68;
@@ -207,7 +225,7 @@ public sealed partial class View : UserControl
                     surface = Card(taskLayout);
                     break;
                 case ITransaction transaction:
-                    var summary = new TextBlock { FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis };
+                    var summary = new TextBlock { Style = (Style)Application.Current.Resources["BodyTextBlockStyle"], TextWrapping = TextWrapping.NoWrap };
                     var transactionHeading = new StackPanel { Spacing = 4 };
                     transactionHeading.Children.Add(Heading(transaction.Title));
                     transactionHeading.Children.Add(summary);
@@ -215,7 +233,7 @@ public sealed partial class View : UserControl
                     transactionLayout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
                     transactionLayout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                     transactionLayout.Children.Add(Subject(transaction.Icon, transactionHeading));
-                    var edit = RowView.Button("Edit", Segoe.Pencil, "Edit " + transaction.Title.ToLowerInvariant() + ".");
+                    var edit = RowView.Button(Strings.Edit, Segoe.Pencil, Strings.EditTip(transaction.Title));
                     AutomationProperties.SetAutomationId(edit, block.Key + ".edit");
                     edit.Click += async (_, _) => await Edit(transaction);
                     Grid.SetColumn(edit, 1);
@@ -255,10 +273,10 @@ public sealed partial class View : UserControl
             Border? separator = null;
             if (panel.Children.Count > 0)
             {
-                separator = new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
+                separator = new Border { Style = (Style)Resources["Divider"] };
                 panel.Children.Add(separator);
             }
-            var view = new RowView(row, icon);
+            var view = new RowView(row, Strings, icon);
             _rows.Add(view);
             panel.Children.Add(view);
             entries.Add((row, view, separator));
@@ -282,7 +300,11 @@ public sealed partial class View : UserControl
 
     private static TextBlock Heading(string text)
     {
-        var heading = new TextBlock { Text = text, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var heading = new TextBlock
+        {
+            Text = text, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center
+        };
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         ToolTipService.SetToolTip(heading, text);
         return heading;
@@ -323,7 +345,7 @@ public sealed partial class View : UserControl
                 row.Commit();
         _advanced = show;
         ((FontIcon)Advanced.Icon).Glyph = show ? Segoe.SquareCheck : Segoe.Square;
-        AutomationProperties.SetItemStatus(Advanced, show ? "On" : "Off");
+        AutomationProperties.SetItemStatus(Advanced, show ? Strings.On : Strings.Off);
         UpdateDisclosure();
     }
 

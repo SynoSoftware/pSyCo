@@ -1,0 +1,23 @@
+{
+  "view": {
+    "find_setting": "Instelling zoeken",
+    "advanced_mode": "Geavanceerde modus"
+  },
+  "state": {
+    "on": "Aan",
+    "off": "Uit"
+  },
+  "row": {
+    "browse": "Bladeren",
+    "choose_folder": "Kies een map.",
+    "choose_file": "Kies een bestand.",
+    "whole_number": "Typ een geheel getal."
+  },
+  "dialog": {
+    "edit": "Bewerken",
+    "edit_tip": "“{0}” bewerken.",
+    "save": "Opslaan",
+    "cancel": "Annuleren",
+    "check_values": "Controleer de gemarkeerde waarden."
+  }
+}

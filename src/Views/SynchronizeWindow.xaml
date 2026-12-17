@@ -9,7 +9,7 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Padding="{StaticResource ContentInset}" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -23,7 +23,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="SourceBox" IsSpellCheckEnabled="False"
+            <TextBox x:Name="SourceBox" AutomationProperties.AutomationId="SynchronizeSourceBox" IsSpellCheckEnabled="False"
                      Header="{x:Bind Catalogue.Text.Get('synchronize', 'source'), Mode=OneWay}"
                      AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'source_key'), Mode=OneWay}"
                      ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'source_tip'), Mode=OneWay}" />
@@ -32,7 +32,7 @@
                                    Text="{x:Bind Catalogue.Text.Get('buttons', 'browse'), Mode=OneWay}"
                                    AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'browse_source'), Mode=OneWay}"
                                    ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'browse_source_tip'), Mode=OneWay}" />
-            <TextBox x:Name="DestinationBox" Grid.Column="2" IsSpellCheckEnabled="False"
+            <TextBox x:Name="DestinationBox" AutomationProperties.AutomationId="SynchronizeDestinationBox" Grid.Column="2" IsSpellCheckEnabled="False"
                      Header="{x:Bind Catalogue.Text.Get('synchronize', 'destination'), Mode=OneWay}"
                      AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'destination_key'), Mode=OneWay}"
                      ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'destination_tip'), Mode=OneWay}" />
@@ -48,17 +48,17 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                <CheckBox VerticalAlignment="Center"
+                <CheckBox VerticalAlignment="Center" AutomationProperties.AutomationId="SynchronizeMirror"
                           IsChecked="{x:Bind Model.Mirror, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'mirror'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'mirror_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'mirror_tip'), Mode=OneWay}" />
-                <CheckBox VerticalAlignment="Center"
+                <CheckBox VerticalAlignment="Center" AutomationProperties.AutomationId="SynchronizeByContent"
                           IsChecked="{x:Bind Model.ByContent, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'by_content'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'by_content_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'by_content_tip'), Mode=OneWay}" />
-                <CheckBox VerticalAlignment="Center"
+                <CheckBox VerticalAlignment="Center" AutomationProperties.AutomationId="SynchronizeIgnoreDate"
                           IsChecked="{x:Bind Model.IgnoreDate, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'ignore_date'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'ignore_date_key'), Mode=OneWay}"
@@ -86,7 +86,7 @@
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <table:Table x:Name="Differences" IsTabStop="True"
+            <table:Table x:Name="Differences" AutomationProperties.AutomationId="SynchronizeDifferences" IsTabStop="True"
                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'differences'), Mode=OneWay}">
                 <table:Table.Columns>
                     <table:Column x:Name="ActionColumn" Width="96" CanHide="False"
@@ -167,19 +167,19 @@
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" Spacing="8"
                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'show'), Mode=OneWay}">
-                <CheckBox IsChecked="{x:Bind Model.ShowSourceOnly, Mode=TwoWay}"
+                <CheckBox AutomationProperties.AutomationId="SynchronizeShowSourceOnly" IsChecked="{x:Bind Model.ShowSourceOnly, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only_tip'), Mode=OneWay}" />
-                <CheckBox IsChecked="{x:Bind Model.ShowChanged, Mode=TwoWay}"
+                <CheckBox AutomationProperties.AutomationId="SynchronizeShowChanged" IsChecked="{x:Bind Model.ShowChanged, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_changed_tip'), Mode=OneWay}" />
-                <CheckBox IsChecked="{x:Bind Model.ShowSame, Mode=TwoWay}"
+                <CheckBox AutomationProperties.AutomationId="SynchronizeShowSame" IsChecked="{x:Bind Model.ShowSame, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_same'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_same_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_same_tip'), Mode=OneWay}" />
-                <CheckBox IsChecked="{x:Bind Model.ShowDestinationOnly, Mode=TwoWay}"
+                <CheckBox AutomationProperties.AutomationId="SynchronizeShowDestinationOnly" IsChecked="{x:Bind Model.ShowDestinationOnly, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only_key'), Mode=OneWay}"
                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('synchronize', 'show_destination_only_tip'), Mode=OneWay}" />

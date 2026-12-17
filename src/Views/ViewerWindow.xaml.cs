@@ -81,6 +81,9 @@ public sealed partial class ViewerWindow : Window
         Strings.Changed += ApplyText;
 
         Model.PropertyChanged += OnModelChanged;
+        // A theme or High Contrast change gives the swatches new brushes, which the page then takes.
+        foreach (var swatch in new[] { FoundSwatch, FoundTextSwatch })
+            swatch.RegisterPropertyChangedCallback(Border.BackgroundProperty, (_, _) => RenderPage());
         Root.Loaded += OnLoaded;
         Root.PreviewKeyDown += OnKeyDown;
         Root.KeyUp += (_, args) => _sawF3Released |= args.Key == VirtualKey.F3;
@@ -544,16 +547,11 @@ public sealed partial class ViewerWindow : Window
     private void RenderPage()
     {
         Page.Text = Model.PageText;
-        // A new highlighter each time, because the text block draws ranges when a highlighter is
-        // added, and the brushes then follow a change of theme.
+        // A new highlighter each time, because the text block draws ranges when a highlighter is added.
         Page.TextHighlighters.Clear();
         if (Model.Highlights.Count > 0)
         {
-            var highlighter = new TextHighlighter
-            {
-                Background = (Brush)Application.Current.Resources["TextControlSelectionHighlightColor"],
-                Foreground = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"],
-            };
+            var highlighter = new TextHighlighter { Background = FoundSwatch.Background, Foreground = FoundTextSwatch.Background };
             foreach (var span in Model.Highlights)
                 highlighter.Ranges.Add(new TextRange { StartIndex = span.Start, Length = span.Length });
             Page.TextHighlighters.Add(highlighter);

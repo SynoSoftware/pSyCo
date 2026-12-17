@@ -47,7 +47,7 @@ type system enforces one commit policy for every application.
 
 | Place | Authority |
 | --- | --- |
-| `lib/Settings/src` | Definition types, renderer, input lifecycle, dialog mechanics, shared styles and catalog validation |
+| `lib/Settings/src` | Definition types, renderer, input lifecycle, dialog mechanics, shared styles, catalog validation and its own text, such as Save and Cancel, in `Resources/<tag>.json`; the host loads it with `Strings.Load` and sets `View.Strings` before `Configure` |
 | Host's settings catalog | Category order, task grouping, localized labels, meaningful icons/artwork, descriptions, fields and references to tasks |
 | Host's typed bindings | Confirmed values, valid ranges/choices, availability reasons and calls to the actual setting owner |
 | Host's persistence owner | Where and how accepted preferences are stored; migrations and failure handling |

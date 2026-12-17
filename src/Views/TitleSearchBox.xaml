@@ -22,7 +22,7 @@
             <Border x:Name="Surface" Padding="0,4" BorderThickness="1" CornerRadius="{ThemeResource OverlayCornerRadius}"
                     Background="{ThemeResource FlyoutPresenterBackground}" BorderBrush="{ThemeResource FlyoutBorderThemeBrush}">
                 <!-- The box keeps the keyboard, also while the person presses a row. -->
-                <ListView x:Name="Rows" IsItemClickEnabled="True" IsTabStop="False" AllowFocusOnInteraction="False"
+                <ListView x:Name="Rows" AutomationProperties.AutomationId="TitleSearchRows" IsItemClickEnabled="True" IsTabStop="False" AllowFocusOnInteraction="False"
                           ItemsSource="{x:Bind Sections.View, Mode=OneWay}" ItemContainerTransitions="{x:Null}"
                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('title_search', 'placeholder'), Mode=OneWay}">
                     <ListView.ItemsPanel>

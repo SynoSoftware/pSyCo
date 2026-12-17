@@ -66,6 +66,9 @@ public sealed partial class CompareWindow : Window
         Strings.Changed += ApplyText;
 
         Model.PropertyChanged += OnModelChanged;
+        // A theme or High Contrast change gives the swatches new brushes, which the page then takes.
+        foreach (var swatch in new[] { DifferenceSwatch, OutlineSwatch, MarkSwatch, MarkTextSwatch, FoundSwatch, FoundTextSwatch })
+            swatch.RegisterPropertyChangedCallback(Border.BackgroundProperty, (_, _) => RenderPage());
         Root.Loaded += OnLoaded;
         Root.PreviewKeyDown += OnKeyDown;
         LeftDocument.SizeChanged += (_, _) => ResizeDocument();
@@ -290,16 +293,15 @@ public sealed partial class CompareWindow : Window
         IReadOnlyList<int> differing, IReadOnlyList<int> chosen)
     {
         text.Text = page;
-        // New highlighters each time, because the text block draws ranges when a highlighter is
-        // added, and the brushes then follow a change of theme.
+        // New highlighters each time, because the text block draws ranges when a highlighter is added.
         text.TextHighlighters.Clear();
-        AddHighlighter(marks, "SystemFillColorCriticalBackgroundBrush", "SystemFillColorCriticalBrush");
+        AddHighlighter(marks, MarkSwatch, MarkTextSwatch);
         // The found text shows as the Viewer shows it, as a selection.
-        AddHighlighter(found, "TextControlSelectionHighlightColor", "TextOnAccentFillColorPrimaryBrush");
+        AddHighlighter(found, FoundSwatch, FoundTextSwatch);
 
         // A text block colours characters, not a whole row, so a band behind the side marks each row that differs.
         rows.Children.Clear();
-        var fill = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+        var fill = DifferenceSwatch.Background;
         var top = LeftDocument.Padding.Top;
         foreach (var row in differing)
         {
@@ -312,7 +314,7 @@ public sealed partial class CompareWindow : Window
             });
         }
         // A dashed outline marks a line that Resync chose or paired; the caret's outline is solid.
-        var stroke = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var stroke = OutlineSwatch.Background;
         foreach (var row in chosen)
         {
             rows.Children.Add(new Rectangle
@@ -326,15 +328,11 @@ public sealed partial class CompareWindow : Window
             });
         }
 
-        void AddHighlighter(IReadOnlyList<ViewerSpan> spans, string background, string foreground)
+        void AddHighlighter(IReadOnlyList<ViewerSpan> spans, Border background, Border foreground)
         {
             if (spans.Count == 0)
                 return;
-            var highlighter = new TextHighlighter
-            {
-                Background = (Brush)Application.Current.Resources[background],
-                Foreground = (Brush)Application.Current.Resources[foreground],
-            };
+            var highlighter = new TextHighlighter { Background = background.Background, Foreground = foreground.Background };
             foreach (var span in spans)
                 highlighter.Ranges.Add(new TextRange { StartIndex = span.Start, Length = span.Length });
             text.TextHighlighters.Add(highlighter);
@@ -345,7 +343,7 @@ public sealed partial class CompareWindow : Window
     private void RenderCaret()
     {
         var row = Model.CaretPageRow;
-        var stroke = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var stroke = OutlineSwatch.Background;
         foreach (var (caret, side) in new[] { (_leftCaret, CompareSide.Left), (_rightCaret, CompareSide.Right) })
         {
             caret.Stroke = stroke;

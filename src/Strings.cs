@@ -37,6 +37,7 @@ internal static partial class Strings
     private static readonly Messages _english = Messages.Load(English);
     private static Messages _current = _english;
     private static Syno.TableView.Strings? _table;
+    private static Syno.Settings.Strings? _settings;
 
     [ThreadStatic]
     private static bool t_inEnglish;
@@ -60,6 +61,22 @@ internal static partial class Strings
         catch (CultureNotFoundException)
         {
             return Syno.TableView.Strings.Load(English);
+        }
+    }
+
+    /// <summary>The Settings component's own text, such as Save and Cancel, in the same language; the Settings page takes it.</summary>
+    internal static Syno.Settings.Strings Settings => _settings ??= LoadSettings();
+
+    // As for the table: a tag .NET does not know reads English.
+    private static Syno.Settings.Strings LoadSettings()
+    {
+        try
+        {
+            return Syno.Settings.Strings.Load(Language);
+        }
+        catch (CultureNotFoundException)
+        {
+            return Syno.Settings.Strings.Load(English);
         }
     }
 
@@ -109,6 +126,7 @@ internal static partial class Strings
             return;
         _current = Messages.Load(language);
         _table = null;
+        _settings = null;
         Changed?.Invoke();
     }
 

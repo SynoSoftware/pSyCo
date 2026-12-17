@@ -157,6 +157,7 @@ public sealed partial class MainWindow
         if (shown && _settingsLanguage != Strings.Language)
         {
             var created = _settingsView ?? new SettingsView();
+            created.Strings = Strings.Settings;
             created.Configure(_settings.Build(), _settings.Tasks);
             _settingsLanguage = Strings.Language;
             if (_settingsView is null)

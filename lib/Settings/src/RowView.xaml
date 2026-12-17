@@ -15,10 +15,10 @@
         <FontIcon x:Name="Identity" FontSize="20" VerticalAlignment="Center"
                   Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw" />
         <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-            <TextBlock x:Name="Label" TextTrimming="CharacterEllipsis" FontSize="14" />
-            <TextBlock x:Name="Description" TextTrimming="CharacterEllipsis" FontSize="14"
+            <TextBlock x:Name="Label" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="NoWrap" />
+            <TextBlock x:Name="Description" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="NoWrap"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-            <TextBlock x:Name="Issue" TextTrimming="CharacterEllipsis" FontSize="14"
+            <TextBlock x:Name="Issue" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="NoWrap"
                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"
                        AutomationProperties.LiveSetting="Polite" />
         </StackPanel>

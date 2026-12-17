@@ -67,7 +67,7 @@
             <MenuBarItem x:Name="EncodingMenu" Title="{x:Bind Catalogue.Text.Get('viewer', 'encoding'), Mode=OneWay}"
                          AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'encoding_key'), Mode=OneWay}" />
         </MenuBar>
-        <Grid Grid.Row="1" Padding="10,0,10,8" RowSpacing="8">
+        <Grid Grid.Row="1" Padding="12,0,12,8" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -83,7 +83,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="FindBox" IsSpellCheckEnabled="False"
+                <TextBox x:Name="FindBox" AutomationProperties.AutomationId="ViewerFindBox" IsSpellCheckEnabled="False"
                          PlaceholderText="{x:Bind Catalogue.Text.Get('viewer', 'find'), Mode=OneWay}"
                          Text="{x:Bind Model.FindText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'find'), Mode=OneWay}" />
@@ -95,17 +95,17 @@
                                        Glyph="{x:Bind icons:Segoe.ArrowDown, Mode=OneTime}"
                                        Text="{x:Bind Catalogue.Text.Get('buttons', 'next'), Mode=OneWay}"
                                        AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'find_next'), Mode=OneWay}" />
-                <CheckBox Grid.Column="3" VerticalAlignment="Center"
+                <CheckBox Grid.Column="3" VerticalAlignment="Center" AutomationProperties.AutomationId="ViewerMatchCase"
                           Content="{x:Bind Catalogue.Text.Get('viewer', 'match_case'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'match_case_key'), Mode=OneWay}"
                           IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
                           IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
-                <CheckBox Grid.Column="4" VerticalAlignment="Center"
+                <CheckBox Grid.Column="4" VerticalAlignment="Center" AutomationProperties.AutomationId="ViewerWholeWords"
                           Content="{x:Bind Catalogue.Text.Get('viewer', 'whole_words'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'whole_words_key'), Mode=OneWay}"
                           IsChecked="{x:Bind Model.WholeWords, Mode=TwoWay}"
                           IsEnabled="{x:Bind Model.CanUseTextOptions, Mode=OneWay}" />
-                <CheckBox Grid.Column="5" VerticalAlignment="Center"
+                <CheckBox Grid.Column="5" VerticalAlignment="Center" AutomationProperties.AutomationId="ViewerHexBytes"
                           Content="{x:Bind Catalogue.Text.Get('viewer', 'hex_bytes'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('viewer', 'hex_bytes_key'), Mode=OneWay}"
                           IsChecked="{x:Bind Model.HexBytes, Mode=TwoWay}"
@@ -121,7 +121,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="GoToBox" Width="280" IsSpellCheckEnabled="False"
+                <TextBox x:Name="GoToBox" AutomationProperties.AutomationId="ViewerGoToBox" Width="280" IsSpellCheckEnabled="False"
                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'go_to'), Mode=OneWay}"
                          ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('viewer', 'go_to_tip'), Mode=OneWay}" />
                 <controls:ActionButton x:Name="CloseGoToButton" Grid.Column="1" IconOnly="True"
@@ -141,7 +141,7 @@
                     <ScrollViewer x:Name="Document" IsTabStop="True" UseSystemFocusVisuals="True"
                                   VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
-                                  ZoomMode="Disabled" Padding="10,8" Background="Transparent"
+                                  ZoomMode="Disabled" Padding="{StaticResource ContentInset}" Background="Transparent"
                                   Visibility="{x:Bind Model.ShowsPage, Mode=OneWay}"
                                   AutomationProperties.Name="{x:Bind Model.Name, Mode=OneWay}">
                         <TextBlock x:Name="Page" Style="{StaticResource IdentifierTextStyle}"
@@ -210,5 +210,10 @@
                            AutomationProperties.Name="{x:Bind Catalogue.Text.Get('viewer', 'position'), Mode=OneWay}" />
             </Grid>
         </Grid>
+        <!-- The brushes the code draws with. WinUI gives a theme brush for this window's theme only to an element. -->
+        <StackPanel Visibility="Collapsed">
+            <Border x:Name="FoundSwatch" Background="{ThemeResource TextControlSelectionHighlightColor}" />
+            <Border x:Name="FoundTextSwatch" Background="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+        </StackPanel>
     </Grid>
 </Window>

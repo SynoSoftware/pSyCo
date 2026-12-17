@@ -33,6 +33,10 @@
   <Thickness x:Key="ContentDialogPadding">16</Thickness>
   <x:Double x:Key="ContentDialogButtonMinWidth">120</x:Double>
 
+  <!-- The gap between the edge of a page, a pane or a text document and its
+       content. Insets given side by side, such as a bottom row's, use its 12. -->
+  <Thickness x:Key="ContentInset">12,8</Thickness>
+
   <!-- Every icon takes its size from its role. An icon before one line of
        text is larger than the text, and one icon before two lines is their
        badge: the two line heights added, rounded down to a Fluent icon size

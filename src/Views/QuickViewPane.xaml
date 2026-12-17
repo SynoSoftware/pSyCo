@@ -11,7 +11,7 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Border MinHeight="32" Padding="10,0" BorderThickness="1"
+        <Border MinHeight="32" Padding="12,0" BorderThickness="1"
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource ControlFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
@@ -54,7 +54,7 @@
                 </Grid.ColumnDefinitions>
                 <!-- A host's own acts on the shown entry, top right beside the facts, as the Search inspector's
                      prototype has them; Quick View has none, and a collapsed row takes no width. -->
-                <controls:ButtonRow x:Name="Actions" Grid.Column="2" Grid.RowSpan="2" Margin="0,8,10,0"
+                <controls:ButtonRow x:Name="Actions" Grid.Column="2" Grid.RowSpan="2" Margin="0,8,12,0"
                                     VerticalAlignment="Top" Visibility="Collapsed">
                     <controls:ActionButton x:Name="OpenEntryButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
                                            Text="{x:Bind Catalogue.Text.Get('search', 'open'), Mode=OneWay}"
@@ -68,7 +68,7 @@
                 </controls:ButtonRow>
                 <Grid x:Name="Stage">
                     <!-- The code names the page: a file's first page, or the names of the marked entries. -->
-                    <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="10,8" IsTabStop="True"
+                    <ScrollViewer x:Name="PageScroller" Visibility="Collapsed" Padding="{StaticResource ContentInset}" IsTabStop="True"
                                   HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
                         <TextBlock x:Name="PageText" Style="{StaticResource IdentifierTextStyle}"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
@@ -100,7 +100,7 @@
                 <ScrollViewer x:Name="DetailsScroller" Grid.Row="1" IsTabStop="False"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               BorderThickness="0,1,0,0" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}">
-                    <ItemsControl x:Name="Details" Margin="10,8" IsTabStop="False"
+                    <ItemsControl x:Name="Details" Margin="{StaticResource ContentInset}" IsTabStop="False"
                                   AutomationProperties.Name="{x:Bind Catalogue.Text.Get('quick_view', 'details'), Mode=OneWay}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="viewmodels:InspectorFact">

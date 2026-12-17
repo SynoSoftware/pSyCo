@@ -10,7 +10,7 @@
             </Grid>
         </ControlTemplate>
     </UserControl.Resources>
-    <Grid Padding="10,8" RowSpacing="8">
+    <Grid Padding="{StaticResource ContentInset}" RowSpacing="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -65,7 +65,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="WorkingFolder" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <StackPanel Grid.Column="1" Spacing="4">
-                <TextBox x:Name="CommandLine"
+                <TextBox x:Name="CommandLine" AutomationProperties.AutomationId="CommanderCommandLine"
                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('command_line', 'name'), Mode=OneWay}"
                          AccessKey="{x:Bind Catalogue.Text.Get('command_line', 'name_key'), Mode=OneWay}" />
                 <TextBlock x:Name="CommandLineMessage" Visibility="Collapsed" TextWrapping="Wrap"

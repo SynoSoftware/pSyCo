@@ -10,7 +10,7 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Padding="10,8" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" Padding="{StaticResource ContentInset}" RowSpacing="8" Background="{ThemeResource LayerFillColorDefaultBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -59,7 +59,7 @@
                 BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
-            <table:Table x:Name="Results" IsTabStop="True"
+            <table:Table x:Name="Results" AutomationProperties.AutomationId="ChecksumResults" IsTabStop="True"
                          AutomationProperties.Name="{x:Bind Catalogue.Text.Get('checksum_results', 'list_name'), Mode=OneWay}">
                 <table:Table.Columns>
                     <table:Column x:Name="StateColumn"
@@ -123,7 +123,8 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <CheckBox Content="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only'), Mode=OneWay}"
+            <CheckBox AutomationProperties.AutomationId="ChecksumProblemsOnly"
+                      Content="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only'), Mode=OneWay}"
                       AccessKey="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_key'), Mode=OneWay}"
                       IsChecked="{x:Bind Model.ProblemsOnly, Mode=TwoWay}"
                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_tip'), Mode=OneWay}" />

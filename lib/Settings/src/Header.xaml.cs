@@ -34,12 +34,13 @@ public sealed partial class Header : UserControl
             var layout = new Grid { ColumnSpacing = 12 };
             layout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             layout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            // DetailStyle gives the icon the secondary brush of the current theme; the values set here win over the style's.
             var icon = new TextBlock
             {
+                Style = (Style)Resources["DetailStyle"],
                 FontFamily = Segoe.Font, Text = fact.Icon, FontSize = 24,
                 TextLineBounds = TextLineBounds.TrimToBaseline, IsTextScaleFactorEnabled = false,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
             layout.Children.Add(new Grid { Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center, Children = { icon } });

@@ -19,7 +19,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <DropDownButton x:Name="Locations"
+            <DropDownButton x:Name="Locations" AutomationProperties.AutomationId="FolderLocations"
                             ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('panel', 'locations_tip'), Mode=OneWay}">
                 <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" Glyph="{x:Bind icons:Segoe.HardDrive}" FontSize="16" />
                 <DropDownButton.Flyout>
@@ -40,7 +40,7 @@
                 </BreadcrumbBar>
                 <TextBlock x:Name="ResultsFolder" Visibility="Collapsed" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
-                <AutoSuggestBox x:Name="PathBox" Visibility="Collapsed" VerticalAlignment="Center" />
+                <AutoSuggestBox x:Name="PathBox" AutomationProperties.AutomationId="FolderPathBox" Visibility="Collapsed" VerticalAlignment="Center" />
             </Grid>
             <Border x:Name="PathDropHighlight" Grid.Column="1" Visibility="Collapsed" IsHitTestVisible="False"
                     BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
@@ -66,7 +66,7 @@
                         <TextBlock Text=".." />
                     </StackPanel>
                 </ContentControl>
-                <table:Table x:Name="Listing" Grid.Row="1" IsTabStop="True">
+                <table:Table x:Name="Listing" AutomationProperties.AutomationId="FolderListing" Grid.Row="1" IsTabStop="True">
                     <table:Table.Columns>
                         <!-- ApplyText sets each column's DisplayName from the catalogue. -->
                         <table:Column x:Name="NameColumn" Id="Name" Width="180" CanHide="False">

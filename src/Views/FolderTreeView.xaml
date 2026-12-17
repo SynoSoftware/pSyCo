@@ -20,7 +20,7 @@
             <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap"
                        Style="{StaticResource SecondaryTextStyle}" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
-        <table:Table x:Name="Tree" Grid.Row="1" SelectionMode="Single"
+        <table:Table x:Name="Tree" AutomationProperties.AutomationId="FolderTreeTree" Grid.Row="1" SelectionMode="Single"
                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('folder_tree', 'folders'), Mode=OneWay}">
             <table:Table.Columns>
                 <table:Column x:Name="NameColumn" Id="Name" Width="320" CanHide="False" CellAlignment="Stretch">

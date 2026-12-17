@@ -1,0 +1,23 @@
+{
+  "view": {
+    "find_setting": "Buscar una opción",
+    "advanced_mode": "Modo avanzado"
+  },
+  "state": {
+    "on": "Activado",
+    "off": "Desactivado"
+  },
+  "row": {
+    "browse": "Examinar",
+    "choose_folder": "Elige una carpeta.",
+    "choose_file": "Elige un archivo.",
+    "whole_number": "Escribe un número entero."
+  },
+  "dialog": {
+    "edit": "Editar",
+    "edit_tip": "Editar «{0}».",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "check_values": "Revisa los valores resaltados."
+  }
+}

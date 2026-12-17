@@ -26,7 +26,7 @@ public sealed partial class View
             var issue = new InfoBar { IsOpen = false, Severity = InfoBarSeverity.Error };
             foreach (var row in editor.Rows)
             {
-                var view = new RowView(row);
+                var view = new RowView(row, Strings);
                 rows.Add(view);
                 sources.Add(row.Source!);
                 panel.Children.Add(view);
@@ -36,9 +36,10 @@ public sealed partial class View
             var dialog = new ContentDialog
             {
                 XamlRoot = XamlRoot, Title = Subject(transaction.Icon, new TextBlock {
-                    Text = editor.Title, FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                    Text = editor.Title, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
+                    TextWrapping = TextWrapping.NoWrap
                 }), Content = panel,
-                PrimaryButtonText = "Save", CloseButtonText = "Cancel",
+                PrimaryButtonText = Strings.Save, CloseButtonText = Strings.Cancel,
                 DefaultButton = ContentDialogButton.Primary
             };
             dialog.Resources["ContentDialogMaxWidth"] = 760d;
@@ -56,7 +57,7 @@ public sealed partial class View
                     foreach (var row in rows)
                         valid &= row.Commit();
                     args.Cancel = !valid || !await editor.Save();
-                    issue.Message = editor.Error ?? "Check the highlighted values.";
+                    issue.Message = editor.Error ?? Strings.CheckValues;
                     issue.IsOpen = args.Cancel;
                 }
                 catch (Exception error)

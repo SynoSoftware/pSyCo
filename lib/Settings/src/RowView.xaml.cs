@@ -11,6 +11,7 @@ namespace Syno.Settings;
 internal sealed partial class RowView : UserControl
 {
     private readonly Row _row;
+    private readonly Strings _strings;
     private Control _editor = null!;
     private Action? _read;
     private Func<bool>? _commit;
@@ -21,10 +22,11 @@ internal sealed partial class RowView : UserControl
     private string? _invalid;
     internal string Key => _row.Key;
 
-    public RowView(Row row, string? icon = null)
+    public RowView(Row row, Strings strings, string? icon = null)
     {
         InitializeComponent();
         _row = row;
+        _strings = strings;
         Label.Text = row.Label;
         ToolTipService.SetToolTip(Label, row.Label);
         Description.Text = row.Description ?? "";
@@ -58,7 +60,7 @@ internal sealed partial class RowView : UserControl
                 _read = () =>
                 {
                     control.IsOn = toggle.Value.Current;
-                    state.Text = control.IsOn ? "On" : "Off";
+                    state.Text = control.IsOn ? _strings.On : _strings.Off;
                 };
                 control.Toggled += async (_, _) =>
                 {
@@ -80,7 +82,7 @@ internal sealed partial class RowView : UserControl
                 Input(() => number.Value.Current.ToString(CultureInfo.CurrentCulture), text =>
                 {
                     if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.CurrentCulture, out var value))
-                        return "Enter a whole number.";
+                        return _strings.WholeNumber;
                     _ = number.Value.Submit(value);
                     return number.Value.Error;
                 }, 120);
@@ -91,10 +93,10 @@ internal sealed partial class RowView : UserControl
                 Input(() => text.Value.Current, input => { _ = text.Value.Submit(input); return text.Value.Error; }, 240);
                 break;
             case Folder folder:
-                PathInput(folder.Value, folder.Browse, "Choose a folder.");
+                PathInput(folder.Value, folder.Browse, _strings.ChooseFolder);
                 break;
             case FilePath file:
-                PathInput(file.Value, file.Browse, "Choose a file.");
+                PathInput(file.Value, file.Browse, _strings.ChooseFile);
                 break;
             case Command command:
                 var button = Button(command.Caption, command.Icon, command.Tooltip!);
@@ -169,7 +171,7 @@ internal sealed partial class RowView : UserControl
     private void PathInput(Value<string> value, Func<System.Threading.Tasks.Task<string?>> browse, string tooltip)
     {
         Input(() => value.Current, input => { _ = value.Submit(input); return value.Error; }, 240);
-        var button = Button("Browse", Segoe.FolderOpen, tooltip);
+        var button = Button(_strings.Browse, Segoe.FolderOpen, tooltip);
         button.Click += async (_, _) =>
         {
             try

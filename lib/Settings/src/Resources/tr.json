@@ -1,0 +1,23 @@
+{
+  "view": {
+    "find_setting": "Ayar bul",
+    "advanced_mode": "Gelişmiş mod"
+  },
+  "state": {
+    "on": "Açık",
+    "off": "Kapalı"
+  },
+  "row": {
+    "browse": "Gözat",
+    "choose_folder": "Bir klasör seçin.",
+    "choose_file": "Bir dosya seçin.",
+    "whole_number": "Bir tam sayı girin."
+  },
+  "dialog": {
+    "edit": "Düzenle",
+    "edit_tip": "“{0}” öğesini düzenle.",
+    "save": "Kaydet",
+    "cancel": "İptal",
+    "check_values": "Vurgulanan değerleri kontrol edin."
+  }
+}

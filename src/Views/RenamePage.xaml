@@ -25,7 +25,7 @@
                                    AutomationProperties.HeadingLevel="Level1" />
                         <TextBlock Text="{x:Bind Model.Scope, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
                                    controls:Trimming.ShowsToolTip="True" />
-                        <ComboBox x:Name="SavedBox" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="SavedBox" AutomationProperties.AutomationId="RenameSavedBox" HorizontalAlignment="Stretch"
                                   Header="{x:Bind Catalogue.Text.Get('rename', 'saved'), Mode=OneWay}"
                                   AccessKey="{x:Bind Catalogue.Text.Get('rename', 'saved_key'), Mode=OneWay}"
                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'saved_tip'), Mode=OneWay}" />
@@ -50,7 +50,7 @@
                             <!-- Editable combo boxes list each box's last texts. The page feeds the model from
                                  their text boxes on each keystroke, because the combo box's Text changes only
                                  when the text is committed. -->
-                            <ComboBox x:Name="NameBox" IsEditable="True" IsTextSearchEnabled="False"
+                            <ComboBox x:Name="NameBox" AutomationProperties.AutomationId="RenameNameBox" IsEditable="True" IsTextSearchEnabled="False"
                                       HorizontalAlignment="Stretch"
                                       Header="{x:Bind Catalogue.Text.Get('rename', 'name'), Mode=OneWay}"
                                       AccessKey="{x:Bind Catalogue.Text.Get('rename', 'name_key'), Mode=OneWay}"
@@ -65,7 +65,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="ExtensionBox" IsEditable="True" IsTextSearchEnabled="False"
+                            <ComboBox x:Name="ExtensionBox" AutomationProperties.AutomationId="RenameExtensionBox" IsEditable="True" IsTextSearchEnabled="False"
                                       HorizontalAlignment="Stretch"
                                       Header="{x:Bind Catalogue.Text.Get('rename', 'extension'), Mode=OneWay}"
                                       AccessKey="{x:Bind Catalogue.Text.Get('rename', 'extension_key'), Mode=OneWay}"
@@ -86,7 +86,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="SearchBox" IsEditable="True" IsTextSearchEnabled="False"
+                            <ComboBox x:Name="SearchBox" AutomationProperties.AutomationId="RenameSearchBox" IsEditable="True" IsTextSearchEnabled="False"
                                       HorizontalAlignment="Stretch"
                                       Header="{x:Bind Catalogue.Text.Get('rename', 'search'), Mode=OneWay}"
                                       AccessKey="{x:Bind Catalogue.Text.Get('rename', 'search_key'), Mode=OneWay}"
@@ -96,7 +96,7 @@
                                                    Text="{x:Bind Catalogue.Text.Get('rename', 'regex_help'), Mode=OneWay}"
                                                    ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'regex_help_tip'), Mode=OneWay}" />
                         </Grid>
-                        <ComboBox x:Name="ReplaceBox" IsEditable="True" IsTextSearchEnabled="False"
+                        <ComboBox x:Name="ReplaceBox" AutomationProperties.AutomationId="RenameReplaceBox" IsEditable="True" IsTextSearchEnabled="False"
                                   HorizontalAlignment="Stretch"
                                   Header="{x:Bind Catalogue.Text.Get('rename', 'replace'), Mode=OneWay}"
                                   AccessKey="{x:Bind Catalogue.Text.Get('rename', 'replace_key'), Mode=OneWay}"
@@ -111,20 +111,20 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <CheckBox IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
+                            <CheckBox AutomationProperties.AutomationId="RenameMatchCase" IsChecked="{x:Bind Model.MatchCase, Mode=TwoWay}"
                                       Content="{x:Bind Catalogue.Text.Get('rename', 'match_case'), Mode=OneWay}"
                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'match_case_tip'), Mode=OneWay}" />
-                            <CheckBox Grid.Row="1" IsChecked="{x:Bind Model.FirstOnly, Mode=TwoWay}"
+                            <CheckBox Grid.Row="1" AutomationProperties.AutomationId="RenameFirstOnly" IsChecked="{x:Bind Model.FirstOnly, Mode=TwoWay}"
                                       Content="{x:Bind Catalogue.Text.Get('rename', 'first_only'), Mode=OneWay}"
                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'first_only_tip'), Mode=OneWay}" />
-                            <CheckBox Grid.Row="2" IsChecked="{x:Bind Model.IncludeExtension, Mode=TwoWay}"
+                            <CheckBox Grid.Row="2" AutomationProperties.AutomationId="RenameExtensionToo" IsChecked="{x:Bind Model.IncludeExtension, Mode=TwoWay}"
                                       Content="{x:Bind Catalogue.Text.Get('rename', 'extension_too'), Mode=OneWay}"
                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'extension_too_tip'), Mode=OneWay}" />
-                            <CheckBox Grid.Column="1"
+                            <CheckBox Grid.Column="1" AutomationProperties.AutomationId="RenameRegularExpression"
                                       IsChecked="{x:Bind Model.RegularExpression, Mode=TwoWay}"
                                       Content="{x:Bind Catalogue.Text.Get('rename', 'regular_expression'), Mode=OneWay}"
                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'regular_expression_tip'), Mode=OneWay}" />
-                            <CheckBox Grid.Row="1" Grid.Column="1"
+                            <CheckBox Grid.Row="1" Grid.Column="1" AutomationProperties.AutomationId="RenameWholeName"
                                       IsChecked="{x:Bind Model.WholeName, Mode=TwoWay}"
                                       IsEnabled="{x:Bind Model.RegularExpression, Mode=OneWay}"
                                       Content="{x:Bind Catalogue.Text.Get('rename', 'whole_name'), Mode=OneWay}"
@@ -133,7 +133,7 @@
                     </StackPanel>
 
                     <!-- ApplyText lists the choices, which follow the language. -->
-                    <ComboBox x:Name="CaseBox" HorizontalAlignment="Stretch"
+                    <ComboBox x:Name="CaseBox" AutomationProperties.AutomationId="RenameCaseBox" HorizontalAlignment="Stretch"
                               SelectedIndex="{x:Bind Model.CaseIndex, Mode=TwoWay}"
                               Header="{x:Bind Catalogue.Text.Get('rename', 'case'), Mode=OneWay}"
                               AccessKey="{x:Bind Catalogue.Text.Get('rename', 'case_key'), Mode=OneWay}"
@@ -150,19 +150,21 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <NumberBox Minimum="-999999999" Maximum="999999999"
+                                       AutomationProperties.AutomationId="RenameCounterStart"
                                        ValidationMode="InvalidInputOverwritten"
                                        Value="{x:Bind Model.CounterStart, Mode=TwoWay}"
                                        Header="{x:Bind Catalogue.Text.Get('rename', 'counter_start'), Mode=OneWay}"
                                        AccessKey="{x:Bind Catalogue.Text.Get('rename', 'counter_start_key'), Mode=OneWay}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'counter_start_tip'), Mode=OneWay}" />
                             <NumberBox Grid.Column="1" Minimum="-999999999" Maximum="999999999"
+                                       AutomationProperties.AutomationId="RenameCounterStep"
                                        ValidationMode="InvalidInputOverwritten"
                                        Value="{x:Bind Model.CounterStep, Mode=TwoWay}"
                                        Header="{x:Bind Catalogue.Text.Get('rename', 'counter_step'), Mode=OneWay}"
                                        AccessKey="{x:Bind Catalogue.Text.Get('rename', 'counter_step_key'), Mode=OneWay}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('rename', 'counter_step_tip'), Mode=OneWay}" />
                             <!-- ApplyText lists 1 to 10 and Auto, which follows the language. -->
-                            <ComboBox x:Name="DigitsBox" Grid.Column="2" HorizontalAlignment="Stretch"
+                            <ComboBox x:Name="DigitsBox" AutomationProperties.AutomationId="RenameDigitsBox" Grid.Column="2" HorizontalAlignment="Stretch"
                                       SelectedIndex="{x:Bind Model.DigitsIndex, Mode=TwoWay}"
                                       Header="{x:Bind Catalogue.Text.Get('rename', 'digits'), Mode=OneWay}"
                                       AccessKey="{x:Bind Catalogue.Text.Get('rename', 'digits_key'), Mode=OneWay}"
@@ -173,7 +175,7 @@
             </ScrollViewer>
         </Border>
 
-        <Grid Grid.Column="1" Padding="10,8" RowSpacing="8">
+        <Grid Grid.Column="1" Padding="{StaticResource ContentInset}" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
@@ -182,7 +184,7 @@
                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
                     Background="{ThemeResource LayerFillColorDefaultBrush}"
                     CornerRadius="{ThemeResource ControlCornerRadius}">
-                <table:Table x:Name="Entries" SortMode="External" IsTabStop="True"
+                <table:Table x:Name="Entries" AutomationProperties.AutomationId="RenameEntries" SortMode="External" IsTabStop="True"
                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('rename', 'list_name'), Mode=OneWay}">
                     <table:Table.Columns>
                         <table:Column x:Name="OldNameColumn" Width="200" CanHide="False"
@@ -276,7 +278,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <!-- ApplyText gives the tooltip its key. -->
-                <ToggleButton x:Name="RulesToggle" IsChecked="True" VerticalAlignment="Center"
+                <ToggleButton x:Name="RulesToggle" AutomationProperties.AutomationId="RenameRulesToggle" IsChecked="True" VerticalAlignment="Center"
                               Content="{x:Bind Catalogue.Text.Get('rename', 'rules'), Mode=OneWay}"
                               AccessKey="{x:Bind Catalogue.Text.Get('rename', 'rules_key'), Mode=OneWay}" />
                 <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">

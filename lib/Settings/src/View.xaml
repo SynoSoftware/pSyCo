@@ -110,6 +110,14 @@
           </Setter.Value>
         </Setter>
       </Style>
+        <Style x:Key="Detail" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+            <Setter Property="TextWrapping" Value="NoWrap" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="Divider" TargetType="Border">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Background" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+        </Style>
         <Style x:Key="Card" TargetType="Border">
             <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
             <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
@@ -130,14 +138,13 @@
             </Style>
         </NavigationView.Resources>
         <NavigationView.AutoSuggestBox>
-            <AutoSuggestBox x:Name="Search" PlaceholderText="Find a setting" TextChanged="OnSearch"
+            <AutoSuggestBox x:Name="Search" TextChanged="OnSearch"
                             SuggestionChosen="OnSuggestion" AutomationProperties.AutomationId="SettingsSearch" />
         </NavigationView.AutoSuggestBox>
         <NavigationView.FooterMenuItems>
             <NavigationViewItem x:Name="Advanced" SelectsOnInvoked="False"
-                                AutomationProperties.Name="Advanced mode"
                                 AutomationProperties.AutomationId="SettingsAdvanced">
-                <TextBlock Text="Advanced mode" Style="{StaticResource NavigationLabel}" />
+                <TextBlock x:Name="AdvancedLabel" Style="{StaticResource NavigationLabel}" />
             </NavigationViewItem>
         </NavigationView.FooterMenuItems>
         <Grid x:Name="PageHost">

@@ -160,7 +160,7 @@
                                                AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers'), Mode=OneWay}"
                                                ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers_tip'), Mode=OneWay}" />
                     </Grid>
-                    <table:Table x:Name="TransfersTable" Grid.Row="1" ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}"
+                    <table:Table x:Name="TransfersTable" AutomationProperties.AutomationId="OperationsTransfersTable" Grid.Row="1" ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}"
                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'transfers'), Mode=OneWay}">
                         <table:Table.EmptyContent>
                             <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_transfers'), Mode=OneWay}"
@@ -195,7 +195,7 @@
                                                AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes'), Mode=OneWay}"
                                                ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes_tip'), Mode=OneWay}" />
                     </Grid>
-                    <table:Table x:Name="DeletesTable" Grid.Row="1" ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}"
+                    <table:Table x:Name="DeletesTable" AutomationProperties.AutomationId="OperationsDeletesTable" Grid.Row="1" ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}"
                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'deletes'), Mode=OneWay}">
                         <table:Table.EmptyContent>
                             <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_deletes'), Mode=OneWay}"
@@ -297,7 +297,7 @@
                                                Destructive="True" Command="{x:Bind Model.Replace, Mode=OneTime}"
                                                ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'replace_tip'), Mode=OneWay}" />
                     </controls:ButtonRow>
-                    <table:Table x:Name="ConflictsTable" Grid.Row="1" ItemsSource="{x:Bind Model.Detail.Conflicts, Mode=OneWay}"
+                    <table:Table x:Name="ConflictsTable" AutomationProperties.AutomationId="OperationsConflictsTable" Grid.Row="1" ItemsSource="{x:Bind Model.Detail.Conflicts, Mode=OneWay}"
                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'conflicts'), Mode=OneWay}">
                         <table:Table.Columns>
                             <table:Column x:Name="ConflictNameColumn" Width="160" CanHide="False">
@@ -327,7 +327,7 @@
                     </Grid.RowDefinitions>
                     <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'report'), Mode=OneWay}"
                                Style="{StaticResource GroupTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" />
-                    <table:Table x:Name="ReportTable" Grid.Row="1" SelectionMode="Single"
+                    <table:Table x:Name="ReportTable" AutomationProperties.AutomationId="OperationsReportTable" Grid.Row="1" SelectionMode="Single"
                                  ItemsSource="{x:Bind Model.Detail.Report, Mode=OneWay}"
                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'report'), Mode=OneWay}">
                         <table:Table.Columns>

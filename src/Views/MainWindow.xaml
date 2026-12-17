@@ -81,7 +81,7 @@
             </Button>
         </Grid>
         <Grid x:Name="PageHost" Grid.Row="1" />
-        <Grid x:Name="BottomRow" Grid.Row="2" Padding="10,0,10,8">
+        <Grid x:Name="BottomRow" Grid.Row="2" Padding="12,0,12,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
