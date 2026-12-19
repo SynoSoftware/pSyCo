@@ -519,13 +519,12 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             throw new ArgumentOutOfRangeException(nameof(kind));
 
         var token = _closing.Token;
-        if (token.IsCancellationRequested || _confirming || paths.Count == 0)
+        if (token.IsCancellationRequested || paths.Count == 0)
             return null;
 
         FileOperations session;
         OperationFolders? started;
         int skipped;
-        _confirming = true;
         try
         {
             session = (await RestoreSessionAsync()).Operations;
@@ -540,10 +539,6 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             if (!token.IsCancellationRequested)
                 await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return null;
-        }
-        finally
-        {
-            _confirming = false;
         }
 
         if (started is null)

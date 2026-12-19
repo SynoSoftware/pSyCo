@@ -129,6 +129,7 @@ internal sealed class FolderDropTarget
         if (IsOwnDrag())
             return;
         args.Handled = true;
+        _leftAt = null;
         var reading = CurrentDrag.Read(args.DataView, this);
         if (reading.IsCompleted)
         {
@@ -140,7 +141,9 @@ internal sealed class FolderDropTarget
         try
         {
             await reading;
-            Over(args);
+            // Over would start the timer again for a drag that left while its files were read.
+            if (_leftAt is null && CurrentDrag.IsOver(this, reading))
+                Over(args);
         }
         finally
         {
@@ -414,6 +417,10 @@ internal sealed class FolderDropTarget
             }
             return _reading;
         }
+
+        /// <returns>True while the drag that <paramref name="reading"/> reads is over <paramref name="target"/>.</returns>
+        internal static bool IsOver(FolderDropTarget target, Task<DroppedFiles?> reading) =>
+            ReferenceEquals(target, _holder) && ReferenceEquals(reading, _reading);
 
         private static async Task<DroppedFiles?> KeepAsync(DataPackageView view)
         {
