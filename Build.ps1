@@ -9,9 +9,12 @@ $ErrorActionPreference = 'Stop'
 if ($Launch -and $LaunchCommander) { throw 'Choose either -Launch or -LaunchCommander.' }
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 $components = (Resolve-Path -LiteralPath $ComponentsRoot).Path
-if (-not (Test-Path -LiteralPath (Join-Path $components 'lib\TableView\src\TableView.csproj')) -or
-    -not (Test-Path -LiteralPath (Join-Path $components 'lib\Glyphs\src\Glyphs.csproj'))) {
-    throw 'ComponentsRoot must name the TinyTorrent2 checkout containing TableView and Glyphs.'
+if (-not (Test-Path -LiteralPath (Join-Path $components 'lib\Glyphs\src\Glyphs.csproj'))) {
+    throw 'ComponentsRoot must name the TinyTorrent2 checkout containing Glyphs.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'lib\TableView\src\TableView.csproj'))) {
+    git -C $PSScriptRoot submodule update --init -- lib/TableView
+    if ($LASTEXITCODE -ne 0) { throw 'Git could not fetch the pinned TableView copy into lib\TableView.' }
 }
 $solution = Join-Path $PSScriptRoot 'pSyCo.sln'
 $settingsSample = Join-Path $PSScriptRoot 'lib\Settings\sample\SettingsSample.csproj'

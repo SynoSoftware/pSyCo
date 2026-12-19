@@ -1,0 +1,3 @@
+[submodule "lib/TableView"]
+	path = lib/TableView
+	url = https://github.com/SynoSoftware/TableView

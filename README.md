@@ -30,7 +30,10 @@ services, commands and models. App enums live in `src/Enums.cs`, app checks in
 
 From the repository root, use `pwsh ./Build.ps1 -ComponentsRoot <TinyTorrent2 checkout> -LaunchCommander`
 to build the solution, run its checks and start the Commander shell. Add
-`-DataDirectory <temporary folder>` for isolated view state.
+`-DataDirectory <temporary folder>` for isolated view state. In a new clone the
+script first fetches the [pinned TableView copy](docs/ARCHITECTURE.md#projects);
+before opening the solution in Visual Studio instead, run
+`git submodule update --init`.
 
 ## Start here
 

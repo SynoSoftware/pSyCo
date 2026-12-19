@@ -13,8 +13,10 @@ From the repository root:
 pwsh ./Build.ps1 -ComponentsRoot C:\SynoSoftware\TinyTorrent2 -Launch
 ```
 
-`ComponentsRoot` names the sibling TinyTorrent2 checkout with TableView and
-Glyphs. Pass the same checkout the solution references for command-line builds.
+TableView is this repository's own pinned copy in `lib/TableView`, which the
+script fetches when the folder is empty. `ComponentsRoot` names the sibling
+TinyTorrent2 checkout with Glyphs. Pass the same checkout the solution
+references for command-line builds.
 The projects contain no machine-specific default or copied implementation.
 Command-line build outputs go into this workspace's ignored `artifacts/` directory.
 The sample is a development host, not an additional shipped engine executable.
@@ -32,10 +34,11 @@ set **SettingsSample** as the startup project, and use its unpackaged launch
 profile. Debug/Release configurations also include ARM64; x64 is the verified
 development target.
 
-The solution expects the TinyTorrent2 checkout beside this checkout and includes the
-original TableView and Glyphs projects under Shared components. Their source is
-not copied. Visual Studio builds those projects in TinyTorrent2's own ignored
-`artifacts/` directory; this solution's projects build into its own `artifacts/`.
+The solution lists TableView and Glyphs under Shared components. It expects the
+TinyTorrent2 checkout beside this checkout, because it includes the original
+Glyphs project from there. Visual Studio builds Glyphs in TinyTorrent2's own
+ignored `artifacts/` directory and TableView in `lib/TableView/artifacts/`; this
+solution's projects build into its own `artifacts/`.
 
 The matching dependency path is already configured on this machine in ignored
 `Directory.Build.local.props`. On another checkout, copy
@@ -45,7 +48,7 @@ script's argument without committing a developer's absolute path.
 
 `Build.ps1` builds the solution and runs the Settings and Presentation checks. Its explicit
 `ComponentsRoot` argument must identify the same checkout as the solution's
-shared projects. It directs all command-line outputs into this workspace.
+Glyphs project. It directs all command-line outputs into this workspace.
 Visual Studio builds the solution after the local dependency path is configured.
 
 ## Declare content

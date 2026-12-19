@@ -13,7 +13,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SettingsChecks", "lib\Setti
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Shared components", "Shared components", "{C2819A19-74FF-3F86-BD53-53B7BDEEACE6}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TableView", "..\TinyTorrent2\lib\TableView\src\TableView.csproj", "{E89E422F-ABF0-4A53-9F6F-48A7780CE1FC}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TableView", "lib\TableView\src\TableView.csproj", "{E89E422F-ABF0-4A53-9F6F-48A7780CE1FC}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Glyphs", "..\TinyTorrent2\lib\Glyphs\src\Glyphs.csproj", "{5B6083F6-8454-42E9-8012-057BF8ADB7FA}"
 EndProject

@@ -360,7 +360,7 @@ snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 | PresentationChecks | `tests/PresentationChecks.csproj` | Console checks of the app's presentation owners, without a window | pSyCo |
 | Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs |
 | SettingsSample, SettingsChecks | `lib/Settings/sample`, `lib/Settings/tests` | Settings development host and model checks | Settings |
-| TableView | TinyTorrent2 `lib/TableView/src` | The only table control | WinUI |
+| TableView | `lib/TableView/src`, a submodule of the TableView repository | The only table control | WinUI |
 | Glyphs | TinyTorrent2 `lib/Glyphs/src` | Names for the glyphs of Windows' icon font | WinUI |
 | Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads, content comparison and archives ([engine libraries](#engine-libraries)) | Index, .NET, SharpCompress; Windows through P/Invoke |
 | FilesChecks | `lib/Files/tests` | Checks of `Syno.Files` on real temporary folders, written from goz `docs/DESIGN.md`, and the speed measurements against goz `docs/BENCHMARKS.md` | Files |
@@ -375,14 +375,25 @@ work such as speed testing uses a registered workflow in the shared shell. Its
 development [plan](plans/settings-component.md) precedes main application
 integration.
 
-TableView and Glyphs are project references through `ComponentsRoot`, as in the
-Settings sample. Glyphs owns the Segoe icon vocabulary and its platform fallback.
+TableView is a Git submodule at `lib/TableView`, pinned to one commit of the
+TableView repository, so a library change reaches this product only when a
+commit here moves the pin. In a new clone or worktree, `Build.ps1` fetches the
+copy; Visual Studio needs `git submodule update --init` first. Each checkout sets
+`git config submodule.recurse true`, because without it `pull` and `switch`
+leave the copy on the old commit, and `git config push.recurseSubmodules check`,
+so Git refuses to push a pin to a commit that GitHub does not hold.
 
+To take a TableView change:
+
+1. Commit it in the TableView repository and push it.
+2. In `lib/TableView`, run `git fetch` and `git checkout <commit>`.
+3. Commit the moved pin here with the changes that need it.
+
+Glyphs is a project reference through `ComponentsRoot`, as in the Settings
+library. It owns the Segoe icon vocabulary and its platform fallback.
 `ComponentsRoot` names TinyTorrent2's working tree, which can hold another
-session's uncommitted TableView or Glyphs changes. So each stage's completion
-evidence records the TinyTorrent2 commit it built against and whether
-`lib/TableView` and `lib/Glyphs` were clean. A TableView change that this
-product needs counts as done when it is committed in TinyTorrent2.
+session's uncommitted changes. So each stage's completion evidence records the
+TinyTorrent2 commit it built against and whether `lib/Glyphs` was clean.
 
 `pSyCo.sln` gains the product project. `Build.ps1` stays the one
 build entry point and gains the product build and launch.
@@ -548,8 +559,8 @@ Column widths follow TableView's owner ruling (contract §10): each table fits
 and fills its width, a manual resize lasts for that table's lifetime, and
 widths are never saved. gozler-ui behaves the same way.
 
-TinyTorrent2's `lib/TableView/docs/tableview-contract.md` owns table performance
-and source behavior. Its current `ItemsSource` contract enumerates the source,
+The [TableView contract](../lib/TableView/docs/tableview-contract.md) owns table
+performance and source behavior. Its current `ItemsSource` contract enumerates the source,
 even though the control virtualizes visuals. Stage 2 measures a large folder
 against that contract. Stage 4 needs range reads with bounded materialization
 and selection, including selecting every match.

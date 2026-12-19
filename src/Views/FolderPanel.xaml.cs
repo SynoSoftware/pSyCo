@@ -243,7 +243,7 @@ public sealed partial class FolderPanel : UserControl
 
     /// <summary>A drop on the listing goes into the folder row under the pointer, else into the panel's folder.</summary>
     private DropPoint ListingDropAt(DependencyObject? source) =>
-        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Listing) is { DataContext: EntryRow { Entry.IsDirectory: true } row } element
+        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Listing) is { Item: EntryRow { Entry.IsDirectory: true } row } element
             ? new(System.IO.Path.Join(row.Folder, row.Name), element)
             : new(_tab.HasFolder ? _tab.Path : null, null);
 
@@ -683,7 +683,7 @@ public sealed partial class FolderPanel : UserControl
     private void OnListingFocused(object sender, RoutedEventArgs args)
     {
         if (Listing.Selection.Current is null && args.OriginalSource is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem item &&
-            VisualTree.Descendant<Syno.TableView.Body.Row>(item) is { DataContext: EntryRow row } && _tab.Rows.Contains(row))
+            VisualTree.Descendant<Syno.TableView.Body.Row>(item) is { Item: EntryRow row } && _tab.Rows.Contains(row))
             Listing.Selection = new(Listing.Selection.Items, row);
         _tab.SetMarksAndFocus(Listing.Selection.Items, Listing.Selection.Current as EntryRow);
     }

@@ -297,10 +297,9 @@ actions. Reserve child pages for tasks whose charts, results or editing need
 that space; they retain the same header, action and feedback language. A rich
 control supplies its specialized body, not a replacement settings shell.
 
-TableView remains authoritative for table behavior. During development the sample
-references TinyTorrent2's existing project through `ComponentsRoot`, without
-copying its source. Consumers build shared source projects and include their
-assemblies, resources, assets and licenses in their application release, under
+TableView remains authoritative for table behavior. The sample references the
+repository's pinned copy in `lib/TableView`.
+Consumers build shared source projects and include their assemblies, resources, assets and licenses in their application release, under
 the [release contract](../../../docs/ARCHITECTURE.md#dependency-and-release-contract).
 Separate component package publication is not required. Migrating TinyTorrent
 remains separate work, not implied by a local source reference.

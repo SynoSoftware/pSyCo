@@ -119,10 +119,14 @@ public sealed partial class FolderTreeView : UserControl
     /// <summary>Files dropped on a folder of the tree go into it. A drag that rests on a closed folder opens it.</summary>
     internal void AcceptDrops(Action<Syno.Files.FileOperationKind, IReadOnlyList<string>, string> drop) =>
         FolderDropTarget.Attach(Tree, Tree, DropHighlight, DropAt, drop, scrolls: true,
-            rest: element => _tree?.Open((FolderNode)element.DataContext));
+            rest: element =>
+            {
+                if (element is Syno.TableView.Body.Row { Item: FolderNode node })
+                    _tree?.Open(node);
+            });
 
     private DropPoint DropAt(DependencyObject? source) =>
-        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Tree) is { DataContext: FolderNode node } row ? new(node.Path, row) : default;
+        VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Tree) is { Item: FolderNode node } row ? new(node.Path, row) : default;
 
     /// <summary>Opens the folders on the way to <paramref name="folder"/> and selects it.</summary>
     internal async Task ShowAsync(string folder)

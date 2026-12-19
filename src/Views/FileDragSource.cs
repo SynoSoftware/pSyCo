@@ -123,7 +123,7 @@ internal sealed class FileDragSource
         for (var node = source as DependencyObject; node is not null && !ReferenceEquals(node, _table);
              node = VisualTreeHelper.GetParent(node))
         {
-            if (node is Syno.TableView.Body.Row { DataContext: { } item })
+            if (node is Syno.TableView.Body.Row { Item: { } item })
                 return item;
         }
         return null;

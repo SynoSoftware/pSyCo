@@ -27,7 +27,7 @@
     <InternalsVisibleTo Include="PresentationChecks" />
     <ProjectReference Include="..\lib\Files\src\Files.csproj" />
     <ProjectReference Include="..\lib\Settings\src\Settings.csproj" />
-    <ProjectReference Include="$(ComponentsRoot)\lib\TableView\src\TableView.csproj" />
+    <ProjectReference Include="..\lib\TableView\src\TableView.csproj" />
     <ProjectReference Include="$(ComponentsRoot)\lib\Glyphs\src\Glyphs.csproj" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />

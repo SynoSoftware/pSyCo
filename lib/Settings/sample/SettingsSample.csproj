@@ -29,7 +29,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\src\Settings.csproj" />
-    <ProjectReference Include="$(ComponentsRoot)\lib\TableView\src\TableView.csproj" Condition="'$(ComponentsRoot)' != ''" />
+    <ProjectReference Include="..\..\TableView\src\TableView.csproj" />
     <Content Include="Assets\Settings\*.png" />
     <Content Include="Assets\Settings\LICENSE" />
   </ItemGroup>
