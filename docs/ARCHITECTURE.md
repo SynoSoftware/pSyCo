@@ -2,8 +2,8 @@
 
 Status: agreed direction, 2026-10-30; changed to an all-C# product on
 2026-11-01. No engine or application code exists yet.
-[Product scope](../PRODUCT.md) and the
-[implementation plan](plans/psyco.md) are separate authorities.
+[Product scope](../PRODUCT.md) and the implementation plan are separate
+authorities.
 
 ## Process and source ownership
 
@@ -372,7 +372,7 @@ Settings presentation belongs to `Syno.Settings`, whose
 mechanics. Hosts supply content, typed bindings and persistence. Ordinary
 preferences apply individually; coherent values use transaction forms; complex
 work such as speed testing uses a registered workflow in the shared shell. Its
-development [plan](plans/settings-component.md) precedes main application
+development plan precedes main application
 integration.
 
 TableView is a Git submodule at `lib/TableView`, pinned to one commit of the
@@ -1086,7 +1086,7 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   - Title: "Mirror C:\Work to D:\Backup\Work".
   - Text: "Mirror will permanently delete 1,240 files and 85 folders (3.2 GB)
     from D:\Backup\Work because they aren't in C:\Work." It includes any
-    [protection categories found by the review](specs/configuration-window.md#confirmation-behavior).
+    protection categories found by the review.
   - Buttons: Delete them, Cancel Mirror, and Keep them as the default Close
     button, so Enter and Esc delete nothing. Keep them ends the Mirror as a
     Sync of the same comparison; Cancel Mirror stops it as Stop does.

@@ -2,8 +2,7 @@
 
 A reusable WinUI 3 settings presentation library, developed in pSyCo
 before possible adoption by TinyTorrent2. The
-[contract](docs/contract.md) owns the common language and presentation rules;
-[source research](../../docs/research/tinytorrent-settings.md) records their origin.
+[contract](docs/contract.md) owns the common language and presentation rules.
 
 ## Run the sample
 
@@ -84,8 +83,6 @@ treatment. These are
 not established by the first sample. Hardware measurement, speed testing and
 the production file-manager engine are outside this component trial.
 
-The [component plan](../../docs/plans/settings-component.md) tracks completion.
-Build, model checks and rendered verification are reported there after they run.
 The model checks compile the exact non-UI source files, with no duplicate model
 implementation and no running application/service requirement.
 

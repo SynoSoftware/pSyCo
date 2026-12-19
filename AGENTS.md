@@ -21,6 +21,10 @@ reading. One responsibility has one authority and one implementation.
   [Settings component contract](lib/Settings/docs/contract.md). Its
   [plan](docs/plans/settings-component.md) owns the current component trial.
 
+`docs/plans`, `docs/research`, `docs/specs` and the Total Commander command
+list are on the owner's machine only. Git ignores them, so never add them to a
+commit, and never link to them from a document that Git holds, except here.
+
 These are the active project documents. The separate goz checkout, currently
 at `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, holds gozler-ui. Its
 `docs/DESIGN.md`, `docs/research` and `docs/BENCHMARKS.md` are the engine's

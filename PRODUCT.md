@@ -3,8 +3,7 @@
 Status: planned. Scope and shared-library direction agreed with the owner on
 2026-10-30; feature ordering below is the proposed delivery sequence.
 This document owns product scope. [Architecture](docs/ARCHITECTURE.md) owns
-implementation responsibilities; the
-[implementation plan](docs/plans/psyco.md) owns stage completion.
+implementation responsibilities; the implementation plan owns stage completion.
 
 ## Purpose and scope
 
@@ -175,9 +174,8 @@ the engine, not runtime plugins. Cloud-provider abstractions, full Total
 Commander command compatibility and general Undo need separate product
 decisions.
 
-The [Total Commander command list](docs/total-commander-commands.md) gives a
-decision for each of the 441 commands: implement, covered another way, later
-or not. Multi-Rename Undo covers the last batch only (A12).
+Each of Total Commander's 441 commands has a decision: implement, covered
+another way, later or not. Multi-Rename Undo covers the last batch only (A12).
 
 ### Command line behavior
 

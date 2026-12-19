@@ -44,15 +44,9 @@ before opening the solution in Visual Studio instead, run
   and application lifetime.
 - [Glossary](CONTEXT.md) and [decision records](docs/adr): the product's words
   and the decisions that are hard to reverse.
-- [Implementation plan](docs/plans/psyco.md): ordered stages,
-  dependencies and completion criteria. Start with the
-  [first implementation task](docs/plans/psyco.md#first-implementation-task).
 - [Contributor guidance](AGENTS.md): coding, naming and verification.
 - [Settings component](lib/Settings/README.md): the current WinUI library trial,
   its shared presentation language, sample and TableView integration.
-- [Total Commander command reference](docs/total-commander-commands.md):
-  command-by-command decisions. The feature research in `docs/specs` supplies
-  interaction cases. Product scope and the architecture govern what ships.
 
 The reusable Settings component and sample are being developed here. Stage 0
 contains the native Commander shell and the C# presentation foundation. The

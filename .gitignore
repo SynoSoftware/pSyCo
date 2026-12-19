@@ -1,5 +1,10 @@
 /.vs/
 /.claude/
+# Working documents that stay on this machine.
+/docs/plans/
+/docs/research/
+/docs/specs/
+/docs/total-commander-commands.md
 **/bin/
 **/obj/
 *.user
