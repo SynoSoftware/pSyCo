@@ -186,6 +186,7 @@ public sealed partial class MainWindow : Window
                 _preferences.Current.SelectQueryOnActivation)
                 _search?.FocusQuery();
         };
+        SaveStateWhileActive();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs args)

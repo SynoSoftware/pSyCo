@@ -11,24 +11,23 @@ using Windows.System;
 namespace Syno.SyCo.Services.Storage;
 
 /// <summary>
-/// The settings file in the data folder and the settings it holds. A change applies once the file holds it: the
-/// whole file goes to a temporary file that then replaces it. The members of a file that this version does not
-/// know, such as a later version's settings, are written back unchanged.
+/// The settings file in the data folder and the settings it holds. A change applies once the file holds it. The
+/// members of a file that this version does not know, such as a later version's settings, are written back unchanged.
 /// </summary>
 internal sealed class PreferencesFile
 {
     private const int MaxFileBytes = 1024 * 1024;
     private const int MaxTextChars = 32_767;
     private const int MaxShortcutsPerCommand = 16;
-    private readonly string _path;
+    private readonly SavedFile _file;
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly JsonObject _unknown;
     private readonly JsonObject _unknownShortcuts;
     private readonly JsonObject _unknownSearchMenu;
 
-    private PreferencesFile(string path, Read read, Exception? error)
+    private PreferencesFile(SavedFile file, Read read, Exception? error)
     {
-        _path = path;
+        _file = file;
         Current = read.Preferences;
         _unknown = read.Unknown;
         _unknownShortcuts = read.UnknownShortcuts;
@@ -47,26 +46,9 @@ internal sealed class PreferencesFile
     /// <summary>Reads the file off the calling thread. A value that is not valid keeps its default, and the others still load.</summary>
     internal static Task<PreferencesFile> OpenAsync(string directory) => Task.Run(() =>
     {
-        var path = Path.Combine(directory, "settings.json");
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (stream.Length > MaxFileBytes)
-                throw new InvalidDataException("The settings file is too large.");
-            var bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
-            return new PreferencesFile(path, Parse(bytes), null);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return new PreferencesFile(path, Read.Defaults, null);
-        }
-        // JsonObject throws ArgumentException for a name that a file repeats.
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
-            or JsonException or ArgumentException)
-        {
-            return new PreferencesFile(path, Read.Defaults, error);
-        }
+        var file = new SavedFile(Path.Combine(directory, "settings.json"), MaxFileBytes);
+        var (read, error) = file.Read(Parse);
+        return new PreferencesFile(file, read ?? Read.Defaults, error);
     });
 
     /// <summary>
@@ -82,7 +64,7 @@ internal sealed class PreferencesFile
             if (next == Current)
                 return next;
             var bytes = Serialize(next);
-            await Task.Run(() => Write(bytes));
+            await Task.Run(() => _file.Write(stream => stream.Write(bytes)));
             Current = next;
             Changed?.Invoke();
             return next;
@@ -99,9 +81,9 @@ internal sealed class PreferencesFile
         internal static Read Defaults => new(new Preferences(), new JsonObject(), new JsonObject(), new JsonObject());
     }
 
-    private static Read Parse(byte[] bytes)
+    private static Read Parse(string json)
     {
-        if (JsonNode.Parse(bytes) is not JsonObject root)
+        if (JsonNode.Parse(json) is not JsonObject root)
             throw new InvalidDataException("The settings file must contain an object.");
 
         var preferences = new Preferences();
@@ -379,33 +361,6 @@ internal sealed class PreferencesFile
                 writer.WriteNullValue();
             else
                 value.WriteTo(writer);
-        }
-    }
-
-    private void Write(byte[] bytes)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, _path, overwrite: true);
-        }
-        catch
-        {
-            try
-            {
-                File.Delete(temporaryPath);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Report the save failure even if its temporary file cannot be removed.
-            }
-            throw;
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Windows.Graphics;
@@ -17,6 +18,9 @@ public sealed partial class MainWindow
     // In logical pixels, as the person sees them at any display scale.
     private const int SmallestWidth = 600;
     private const int SmallestHeight = 400;
+
+    // The most work with tabs and favorites that a crash can lose.
+    private static readonly TimeSpan SaveInterval = TimeSpan.FromSeconds(10);
 
     private void LimitSize(double scale)
     {
@@ -143,27 +147,56 @@ public sealed partial class MainWindow
         if (Root.XamlRoot is { } xaml)
             xaml.Changed -= OnRootChanged;
 
-        var commander = _model.Commander;
-        var state = commander.Save(new ViewState
-        {
-            Placement = _restoredBounds is { } bounds ? new WindowPlacement
-            {
-                X = bounds.X,
-                Y = bounds.Y,
-                Width = bounds.Width,
-                Height = bounds.Height,
-                Maximized = _placementState == OverlappedPresenterState.Maximized
-            } : null,
-            // Exit closed the Viewers above, so this is the place of the last one that closed.
-            ViewerPlacement = ViewerWindow.Placement,
-            RecentCommands = _titleSearch.Recent,
-            Splitter = _commander.Splitter,
-            SearchInspector = _model.SearchInspector,
-            Compare = ViewModels.CompareDocument.Choices,
-            SearchFilterPane = _searchModel?.SavedFilterPane ?? _searchFilterPane
-        });
+        // The Viewers closed above, so the state holds the place of the last one that closed.
+        var state = CaptureState();
         AppWindow.Hide();
         _ = FinishExitAsync(state);
+    }
+
+    private ViewState CaptureState() => _model.Commander.Save(new ViewState
+    {
+        Placement = _restoredBounds is { } bounds ? new WindowPlacement
+        {
+            X = bounds.X,
+            Y = bounds.Y,
+            Width = bounds.Width,
+            Height = bounds.Height,
+            Maximized = _placementState == OverlappedPresenterState.Maximized
+        } : null,
+        ViewerPlacement = ViewerWindow.Placement,
+        RecentCommands = _titleSearch.Recent,
+        Splitter = _commander.Splitter,
+        SearchInspector = _model.SearchInspector,
+        Compare = ViewModels.CompareDocument.Choices,
+        SearchFilterPane = _searchModel?.SavedFilterPane ?? _searchFilterPane
+    });
+
+    /// <summary>
+    /// Saves the view state at intervals while the window is active and once when it stops being active. A crash, a
+    /// killed process and the end of the Windows session run no Exit, so what was saved here is what the next start
+    /// opens with.
+    /// </summary>
+    private void SaveStateWhileActive()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = SaveInterval;
+        timer.Tick += (_, _) => SaveState();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                timer.Start();
+                return;
+            }
+            timer.Stop();
+            SaveState();
+        };
+    }
+
+    private void SaveState()
+    {
+        if (!_isClosing)
+            _ = Work.ObserveAsync(_store.SaveAsync(CaptureState()));
     }
 
     private async Task FinishExitAsync(ViewState state)

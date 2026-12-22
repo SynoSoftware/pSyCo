@@ -61,6 +61,8 @@ Check(exits == 1, "Exit did not reach the host once.");
 Console.WriteLine("PASS: page history, active side, and shell commands.");
 PreferencesChecks.CheckShortcutTable(window.Commands);
 Console.WriteLine("PASS: changed shortcuts, editor keys, and restoration of defaults.");
+await ErrorLogChecks.CheckAsync();
+Console.WriteLine("PASS: a failed background task is in the error log, a routine message is not, and a full log starts again.");
 await PreferencesChecks.CheckAsync();
 Console.WriteLine("PASS: settings file from an earlier version, a changed shortcut after a restart, and a refused conflict.");
 ListFormatsChecks.Check();
@@ -1568,6 +1570,25 @@ static async Task CheckViewStateAsync()
         var invalid = await file.LoadAsync();
         Check(invalid.State == new ViewState() && invalid.Error is not null,
             "An unreadable document did not report the failure or use defaults.");
+
+        // Another program holds the file at start and lets it go before the defaults are saved.
+        await File.WriteAllTextAsync(path, json.ToJsonString());
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check((await file.LoadAsync()).Error is IOException, "A view-state file held by another program gave no error.");
+        await file.SaveAsync(new ViewState());
+        await file.SaveAsync(new ViewState { Splitter = 0.6 });
+        Check(Directory.GetFiles(directory.FullName, "view-state unread *.json") is [var aside] &&
+            await File.ReadAllTextAsync(aside) == json.ToJsonString() && (await file.LoadAsync()).State.Splitter == 0.6,
+            "A save after a failed read overwrote the saved favorites and tabs, or later saves did not replace the file.");
+
+        // The window saves at intervals, so a state that did not change must not write the file again.
+        await file.SaveAsync(places);
+        var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(path, stamp);
+        await file.SaveAsync(places with { Splitter = places.Splitter });
+        Check(File.GetLastWriteTimeUtc(path) == stamp, "Saving an unchanged view state wrote the file again.");
+        await file.SaveAsync(places with { Favorites = [] });
+        Check((await file.LoadAsync()).State is { Favorites.IsEmpty: true, Splitter: 0.7 }, "A changed view state was not saved.");
     }
     finally
     {

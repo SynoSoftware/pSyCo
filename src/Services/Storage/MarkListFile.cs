@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace Syno.SyCo.Services.Storage;
@@ -46,7 +45,7 @@ internal static class MarkListFile
         {
             return new MarkListRead.Unreadable(error.Message);
         }
-        return Parse(Decode(bytes));
+        return Parse(FileText.Decode(bytes));
     }
 
     /// <summary>The lines of a list, as the clipboard or a file gives it: empty lines are left out, and / reads as \.</summary>
@@ -79,29 +78,5 @@ internal static class MarkListFile
         using var writer = new StreamWriter(path, append: false, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         foreach (var line in lines)
             writer.WriteLine(line);
-    }
-
-    private static string Decode(ReadOnlySpan<byte> bytes) => bytes switch
-    {
-        [0xEF, 0xBB, 0xBF, ..] => Encoding.UTF8.GetString(bytes[3..]),
-        [0xFF, 0xFE, ..] => Encoding.Unicode.GetString(bytes[2..]),
-        [0xFE, 0xFF, ..] => Encoding.BigEndianUnicode.GetString(bytes[2..]),
-        // Without a byte-order mark, a zero byte beside a letter at the start is UTF-16, as Notepad reads it.
-        [not 0, 0, ..] => Encoding.Unicode.GetString(bytes),
-        [0, not 0, ..] => Encoding.BigEndianUnicode.GetString(bytes),
-        _ => Utf8OrAnsi(bytes)
-    };
-
-    private static string Utf8OrAnsi(ReadOnlySpan<byte> bytes)
-    {
-        try
-        {
-            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            var page = CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
-            return (CodePagesEncodingProvider.Instance.GetEncoding(page) ?? Encoding.GetEncoding(page)).GetString(bytes);
-        }
     }
 }

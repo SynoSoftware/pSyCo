@@ -13,60 +13,59 @@ public sealed class ViewStateFile(string directory)
     private const int MaxPathChars = 32_767;
     private const int ColumnIdLimit = 64;
     private const string DayFormat = "yyyy-MM-dd";
-    private readonly string _path = Path.Combine(directory, "view-state.json");
+    private readonly SavedFile _file = new(Path.Combine(directory, "view-state.json"), MaxFileBytes);
     private readonly Work _work = new();
+    // What the last save wrote; null after a load, because the file may then hold something else.
+    private byte[]? _written;
 
-    public Task<ViewStateLoad> LoadAsync() => Task.Run(Load);
-
-    public Task SaveAsync(ViewState state) => _work.WriteAsync(() => Save(state));
-
-    private ViewStateLoad Load()
+    public Task<ViewStateLoad> LoadAsync() => Task.Run(() =>
     {
-        try
-        {
-            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var length = stream.Length;
-            if (length > MaxFileBytes)
-                throw new InvalidDataException("The view-state file is too large.");
+        _written = null;
+        var (state, error) = _file.Read(Parse);
+        return new ViewStateLoad(state ?? new ViewState(), error);
+    });
 
-            var bytes = new byte[(int)length];
-            stream.ReadExactly(bytes);
-            using var document = JsonDocument.Parse(bytes);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                throw new InvalidDataException("The view-state file must contain an object.");
+    /// <summary>Saves the state in the order of the calls. A state that the last save already wrote touches no disk.</summary>
+    public Task SaveAsync(ViewState state) => _work.WriteAsync(() =>
+    {
+        using var buffer = new MemoryStream();
+        Write(buffer, state);
+        var bytes = buffer.ToArray();
+        if (_written.AsSpan().SequenceEqual(bytes))
+            return;
+        _file.Write(stream => stream.Write(bytes));
+        _written = bytes;
+    });
 
-            var activeSide = Read(root, "activeSide");
-            var splitter = Read(root, "splitter");
-            var showHidden = Read(root, "showHiddenFiles");
-            return new(new ViewState
-            {
-                Placement = ReadPlacement(Read(root, "placement")),
-                ViewerPlacement = ReadPlacement(Read(root, "viewerPlacement")),
-                ActiveSide = activeSide.ValueKind == JsonValueKind.String && activeSide.ValueEquals(nameof(Side.Right))
-                    ? Side.Right : Side.Left,
-                Left = ReadSide(root, "left"),
-                Right = ReadSide(root, "right"),
-                Favorites = ReadFavorites(Read(root, "favorites")),
-                RecentCommands = ReadCommands(Read(root, "recentCommands")),
-                ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
-                    ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
-                Splitter = splitter.ValueKind == JsonValueKind.Number &&
-                    splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5,
-                Arrangement = ReadName(Read(root, "arrangement"), PanelArrangement.SideBySide),
-                SearchInspector = ReadInspector(Read(root, "searchInspector")),
-                Compare = ReadCompare(Read(root, "compare")),
-                SearchFilterPane = ReadSearchFilterPane(Read(root, "searchFilterPane"))
-            });
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+    private static ViewState Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The view-state file must contain an object.");
+
+        var activeSide = Read(root, "activeSide");
+        var splitter = Read(root, "splitter");
+        var showHidden = Read(root, "showHiddenFiles");
+        return new ViewState
         {
-            return new(new ViewState());
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
-        {
-            return new(new ViewState(), error);
-        }
+            Placement = ReadPlacement(Read(root, "placement")),
+            ViewerPlacement = ReadPlacement(Read(root, "viewerPlacement")),
+            ActiveSide = activeSide.ValueKind == JsonValueKind.String && activeSide.ValueEquals(nameof(Side.Right))
+                ? Side.Right : Side.Left,
+            Left = ReadSide(root, "left"),
+            Right = ReadSide(root, "right"),
+            Favorites = ReadFavorites(Read(root, "favorites")),
+            RecentCommands = ReadCommands(Read(root, "recentCommands")),
+            ShowHiddenFiles = showHidden.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? showHidden.GetBoolean() : ViewState.DefaultShowHiddenFiles,
+            Splitter = splitter.ValueKind == JsonValueKind.Number &&
+                splitter.TryGetDouble(out var ratio) && ratio is > 0 and < 1 ? ratio : 0.5,
+            Arrangement = ReadName(Read(root, "arrangement"), PanelArrangement.SideBySide),
+            SearchInspector = ReadInspector(Read(root, "searchInspector")),
+            Compare = ReadCompare(Read(root, "compare")),
+            SearchFilterPane = ReadSearchFilterPane(Read(root, "searchFilterPane"))
+        };
     }
 
     private static JsonElement Read(JsonElement parent, string name) =>
@@ -391,34 +390,6 @@ public sealed class ViewStateFile(string directory)
 
     private static string? ReadFavoriteTitle(JsonElement node) =>
         ReadFolder(Read(node, "title")) is { Length: > 0 and <= FavoriteTree.TitleLimit } title ? title : null;
-
-    private void Save(ViewState state)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
-        {
-            using (stream)
-            {
-                Write(stream, state);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, _path, overwrite: true);
-        }
-        catch
-        {
-            try
-            {
-                File.Delete(temporaryPath);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Report the save failure even if its temporary file cannot be removed.
-            }
-            throw;
-        }
-    }
 
     private static void Write(Stream stream, ViewState state)
     {

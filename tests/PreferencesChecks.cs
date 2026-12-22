@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using Syno.Files;
 using Syno.SyCo;
@@ -29,6 +30,7 @@ static class PreferencesChecks
             await CheckShortcutFilterAsync(root.CreateSubdirectory("filter").FullName);
             CheckConflict();
             await CheckListSettingsAsync(root.CreateSubdirectory("list").FullName);
+            await CheckEditedFileAsync(root.CreateSubdirectory("edited").FullName);
             CheckListFormats();
         }
         finally
@@ -217,6 +219,30 @@ static class PreferencesChecks
                 Theme: Theme.Dark, SizeFormat: SizeFormat.Megabytes, DateFormat: DateFormat.Iso, ShowKeyBar: false
             },
             "A list format or the key bar setting did not survive a restart.");
+    }
+
+    /// <summary>
+    /// A settings file that a person edited in another program loads whole from ANSI and from UTF-8 with a byte-order
+    /// mark, and one whose text cannot be read gives the defaults and its error instead of stopping the start.
+    /// </summary>
+    private static async Task CheckEditedFileAsync(string folder)
+    {
+        var path = Path.Join(folder, "settings.json");
+        const string Edited = """{ "theme": "Dark", "editor": "C:\\Café\\edit.exe" }""";
+        // The ANSI code page follows the culture, which this method's end restores.
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        foreach (var bytes in new byte[][] { Encoding.Latin1.GetBytes(Edited), [.. Encoding.UTF8.Preamble, .. Encoding.UTF8.GetBytes(Edited)] })
+        {
+            await File.WriteAllBytesAsync(path, bytes);
+            var file = await PreferencesFile.OpenAsync(folder);
+            Check(file.LoadError is null && file.Current is { Theme: Theme.Dark, Editor: @"C:\Café\edit.exe" },
+                "A settings file saved as ANSI or with a byte-order mark lost a setting.");
+        }
+
+        await File.WriteAllTextAsync(path, """{ "theme": "Dark", "editor": "\ud800" }""");
+        var unreadable = await PreferencesFile.OpenAsync(folder);
+        Check(unreadable.LoadError is not null && unreadable.Current == new Preferences(),
+            "A settings file with half a character stopped the start or gave no error.");
     }
 
     /// <summary>Each choice gives the text the lists show, in the region's number and date format, except ISO.</summary>

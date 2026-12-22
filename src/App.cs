@@ -15,7 +15,23 @@ public sealed partial class App : Application
     private MainWindow? _window;
     private RunningInstance? _instance;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        InitializeComponent();
+        // The process ends after either of these two events, so the entry must be in the file before they return.
+        UnhandledException += (_, args) =>
+        {
+            Trace.TraceError("pSyCo stopped. {0}{1}{2}", args.Message, Environment.NewLine, args.Exception);
+            Trace.Flush();
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            Trace.TraceError("pSyCo stopped. {0}", args.ExceptionObject);
+            Trace.Flush();
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) => Trace.TraceError("{0}", args.Exception);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Trace.Flush();
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args) => _ = Work.ObserveAsync(LaunchAsync());
 
@@ -31,6 +47,7 @@ public sealed partial class App : Application
             // This process shows text too, so it takes the saved language; it only reads the settings file.
             var data = request.DataFolder ?? await Task.Run(() => Path.Combine(
                 KnownFolder(Environment.SpecialFolder.LocalApplicationData), "SynapseCommander"));
+            Trace.Listeners.Add(new ErrorLog(data));
             Strings.Apply((await PreferencesFile.OpenAsync(data)).Current.Language);
             // It reads the view state for the Compare choices and never writes it: the main process owns that file.
             ViewModels.CompareDocument.Choices = (await new ViewStateFile(data).LoadAsync()).State.Compare;
@@ -43,6 +60,7 @@ public sealed partial class App : Application
             Data: request.DataFolder ?? Path.Combine(KnownFolder(Environment.SpecialFolder.LocalApplicationData),
                 "SynapseCommander"),
             Home: KnownFolder(Environment.SpecialFolder.UserProfile)));
+        Trace.Listeners.Add(new ErrorLog(directories.Data));
 
         // One process holds a data folder; a later start that names the same folder hands its command line to it.
         switch (await RunningInstance.ClaimAsync(directories.Data, currentDirectory, arguments))

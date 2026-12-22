@@ -37,7 +37,7 @@ internal static class TabSetFile
                 return new TabSetRead.TooLarge();
             var bytes = new byte[(int)stream.Length];
             stream.ReadExactly(bytes);
-            using var document = JsonDocument.Parse(bytes);
+            using var document = JsonDocument.Parse(FileText.Decode(bytes));
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return new TabSetRead.NoTabs();
@@ -46,7 +46,8 @@ internal static class TabSetFile
             return left is null && right is null ? new TabSetRead.NoTabs()
                 : new TabSetRead.Loaded(new TabSet(left, right), leftOut + rightOut);
         }
-        catch (JsonException)
+        // Reading a text throws InvalidOperationException for an escape such as \ud800 that is half a character.
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             return new TabSetRead.NoTabs();
         }

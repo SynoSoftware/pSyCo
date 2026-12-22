@@ -308,6 +308,14 @@ static class TabChecks
                 commander.Left == kept && kept.IsActive && !added[2].IsActive && commander.ActiveSide == activeSide &&
                 commander.Tabs(Side.Right).All.SequenceEqual(right),
                 "Load tabs from file, keep current, lost a tab, did not add the file's tabs after them, or changed the shown tab or side.");
+
+            // Encoding.UTF8 writes the byte-order mark that an editor can add.
+            await File.WriteAllTextAsync(file, $$"""
+                {"left":{"tabs":[{"folder":"{{Encoded(first)}}"}]} }
+                """, Encoding.UTF8);
+            await tabFile.LoadAsync(keepCurrent: false);
+            Check(notices.Count == 3 && commander.Tabs(Side.Left).All.Select(tab => tab.Path).SequenceEqual([first]),
+                "A tab file with a byte-order mark was refused.");
         }
         finally
         {

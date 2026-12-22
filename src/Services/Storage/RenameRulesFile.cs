@@ -6,54 +6,42 @@ using Syno.SyCo.Models;
 namespace Syno.SyCo.Services.Storage;
 
 /// <summary>
-/// Multi-Rename's saved renames and box histories, in a file of their own in the data folder. A save writes the
-/// whole file to a temporary file that then replaces it. A member that a saved rename lacks, such as one an earlier
-/// version did not write, keeps its default; a saved rename or history text that cannot be read leaves out only itself.
+/// Multi-Rename's saved renames and box histories, in a file of their own in the data folder. A member that a saved
+/// rename lacks, such as one an earlier version did not write, keeps its default; a saved rename or history text that
+/// cannot be read leaves out only itself.
 /// </summary>
 internal sealed class RenameRulesFile(string directory)
 {
     private const int MaxFileBytes = 4 * 1024 * 1024;
     private const int MaxTextChars = 2048;
     private const int MaxDigits = 10;
-    private readonly string _path = Path.Combine(directory, "multi-rename.json");
+    private readonly SavedFile _file = new(Path.Combine(directory, "multi-rename.json"), MaxFileBytes);
     private readonly Work _work = new();
 
     /// <returns>The rules, and why the file could not be read when it could not; the rules are then empty.</returns>
-    internal Task<(RenameRules Rules, Exception? Error)> LoadAsync() => Task.Run(Load);
-
-    internal Task SaveAsync(RenameRules rules) => _work.WriteAsync(() => Save(rules));
-
-    private (RenameRules, Exception?) Load()
+    internal Task<(RenameRules Rules, Exception? Error)> LoadAsync() => Task.Run(() =>
     {
-        try
+        var (rules, error) = _file.Read(Parse);
+        return (rules ?? new RenameRules(), error);
+    });
+
+    internal Task SaveAsync(RenameRules rules) => _work.WriteAsync(() => _file.Write(stream => Write(stream, rules)));
+
+    private static RenameRules Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("The Multi-Rename file must contain an object.");
+        var history = Read(root, "history");
+        return new RenameRules
         {
-            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (stream.Length > MaxFileBytes)
-                throw new InvalidDataException("The Multi-Rename file is too large.");
-            var bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
-            using var document = JsonDocument.Parse(bytes);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                throw new InvalidDataException("The Multi-Rename file must contain an object.");
-            var history = Read(root, "history");
-            return (new RenameRules
-            {
-                Saved = ReadSaved(Read(root, "saved")),
-                NameMasks = ReadHistory(Read(history, "name")),
-                ExtensionMasks = ReadHistory(Read(history, "extension")),
-                Searches = ReadHistory(Read(history, "search")),
-                Replacements = ReadHistory(Read(history, "replace")),
-            }, null);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return (new RenameRules(), null);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
-        {
-            return (new RenameRules(), error);
-        }
+            Saved = ReadSaved(Read(root, "saved")),
+            NameMasks = ReadHistory(Read(history, "name")),
+            ExtensionMasks = ReadHistory(Read(history, "extension")),
+            Searches = ReadHistory(Read(history, "search")),
+            Replacements = ReadHistory(Read(history, "replace")),
+        };
     }
 
     private static JsonElement Read(JsonElement parent, string name) =>
@@ -156,33 +144,6 @@ internal sealed class RenameRulesFile(string directory)
                 break;
         }
         return texts.ToImmutable();
-    }
-
-    private void Save(RenameRules rules)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                Write(stream, rules);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, _path, overwrite: true);
-        }
-        catch
-        {
-            try
-            {
-                File.Delete(temporaryPath);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Report the save failure even if its temporary file cannot be removed.
-            }
-            throw;
-        }
     }
 
     private static void Write(Stream stream, RenameRules rules)
