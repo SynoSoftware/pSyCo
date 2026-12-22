@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -8,7 +7,6 @@ namespace Syno.Files;
 internal readonly record struct RunningService(uint Process, string Name, string DisplayName, bool AcceptsStop);
 
 /// <summary>The running Windows services, and stopping one.</summary>
-[SupportedOSPlatform("windows")]
 internal static partial class RunningServices
 {
     private const uint StopRight = 0x20;

@@ -138,7 +138,7 @@ internal sealed class CompareSession : IAsyncDisposable
             throw new InvalidOperationException("A comparison save is already pending.");
         var delivery = new TaskCompletionSource<ComparisonSaveReport>(TaskCreationOptions.RunContinuationsAsynchronously);
         _save = delivery.Task;
-        var captured = InOrder(() => Task.FromResult(Text()));
+        var captured = InOrderAsync(() => Task.FromResult(Text()));
         _ = Work.ObserveAsync(CompleteSaveAsync(captured, left, right, delivery));
         return delivery.Task;
     }
@@ -149,7 +149,7 @@ internal sealed class CompareSession : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_closed, this);
         if (_save is { } saving)
             await saving.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
-        return await InOrder(() => Task.FromResult(HasChanges));
+        return await InOrderAsync(() => Task.FromResult(HasChanges));
     }
 
     public ValueTask DisposeAsync() => new(_close ??= CloseAsync());
@@ -157,7 +157,7 @@ internal sealed class CompareSession : IAsyncDisposable
     private Task<bool> ChangeAsync(Func<TextComparison, CancellationToken, Task<TextComparison>> change, TextComparison? expected = null)
     {
         ObjectDisposedException.ThrowIf(_closed, this);
-        return InOrder(async () =>
+        return InOrderAsync(async () =>
         {
             _lifetime.Token.ThrowIfCancellationRequested();
             var revision = Text();
@@ -200,7 +200,7 @@ internal sealed class CompareSession : IAsyncDisposable
                 Changed?.Invoke(this, EventArgs.Empty);
             var revision = await captured;
             var report = await revision.SaveAsync(left, right, _lifetime.Token);
-            await InOrder(() =>
+            await InOrderAsync(() =>
             {
                 if (!_closed)
                     Publish(Text().ApplySave(report));
@@ -232,7 +232,7 @@ internal sealed class CompareSession : IAsyncDisposable
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private Task<T> InOrder<T>(Func<Task<T>> action)
+    private Task<T> InOrderAsync<T>(Func<Task<T>> action)
     {
         var previous = _changes;
         var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

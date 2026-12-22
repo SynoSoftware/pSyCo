@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>Items that a program keeps in use: finding the program, freeing the item, and finishing the Delete or Move that
 /// left it. It uses temporary folders, no index service, and only programs that the check starts itself.</summary>
-[SupportedOSPlatform("windows")]
 internal static class HolderChecks
 {
     internal static async Task RunAsync()

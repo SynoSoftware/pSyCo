@@ -34,7 +34,7 @@ internal static class ReleaseFeed
         {
             if (reply.Length + read > MaxReplyBytes)
                 throw new InvalidDataException("The reply is too large.");
-            reply.Write(chunk, 0, read);
+            await reply.WriteAsync(chunk.AsMemory(0, read), token).ConfigureAwait(false);
         }
         return reply.ToArray();
     }

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -13,7 +12,6 @@ internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, Rev
 }
 
 /// <summary>Schedules a captured selection of one or more folders for permanent Delete.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class DeleteOperation(OperationQueue queue, int workers, OperationRecovery? recovery = null, IndexClient? index = null)
 {
     private const int InvalidName = 123;

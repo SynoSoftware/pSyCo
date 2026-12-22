@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -70,7 +69,6 @@ public sealed record RenameContext(DateTimeOffset Opened, DateTimeOffset Changed
 }
 
 /// <summary>Compiles the two masks once and derives names without opening the selected files.</summary>
-[SupportedOSPlatform("windows")]
 public sealed partial class RenameRule
 {
     private const int MaxMaskLength = 4 * 1024;

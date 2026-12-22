@@ -1,7 +1,5 @@
-using System.Runtime.Versioning;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class BinaryComparisonChecks
 {
     internal static async Task RunAsync()

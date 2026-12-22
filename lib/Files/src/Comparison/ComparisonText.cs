@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -32,7 +31,6 @@ public sealed partial class ComparisonText
     public TextReadOnlyReason? ReadOnlyReason => _origin is Origin.ReadOnly readOnly ? readOnly.Reason : null;
     public bool IsModified { get; }
 
-    [SupportedOSPlatform("windows")]
     internal static ComparisonText? Decode(ComparisonSource source, ReadOnlySpan<byte> bytes, ViewerFormat format, CancellationToken token)
     {
         var decoder = ViewerEncodings.Resolve(format.Encoding);

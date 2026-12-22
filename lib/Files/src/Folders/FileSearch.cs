@@ -1,4 +1,3 @@
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -10,7 +9,6 @@ public abstract record SearchFallback
     public sealed record Unreadable(FolderReadFailure Failure) : SearchFallback;
 }
 
-[SupportedOSPlatform("windows")]
 public abstract record SearchOpening
 {
     public sealed record Indexed(SearchQuery Query, SearchSort Order, SearchPage Page,
@@ -21,7 +19,6 @@ public abstract record SearchOpening
 }
 
 /// <summary>Opens and navigates index-first searches, with a disk walk only inside an explicit scope.</summary>
-[SupportedOSPlatform("windows")]
 public sealed partial class FileSearch(IndexClient? index)
 {
     private static readonly TimeSpan IndexTimeout = TimeSpan.FromSeconds(1);

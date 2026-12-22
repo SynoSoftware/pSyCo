@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
@@ -14,7 +13,6 @@ internal abstract record MirrorCleanupStep
 }
 
 /// <summary>Consumes one approved review after the operation verifies its required output.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, MirrorOutputs outputs,
     OperationRecovery.Lease? recovery = null) : IDisposable
 {

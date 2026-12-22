@@ -1,10 +1,8 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>Items that a Copy could not do: they are known while the Copy still waits for an answer, they can run again
 /// before it ends, and once they are done or given up the next session does not offer to continue the Copy.</summary>
-[SupportedOSPlatform("windows")]
 internal static class RetryChecks
 {
     internal static async Task RunAsync()

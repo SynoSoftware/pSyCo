@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using Syno.Index;
 using static Syno.Files.EntryEdits;
 
@@ -251,7 +250,6 @@ internal sealed record AcceptedTransfer(TransferSource Source, string Destinatio
 }
 
 /// <summary>Runs a selected transfer while holding both parent directories.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed partial class TransferOperation(OperationQueue queue, IndexClient? index, OperationRecovery? recovery = null,
     CancellationToken closing = default)
 {

@@ -1,10 +1,8 @@
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
 /// <summary>The source and destination folders of a synchronization comparison, held open and checked as a pair.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class SynchronizationRoots : IDisposable
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;

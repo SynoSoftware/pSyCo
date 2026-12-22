@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -15,7 +14,6 @@ internal readonly record struct MappedFile(uint Process, bool IsProgram, string 
 
 /// <summary>Finds the handles that running programs have to files, and closes one of them. Windows has no call that lists
 /// the users of a folder's contents, so this reads the table of every handle.</summary>
-[SupportedOSPlatform("windows")]
 internal static unsafe partial class OpenFiles
 {
     // The first size holds about 400,000 handles, the last about 6.7 million.

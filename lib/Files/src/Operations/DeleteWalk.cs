@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Runtime.ExceptionServices;
-using System.Runtime.Versioning;
 using System.Threading.Channels;
 
 namespace Syno.Files;
@@ -73,7 +72,6 @@ internal sealed class DeleteRoot(FolderEntry row, EntryIdentity? identity = null
 }
 
 /// <summary>Runs a Delete for one volume with a fixed number of workers.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class DeleteWalk(int workers, OperationWork? operation = null, Guid? volumeGuid = null, bool continues = false)
 {
     private const int FileNotFound = 2;

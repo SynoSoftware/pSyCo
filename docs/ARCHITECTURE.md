@@ -934,7 +934,8 @@ enforced from the first commit of the product:
 - **At build time:** [WindowRules.props](../WindowRules.props) installs the
   threading and banned API analyzers in the WinUI application.
   `VSTHRD002`, `VSTHRD100` and `RS0030` are errors. Keep exceptions for required
-  framework event signatures at the handler boundary.
+  framework event signatures at the handler boundary. `VSTHRD003` is off: it
+  warns of a deadlock that needs a blocked thread, which these errors forbid.
 - **At run time:** a Debug-build stall detector, like gozler-ui's watchdog. A
   background thread records each time the UI dispatcher does not answer
   within 200 ms, with the work that was running.

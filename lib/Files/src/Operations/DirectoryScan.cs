@@ -2,12 +2,10 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
 /// <summary>Streams children from one borrowed directory handle, with one enumeration cursor.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class DirectoryScan(EntryHandle directory, Guid? volume = null, DirectoryReadAhead? readAhead = null) : IDisposable
 {
     internal const int BufferSize = 64 * 1024;
@@ -167,7 +165,6 @@ internal sealed class DirectoryScan(EntryHandle directory, Guid? volume = null, 
 }
 
 /// <summary>Owns one extra directory page shared by all directory cursors in a transfer.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class DirectoryReadAhead : IDisposable
 {
     private DirectoryScan? _owner;

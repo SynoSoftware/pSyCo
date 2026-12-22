@@ -1,10 +1,8 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class AttributeChecks
 {
     private const FileAttributes Four = AttributeChange.Changeable;

@@ -1,12 +1,10 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Text;
 
 namespace Syno.Files;
 
 /// <summary>Retains the entries from one Mirror walk for sequential recheck.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class MirrorEntries : IDisposable
 {
     private const int FileNotFound = 2;

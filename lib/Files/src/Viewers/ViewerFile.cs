@@ -1,10 +1,8 @@
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
 
 /// <summary>Owns the open file and byte cache for one Viewer document.</summary>
-[SupportedOSPlatform("windows")]
 public sealed partial class ViewerFile : IAsyncDisposable
 {
     public const int BlockSize = 64 * 1024;

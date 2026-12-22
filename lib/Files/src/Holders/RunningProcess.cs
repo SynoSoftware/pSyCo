@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -22,7 +21,6 @@ internal enum ProcessRights : uint
 public readonly record struct ProgramProcess(uint Id, string Image);
 
 /// <summary>The running processes and the program each one runs.</summary>
-[SupportedOSPlatform("windows")]
 internal static unsafe partial class RunningProcess
 {
     /// <summary>The process that Windows itself runs in.</summary>

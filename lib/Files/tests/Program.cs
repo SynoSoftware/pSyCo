@@ -145,7 +145,6 @@ finally
 
 Console.WriteLine("PASS: folder listing pages, observed deletion, release, and explicit folder measurement.");
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeleteAdmissionAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-DeleteAdmission-");
@@ -272,7 +271,6 @@ static async Task CheckDeleteAdmissionAsync()
     Console.WriteLine("PASS: Delete admission, queued Stop, replacement protection, and independent Copy admission.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeleteWalkAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-DeleteWalk-");
@@ -437,7 +435,6 @@ static async Task CheckDeleteWalkAsync()
     Console.WriteLine("PASS: parallel Delete walk, full work queue, siblings after failure, and link handling.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckReviewedDeleteAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-ReviewedDelete-");
@@ -643,7 +640,6 @@ static async Task CheckReviewedDeleteAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckLiveTransferRecoveryAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-LiveTransferRecovery-");
@@ -711,7 +707,6 @@ static async Task CheckLiveTransferRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckInterruptedTransferDeleteAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-InterruptedTransferDelete-");
@@ -802,7 +797,6 @@ static async Task CheckInterruptedTransferDeleteAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckNestedReviewedDeleteAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-NestedReviewedDelete-");
@@ -874,7 +868,6 @@ static async Task CheckNestedReviewedDeleteAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckHeldDeleteAsync()
 {
     var folder = Directory.CreateTempSubdirectory("pSyCo-HeldDelete-");
@@ -983,7 +976,6 @@ static async Task CheckHeldDeleteAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckFlushedCopy()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-FlushedCopy-");
@@ -1038,7 +1030,6 @@ static void CheckFlushedCopy()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckCopyInterruption()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-CopyInterruption-");
@@ -1089,7 +1080,6 @@ static void CheckCopyInterruption()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMoveAdmissionAsync()
 {
     if (Environment.GetEnvironmentVariable("SYNAPSECOMMANDER_TEST_SECOND_VOLUME") is not { Length: > 0 } second)
@@ -1154,7 +1144,6 @@ static async Task CheckMoveAdmissionAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckMoveCommit()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-MoveCommit-");
@@ -1215,7 +1204,6 @@ static void CheckMoveCommit()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckEntryDelete()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Delete-");
@@ -1293,7 +1281,6 @@ static void CheckEntryDelete()
     Console.WriteLine("PASS: handle-relative deletion, read-only entries, identity checks, and cancellation before dispatch.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckFileCopy()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Copy-");
@@ -1489,7 +1476,6 @@ static async Task CheckDestinationNamesAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static void CheckTransferDestination()
 {
     const string source = @"C:\Work";
@@ -1518,7 +1504,6 @@ static void CheckTransferDestination()
         "A reserved device or invalid character was accepted in a typed path.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckEntryEditsAsync()
 {
     var directory = Directory.CreateTempSubdirectory("pSyCo-Edits-");
@@ -1623,7 +1608,6 @@ static async Task CheckEntryEditsAsync()
     Console.WriteLine("PASS: atomic rename and new folder, collisions, names, long paths, and cancellation.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDirectMoveAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Move-");
@@ -1694,7 +1678,6 @@ static async Task CheckDirectMoveAsync()
     Console.WriteLine("PASS: direct Move, self and descendant checks, directory links, and concurrent collisions.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMoveSelectionAsync()
 {
     var operations = new FileOperations();
@@ -1765,7 +1748,6 @@ static async Task CheckMoveSelectionAsync()
     Console.WriteLine("PASS: Move selection, mixed outcomes, Keep both, and cancellation.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckCopySelectionAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-CopySelection-");
@@ -1829,7 +1811,6 @@ static async Task CheckCopySelectionAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckFilteredTransferAsync()
 {
     Check(NameMask.Parse(@"photos\") is null && NameMask.Parse(@"*.*|\") is null && NameMask.Parse(@"**\") is null &&
@@ -1987,7 +1968,6 @@ static async Task CheckFilteredTransferAsync()
 }
 
 // Copies between SSDs run on several workers; on a disk with a seek penalty the same contract holds one file at a time.
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckParallelCopyAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-ParallelCopy-");
@@ -2053,7 +2033,6 @@ static async Task CheckParallelCopyAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckQueuedCopySelectionAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-CopyIdentity-");
@@ -2111,7 +2090,6 @@ static async Task CheckQueuedCopySelectionAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckReplacedTransferSourceAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-TransferSource-");
@@ -2157,7 +2135,6 @@ static async Task CheckReplacedTransferSourceAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeferredTransferAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-DeferredCopy-");
@@ -2274,7 +2251,6 @@ static async Task<TransferProgress> WaitForTransferAsync(TransferRun operation, 
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeferredMoveAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-DeferredMove-");
@@ -2347,7 +2323,6 @@ static async Task CheckDeferredMoveAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckReplacementAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Replacement-");
@@ -2418,7 +2393,6 @@ static async Task CheckReplacementAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMissingDestinationAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-MissingDestination-");
@@ -2481,7 +2455,6 @@ static async Task CheckMissingDestinationAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckNamedTransferAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-NamedTransfer-");
@@ -2549,7 +2522,6 @@ static async Task CheckNamedTransferAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckSyncAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-Sync-");
@@ -2595,7 +2567,6 @@ static async Task CheckSyncAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMirrorReviewAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-MirrorReview-");
@@ -2661,7 +2632,6 @@ static async Task CheckMirrorReviewAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMirrorCleanupAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-MirrorCleanup-");
@@ -2798,7 +2768,6 @@ static async Task CheckMirrorCleanupAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMirrorOperationAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-MirrorOperation-");
@@ -2923,7 +2892,6 @@ static async Task CheckMirrorOperationAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckTransferRecoveryAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-FolderRecovery-");
@@ -3056,7 +3024,6 @@ static async Task CheckTransferRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckOperationShutdownAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-OperationShutdown-");
@@ -3107,7 +3074,6 @@ static async Task CheckOperationShutdownAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckSelectionRecoveryAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-SelectionRecovery-");
@@ -3225,7 +3191,6 @@ static async Task CheckSelectionRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckPartialCopyRecoveryAsync()
 {
     const int firstBlock = 128 * 1024;
@@ -3286,7 +3251,6 @@ static async Task CheckPartialCopyRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckNumberedFragmentRecoveryAsync()
 {
     const int block = 128 * 1024;
@@ -3373,7 +3337,6 @@ static async Task CheckNumberedFragmentRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDeleteRecoveryAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-DeleteRecovery-");
@@ -3445,7 +3408,6 @@ static async Task CheckDeleteRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckHeldDeleteRecoveryAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-HeldDeleteRecovery-");
@@ -3560,7 +3522,6 @@ static async Task CheckHeldDeleteRecoveryAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckDirectoryReadAheadAsync()
 {
     const int noMoreFiles = 18;
@@ -3619,7 +3580,6 @@ static async Task CheckDirectoryReadAheadAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckMoveMergeAsync()
 {
     var operations = new FileOperations();

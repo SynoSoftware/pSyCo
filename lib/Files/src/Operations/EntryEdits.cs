@@ -1,5 +1,3 @@
-using System.Runtime.Versioning;
-
 namespace Syno.Files;
 
 /// <summary>A single change to a direct child of a specified parent.</summary>
@@ -62,7 +60,6 @@ public abstract record RenamePreparation
     public sealed record Failed(EntryEditOutcome Outcome) : RenamePreparation;
 }
 
-[SupportedOSPlatform("windows")]
 public static class EntryEdits
 {
     private const int FileNotFound = 2;

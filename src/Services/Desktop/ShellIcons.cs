@@ -26,7 +26,7 @@ internal static class ShellIcons
     internal static async Task<IconPixels?> ReadAsync(FileType type, int pixels)
     {
         var reader = _reader ??= new Reader();
-        var read = reader.Add(type, pixels);
+        var read = reader.ReadAsync(type, pixels);
         // A read that waits behind other reads waits on, as long as the reader is not stuck in one.
         while (await Task.WhenAny(read, Task.Delay(GiveUp)) != read)
         {
@@ -63,7 +63,7 @@ internal static class ShellIcons
             thread.Start();
         }
 
-        internal Task<IconPixels?> Add(FileType type, int pixels)
+        internal Task<IconPixels?> ReadAsync(FileType type, int pixels)
         {
             var request = new Request(type, pixels);
             _requests.Add(request);

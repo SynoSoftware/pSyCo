@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Runtime.Versioning;
 using Syno.Files;
 
 internal static class QueueChecks
@@ -284,7 +283,6 @@ internal static class QueueChecks
         Console.WriteLine("PASS: volume extents and server-based device admission.");
     }
 
-    [SupportedOSPlatform("windows")]
     private static void CheckLocalVolume()
     {
         var directory = Directory.CreateTempSubdirectory("pSyCo-Volume-");

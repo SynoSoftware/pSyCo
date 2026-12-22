@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.IO.Enumeration;
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -197,7 +196,6 @@ public sealed class Folders(IndexClient? index)
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static FolderContents? ReadWindowsListing(string folder, List<FolderEntry> entries, CancellationToken cancellationToken)
     {
         if (EntryHandle.OpenParent(folder, EntryAccess.List) is not EntryOpen.Opened opened)
@@ -223,7 +221,6 @@ public sealed class Folders(IndexClient? index)
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static FolderReference Identify(string folder, EntryHandle parent, EntryHandle.LocalPath location)
     {
         FileIdentity? identity = parent.ReadIdentity(out var id) == 0 ? new(location.Volume, id.FileId) : null;

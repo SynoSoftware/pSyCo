@@ -1,11 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
 /// <summary>The windows of other programs, which releasing an item asks to close.</summary>
-[SupportedOSPlatform("windows")]
 internal static unsafe partial class ProgramWindows
 {
     // The taskbars and the desktop belong to the same process as File Explorer's folders, and never close.

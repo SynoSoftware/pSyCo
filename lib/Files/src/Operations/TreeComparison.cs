@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Runtime.Versioning;
 using System.Threading.Channels;
 
 namespace Syno.Files;
@@ -91,7 +90,6 @@ public abstract record TreeComparisonStep
 /// each file per step, so a large file does not hold the turn or the pages until it ends. Beside the
 /// comparison, By content's count walks the folders that both trees have with its own listings and
 /// counts the files the comparison reads, so the progress gets a total without a list of them.</remarks>
-[SupportedOSPlatform("windows")]
 internal sealed class TreeComparison : IDisposable
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;

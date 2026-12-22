@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
-using System.Runtime.Versioning;
 using System.Threading.Channels;
 using Syno.Index;
 
@@ -24,7 +23,6 @@ public readonly record struct ExitOperation(OperationId Id, FileOperationKind Ki
 public sealed record OpenedFileOperations(FileOperations Operations, OperationRecoverySnapshot Interrupted);
 
 /// <summary>Owns one scheduler for the lifetime of the engine's file operations.</summary>
-[SupportedOSPlatform("windows")]
 public sealed class FileOperations
 {
     public const FileAttributes ProtectedAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;

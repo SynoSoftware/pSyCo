@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Text;
 
 namespace Syno.Files;
@@ -98,7 +97,6 @@ public sealed record ChecksumCreateReport(int Files, long Bytes, ImmutableArray<
     ImmutableArray<ChecksumOutput> Outputs, bool Stopped);
 
 /// <summary>Creates and verifies checksums as one turn in the Transfers lane.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class ChecksumOperation(OperationQueue queue)
 {
     private const int BufferLength = 1024 * 1024;

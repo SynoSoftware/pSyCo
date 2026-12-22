@@ -1,10 +1,8 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class ChecksumChecks
 {
     // The official BLAKE3 test vectors: the first 32 bytes of the hash of bytes 0, 1, ..., 250, 0, 1, ...

@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -37,7 +36,6 @@ internal abstract record EntryOpen
     internal sealed record Failed(int WindowsError) : EntryOpen;
 }
 
-[SupportedOSPlatform("windows")]
 internal sealed partial class EntryHandle : IDisposable
 {
     private const FileShare ShareAll = FileShare.ReadWrite | FileShare.Delete;

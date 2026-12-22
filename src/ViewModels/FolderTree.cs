@@ -245,8 +245,14 @@ internal sealed class FolderTree(Folders folders, string root, bool includeHidde
         var previous = _filter;
         _filter = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         var token = _filter.Token;
-        previous?.Cancel();
-        previous?.Dispose();
+        if (previous is not null)
+        {
+            await previous.CancelAsync();
+            previous.Dispose();
+            // The person typed again, or the tree closed.
+            if (token.IsCancellationRequested)
+                return;
+        }
         text = text.Trim();
         if (text.Length == 0)
         {

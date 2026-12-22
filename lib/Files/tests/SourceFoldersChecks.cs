@@ -1,9 +1,7 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>Copy, Move and Delete of entries from several folders as one operation, on real temporary folders.</summary>
-[SupportedOSPlatform("windows")]
 internal static class SourceFoldersChecks
 {
     internal static async Task RunAsync()

@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using SharpCompress.Common;
 using SharpCompress.Writers;
 using SharpCompress.Writers.SevenZip;
@@ -35,7 +34,6 @@ public sealed record ArchiveCreateReport(string Target, int Files, long Bytes, I
 
 /// <summary>Creates archives and copies entries out of them, each as one turn in the Transfers lane.</summary>
 /// <param name="closing">Cancelled when the engine closes, so a copy out stopped by Exit keeps its recovery record.</param>
-[SupportedOSPlatform("windows")]
 internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? recovery = null, CancellationToken closing = default)
 {
     /// <summary>Writes each requested archive in turn, in one turn on the devices of every source folder.</summary>

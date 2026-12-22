@@ -390,7 +390,6 @@ static async Task CheckSearchFailuresAsync()
         "A daemon reply cannot exceed the requested row window.");
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckScopedSearchAsync()
 {
     var root = Directory.CreateTempSubdirectory("syco-search");
@@ -474,7 +473,6 @@ static async Task CheckScopedSearchAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckSearchNavigationAsync()
 {
     const uint end = 4_999_999;
@@ -1210,7 +1208,6 @@ static async Task CheckFilesystemFallbackAsync()
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 static async Task CheckTransferWhileIndexWaitsAsync()
 {
     var root = Directory.CreateTempSubdirectory("pSyCo-HeldIndex-");

@@ -1,5 +1,3 @@
-using System.Runtime.Versioning;
-
 namespace Syno.Files;
 
 /// <summary>The destination intent established by the text alone, before any filesystem access.</summary>
@@ -15,7 +13,6 @@ public abstract record TransferDestination(string Path)
         public sealed record Refused(EntryEditOutcome Failure) : Input;
     }
 
-    [SupportedOSPlatform("windows")]
     public static Input Read(string typed, string sourceFolder, string suggestedFolder, string? selectedName)
     {
         // File Explorer's Copy as path puts the path in quotes.

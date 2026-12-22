@@ -1,6 +1,5 @@
 using System.Collections;
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -133,7 +132,6 @@ internal abstract record ActiveTransfer(TransferScope Scope)
 }
 
 /// <summary>A transfer that this session accepted.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed record RunningTransfer(TransferScope Scope, Task<TransferReport> Completion) : ActiveTransfer(Scope)
 {
     internal override TransferDependency Reads(TransferSource.Selection source) =>
@@ -151,7 +149,6 @@ internal sealed record RunningTransfer(TransferScope Scope, Task<TransferReport>
 
 /// <summary>A Copy, Move, Sync or Mirror of an earlier session that waits for Continue or Dismiss.</summary>
 /// <param name="Decision">Ends when a continued run of the record finishes, or when the record is dismissed.</param>
-[SupportedOSPlatform("windows")]
 internal sealed record InterruptedTransfer(TransferScope Scope, Guid Id, OperationRecovery.Saved.Transfer Saved,
     Task<OperationRecovery.CompletedTransfer?> Decision) : ActiveTransfer(Scope)
 {
@@ -206,7 +203,6 @@ internal sealed record TransferScope(OperationId Id, FileOperationKind Kind, Tra
 }
 
 /// <summary>Compares a captured Delete selection with the transfers that have not ended, interrupted ones included.</summary>
-[SupportedOSPlatform("windows")]
 internal static class DeleteOverlapReview
 {
     internal static DeleteOverlaps Read(FolderReference folder, ImmutableArray<FolderEntry> selection,

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -12,7 +11,6 @@ public readonly record struct TextLinePair(int Left, int Right);
 
 public enum BinaryComparisonReason { Requested, Detected, TextSizeLimit, TextLineLimit }
 
-[SupportedOSPlatform("windows")]
 public abstract record ContentComparison
 {
     private ContentComparison() { }
@@ -31,7 +29,6 @@ public abstract record ContentComparison
 }
 
 /// <summary>Decoded physical lines and their aligned changed ranges.</summary>
-[SupportedOSPlatform("windows")]
 public sealed partial record TextComparison
 {
     public const int MaxTextBytes = 32 * 1024 * 1024;

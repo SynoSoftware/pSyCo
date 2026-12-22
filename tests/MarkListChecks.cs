@@ -177,7 +177,7 @@ static class MarkListChecks
             tab.MarkSame(SameAs.Folder, select: true);
             Check(requested is [var inFolder] && ReferenceEquals(inFolder, row), "Select same folder marked an entry of another folder.");
             tab.MarkSame(SameAs.NameAndExtension, select: true);
-            Check(requested.Count == 2, "Select same name and extension missed the file of that name in another folder.");
+            Check(requested is { Count: 2 }, "Select same name and extension missed the file of that name in another folder.");
             requested = null;
             Check(!tab.MarkListed(Tab.ListKeys(["README"], root.FullName, inResults: false), root.FullName, search: null) && requested is null,
                 "A list read for the folder marked entries in the results that replaced it.");

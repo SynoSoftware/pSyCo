@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -40,7 +39,6 @@ public sealed record AttributeReport(int Items, ImmutableArray<AttributeIssue> I
 internal sealed record AttributeSelection(ImmutableArray<SourceFolder> Folders, AttributeChange Change);
 
 /// <summary>Changes the attributes and the modified time of a captured selection as one turn in the Transfers lane.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class AttributeOperation(OperationQueue queue, IndexClient? index = null)
 {
     private const int InvalidData = 13;

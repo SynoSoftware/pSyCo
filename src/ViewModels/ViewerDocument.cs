@@ -454,7 +454,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 _copy = (unpacked, index);
             unpacked = null;
             (_picture as ViewerPicture.Pages)?.Document.Dispose();
-            var oldReads = oldCopy is null ? Task.CompletedTask : TakePictureReads();
+            var oldReads = oldCopy is null ? Task.CompletedTask : TakePictureReadsAsync();
             if (old is not null || oldCopy is not null)
                 _ = Work.ObserveAsync(CloseFileAsync(old, oldReads, oldCopy));
 
@@ -735,7 +735,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _keptArchive?.Dispose();
         (_picture as ViewerPicture.Pages)?.Document.Dispose();
         _picture = null;
-        return CloseFileAsync(file, TakePictureReads(), copy);
+        return CloseFileAsync(file, TakePictureReadsAsync(), copy);
     }
 
     /// <summary>Shows the PDF page <paramref name="step"/> pages after the shown one, within the file.</summary>
@@ -835,7 +835,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         await Task.Run(copy.Remove);
     }
 
-    private Task TakePictureReads()
+    private Task TakePictureReadsAsync()
     {
         var reads = _pictureReads;
         _pictureReads = Task.CompletedTask;

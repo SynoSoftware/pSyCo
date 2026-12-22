@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -58,10 +57,8 @@ internal sealed partial class OperationVolume
         };
 
     /// <summary>Identifies the held location on an operation's preparation worker.</summary>
-    [SupportedOSPlatform("windows")]
     internal static OperationVolume? Read(EntryHandle entry) => Read(entry, resolve: false, out _);
 
-    [SupportedOSPlatform("windows")]
     internal static OperationVolume? Read(EntryHandle entry, bool resolve, out string? resolvedPath)
     {
         var local = entry.ReadLocalPath(resolve);
@@ -153,7 +150,6 @@ internal sealed partial class OperationVolume
         return null;
     }
 
-    [SupportedOSPlatform("windows")]
     private static unsafe StorageClass QueryStorage(SafeFileHandle volume)
     {
         if (volume.IsInvalid)
@@ -181,7 +177,6 @@ internal sealed partial class OperationVolume
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static unsafe ImmutableArray<DeviceId> QueryDisks(SafeFileHandle handle)
     {
         if (handle.IsInvalid)

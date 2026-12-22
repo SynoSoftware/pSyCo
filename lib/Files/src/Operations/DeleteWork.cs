@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -93,7 +92,6 @@ internal abstract class TransferDependency(TransferBlocker blocker, Task complet
     }
 
     /// <summary>Matches completed files in a captured, direct source selection by name and identity.</summary>
-    [SupportedOSPlatform("windows")]
     internal sealed class Read(TransferBlocker blocker, Task<TransferReport> completion, TransferSource.Selection source)
         : TransferDependency(blocker, completion)
     {
@@ -150,7 +148,6 @@ internal abstract class TransferDependency(TransferBlocker blocker, Task complet
         private readonly record struct ReadFile(FileIdentity? Identity, bool Copied);
     }
 
-    [SupportedOSPlatform("windows")]
     internal sealed class Restored(OperationRecovery.SavedDependency dependency, Task<OperationRecovery.CompletedTransfer?> decision,
         EntryIdentity parent) : TransferDependency(new(dependency.Transfer), decision)
     {

@@ -1,10 +1,8 @@
-using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Syno.Files;
 
 /// <summary>The tree comparison behind Synchronize folders, on real temporary folders.</summary>
-[SupportedOSPlatform("windows")]
 internal static class TreeComparisonChecks
 {
     private static readonly DateTime Time = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
@@ -341,11 +339,11 @@ internal static class TreeComparisonChecks
             var id = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single().Id;
             Check(recovery.Claim(id, FileOperationKind.Sync, deadline.Token, out var first) is null &&
                   first!.Intent is OperationRecovery.Saved.Transfer { RunEnded: true }, "The stopped Sync's record lost its end marker.");
-            first.Dispose();
+            first!.Dispose();
             Check(recovery.Claim(id, FileOperationKind.Sync, deadline.Token, out var second) is null &&
                   second!.Intent is OperationRecovery.Saved.Transfer { RunEnded: false, Fragments.Count: 1 },
                 "A continued run that did not end kept the earlier run's end marker, or lost the named file.");
-            second.Dispose();
+            second!.Dispose();
         }
         finally
         {

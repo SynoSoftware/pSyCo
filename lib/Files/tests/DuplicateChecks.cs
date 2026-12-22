@@ -1,12 +1,10 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Syno.Files;
 
 /// <summary>Find duplicate files on real temporary folders, listed from the disk without the index.</summary>
-[SupportedOSPlatform("windows")]
 internal static class DuplicateChecks
 {
     internal static async Task RunAsync()

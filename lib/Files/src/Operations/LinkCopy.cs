@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -71,7 +70,6 @@ internal sealed record LinkTarget(uint Tag, string Target, bool IsRelative)
 }
 
 /// <summary>Makes a link that leads where another link leads. Neither link is followed.</summary>
-[SupportedOSPlatform("windows")]
 internal static partial class LinkCopy
 {
     private const uint DirectoryLink = 0x1;

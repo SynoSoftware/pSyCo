@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Text;
 
 namespace Syno.Files;
@@ -56,7 +55,6 @@ public static partial class ViewerEncodings
         new(ViewerEncoding.EucKr, "EUC-KR"),
     ]);
 
-    [SupportedOSPlatform("windows")]
     internal static ViewerDecoder Resolve(ViewerEncoding encoding)
     {
         var codePage = encoding switch

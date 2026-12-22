@@ -1,9 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.Versioning;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class RenameRuleChecks
 {
     internal static async Task RunAsync()

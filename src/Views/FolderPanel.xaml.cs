@@ -110,7 +110,7 @@ public sealed partial class FolderPanel : UserControl
         tab.RevealRequested += OnRevealRequested;
         tab.MarksRequested += (_, marks) => Listing.Selection = new(marks, Listing.Selection.Current);
         tab.SortRequested += (_, sort) => SortBy(sort);
-        PathBox.QuerySubmitted += (_, args) => Work.ObserveAsync(SubmitPathAsync(args.QueryText));
+        PathBox.QuerySubmitted += (_, args) => _ = Work.ObserveAsync(SubmitPathAsync(args.QueryText));
         PathBox.PreviewKeyDown += OnPathKeyDown;
         PathBox.LostFocus += (_, _) =>
         {

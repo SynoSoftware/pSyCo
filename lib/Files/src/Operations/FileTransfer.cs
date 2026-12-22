@@ -1,12 +1,10 @@
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal readonly record struct TransferFileSource(EditParent Parent, PreparedRename Capture, TransferEntry Entry)
 {
     internal string Path => System.IO.Path.Join(Parent.Path, Entry.Name);
@@ -32,7 +30,6 @@ internal readonly record struct TransferFileDestination(EditParent Parent, strin
 }
 
 /// <summary>Authorizes removing only the destination file or link that the placement policy inspected.</summary>
-[SupportedOSPlatform("windows")]
 internal readonly record struct FileReplacement(TransferEntry Observed, bool IgnoreCase, UInt128? ReportFolder = null)
 {
     internal FileAttributes ProtectedAttributes => (Observed.Tag?.Attributes ?? 0) & FileOperations.ProtectedAttributes;
@@ -84,7 +81,6 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
     }
 }
 
-[SupportedOSPlatform("windows")]
 internal sealed class FileTransfer(TransferAction action, EntryDelete delete, CopyActivity activity, bool continues)
 {
     private const int RecoveryBlockSize = 128 * 1024;

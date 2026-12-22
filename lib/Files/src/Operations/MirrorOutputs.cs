@@ -1,9 +1,6 @@
-using System.Runtime.Versioning;
-
 namespace Syno.Files;
 
 /// <summary>Retains the source entries whose outputs a Mirror must verify after Sync.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class MirrorOutputs : IDisposable
 {
     private MirrorEntries? _entries;

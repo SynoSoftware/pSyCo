@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 using Syno.Index;
 
@@ -15,7 +14,6 @@ namespace Syno.Files;
 /// the files whose samples still match are hashed whole. Each device gets one reader inside the operation's turn, so
 /// two disks read at the same time and one disk never serves two readers.
 /// </remarks>
-[SupportedOSPlatform("windows")]
 internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch request, DuplicateFinding operation)
 {
     private const string FilesQuery = "file:";

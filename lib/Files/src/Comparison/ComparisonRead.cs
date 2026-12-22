@@ -1,5 +1,3 @@
-using System.Runtime.Versioning;
-
 namespace Syno.Files;
 
 public sealed class ComparisonReadException(string path, Exception cause) : IOException(cause.Message, cause)
@@ -7,7 +5,6 @@ public sealed class ComparisonReadException(string path, Exception cause) : IOEx
     public string Path { get; } = path;
 }
 
-[SupportedOSPlatform("windows")]
 internal static class ComparisonRead
 {
     internal static async Task ReadAsync(ViewerFile file, long offset, Memory<byte> bytes, CancellationToken token, bool scan = false)

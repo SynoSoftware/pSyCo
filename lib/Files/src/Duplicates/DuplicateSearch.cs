@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -83,7 +82,6 @@ public sealed class DuplicateFinding : Operation<DuplicateProgress, DuplicateRep
     }
 }
 
-[SupportedOSPlatform("windows")]
 internal sealed class DuplicateOperation(OperationQueue queue, FileSearch search)
 {
     internal DuplicateFinding Start(DuplicateSearch request, CancellationToken token,

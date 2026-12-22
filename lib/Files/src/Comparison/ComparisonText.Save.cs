@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 
 namespace Syno.Files;
@@ -52,16 +51,13 @@ public sealed partial class ComparisonText
     }
 
     /// <summary>Replaces the source if its identity and bytes still match the original revision.</summary>
-    [SupportedOSPlatform("windows")]
     public Task<ComparisonSave> SaveAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => Save(new ComparisonSaveTarget.Original(), cancellationToken));
 
     /// <summary>Saves to a new file. A file that has the name is left intact.</summary>
-    [SupportedOSPlatform("windows")]
     public Task<ComparisonSave> SaveAsAsync(string destination, CancellationToken cancellationToken = default) =>
         Task.Run(() => Save(new ComparisonSaveTarget.NewFile(destination), cancellationToken));
 
-    [SupportedOSPlatform("windows")]
     private ComparisonSave Save(ComparisonSaveTarget target, CancellationToken token)
     {
         try
@@ -79,7 +75,6 @@ public sealed partial class ComparisonText
         }
     }
 
-    [SupportedOSPlatform("windows")]
     internal ComparisonSave SaveEncoded(ComparisonSaveTarget target, ComparisonEncoding.Encoded encoded, CancellationToken token)
     {
         var replace = target is ComparisonSaveTarget.Original;
@@ -155,7 +150,6 @@ public sealed partial class ComparisonText
         return cleanup is null ? outcome : outcome with { StagingCleanupPath = cleanup };
     }
 
-    [SupportedOSPlatform("windows")]
     private static ComparisonSave PublishNew(EntryHandle folder, EntryHandle staged, ComparisonText saved, bool replace)
     {
         // Compare itself can hold the file it replaces open, as when Save As picks the side's own file.
@@ -168,7 +162,6 @@ public sealed partial class ComparisonText
         };
     }
 
-    [SupportedOSPlatform("windows")]
     private static ComparisonSave ReplaceOriginal(StagedWrite write, EntryHandle parent, Version expected, CancellationToken token)
     {
         var (destination, stage, saved, version) = write;
@@ -216,7 +209,6 @@ public sealed partial class ComparisonText
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static bool Matches(EntryHandle entry, Version expected, CancellationToken token)
     {
         var bytes = ArrayPool<byte>.Shared.Rent(expected.Length + 1);
@@ -239,7 +231,6 @@ public sealed partial class ComparisonText
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static EntryHandle? OpenForRead(EntryHandle parent, string name, bool ignoreCase,
         FileShare share = FileShare.Read | FileShare.Delete) =>
         parent.OpenChild(name, EntryAccess.List, new(Share: share, IgnoreCase: ignoreCase)) switch
@@ -250,7 +241,6 @@ public sealed partial class ComparisonText
             _ => throw new InvalidOperationException(),
         };
 
-    [SupportedOSPlatform("windows")]
     private static bool TryDelete(string path, EntryIdentity? identity)
     {
         if (identity is null)

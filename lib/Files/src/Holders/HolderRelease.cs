@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -40,7 +39,6 @@ public abstract record ReleaseOutcome
 
 /// <summary>Makes programs let go of the files that <see cref="FileOperations.FindHoldersAsync"/> found.</summary>
 /// <remarks>A program that ended since is released already, and a file that a program closed itself is too.</remarks>
-[SupportedOSPlatform("windows")]
 public static class HolderRelease
 {
     private const int AccessDenied = 5;

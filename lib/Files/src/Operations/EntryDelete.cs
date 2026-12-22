@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -15,7 +14,6 @@ public abstract record DeleteOutcome
 }
 
 /// <summary>Deletes one child at a time and remembers the disposition supported by one volume for the operation.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class EntryDelete
 {
     private const int InvalidFunction = 1;

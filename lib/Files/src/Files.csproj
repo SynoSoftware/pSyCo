@@ -14,4 +14,9 @@
     <!-- Reads ZIP, 7z and RAR and writes 7z (ADR 0004). MIT; the release carries its notice. -->
     <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>windows</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

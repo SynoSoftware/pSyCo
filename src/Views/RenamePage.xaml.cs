@@ -114,17 +114,6 @@ public sealed partial class RenamePage : UserControl
         Entries.LayoutChanged += (_, _) => _ = Work.ObserveAsync(Model.SortAsync(OrderOf(Entries.Sort)));
         Entries.ItemInvoked += (_, args) => _ = Work.ObserveAsync(EditAsync(args.Item as RenameItem));
         Entries.PreviewKeyDown += OnEntriesKeyDown;
-        Entries.ItemContextRequested += (_, request) =>
-        {
-            var current = Entries.Selection.Current as RenameItem;
-            _useRule.IsEnabled = current is not null && Model.IsEdited(current);
-            _moveUp.IsEnabled = current is not null && Model.CanMove(current, -1);
-            _moveDown.IsEnabled = current is not null && Model.CanMove(current, 1);
-            if (request.Position is { } point)
-                _rowMenu.ShowAt(request.Target, point);
-            else
-                _rowMenu.ShowAt(request.Target);
-        };
         RulesPane.KeyDown += OnRulesKeyDown;
         PreviewKeyDown += OnPageKeyDown;
         RulesToggle.Click += (_, _) => ShowRules(RulesToggle.IsChecked == true);
@@ -147,6 +136,17 @@ public sealed partial class RenamePage : UserControl
         _moveDown = AddMenuItem(Segoe.ArrowDown, () => MoveCurrent(1));
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         _remove = AddMenuItem(Segoe.ListX, RemoveSelected);
+        Entries.ItemContextRequested += (_, request) =>
+        {
+            var current = Entries.Selection.Current as RenameItem;
+            _useRule.IsEnabled = current is not null && Model.IsEdited(current);
+            _moveUp.IsEnabled = current is not null && Model.CanMove(current, -1);
+            _moveDown.IsEnabled = current is not null && Model.CanMove(current, 1);
+            if (request.Position is { } point)
+                _rowMenu.ShowAt(request.Target, point);
+            else
+                _rowMenu.ShowAt(request.Target);
+        };
 
         var names = new MenuFlyout();
         names.Items.Add(_editNames = NamesItem(Segoe.Pencil, () => EditNamesAsync(Model.ReadNamesAsync())));

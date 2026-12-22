@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using System.Text;
 
 namespace Syno.Files;
@@ -100,7 +99,6 @@ public sealed record ExtractedArchive(string Archive, string Destination, Extrac
 /// Temporary names carry the run's id, which is the recovery record's id, so Continue and Dismiss find what an
 /// interrupted run left without a list in the record.
 /// </remarks>
-[SupportedOSPlatform("windows")]
 internal sealed class ArchiveExtraction : IDisposable
 {
     private const int FolderCacheLimit = 64;

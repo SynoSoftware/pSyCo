@@ -130,7 +130,7 @@ internal sealed class FolderDropTarget
             return;
         args.Handled = true;
         _leftAt = null;
-        var reading = CurrentDrag.Read(args.DataView, this);
+        var reading = CurrentDrag.ReadOnceAsync(args.DataView, this);
         if (reading.IsCompleted)
         {
             Over(args);
@@ -178,7 +178,7 @@ internal sealed class FolderDropTarget
         var deferral = args.GetDeferral();
         try
         {
-            files = await CurrentDrag.Read(args.DataView, this);
+            files = await CurrentDrag.ReadOnceAsync(args.DataView, this);
             choices = target.Folder is { } folder ? files?.ChoicesFor(folder, allowed, keys) : null;
             args.AcceptedOperation = choices is null ? DataPackageOperation.None : DataPackageOperation.Copy;
         }
@@ -406,7 +406,7 @@ internal sealed class FolderDropTarget
         internal static DroppedFiles? Files { get; private set; }
 
         /// <summary>The read of the drag's files, which the drag's first target starts.</summary>
-        internal static Task<DroppedFiles?> Read(DataPackageView view, FolderDropTarget holder)
+        internal static Task<DroppedFiles?> ReadOnceAsync(DataPackageView view, FolderDropTarget holder)
         {
             _holder = holder;
             if (!ReferenceEquals(view, _view) || _reading is null)

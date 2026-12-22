@@ -1,8 +1,6 @@
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>The copy filter's "**\": a destination folder is decided and created when its first entry arrives.</summary>
-[SupportedOSPlatform("windows")]
 internal static class EmptyFolderChecks
 {
     private static readonly NameMask SkipsEmpty = NameMask.Parse(@"*.jpg|**\")!;

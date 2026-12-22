@@ -1,12 +1,10 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
 
 /// <summary>Finds the programs that keep files and folders in use.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class HolderSearch(IndexClient? index = null)
 {
     private const string NetworkShares = @"\Device\Mup\";

@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>Copy, Sync, Mirror and Move of junctions and symbolic links, on real temporary folders. A transfer that
 /// followed a link would copy or delete files outside the selected tree.</summary>
-[SupportedOSPlatform("windows")]
 internal static class LinkChecks
 {
     private const int PrivilegeNotHeld = unchecked((int)0x80070522);

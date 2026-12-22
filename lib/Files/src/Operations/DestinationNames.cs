@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -322,7 +321,6 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
 /// <remarks>Of the entries with one name, the first one selected gets it, unless it failed before it was placed. A later run
 /// expects that order, so the recovery record holds only the names that differ from it.</remarks>
 /// <param name="source">The selection that the request started with.</param>
-[SupportedOSPlatform("windows")]
 internal sealed class SelectedNames(TransferSource source)
 {
     private readonly Lazy<Dictionary<string, FirstEntry>> _first = new(() => ReadFirst(source));

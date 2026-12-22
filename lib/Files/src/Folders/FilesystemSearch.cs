@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using Syno.Index;
 
 namespace Syno.Files;
@@ -9,7 +8,6 @@ public sealed record FilesystemSearchPage(
     bool ScopeReadable, FolderReadFailure? FirstFailure, ulong UnfollowedLinks);
 
 /// <summary>Owns a forward search of one chosen folder in filesystem enumeration order.</summary>
-[SupportedOSPlatform("windows")]
 public sealed class FilesystemSearch : IAsyncDisposable
 {
     private const int EntriesPerPage = 4096;

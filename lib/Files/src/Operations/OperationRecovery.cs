@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Text;
 using static Syno.Files.EntryEdits;
 
@@ -26,7 +25,6 @@ public sealed record OperationRecoverySnapshot(ImmutableArray<InterruptedOperati
 public enum InterruptedDismissal { Dismissed, Missing, InUse, Incomplete }
 
 /// <summary>Stores the intent and verified roots of a started operation.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class OperationRecovery(string directory)
 {
     private const int LegacyFormat = 1;

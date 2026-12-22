@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -185,11 +184,9 @@ public sealed class OpenedArchive
 
     /// <summary>Reads the archive again with the password it was opened with. An archive inside another is written out
     /// again from its outer archive, read again first.</summary>
-    [SupportedOSPlatform("windows")]
     public Task<ArchiveOpening> ReopenAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => Reopen(cancellationToken), cancellationToken);
 
-    [SupportedOSPlatform("windows")]
     private ArchiveOpening Reopen(CancellationToken token)
     {
         if (Outer is null || _copy is null)
@@ -237,12 +234,10 @@ public sealed class OpenedArchive
     /// last holder lets it go. The opened archive keeps this one, so the levels above it stay readable. A stop or a
     /// failure removes the copy.</remarks>
     /// <param name="progress">Receives the bytes written so far, at most every 100 ms.</param>
-    [SupportedOSPlatform("windows")]
     public Task<ArchiveOpening> OpenInnerAsync(string entry, string viewFolder, string? password = null,
         IProgress<long>? progress = null, CancellationToken cancellationToken = default) =>
         Task.Run(() => OpenInner(entry, viewFolder, password, progress, cancellationToken), cancellationToken);
 
-    [SupportedOSPlatform("windows")]
     private ArchiveOpening OpenInner(string entry, string viewFolder, string? password, IProgress<long>? progress,
         CancellationToken token)
     {
@@ -321,7 +316,6 @@ public sealed class OpenedArchive
     /// <summary>Copies the named entries of an archive folder, and everything under the named folders, into
     /// <paramref name="destination"/>. Runs on the calling worker.</summary>
     /// <exception cref="IOException">The archive file cannot be opened.</exception>
-    [SupportedOSPlatform("windows")]
     /// <remarks>Nobody can be asked here, so a file that needs a question is kept and reported.</remarks>
     internal ExtractReport Extract(string folder, IReadOnlyCollection<string> names, EntryHandle destination,
         ExistingFiles policy, OperationWork? work, Action<int, long>? progress, CancellationToken stop)
@@ -332,7 +326,6 @@ public sealed class OpenedArchive
     }
 
     /// <exception cref="IOException">The archive file cannot be opened.</exception>
-    [SupportedOSPlatform("windows")]
     internal void Pass(ArchiveExtraction extraction, string folder, IReadOnlyCollection<string> names, CancellationToken stop)
     {
         using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
@@ -342,7 +335,6 @@ public sealed class OpenedArchive
 
     /// <summary>Reads every file of the archive and checks it against its stored CRC. Runs on the calling worker.</summary>
     /// <exception cref="IOException">The archive file cannot be opened.</exception>
-    [SupportedOSPlatform("windows")]
     internal ArchiveTestReport Test(OperationWork? work, Action<int, long> progress, CancellationToken stop)
     {
         using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
@@ -359,13 +351,11 @@ public sealed class OpenedArchive
     /// wait for it.</param>
     /// <exception cref="FileNotFoundException">The archive holds no file at <paramref name="entry"/>.</exception>
     /// <exception cref="IOException">The archive file or the view folder cannot be opened.</exception>
-    [SupportedOSPlatform("windows")]
     public Task<ViewCopy> ExtractForViewAsync(string entry, string viewFolder, IProgress<long>? progress = null,
         CancellationToken cancellationToken = default) =>
         Task.Run(() => ExtractForView(entry, viewFolder, progress, cancellationToken), cancellationToken);
 
     /// <param name="limit">The most bytes to write; more ends the copy with <see cref="SizeExceeded"/>.</param>
-    [SupportedOSPlatform("windows")]
     private ViewCopy ExtractForView(string entry, string viewFolder, IProgress<long>? progress, CancellationToken token,
         long? limit = null)
     {

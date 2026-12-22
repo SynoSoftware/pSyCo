@@ -63,16 +63,16 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         _commanderKeys = [RenameKey, ViewKey, CopyKey, MoveKey, NewFolderKey, DeleteKey];
 
-        var commander = new Commander(state, new Engine(new Folders(index), new FileSearch(index))
-        {
-            ViewFolder = viewFolder,
-            RequestPassword = prompt => _dialogs.RequestPasswordAsync(prompt),
-        });
         _dialogs = new Dialogs(Root)
         {
             DefaultPolicy = () => preferences.Current.ExistingFiles,
             DefaultVerify = () => preferences.Current.VerifyCopies,
         };
+        var commander = new Commander(state, new Engine(new Folders(index), new FileSearch(index))
+        {
+            ViewFolder = viewFolder,
+            RequestPassword = _dialogs.RequestPasswordAsync,
+        });
         _operations = new Operations(commander, opening, _dialogs.ConfirmDeleteAsync, ShowNoticeAsync,
             _dialogs.ConfirmTransferAsync)
         {
@@ -123,7 +123,7 @@ public sealed partial class MainWindow : Window
                 FocusPathBar = FocusPathBar,
                 ShowTitleSearch = OpenTitleSearch,
                 RequestTabName = _dialogs.EditTabNameAsync,
-                ShowTabList = () => _commander.ShowTabList(),
+                ShowTabList = ShowTabList,
                 TabFile = new TabFile(commander, ShowNoticeAsync, PickTabFileAsync),
                 MarkList = new MarkList(commander, ShowNoticeAsync, PickMarkListAsync, ClipboardText.ReadAsync),
                 ShowFolderTree = ShowFolderTreeAsync,
@@ -456,6 +456,8 @@ public sealed partial class MainWindow : Window
         if (!_isClosing && _model.Page == PageId.Commander)
             _commander.EditPath(side);
     }
+
+    private void ShowTabList() => _commander.ShowTabList();
 
     private void FocusPathBar(Side side)
     {

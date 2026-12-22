@@ -1,8 +1,6 @@
-using System.Runtime.Versioning;
 using System.Text;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class TextComparisonChecks
 {
     internal static async Task RunAsync()

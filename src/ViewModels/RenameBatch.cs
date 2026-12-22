@@ -1051,7 +1051,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         }
         finally
         {
-            ended.Cancel();
+            await ended.CancelAsync();
             _running = false;
             _busyRun = null;
             _busy = false;

@@ -1,10 +1,8 @@
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, MirrorOutputs outputs) : IDisposable
 {
     private const int FileNotFound = 2;

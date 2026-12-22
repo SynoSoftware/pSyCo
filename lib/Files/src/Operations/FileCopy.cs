@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -20,7 +19,6 @@ internal abstract record FileCopyOutcome
         /// <summary>Why the copy failed; null for a copy that was stopped.</summary>
         internal FileCopyOutcome? Failure { get; init; }
     }
-    [SupportedOSPlatform("windows")]
     internal sealed record Verified : FileCopyOutcome, IDisposable
     {
         private readonly EntryHandle _capture;
@@ -51,7 +49,6 @@ internal readonly record struct CopyActivity(CancellationToken Token, Action<Cop
     CancellationToken Closing = default, Action<ulong>? Verified = null);
 internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false);
 
-[SupportedOSPlatform("windows")]
 internal static partial class FileCopy
 {
     private const uint FailIfExists = 0x00000001;

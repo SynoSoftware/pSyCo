@@ -1,12 +1,10 @@
 using System.ComponentModel;
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
 internal readonly record struct MirrorEntry(string RelativePath, EntryIdentity Identity, EntryTag Tag, long? Size,
     DateTimeOffset? Modified);
-[SupportedOSPlatform("windows")]
 internal readonly record struct TransferRoot(string Path, EntryIdentity Identity)
 {
     internal EditParentOpen Reopen(EntryAccess access = EntryAccess.Traverse)
@@ -27,7 +25,6 @@ public readonly record struct MirrorTally(long Files, long Folders, ulong Bytes)
     public FileAttributes ProtectedAttributes { get; init; }
 }
 
-[SupportedOSPlatform("windows")]
 public abstract class MirrorReviewOutcome
 {
     private MirrorReviewOutcome() { }
@@ -64,7 +61,6 @@ public abstract class MirrorReviewOutcome
 }
 
 /// <summary>Reads destination-only entries from held roots, with children before their directory.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class MirrorReview : IDisposable
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;

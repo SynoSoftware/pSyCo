@@ -1,8 +1,6 @@
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>Copy and Move that read each copy back and compare it with the source, on real temporary folders.</summary>
-[SupportedOSPlatform("windows")]
 internal static class VerifyChecks
 {
     internal static async Task RunAsync()

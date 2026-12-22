@@ -1,8 +1,6 @@
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>A transfer ends when its destination has no room, instead of trying every file that is left.</summary>
-[SupportedOSPlatform("windows")]
 internal static class FullDestinationChecks
 {
     private const int DiskFull = unchecked((int)0x80070070);

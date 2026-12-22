@@ -1,8 +1,6 @@
 using System.Collections.Immutable;
-using System.Runtime.Versioning;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class RenameBatchChecks
 {
     internal static async Task RunAsync()

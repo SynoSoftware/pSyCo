@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.Versioning;
 using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
@@ -52,7 +51,6 @@ internal readonly record struct RenameMove(int Row, string From, string To, Entr
     RenameMoveKind Kind);
 
 /// <summary>Renames the captured rows in the order that <see cref="RenameOrder"/> gives, and resolves interrupted batches.</summary>
-[SupportedOSPlatform("windows")]
 internal sealed class RenameOperation(OperationRecovery? recovery, CancellationToken closing)
 {
     private const int AccessDenied = 5;

@@ -1,9 +1,7 @@
-using System.Runtime.Versioning;
 using Syno.Files;
 
 /// <summary>What a Copy keeps of a folder, and how it handles a file that another program holds, on real temporary
 /// folders.</summary>
-[SupportedOSPlatform("windows")]
 internal static class CopiedFolderChecks
 {
     private const int SharingViolation = unchecked((int)0x80070020);

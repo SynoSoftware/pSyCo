@@ -1,11 +1,9 @@
 using System.Collections.Immutable;
 using System.Formats.Tar;
 using System.IO.Compression;
-using System.Runtime.Versioning;
 using System.Text;
 using Syno.Files;
 
-[SupportedOSPlatform("windows")]
 internal static class ArchiveChecks
 {
     private static readonly DateTimeOffset Stamp = new(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);

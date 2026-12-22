@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Collections.Immutable;
 using System.Diagnostics;
-using System.Runtime.Versioning;
 using static Syno.Files.ComparisonRead;
 
 namespace Syno.Files;
@@ -9,7 +8,6 @@ namespace Syno.Files;
 public readonly record struct BinaryDifference(long FirstRow, long RowCount);
 
 /// <summary>Differences between the captured lengths of two open files, grouped by adjacent hex rows.</summary>
-[SupportedOSPlatform("windows")]
 public sealed partial class BinaryComparison
 {
     private const int MaxStoredDifferences = 200_000;

@@ -104,7 +104,7 @@ internal sealed class WriteWarnings
     internal void Remember(WriteWarning warning)
     {
         var now = _clock.GetUtcNow();
-        Save(_warned.RemoveRange(_warned.Where(known => !WriteWarning.IsDrive(known.Key) && !IsRecent(known.Value, now))
+        SetWarned(_warned.RemoveRange(_warned.Where(known => !WriteWarning.IsDrive(known.Key) && !IsRecent(known.Value, now))
             .Select(static known => known.Key)).SetItems(warning.Covers.Select(subject => KeyValuePair.Create(subject, now))));
     }
 
@@ -152,7 +152,7 @@ internal sealed class WriteWarnings
                 {
                     // Settings says why the service does not answer; here it only means that no warning can come yet,
                     // and that a drive that is not reported can still be over its limit.
-                    _readingDrives?.Cancel();
+                    _ = _readingDrives?.CancelAsync();
                     await Task.Delay(RetryInterval, _clock, cancellationToken);
                     continue;
                 }
@@ -173,7 +173,7 @@ internal sealed class WriteWarnings
     /// <summary>Waits until the service has read the drives, then forgets the drives that are back under their limit.</summary>
     private async Task AwaitDriveReadsAsync(CancellationToken cancellationToken)
     {
-        _readingDrives?.Cancel();
+        _ = _readingDrives?.CancelAsync();
         var reading = _readingDrives = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
@@ -188,7 +188,7 @@ internal sealed class WriteWarnings
         _readingDrives = null;
         var under = _warned.Keys.Where(subject => WriteWarning.IsDrive(subject) && !_drivesOver.Contains(subject)).ToArray();
         if (under.Length > 0)
-            Save(_warned.RemoveRange(under));
+            SetWarned(_warned.RemoveRange(under));
     }
 
     private void Take(IReadOnlyList<WriteEvent> events)
@@ -234,7 +234,7 @@ internal sealed class WriteWarnings
     // A time in the future comes from a clock that was set back, and must not keep a subject quiet for long.
     private static bool IsRecent(DateTimeOffset warned, DateTimeOffset now) => now - warned is var passed && passed >= TimeSpan.Zero && passed < Quiet;
 
-    private void Save(ImmutableDictionary<string, DateTimeOffset> warned)
+    private void SetWarned(ImmutableDictionary<string, DateTimeOffset> warned)
     {
         _warned = warned;
         _ = SaveAsync();
