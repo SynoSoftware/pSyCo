@@ -665,9 +665,17 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         if (_visit is not null && !ReferenceEquals(ListedFor(true), ListedFor(false)))
         {
             ApplyFilters();
-            ListChosen?.Invoke(this, EventArgs.Empty);
-            PropertyChanged?.Invoke(this, new(nameof(Rows)));
+            PublishChosenList();
         }
+    }
+
+    /// <summary>Shows the rows of the person's new choice; the cursor's row stays in view, because the table starts a chosen list at its top.</summary>
+    private void PublishChosenList()
+    {
+        ListChosen?.Invoke(this, EventArgs.Empty);
+        PropertyChanged?.Invoke(this, new(nameof(Rows)));
+        if (Current is { } current && CanAddress(current) && ShownFilter.Shows(current))
+            RevealRequested?.Invoke(this, current);
     }
 
     internal void SetMarksAndFocus(IReadOnlyList<object> marks, EntryRow? row)
@@ -769,10 +777,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         }
         if (maskChanged)
             PropertyChanged?.Invoke(this, new(nameof(MaskFilter)));
-        ListChosen?.Invoke(this, EventArgs.Empty);
-        PropertyChanged?.Invoke(this, new(nameof(Rows)));
-        if (Current is { } current && shown.Shows(current))
-            RevealRequested?.Invoke(this, current);
+        PublishChosenList();
     }
 
     /// <summary>Filters the listing again: the mask tests each listed entry once, and the temporary filter the entries it shows.</summary>
