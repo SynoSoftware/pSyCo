@@ -582,6 +582,10 @@ public sealed partial class MainWindow : Window
         // The shortcut editor's key box takes every key as the shortcut the person is choosing.
         if (focused is ShortcutKeyBox)
             return false;
+        // Delete is a key of the results, so in a filter, a list or the inspector beside them it leaves them alone.
+        if (_model.Page == PageId.Search && shortcut == new Shortcut(VirtualKey.Delete) &&
+            !_search!.IsInResults(focused as DependencyObject))
+            return false;
         // In the folder tree, a command acts on the folder that has the keyboard.
         var target = _model.Page == PageId.Commander ? _commander.TreeTarget(focused as DependencyObject) : null;
         var command = _model.Commands.Resolve(shortcut, focused is TextBox or RichEditBox or PasswordBox, target);
@@ -635,7 +639,9 @@ public sealed partial class MainWindow : Window
         {
             _searchModel = new Search(new FileSearch(_index), _model, ShowInCommanderAsync, _operations, _searchFilterPane,
                 _indexHealth);
+            _model.SetResults(_searchModel);
             PageHost.Children.Add(_search = new SearchPage(_searchModel, _model, Win32Interop.GetWindowFromWindowId(AppWindow.Id)));
+            _search.RunShortcut = RunShortcut;
             _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)

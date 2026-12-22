@@ -57,6 +57,12 @@ public sealed partial class SearchPage : UserControl
     private long _shownList;
     private bool _isPicking;
 
+    /// <summary>Runs the command a key has, which the window knows; false when the key has none here.</summary>
+    internal Func<Commands.Shortcut, bool>? RunShortcut { get; set; }
+
+    /// <summary>Whether <paramref name="focused"/> is the results' table or lies in it.</summary>
+    internal bool IsInResults(DependencyObject? focused) => VisualTree.IsWithin(focused, Results);
+
     /// <param name="shell">The window's model, which holds whether the inspector shows and its height.</param>
     /// <param name="window">The window that owns the Save dialog.</param>
     internal SearchPage(Search model, MainViewModel shell, nint window)
@@ -108,36 +114,25 @@ public sealed partial class SearchPage : UserControl
         ShowFilters();
         ShowFilterPane(moveFocus: false);
         _ = Work.ObserveAsync(model.SetFieldsAsync(FieldsOf(_columns.Where(column => column.Column.IsVisible))));
-        // Filters kept from the last run search at once, as when the page shows again.
-        if (model.HasFilters)
-            _ = Work.ObserveAsync(model.RefreshAsync());
 
         // Open is one command with two items, so the person's choice for folders and for files can differ.
         foreach (var openItem in new[] { SearchMenuItem.OpenFolders, SearchMenuItem.OpenFiles })
-            AddMenuItem(openItem, () => Strings.Get("search", "open"), Segoe.ExternalLink, new(VirtualKey.Enter), () => model.CanAct,
+            AddMenuItem(openItem, () => Strings.Get("search", "open"), Segoe.ExternalLink, static () => new(VirtualKey.Enter), () => model.CanAct,
                 () => Act(Results.Selection.Current as ResultRow, locate: false));
         AddMenuItem(SearchMenuItem.ShowInCommander, () => Strings.Get("search", "show_in_commander"), Segoe.LocateFixed,
-            new(VirtualKey.Enter, VirtualKeyModifiers.Control), () => model.CanAct,
+            static () => new(VirtualKey.Enter, VirtualKeyModifiers.Control), () => model.CanAct,
             () => Act(Results.Selection.Current as ResultRow, locate: true));
         AddMenuItem(SearchMenuItem.OpenLocation, () => Strings.Get("search", "open_location"), Segoe.FolderOpen,
-            new(VirtualKey.Enter, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanOpenLocation,
+            static () => new(VirtualKey.Enter, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanOpenLocation,
             () => _ = Work.ObserveAsync(model.OpenLocationAsync()));
         AddMenuSeparator();
-        AddMenuItem(SearchMenuItem.CopyPaths, () => Strings.Caption(CommandId.CopyPaths), Segoe.Link,
-            new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift), () => model.CanCopy,
-            () => _ = Work.ObserveAsync(model.CopyPathsAsync()));
-        AddMenuItem(SearchMenuItem.CopyNames, () => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename, null,
-            () => model.CanCopy, () => _ = Work.ObserveAsync(model.CopyNamesAsync()));
-        AddMenuItem(SearchMenuItem.CopyToFolder, () => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy),
-            new(VirtualKey.F5), () => model.CanOperate, () => _ = Work.ObserveAsync(model.CopyToFolderAsync()));
-        AddMenuItem(SearchMenuItem.MoveToFolder, () => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move),
-            new(VirtualKey.F6), () => model.CanOperate, () => _ = Work.ObserveAsync(model.MoveToFolderAsync()));
-        AddMenuItem(SearchMenuItem.Delete, () => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete),
-            new(VirtualKey.F8), () => model.CanOperate, () => _ = Work.ObserveAsync(model.DeleteAsync()));
+        AddCommand(SearchMenuItem.CopyPaths, CommandId.CopyPaths, () => Strings.Caption(CommandId.CopyPaths), Segoe.Link);
+        AddCommand(SearchMenuItem.CopyNames, CommandId.CopyNames, () => Strings.Caption(CommandId.CopyNames), CommandIcons.Rename);
+        AddCommand(SearchMenuItem.CopyToFolder, CommandId.Copy, () => Strings.Get("search", "copy_to_folder"), CommandIcons.For(CommandId.Copy));
+        AddCommand(SearchMenuItem.MoveToFolder, CommandId.Move, () => Strings.Get("search", "move_to_folder"), CommandIcons.For(CommandId.Move));
+        AddCommand(SearchMenuItem.Delete, CommandId.Delete, () => Strings.Caption(CommandId.Delete), CommandIcons.For(CommandId.Delete));
         AddMenuSeparator();
-        AddMenuItem(SearchMenuItem.Properties, () => Strings.Caption(CommandId.ShowProperties), Segoe.Info,
-            new(VirtualKey.Enter, VirtualKeyModifiers.Menu), () => model.CanShowProperties,
-            () => _ = Work.ObserveAsync(model.ShowPropertiesAsync()));
+        AddCommand(SearchMenuItem.Properties, CommandId.ShowProperties, () => Strings.Caption(CommandId.ShowProperties), Segoe.Info);
 
         model.PropertyChanged += OnModelChanged;
         model.SelectionReplaced += row => Results.Selection = row is null ? Selection.Empty : new Selection([row], row);
@@ -594,22 +589,6 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    /// <summary>Enter acts on the current result, or the first, as soon as the typed text's
-    /// results are listed, so a person types a name and presses Enter to reach it. With search as
-    /// you type off, Enter only runs the search, as Refresh does.</summary>
-    private async Task SubmitAsync(bool locate)
-    {
-        if (!Search.SearchesAsYouType)
-        {
-            await Model.RefreshAsync();
-            return;
-        }
-        if (!await Model.SubmitAsync())
-            return;
-        var row = Results.Selection.Current is ResultRow current && Model.Holds(current) ? current : Model.Rows[0];
-        Act(row, locate);
-    }
-
     private void OnQueryKeyDown(object sender, KeyRoutedEventArgs args)
     {
         switch (args.Key)
@@ -619,7 +598,7 @@ public sealed partial class SearchPage : UserControl
                 break;
             case VirtualKey.Enter:
                 args.Handled = true;
-                _ = Work.ObserveAsync(SubmitAsync(locate: IsDown(VirtualKey.Control)));
+                _ = Work.ObserveAsync(Model.EnterAsync(locate: IsDown(VirtualKey.Control)));
                 break;
             case VirtualKey.Escape when Query.Text.Length > 0:
                 args.Handled = true;
@@ -628,8 +607,7 @@ public sealed partial class SearchPage : UserControl
         }
     }
 
-    // The page's own keys, which work in the search box too: Filters, Refresh, Export, and Total Commander's
-    // F5 Copy, F6 Move and F8 Delete of the selected results, as on the Commander page.
+    // The page's own keys, which work in the search box too: Filters, Refresh and Export.
     private void OnPageKeyDown(object sender, KeyRoutedEventArgs args)
     {
         var control = IsDown(VirtualKey.Control);
@@ -646,18 +624,6 @@ public sealed partial class SearchPage : UserControl
             case VirtualKey.R when control:
                 args.Handled = true;
                 _ = Work.ObserveAsync(Model.RefreshAsync());
-                break;
-            case VirtualKey.F5 when !control:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.CopyToFolderAsync());
-                break;
-            case VirtualKey.F6 when !control:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.MoveToFolderAsync());
-                break;
-            case VirtualKey.F8 when !control:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.DeleteAsync());
                 break;
             case VirtualKey.S when control:
                 args.Handled = true;
@@ -682,18 +648,9 @@ public sealed partial class SearchPage : UserControl
                 args.Handled = true;
                 Act(Results.Selection.Current as ResultRow, locate: true);
                 break;
-            case VirtualKey.Enter when alt:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.ShowPropertiesAsync());
-                break;
-            case VirtualKey.C when control && shift:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.CopyPathsAsync());
-                break;
-            // A list key, so the search box keeps Delete for its text.
-            case VirtualKey.Delete when !control && !alt:
-                args.Handled = true;
-                _ = Work.ObserveAsync(Model.DeleteAsync());
+            // Shift+Delete is the Delete key here, as in File Explorer's permanent delete.
+            case VirtualKey.Delete when shift && !control && !alt:
+                args.Handled = RunShortcut?.Invoke(new(VirtualKey.Delete)) == true;
                 break;
             case VirtualKey.Escape:
                 args.Handled = Query.Focus(FocusState.Keyboard);
@@ -701,6 +658,11 @@ public sealed partial class SearchPage : UserControl
             // The results keep the keyboard while the person moves through them; Tab reaches the inspector.
             case VirtualKey.Tab when !control && !shift && !alt && _shell.SearchInspector.IsOpen:
                 args.Handled = _inspectorPane.FocusContent();
+                break;
+            default:
+                // An Alt+Enter that no command takes now must not open the result.
+                if (ModifiedKey.Read(args.Key) is { } shortcut)
+                    args.Handled = RunShortcut?.Invoke(shortcut) == true || args.Key == VirtualKey.Enter && alt;
                 break;
         }
     }
@@ -728,7 +690,15 @@ public sealed partial class SearchPage : UserControl
         _rowMenuEntries.Add((null, separator));
     }
 
-    private void AddMenuItem(SearchMenuItem setting, Func<string> text, string glyph, Commands.Shortcut? key,
+    /// <summary>Adds the item of a command, which shows the key the person gave the command.</summary>
+    private void AddCommand(SearchMenuItem setting, CommandId id, Func<string> text, string glyph)
+    {
+        var command = _shell.Commands.All.First(each => each.Id == id);
+        AddMenuItem(setting, text, glyph, () => _shell.Commands.PrimaryShortcut(command), () => command.CanExecute(null),
+            () => command.Execute(null));
+    }
+
+    private void AddMenuItem(SearchMenuItem setting, Func<string> text, string glyph, Func<Commands.Shortcut?> key,
         Func<bool> canRun, Action run)
     {
         var item = new MenuFlyoutItem { Icon = new FontIcon { Glyph = glyph } };
@@ -739,7 +709,7 @@ public sealed partial class SearchPage : UserControl
         _rowMenu.Opening += (_, _) =>
         {
             item.Text = text();
-            item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(key);
+            item.KeyboardAcceleratorTextOverride = Strings.ShortcutText(key());
             item.IsEnabled = canRun();
         };
         _rowMenu.Items.Add(item);

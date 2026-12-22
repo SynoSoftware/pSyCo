@@ -64,7 +64,7 @@ public sealed partial class ShortcutEditorView : UserControl
     internal static bool HasRow(ShortcutRow? row) => row is not null;
     internal static string AssignWord(bool taken) =>
         taken ? Strings.Get("shortcuts", "replace") : Strings.Get("shortcuts", "assign");
-    internal static string AssignGlyph(bool taken) => taken ? Segoe.RefreshCw : Segoe.Plus;
+    internal static string AssignGlyph(bool taken) => taken ? Segoe.ArrowLeftRight : Segoe.Plus;
 
     /// <summary>Why the key cannot go to the command, who has it, or why the last change was not saved.</summary>
     internal static string MessageOf(ShortcutEdit? proposal, string? saveError) => saveError is { } error

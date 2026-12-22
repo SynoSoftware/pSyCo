@@ -172,7 +172,7 @@ public sealed partial class FolderPanel : UserControl
         FolderDropTarget.Attach(Listing, ListingFrame, DropHighlight, ListingDropAt, drop, scrolls: true);
         FolderDropTarget.Attach(PathBar, PathArea, PathDropHighlight, SegmentDropAt, drop);
         FolderDropTarget.Attach(ParentRow, ListingFrame, DropHighlight,
-            source => new(_tab.HasParentFolder ? _tab.Parent : null, ParentRow), drop);
+            source => new(_tab.HasParentFolder ? _tab.DropInto(_tab.Parent) : null, ParentRow), drop);
         DriveMenu.Opening += (_, _) => OpenDriveMenu();
         DriveMenu.Closed += (_, _) => _driveStatus = null;
         Loaded += (sender, args) =>
@@ -244,12 +244,12 @@ public sealed partial class FolderPanel : UserControl
     /// <summary>A drop on the listing goes into the folder row under the pointer, else into the panel's folder.</summary>
     private DropPoint ListingDropAt(DependencyObject? source) =>
         VisualTree.Ancestor<Syno.TableView.Body.Row>(source, Listing) is { Item: EntryRow { Entry.IsDirectory: true } row } element
-            ? new(System.IO.Path.Join(row.Folder, row.Name), element)
-            : new(_tab.HasFolder ? _tab.Path : null, null);
+            ? new(_tab.DropInto(System.IO.Path.Join(row.Folder, row.Name)), element)
+            : new(_tab.DropFolder, null);
 
     /// <summary>A drop on a segment of the path bar goes into that segment's folder.</summary>
     private DropPoint SegmentDropAt(DependencyObject? source) =>
-        source is not null && SegmentItem(source) is { } item && SegmentOf(item) is { } segment ? new(segment.Path, item) : default;
+        source is not null && SegmentItem(source) is { } item && SegmentOf(item) is { } segment ? new(_tab.DropInto(segment.Path), item) : default;
     internal Tab Tab => _tab;
 
     /// <summary>A drag carries the entries the file commands act on, when the pressed row is among them.</summary>
@@ -704,8 +704,8 @@ public sealed partial class FolderPanel : UserControl
     private void GoUp() => _ = Work.ObserveAsync(_tab.UpAsync());
 
     /// <summary>
-    /// The keys on `..`, as in Total Commander: Enter, Backspace and Ctrl+PgUp go up; Down and PgDn go to the first entry,
-    /// End to the last. Nothing marks it. Other keys reach the panel's owner as the listing's keys do.
+    /// The keys on `..`, as in Total Commander: Enter and Backspace go up; Down and PgDn go to the first entry, End to the
+    /// last. Nothing marks it. Other keys reach the panel's owner as the listing's keys do.
     /// </summary>
     private void OnParentRowKeyDown(object sender, KeyRoutedEventArgs args)
     {
@@ -715,7 +715,7 @@ public sealed partial class FolderPanel : UserControl
             ListKeyDown?.Invoke(this, args);
             return;
         }
-        if ((args.Key is VirtualKey.Enter or VirtualKey.Back && !control) || (args.Key == VirtualKey.PageUp && control))
+        if (args.Key is VirtualKey.Enter or VirtualKey.Back && !control)
             GoUp();
         else if (args.Key is VirtualKey.Down or VirtualKey.PageDown or VirtualKey.End && !control)
             ShowCursor(_tab.QuickSearch.Edge(first: args.Key != VirtualKey.End));
@@ -745,21 +745,14 @@ public sealed partial class FolderPanel : UserControl
 
     private void OnListKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        // Ctrl+PgUp goes up, as in Total Commander; the table would otherwise take it as a page move.
-        var goesUp = args.Key == VirtualKey.Back || args.Key == VirtualKey.PageUp && IsDown(VirtualKey.Control)
-            && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu);
-        if (goesUp && (_tab.Search is not null || _tab.Parent is { Length: > 0 }))
+        if (args.Key == VirtualKey.Back)
         {
+            // With a modifier, a command that has the key goes first.
+            ListKeyDown?.Invoke(this, args);
+            if (args.Handled || !_tab.CanGoUp)
+                return;
             args.Handled = true;
             GoUp();
-            return;
-        }
-        // Ctrl+PgDn opens the file as an archive by its content, as in Total Commander; the table would take it as a page move.
-        if (args.Key == VirtualKey.PageDown && IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu) &&
-            _tab.Current is { } row)
-        {
-            args.Handled = true;
-            _ = Work.ObserveAsync(_tab.OpenAsArchiveAsync(row));
             return;
         }
         var plain = !IsDown(VirtualKey.Control) && !IsDown(VirtualKey.Shift) && !IsDown(VirtualKey.Menu);

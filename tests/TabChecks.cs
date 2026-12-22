@@ -490,8 +490,11 @@ static class TabChecks
             Check(!tab.HasParentFolder, "A tab that has read no folder showed `..`.");
             await tab.NavigateAsync(folder).WaitAsync(token);
             Check(tab.HasParentFolder, "A folder below a drive's root showed no `..`.");
+            Check(tab.DropFolder == tab.Path, "A panel that shows a folder refused dropped files.");
             await tab.FindAsync("no such name").WaitAsync(token);
             Check(tab.Search is not null && !tab.HasParentFolder, "Find results showed `..`.");
+            Check(tab.DropFolder is null && tab.DropInto(folder) == folder,
+                "Results took dropped files in their empty space, or a folder among them refused files.");
             tab.EndSearch();
             await tab.NavigateAsync(Path.GetPathRoot(folder)!).WaitAsync(token);
             Check(tab.Path == Path.GetPathRoot(folder) && !tab.HasParentFolder, "A drive's root showed `..`.");

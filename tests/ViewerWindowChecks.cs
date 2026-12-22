@@ -104,6 +104,7 @@ static class ViewerWindowChecks
             Check(missing.State == ViewerState.Failed && missing.CanRetry &&
                   missing.EmptyTitle == "Windows couldn’t open missing.txt" && missing.EmptyDetail.Length > 0,
                 "A file that does not open did not say why, with Retry.");
+            Check(!missing.CanOpenFind && !missing.ShowsPage && !missing.CanZoom, "Find, Go to or Zoom stayed on for a file that did not open.");
             await missing.CloseAsync().WaitAsync(token);
 
             // Marked files: N shows the next one from its start, and stops at the last one.

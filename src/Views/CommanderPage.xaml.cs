@@ -483,10 +483,9 @@ public sealed partial class CommanderPage : UserControl
             isOwnDrag: () => _draggedTab is not null);
     }
 
-    /// <summary>A tab that shows results or an archive, or has not read its folder, takes no drop.</summary>
     private static DropPoint TabDropAt(DependencyObject? source, TabView strip) =>
         VisualTree.Ancestor<TabViewItem>(source, strip) is { Tag: Tab tab } item
-            ? new(tab.HasFolder && tab.Search is null && tab.Archive is null ? tab.Path : null, item)
+            ? new(tab.DropFolder, item)
             : default;
 
     private Tab? DraggedFromOtherSide(Side side) =>
@@ -596,14 +595,9 @@ public sealed partial class CommanderPage : UserControl
 
     private void OnListKey(object? sender, KeyRoutedEventArgs args)
     {
-        // The table takes Enter, the arrows, Home, End and the page keys with any modifier too, before the window's
-        // accelerators see them, so a command that has such a key goes first. Ctrl with Alt is AltGr, which types.
-        var modifiers = (IsDown(VirtualKey.Control) ? VirtualKeyModifiers.Control : VirtualKeyModifiers.None) |
-            (IsDown(VirtualKey.Shift) ? VirtualKeyModifiers.Shift : VirtualKeyModifiers.None) |
-            (IsDown(VirtualKey.Menu) ? VirtualKeyModifiers.Menu : VirtualKeyModifiers.None);
-        if (modifiers != VirtualKeyModifiers.None && !modifiers.HasFlag(VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu))
+        if (ModifiedKey.Read(args.Key) is { } shortcut)
         {
-            args.Handled = RunShortcut?.Invoke(new(args.Key, modifiers)) == true;
+            args.Handled = RunShortcut?.Invoke(shortcut) == true;
             return;
         }
         if (args.Key != VirtualKey.Tab || HasModifiers() || sender is not FolderPanel panel)

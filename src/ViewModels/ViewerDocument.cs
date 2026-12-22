@@ -186,6 +186,12 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <summary>The Text or Hex page shows.</summary>
     public bool ShowsPage => IsPageShown && _picture is null;
 
+    /// <summary>Find works on a Text or Hex page. It opens while a file still opens, so the person can type ahead.</summary>
+    public bool CanOpenFind => ShowsPage || State == ViewerState.Opening;
+
+    /// <summary>A Text or Hex page and a picture have a zoom; a PDF's page always fits the window.</summary>
+    public bool CanZoom => ShowsPage || ShowsImage;
+
     /// <summary>A picture or a PDF's page shows.</summary>
     public bool ShowsPicture => IsPageShown && _picture is ViewerPicture.Image or ViewerPicture.Pages;
 
@@ -930,6 +936,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                      nameof(Picture), nameof(ShowsPage), nameof(ShowsPicture), nameof(ShowsImage), nameof(IsPictureFailed),
                      nameof(PictureFailure), nameof(IsPicture), nameof(IsText), nameof(IsHex), nameof(ModeName),
                      nameof(EncodingName), nameof(SizeText), nameof(PositionText), nameof(CanScroll),
+                     nameof(CanOpenFind), nameof(CanZoom),
                  })
             Raise(name);
     }

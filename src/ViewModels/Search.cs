@@ -248,6 +248,24 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
         return IsSettled && State == SearchState.Found;
     }
 
+    /// <summary>
+    /// Enter in the search box: opens the current result, or the first, as soon as the typed text's results are listed, so a
+    /// person types a name and presses Enter to reach it. With <see cref="SearchesAsYouType"/> off, Enter only searches.
+    /// </summary>
+    /// <param name="locate">Shows the result in Commander in place of opening it.</param>
+    internal async Task EnterAsync(bool locate)
+    {
+        if (!SearchesAsYouType)
+        {
+            await RefreshAsync();
+            return;
+        }
+        if (!await SubmitAsync())
+            return;
+        var row = _current is { } current && Holds(current) ? current : Rows[0];
+        await (locate ? ShowInCommanderAsync(row) : OpenAsync(row));
+    }
+
     internal Task RetryAsync() => RunAsync(_text, delay: false);
 
     /// <summary>Runs the shown search again. The rows stay in place and are read again, and the
@@ -276,7 +294,12 @@ public sealed partial class Search : INotifyPropertyChanged, IInspectorSource
             return Task.CompletedTask;
         var added = fields & ~_fields;
         _fields = fields;
-        if (added == 0 || _answer is not { Current: not null } answer)
+        if (added == 0)
+            return Task.CompletedTask;
+        // The search that runs asked for the facts of the columns before this change.
+        if (_request is not null && !IsSettled)
+            return RunAsync(_text, delay: false);
+        if (_answer is not { Current: not null } answer)
             return Task.CompletedTask;
         answer.StopReading();
         answer.Loaded.Clear();

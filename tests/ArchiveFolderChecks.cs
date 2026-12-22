@@ -38,6 +38,9 @@ static class ArchiveFolderChecks
                 !CanRun(window, CommandId.NewFolder) && CanRun(window, CommandId.Copy),
                 "Inside an archive a command that writes stayed on, or Copy out was off.");
 
+            Check(tab.DropFolder is null && tab.DropInto(Path.Join(zip, "docs")) is null && tab.DropInto(root.FullName) == root.FullName,
+                "A place inside the archive offered to take dropped files, or the folder that holds the archive refused them.");
+
             await tab.OpenAsync(tab.Rows.Single(row => row.Name == "docs")).WaitAsync(deadline.Token);
             Check(tab.Path == Path.Join(zip, "docs") && Names(tab).SequenceEqual(["inside.txt"]),
                 "A folder inside the archive did not open.");

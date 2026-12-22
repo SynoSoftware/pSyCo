@@ -153,6 +153,10 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// drive's or a share's root has not. An archive's root has one, its archive's folder. Results never show it.
     /// </summary>
     internal bool HasParentFolder => _search is null && Parent is { Length: > 0 };
+
+    /// <summary>Whether <see cref="UpAsync"/> does something: it leaves results, or goes to the folder's parent.</summary>
+    internal bool CanGoUp => _search is not null || Parent is { Length: > 0 };
+
     internal string? Root => _visit is null ? null : System.IO.Path.GetPathRoot(Path);
 
     /// <summary>The name the person gave the tab; null shows its folder's name.</summary>
@@ -380,6 +384,13 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     /// C:\a.zip while the panel shows C:\a.zip\b.tar: nothing can be written there.</summary>
     internal bool IsInsideArchive(string path) => Archive is { } archive &&
         FolderRows.InnerPath(archive.DiskPath, System.IO.Path.TrimEndingDirectorySeparator(path)) is not null;
+
+    /// <summary>The folder that takes files dropped on the tab or on its listing's empty area; null when the tab shows results
+    /// or an archive, or has not read its folder.</summary>
+    internal string? DropFolder => HasFolder && _search is null ? DropInto(Path) : null;
+
+    /// <returns><paramref name="folder"/> when files dropped on it can go in; null inside an archive.</returns>
+    internal string? DropInto(string? folder) => folder is { Length: > 0 } && !IsInsideArchive(folder) ? folder : null;
 
     /// <summary>The subfolders of <paramref name="folder"/>, a folder of <see cref="Path"/>, as the panel shows them.</summary>
     internal Task<SubfolderNames> ReadSubfoldersAsync(string folder, int limit, CancellationToken cancellationToken) =>

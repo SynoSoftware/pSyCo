@@ -1,10 +1,13 @@
+using System.Collections.Immutable;
 using Syno.Files;
 using Syno.Index;
 using Syno.SyCo;
+using Syno.SyCo.Commands;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
+using Windows.System;
 
 /// <summary>Search's lasting rules, driven through a fake index so no gozlerd runs.</summary>
 static class SearchChecks
@@ -176,7 +179,11 @@ static class SearchChecks
             return Task.FromResult(prompt.Results is { HasUnseen: true } ? DeleteChoice.Cancel : DeleteChoice.Delete);
         }, message => throw new InvalidOperationException(message));
         var index = new FakeIndex(total: 10) { Root = root.FullName };
-        var search = new Search(index, OnSearchPage(), _ => Task.CompletedTask, operations);
+        var shell = OnSearchPage(_ => throw new InvalidOperationException("Delete on the Search page acted on the panel."));
+        var search = new Search(index, shell, _ => Task.CompletedTask, operations);
+        shell.SetResults(search);
+        shell.Commands.SetShortcuts(ImmutableDictionary<CommandId, ImmutableArray<Shortcut>>.Empty.Add(CommandId.Delete, [new(VirtualKey.F9)]));
+        var delete = shell.Commands.All.Single(command => command.Id == CommandId.Delete);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         operations.Ended += _ => ended.TrySetResult();
         try
@@ -184,7 +191,11 @@ static class SearchChecks
             await search.FindAsync("report").WaitAsync(token);
             var rows = search.Rows;
             await search.ReadVisibleAsync([.. rows]).WaitAsync(token);
+            Check(!delete.LastAnswer, "Delete was on with no result selected.");
             await search.SelectAsync([rows[5], rows[7]], rows[5]).WaitAsync(token);
+            Check(delete.LastAnswer && ReferenceEquals(shell.Commands.Resolve(new(VirtualKey.F9), editingText: true), delete) &&
+                  shell.Commands.Resolve(new(VirtualKey.F8), editingText: false) is null,
+                "The Search page did not follow the key that the person gave to Delete.");
             index.Inserted = 1;
             await search.RefreshAsync().WaitAsync(token);
             await search.DeleteAsync().WaitAsync(token);
@@ -380,10 +391,10 @@ static class SearchChecks
     }
 
     /// <summary>A window model on the Search page, so a Search built with it works.</summary>
-    internal static MainViewModel OnSearchPage()
+    internal static MainViewModel OnSearchPage(Func<Tab, Task>? requestDelete = null)
     {
         var shell = new MainViewModel(() => { }, new Commander(new ViewState(), new Engine(new Folders(index: null))),
-            (_, _) => { }, _ => Task.FromResult<string?>(null));
+            (_, _) => { }, _ => Task.FromResult<string?>(null), requestDelete);
         shell.Show(PageId.Search);
         return shell;
     }

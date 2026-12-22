@@ -256,6 +256,12 @@ public sealed class CommandTable
         bool HasTargets() => HasAnyTargets() && OnDisk();
         // Results of Find in folder and Branch view lie in many folders; Pack takes the entries of one.
         bool HasFolderTargets() => HasTargets() && commander.ActiveTab.Search is null;
+        // On the Search page, the commands made with these two act on the selected results.
+        Search? Results() => window.Page == PageId.Search ? window.Results : null;
+        Action OnActiveList(Func<Task> onTab, Func<Search, Task> onResults) =>
+            () => _ = Work.ObserveAsync(Results() is { } results ? onResults(results) : onTab());
+        Func<bool> CanOnActiveList(Func<bool> onTab, Func<Search, bool> onResults) =>
+            () => Results() is { } results ? onResults(results) : onTab();
         void Go(int step)
         {
             var tab = commander.ActiveTab;
@@ -286,20 +292,25 @@ public sealed class CommandTable
             DefaultShortcuts = [new(VirtualKey.F2, VirtualKeyModifiers.Shift)],
         };
         var delete = requestDelete is null ? null : new Command(CommandId.Delete,
-            () => _ = Work.ObserveAsync(requestDelete(commander.ActiveTab)), HasTargets)
+            OnActiveList(() => requestDelete(commander.ActiveTab), static results => results.DeleteAsync()),
+            CanOnActiveList(HasTargets, static results => results.CanOperate))
         {
             DefaultShortcuts = [new(VirtualKey.F8), new(VirtualKey.Delete)], RunsInEditor = true,
             ForTarget = OnTarget(actions.DeleteTarget), CanTarget = HasParent,
         };
         Command[] transfers = requestTransfer is null ? [] :
         [
-            new(CommandId.Copy, () => _ = Work.ObserveAsync(requestTransfer(commander.ActiveTab, FileOperationKind.Copy)), HasAnyTargets)
+            new(CommandId.Copy,
+                OnActiveList(() => requestTransfer(commander.ActiveTab, FileOperationKind.Copy), static results => results.CopyToFolderAsync()),
+                CanOnActiveList(HasAnyTargets, static results => results.CanOperate))
             {
                 DefaultShortcuts = [new(VirtualKey.F5)], RunsInEditor = true,
                 ForTarget = OnTarget(TransferTarget(FileOperationKind.Copy)),
                 CanTarget = HasParent,
             },
-            new(CommandId.Move, () => _ = Work.ObserveAsync(requestTransfer(commander.ActiveTab, FileOperationKind.Move)), HasTargets)
+            new(CommandId.Move,
+                OnActiveList(() => requestTransfer(commander.ActiveTab, FileOperationKind.Move), static results => results.MoveToFolderAsync()),
+                CanOnActiveList(HasTargets, static results => results.CanOperate))
             {
                 DefaultShortcuts = [new(VirtualKey.F6)], RunsInEditor = true,
                 ForTarget = OnTarget(TransferTarget(FileOperationKind.Move)),
@@ -551,12 +562,14 @@ public sealed class CommandTable
                 {
                     DefaultShortcuts = [new(VirtualKey.V, VirtualKeyModifiers.Control), new(VirtualKey.Insert, VirtualKeyModifiers.Shift)],
                 },
-                new(CommandId.CopyPaths, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: true)), HasAnyTargets)
+                new(CommandId.CopyPaths, OnActiveList(() => files.PutTextAsync(fullPaths: true), static results => results.CopyPathsAsync()),
+                    CanOnActiveList(HasAnyTargets, static results => results.CanCopy))
                 {
                     DefaultShortcuts = [new(VirtualKey.C, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
                     ForTarget = target => _ = Work.ObserveAsync(files.PutTextAsync([target.Path], fullPaths: true)),
                 },
-                new(CommandId.CopyNames, () => _ = Work.ObserveAsync(files.PutTextAsync(fullPaths: false)), HasAnyTargets),
+                new(CommandId.CopyNames, OnActiveList(() => files.PutTextAsync(fullPaths: false), static results => results.CopyNamesAsync()),
+                    CanOnActiveList(HasAnyTargets, static results => results.CanCopy)),
                 // No default keys: Total Commander gives these two none.
                 new(CommandId.CopyNetworkPaths, () => _ = Work.ObserveAsync(files.PutNetworkPathsAsync()), HasAnyTargets),
                 new(CommandId.CopyOtherPanelPath, () => _ = Work.ObserveAsync(files.PutOtherPathAsync()),
@@ -569,7 +582,8 @@ public sealed class CommandTable
         Command[] shell = actions.Shell is not { } windows ? [] :
         [
             new(CommandId.ShowInExplorer, () => _ = Work.ObserveAsync(windows.ShowInExplorerAsync()), HasDiskFolder),
-            new(CommandId.ShowProperties, () => _ = Work.ObserveAsync(windows.ShowPropertiesAsync()), HasDiskFolder)
+            new(CommandId.ShowProperties, OnActiveList(() => windows.ShowPropertiesAsync(), static results => results.ShowPropertiesAsync()),
+                CanOnActiveList(HasDiskFolder, static results => results.CanShowProperties))
             {
                 DefaultShortcuts = [new(VirtualKey.Enter, VirtualKeyModifiers.Menu)],
                 ForTarget = target => _ = Work.ObserveAsync(windows.ShowPropertiesAsync([target.Path])),
@@ -823,11 +837,12 @@ public sealed class CommandTable
         ];
         onTargets.AddRange(archives);
         // Total Commander's Ctrl+PgDn: the file opens as an archive by its content, whatever its extension, also inside an archive.
+        // A folder or a result opens as Enter opens it.
         var openAsArchive = new Command(CommandId.OpenAsArchive, () =>
         {
             if (commander.ActiveTab.Current is { } row)
                 _ = Work.ObserveAsync(commander.ActiveTab.OpenAsArchiveAsync(row));
-        }, () => HasAnyFile() && commander.ActiveTab.Search is null)
+        }, HasFocus)
         {
             DefaultShortcuts = [new(VirtualKey.PageDown, VirtualKeyModifiers.Control)],
         };
@@ -940,7 +955,7 @@ public sealed class CommandTable
                 DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Menu)], RunsInEditor = true,
             },
             new(CommandId.ParentFolder, () => _ = Work.ObserveAsync(commander.ActiveTab.UpAsync()),
-                () => IsCommander() && commander.ActiveTab.Parent is { Length: > 0 })
+                () => IsCommander() && commander.ActiveTab.CanGoUp)
             {
                 DefaultShortcuts = [new(VirtualKey.PageUp, VirtualKeyModifiers.Control)],
                 RunsInEditor = true,
@@ -1004,7 +1019,12 @@ public sealed class CommandTable
         // Any change that a predicate may read runs every predicate, so no list of which fact refreshes which command can
         // fall out of step with the predicates; each command announces only an answer or a state that changed. A tab that
         // no side shows is ignored, because its Find still publishes results that no predicate reads.
-        window.PropertyChanged += (_, _) => Refresh();
+        window.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.Results) && window.Results is { } results)
+                results.PropertyChanged += (_, _) => RefreshResults();
+            Refresh();
+        };
         commander.PropertyChanged += (_, _) => Refresh();
         commander.TabsChanged += (_, _) => Refresh();
         foreach (var tab in commander.Tabs(Side.Left).All.Concat(commander.Tabs(Side.Right).All))
@@ -1015,6 +1035,12 @@ public sealed class CommandTable
         {
             tab.PropertyChanged += (_, _) => RefreshShown(tab);
             tab.HistoryChanged += (_, _) => RefreshShown(tab);
+        }
+
+        void RefreshResults()
+        {
+            if (Results() is not null)
+                Refresh();
         }
 
         void RefreshShown(Tab tab)

@@ -37,6 +37,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     internal CommandLine CommandLine { get; }
     public CommandTable Commands { get; }
 
+    /// <summary>The Search page's results, the active list while that page shows; null until it first shows.</summary>
+    internal Search? Results { get; private set; }
+
     /// <summary>The inspector pane below the Search results. Its height is the one the person chose; the page shows
     /// less where the window leaves less room.</summary>
     internal InspectorLayout SearchInspector { get; private set; }
@@ -58,6 +61,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         SearchInspector = layout;
         PropertyChanged?.Invoke(this, new(nameof(SearchInspector)));
+    }
+
+    internal void SetResults(Search results)
+    {
+        Results = results;
+        PropertyChanged?.Invoke(this, new(nameof(Results)));
     }
 
     internal void Show(PageId page)

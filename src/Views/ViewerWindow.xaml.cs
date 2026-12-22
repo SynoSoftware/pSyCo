@@ -15,7 +15,6 @@ using Syno.Files;
 using Syno.SyCo.Services;
 using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.ViewModels;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.System;
@@ -73,7 +72,7 @@ public sealed partial class ViewerWindow : Window
     private ViewerWindow(ImmutableArray<string> files, int index, Window main, ViewedArchive? archive)
     {
         _main = main;
-        Model = new ViewerDocument(files, index, PutOnClipboardAsync, archive);
+        Model = new ViewerDocument(files, index, static async text => await ShellItem.CopyTextAsync(text) == 0, archive);
         InitializeComponent();
         Title = Model.Title;
         BuildEncodingMenu();
@@ -290,6 +289,8 @@ public sealed partial class ViewerWindow : Window
     /// picture zooms by a quarter, or fits the window for 0.</summary>
     private void Zoom(int step)
     {
+        if (!Model.CanZoom)
+            return;
         if (Model.IsPicture)
         {
             ZoomPicture(step);
@@ -348,11 +349,7 @@ public sealed partial class ViewerWindow : Window
         _pageRender = null;
         if (!samePdf)
             Picture.Source = null;
-        // Find and Go to work on a page of Text or Hex, and a PDF's page always fits the window.
-        var isPicture = picture is not null;
-        FindItem.IsEnabled = FindNextItem.IsEnabled = FindPreviousItem.IsEnabled = GoToItem.IsEnabled = !isPicture;
-        ZoomInItem.IsEnabled = ZoomOutItem.IsEnabled = ZoomResetItem.IsEnabled = !isPicture || picture is ViewerPicture.Image;
-        if (isPicture)
+        if (!Model.CanOpenFind)
             FindBar.Visibility = GoToBar.Visibility = Visibility.Collapsed;
         switch (picture)
         {
@@ -525,13 +522,13 @@ public sealed partial class ViewerWindow : Window
     }
 
     /// <summary>Moves the keyboard from content that hides to the content that takes its place, after its bindings have
-    /// shown it. The Find and Go to boxes keep the keyboard.</summary>
+    /// shown it. The Find and Go to boxes keep the keyboard while they stay.</summary>
     private void KeepContentFocus()
     {
         if (Root.XamlRoot is null)
             return;
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
-        if (!Model.IsPicture && (ReferenceEquals(focused, FindBox) || ReferenceEquals(focused, GoToBox)))
+        if (Model.CanOpenFind && (ReferenceEquals(focused, FindBox) || ReferenceEquals(focused, GoToBox)))
             return;
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -629,7 +626,7 @@ public sealed partial class ViewerWindow : Window
     // Find and Go to share the bar above the page, so one of them shows at a time.
     private void ShowFind()
     {
-        if (Model.IsPicture)
+        if (!Model.CanOpenFind)
             return;
         GoToBar.Visibility = Visibility.Collapsed;
         FindBar.Visibility = Visibility.Visible;
@@ -965,30 +962,6 @@ public sealed partial class ViewerWindow : Window
 
     private (int Row, double Column) CellAt(Point point) =>
         ((int)Math.Floor(point.Y / _lineHeight), point.X / _cellWidth);
-
-    /// <summary>Puts text on the clipboard. Another program can hold the clipboard open for a moment, so
-    /// it tries again a few times without making the window wait.</summary>
-    /// <returns>False when the clipboard stayed busy.</returns>
-    private async Task<bool> PutOnClipboardAsync(string text)
-    {
-        var package = new DataPackage();
-        package.SetText(text);
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            if (_isClosed)
-                return true;
-            try
-            {
-                Clipboard.SetContent(package);
-                return true;
-            }
-            catch (COMException)
-            {
-                await Task.Delay(50);
-            }
-        }
-        return false;
-    }
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
