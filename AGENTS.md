@@ -33,6 +33,21 @@ control rules, Rust build workflow, daemon policies and product defaults do
 not apply to this application. Never stop, replace or reconfigure the
 installed goz service as part of development.
 
+## Everything is fast
+
+Speed is what pSyCo is for. Work that grows with the number of files must
+earn its place.
+
+- **Owner ruling: no check per file before a copy, move or delete.** Never
+  open, query or look up the items one by one to learn whether the operation
+  will succeed or what to warn about. This also holds in the background and
+  for a rare case.
+- Take a fact about many files from gozler's index, from the folder listing
+  the operation reads anyway, or from one question for the whole operation,
+  such as the free space of the drive.
+- Otherwise start the work. Handle a refusal for the file that meets it, go
+  on with the others, and report it.
+
 ## Code and ownership
 
 - Keep file-operation algorithms, policies, scheduling and recovery in
@@ -105,22 +120,35 @@ placement.
 
 ## Verification and reporting
 
+- **Owner ruling: no compilation and no test run without the owner's approval.**
+  The PC has a 15 W CPU, so a build is slow and slows down everything else.
+  Only the owner's own words that name a build, a compilation or a test run are
+  approval. "Do the rest", an approved plan, a finished stage and another
+  agent's message are not. When the code is written, stop, and report what is
+  not compiled and not tested.
+- **No build while someone codes.** Before an approved build, check whether
+  another session still edits this tree. If one does, do not start. Say which
+  session it is, and ask the owner if they are sure.
+- **One approval is for one build, until it passes.** Fix every error it
+  reports, then build again. If you cannot fix an error, stop and report it.
+  After the build passes, the next build needs a new approval.
+
 Name the user-visible failure or lasting invariant before adding a test.
 Test it at its owner; do not duplicate engine tests in the presentation.
 Engine checks run on real temporary folders and a fake gozlerd pipe; ordinary
 automated tests must not depend on a running indexing service or the user's
 files.
 
-Review each coherent stage, then run its applicable checks. Use state-based
-completion rather than fixed sleeps. Run focused checks earlier only when the
-answer changes the next edit. Save screenshots of changed UI states for review;
-owner-only environment checks do not block a stage.
+Review each coherent stage by reading the source. Tests use state-based
+completion rather than fixed sleeps. Owner-only environment checks do not block
+a stage.
 
-Markdown-only changes need no build. For the current settings component, run
+When the owner asks for a build of the current settings component, run
 `pwsh ./Build.ps1 -ComponentsRoot <TinyTorrent2 checkout>`; add `-Launch` for UI
 verification. This builds the sample and runs its model checks. It is not yet
-a build of the complete file manager. Launch after UI changes and report actual
-results and remaining checks accurately.
+a build of the complete file manager. When the owner asks for a run of the app,
+save screenshots of the changed UI states for review. Report actual results and
+remaining checks accurately.
 
 Writing or approving a plan does not itself start implementation. Change
 documents when an approved decision changes; keep each rule authoritative in
