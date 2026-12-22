@@ -18,7 +18,8 @@ public abstract record TransferDestination(string Path)
     [SupportedOSPlatform("windows")]
     public static Input Read(string typed, string sourceFolder, string suggestedFolder, string? selectedName)
     {
-        var text = typed.Trim().Replace('/', '\\');
+        // File Explorer's Copy as path puts the path in quotes.
+        var text = typed.Trim().Trim('"').Trim().Replace('/', '\\');
         if (text.Length == 0)
             return new Input.Refused(new EntryEditOutcome.InvalidParent(typed));
 

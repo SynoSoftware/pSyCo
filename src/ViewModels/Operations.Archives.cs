@@ -23,7 +23,19 @@ internal sealed record UnpackOptions(string Destination, ExistingFiles Policy, b
 
 /// <summary>What Pack asks: the new archive's path and format.</summary>
 /// <param name="Target">The archive offered: in the other panel's folder, named after the single entry or the source folder.</param>
-internal sealed record PackPrompt(string Folder, ImmutableArray<FolderEntry> Entries, string Target);
+internal sealed record PackPrompt(string Folder, ImmutableArray<FolderEntry> Entries, string Target)
+{
+    /// <returns>The archive's full path; null when <paramref name="text"/> names no file.</returns>
+    internal string? ReadTarget(string text) => TypedPath.File(text, Target);
+
+    /// <returns>The typed path with the extension of <paramref name="format"/>; the text as it is when it ends in no name.</returns>
+    internal static string WithFormat(string text, ArchiveFormat format)
+    {
+        var path = TypedPath.Unquoted(text);
+        var name = Path.GetFileName(path);
+        return name.Length == 0 ? text : path[..^name.Length] + ArchiveNames.WithFormat(name, format);
+    }
+}
 
 /// <param name="Target">As typed; a relative path is read from the folder of the archive offered.</param>
 /// <param name="EachIntoOwnArchive">Each entry goes into an archive of its own, named after it, in the target's folder.</param>
@@ -207,12 +219,7 @@ internal sealed partial class Operations
         {
             if (await questions.ConfirmPack(prompt) is not { } options)
                 return null;
-            string target;
-            try
-            {
-                target = Path.GetFullPath(options.Target.Trim(), Path.GetDirectoryName(prompt.Target)!);
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+            if (prompt.ReadTarget(options.Target) is not { } target)
             {
                 await showFailure(Strings.Get("operations", "invalid_archive_path"));
                 return null;
@@ -277,14 +284,7 @@ internal sealed partial class Operations
     internal static string? UnpackDestination(string text, string offered, string archive)
     {
         var next = Path.GetDirectoryName(archive)!;
-        try
-        {
-            return text.Trim() is { Length: > 0 } typed ? Path.GetFullPath(typed, offered.Length == 0 ? next : offered) : next;
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-        {
-            return null;
-        }
+        return string.IsNullOrWhiteSpace(text) ? next : TypedPath.Folder(text, offered.Length == 0 ? next : offered);
     }
 
     /// <returns>Null when the folder exists or was created; otherwise what to tell the person.</returns>

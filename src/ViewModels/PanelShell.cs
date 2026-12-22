@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
@@ -10,20 +11,7 @@ namespace Syno.SyCo.ViewModels;
 internal sealed record ShortcutPrompt(ImmutableArray<string> Targets, string Folder, string Destination)
 {
     /// <returns>The folder <paramref name="text"/> names; null when it is not a valid path.</returns>
-    internal string? Resolve(string text)
-    {
-        var typed = text.Trim();
-        if (typed.Length == 0 || typed.IndexOfAny(['*', '?', '"', '<', '>', '|']) >= 0)
-            return null;
-        try
-        {
-            return Path.GetFullPath(typed, Folder);
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-        {
-            return null;
-        }
-    }
+    internal string? Resolve(string text) => TypedPath.Folder(text, Destination, relativeTo: Folder);
 }
 
 /// <param name="Replace">Shortcuts that are already there are written over; otherwise they stay.</param>

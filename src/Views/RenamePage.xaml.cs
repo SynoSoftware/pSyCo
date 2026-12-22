@@ -76,7 +76,8 @@ public sealed partial class RenamePage : UserControl
     internal RenamePage(Operations operations, Dialogs dialogs, RenameRulesFile rules)
     {
         _dialogs = dialogs;
-        Model = new RenameBatch(operations.RenameAsync, operations.UndoRenameAsync, ConfirmUndoAsync, ClipboardText.ReadAsync,
+        Model = new RenameBatch(operations.RenameAsync, operations.UndoRenameAsync,
+            new(ConfirmUndoAsync, AskSavedNameAsync, ConfirmReplaceSavedAsync, ConfirmDeleteSavedAsync), ClipboardText.ReadAsync,
             LoadRulesAsync(rules), rules.SaveAsync);
         InitializeComponent();
         _historyBoxes =
@@ -95,8 +96,8 @@ public sealed partial class RenamePage : UserControl
                 text => Forget(RenameField.Replacement, text)),
         ];
         SavedBox.SelectionChanged += (_, _) => ApplySaved();
-        SaveButton.Click += (_, _) => _ = Work.ObserveAsync(SaveRulesAsync());
-        DeleteButton.Click += (_, _) => _ = Work.ObserveAsync(DeleteSavedAsync());
+        SaveButton.Click += (_, _) => _ = Work.ObserveAsync(Model.SaveRulesAsync());
+        DeleteButton.Click += (_, _) => _ = Work.ObserveAsync(Model.DeleteSavedAsync());
 
         // External sort mode reads no sort key; a key only gives its column the sort gesture.
         Entries.Schema<RenameItem>()
@@ -475,14 +476,14 @@ public sealed partial class RenamePage : UserControl
         ListSaved();
     }
 
-    /// <summary>Asks for a name and saves the rules under it, asking first before it replaces a saved rename.</summary>
-    private async Task SaveRulesAsync()
+    /// <returns>The text typed for the name of a saved rename; null when the person cancels.</returns>
+    private async Task<string?> AskSavedNameAsync(string offered)
     {
         if (_dialogs.IsOpen)
-            return;
+            return null;
         var name = new TextBox
         {
-            Header = Strings.Get("rename", "saved_name"), Text = Model.ChosenSaved ?? string.Empty,
+            Header = Strings.Get("rename", "saved_name"), Text = offered,
             AccessKey = Strings.Get("rename", "saved_name_key"), IsSpellCheckEnabled = false, MaxLength = RenameRules.NameLimit,
         };
         var dialog = new Dialog
@@ -497,32 +498,24 @@ public sealed partial class RenamePage : UserControl
         name.Loaded += (_, _) => name.SelectAll();
         name.TextChanged += (_, _) => Check();
         Check();
-        if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary)
-            return;
-        var chosen = name.Text.Trim();
-        if (Model.IsSaved(chosen) && !await ConfirmAsync(Strings.Get("buttons", "save"), Segoe.Save,
-                Strings.Format("rename", "replace_saved_question", chosen), Strings.Get("buttons", "replace"),
-                Strings.Get("rename", "replace_saved_tip")))
-            return;
-        await Model.SaveRulesAsync(chosen);
+        return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary ? name.Text : null;
 
         void Check()
         {
-            var valid = name.Text.Trim().Length > 0;
+            var valid = RenameBatch.ReadSavedName(name.Text) is not null;
             dialog.IsPrimaryButtonEnabled = valid;
             dialog.Footer = valid ? null : new DialogFooter.Detail(Strings.Get("rename", "enter_name"));
         }
     }
 
-    private async Task DeleteSavedAsync()
-    {
-        if (_dialogs.IsOpen || Model.ChosenSaved is not { } name)
-            return;
-        if (await ConfirmAsync(Strings.Get("buttons", "delete"), Segoe.Trash2,
-                Strings.Format("rename", "delete_saved_question", name), Strings.Get("buttons", "delete"),
-                Strings.Get("rename", "delete_saved_tip")))
-            await Model.DeleteSavedAsync();
-    }
+    private Task<bool> ConfirmReplaceSavedAsync(string name) => ConfirmAsync(Strings.Get("buttons", "save"), Segoe.Save,
+        Strings.Format("rename", "replace_saved_question", name), Strings.Get("buttons", "replace"),
+        Strings.Get("rename", "replace_saved_tip"));
+
+    private async Task<bool> ConfirmDeleteSavedAsync(string name) => !_dialogs.IsOpen &&
+        await ConfirmAsync(Strings.Get("buttons", "delete"), Segoe.Trash2,
+            Strings.Format("rename", "delete_saved_question", name), Strings.Get("buttons", "delete"),
+            Strings.Get("rename", "delete_saved_tip"));
 
     private async Task<bool> ConfirmAsync(string title, string glyph, string question, string act, string toolTip)
     {

@@ -20,7 +20,8 @@ public abstract record ChecksumLayout
     /// <summary>One checksum file for every file.</summary>
     public sealed record Single(string Path) : ChecksumLayout;
 
-    /// <summary>One checksum file for each file, in <paramref name="Folder"/>.</summary>
+    /// <summary>One checksum file for each file, below <paramref name="Folder"/> at the file's own path below the folder
+    /// that holds the whole selection. So files of one name in two folders get a checksum file each.</summary>
     /// <param name="AppendExtension">Name it <c>test.txt.sfv</c> instead of <c>test.sfv</c>.</param>
     public sealed record EachFile(string Folder, bool AppendExtension) : ChecksumLayout;
 
@@ -392,10 +393,12 @@ internal sealed class ChecksumOperation(OperationQueue queue)
                         Write(Path.GetFullPath(single.Path), files, stop);
                         break;
                     case ChecksumLayout.EachFile each:
+                        var selected = Path.GetFullPath(SourceFolder.CommonFolder(request.Folders.Select(static source => source.Folder.Path)));
                         foreach (var file in files)
                         {
-                            var name = Path.GetFileName(file);
-                            var stem = each.AppendExtension ? name : Path.GetFileNameWithoutExtension(name);
+                            // Folders on two drives share none, so a file outside it keeps only its name.
+                            var name = SourceFolder.IsAtOrBelow(selected, file) ? Path.GetRelativePath(selected, file) : Path.GetFileName(file);
+                            var stem = each.AppendExtension ? name : Path.ChangeExtension(name, null);
                             Write(Path.Join(Path.GetFullPath(each.Folder), stem + Extension), [file], stop);
                         }
                         break;
@@ -444,6 +447,8 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             var lines = 0;
             try
             {
+                if (request.Layout is ChecksumLayout.EachFile)
+                    Directory.CreateDirectory(folder);
                 using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024))
                 using (var writer = new StreamWriter(stream, encoding))
                 {

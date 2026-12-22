@@ -26,8 +26,6 @@ public sealed partial class ChecksumWindow : Window
     private readonly string _checksumFiles;
     private long _shownList;
     private bool _activatesMain = true;
-    // What the last Select found: the files it marked, null when the panel had left the folder; null before a Select.
-    private (int? Marked, int Problems)? _selected;
 
     private ChecksumWindow(ChecksumVerifyActivity activity, string checksumFiles, Tab panel, Window main, string? expected)
     {
@@ -58,7 +56,7 @@ public sealed partial class ChecksumWindow : Window
         CloseButton.Click += (_, _) => Close();
         PreviousButton.Click += (_, _) => ShowProblem(forward: false);
         NextButton.Click += (_, _) => ShowProblem(forward: true);
-        SelectButton.Click += (_, _) => SelectProblems();
+        SelectButton.Click += (_, _) => Model.SelectProblems(_panel);
         // The keys of Previous and Next difference in Compare by content.
         AddKey(VirtualKey.Up, () => ShowProblem(forward: false));
         AddKey(VirtualKey.Down, () => ShowProblem(forward: true));
@@ -90,7 +88,6 @@ public sealed partial class ChecksumWindow : Window
         Results.Strings = Strings.Table;
         Model.RefreshText();
         ShowVerdict();
-        ShowSelected();
     }
 
     /// <summary>Opens the list of a Verify that File operations accepted, below and to the right of the last one.</summary>
@@ -163,25 +160,6 @@ public sealed partial class ChecksumWindow : Window
         Results.Selection = new Selection([row], row);
         Results.ScrollIntoView(row);
     }
-
-    /// <summary>
-    /// Marks the files with problems in the panel the Verify started from, as Total Commander does, when that panel
-    /// still shows their folder. Files below that folder and missing files have no row there, so the notice counts them.
-    /// </summary>
-    private void SelectProblems()
-    {
-        var names = Model.ProblemNames(out var problems);
-        _selected = (_panel.MarkOnly(Model.Folder, names), problems);
-        ShowSelected();
-    }
-
-    private void ShowSelected() => SelectNotice.Text = _selected switch
-    {
-        null => string.Empty,
-        ({ } marked, var problems) when marked == problems => Strings.Format("checksum_results", "selected_all", marked),
-        ({ } marked, var problems) => Strings.Format("checksum_results", "selected_some", marked, problems),
-        _ => Strings.Format("checksum_results", "panel_moved", Model.Folder)
-    };
 
     private void OnActivityChanged(object? sender, PropertyChangedEventArgs args)
     {

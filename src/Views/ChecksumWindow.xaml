@@ -128,7 +128,7 @@
                       AccessKey="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_key'), Mode=OneWay}"
                       IsChecked="{x:Bind Model.ProblemsOnly, Mode=TwoWay}"
                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_tip'), Mode=OneWay}" />
-            <TextBlock x:Name="SelectNotice" Grid.Column="1" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
+            <TextBlock Grid.Column="1" Text="{x:Bind Model.SelectNotice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
                        controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="SourceText" Grid.Column="2" MaxWidth="400" Style="{StaticResource SecondaryTextStyle}"
                        VerticalAlignment="Center" TextAlignment="Right" controls:Trimming.ShowsToolTip="True" />

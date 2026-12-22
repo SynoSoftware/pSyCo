@@ -133,6 +133,14 @@ internal sealed class RenamePlan
     };
 }
 
+/// <summary>What Multi-Rename asks the person.</summary>
+/// <param name="Undo">The question before Undo reverses a batch.</param>
+/// <param name="SavedName">The name to save the rules under, offered the given one; null when the person cancels.</param>
+/// <param name="ReplaceSaved">Whether to replace the saved rename of this name.</param>
+/// <param name="DeleteSaved">Whether to delete the saved rename of this name.</param>
+internal sealed record RenameQuestions(Func<string, Task<bool>> Undo, Func<string, Task<string?>> SavedName,
+    Func<string, Task<bool>> ReplaceSaved, Func<string, Task<bool>> DeleteSaved);
+
 /// <summary>
 /// The Multi-Rename page's state: the captured entries in the list's order, the rule fields, the new name
 /// each entry gets, the last batch that Undo reverses, and the saved renames and box histories. Names are
@@ -150,7 +158,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
 
     private readonly Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> _rename;
     private readonly Func<RenameReport, string, Task<RenameReport?>> _undo;
-    private readonly Func<string, Task<bool>> _confirmUndo;
+    private readonly RenameQuestions _questions;
     private readonly Func<Task<string?>> _readClipboard;
     private readonly Func<RenameRules, Task> _saveRules;
     // Completes once _rules holds what the file held; every change of the rules waits for it.
@@ -193,12 +201,12 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private bool _closed;
 
     internal RenameBatch(Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> rename,
-        Func<RenameReport, string, Task<RenameReport?>> undo, Func<string, Task<bool>> confirmUndo, Func<Task<string?>> readClipboard,
+        Func<RenameReport, string, Task<RenameReport?>> undo, RenameQuestions questions, Func<Task<string?>> readClipboard,
         Task<RenameRules> loadingRules, Func<RenameRules, Task> saveRules)
     {
         _rename = rename;
         _undo = undo;
-        _confirmUndo = confirmUndo;
+        _questions = questions;
         _readClipboard = readClipboard;
         _saveRules = saveRules;
         _rulesRead = ReadRulesAsync(loadingRules);
@@ -651,11 +659,16 @@ public sealed class RenameBatch : INotifyPropertyChanged
         }
     }
 
-    internal bool IsSaved(string name) => _rules.Find(name) is not null;
+    /// <returns>The name to save under; null when the text holds none.</returns>
+    internal static string? ReadSavedName(string typed) => typed.Trim() is { Length: > 0 } name ? name : null;
 
-    /// <summary>Saves the fields under the name, in place of a saved rename of that name, and keeps the file.</summary>
-    internal async Task SaveRulesAsync(string name)
+    /// <summary>Asks for a name and saves the fields under it, asking first before it replaces a saved rename.</summary>
+    internal async Task SaveRulesAsync()
     {
+        if (await _questions.SavedName(_chosenSaved ?? string.Empty) is not { } typed || ReadSavedName(typed) is not { } name)
+            return;
+        if (_rules.Find(name) is not null && !await _questions.ReplaceSaved(name))
+            return;
         await _rulesRead;
         if (_closed)
             return;
@@ -665,11 +678,13 @@ public sealed class RenameBatch : INotifyPropertyChanged
         await StoreRulesAsync();
     }
 
-    /// <summary>Deletes the saved rename chosen last.</summary>
+    /// <summary>Deletes the saved rename chosen last, after a question.</summary>
     internal async Task DeleteSavedAsync()
     {
+        if (_chosenSaved is not { } name || !await _questions.DeleteSaved(name))
+            return;
         await _rulesRead;
-        if (_closed || _chosenSaved is not { } name)
+        if (_closed)
             return;
         _rules = _rules.Delete(name);
         SetChosenSaved(null);
@@ -1003,7 +1018,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
     {
         if (_running || _closed || _lastBatch is not { } batch)
             return;
-        if (!await _confirmUndo(UndoQuestion(batch)) || _running || _closed || !ReferenceEquals(batch, _lastBatch))
+        if (!await _questions.Undo(UndoQuestion(batch)) || _running || _closed || !ReferenceEquals(batch, _lastBatch))
             return;
 
         var report = await RunAsync(BatchRun.Undo, () => _undo(batch.Report, batch.Folder));

@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-using System.Text;
 using Kit.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -27,7 +25,7 @@ internal sealed partial class Dialogs
     {
         var place = new TextBox
         {
-            Header = Strings.Get("duplicates", "search_in"), Text = WithFolder(string.Empty, folder),
+            Header = Strings.Get("duplicates", "search_in"), Text = DuplicateFolders.Add(string.Empty, folder, folder),
             AccessKey = Strings.Get("duplicates", "search_in_key"), IsSpellCheckEnabled = false,
         };
         ToolTipService.SetToolTip(place, Strings.Get("duplicates", "search_in_tip"));
@@ -83,7 +81,7 @@ internal sealed partial class Dialogs
         };
         ShowSize();
         Check();
-        if (await ShowAsync(dialog) != ContentDialogResult.Primary || SearchedFolders(place.Text) is not { Invalid: null } searched)
+        if (await ShowAsync(dialog) != ContentDialogResult.Primary || DuplicateFolders.Read(place.Text, folder) is not { Invalid: null } searched)
             return null;
 
         _duplicatesByName = name.IsChecked == true;
@@ -100,7 +98,7 @@ internal sealed partial class Dialogs
             // A library or another shell folder has no path to search in.
             if (string.IsNullOrEmpty(picked))
                 return;
-            place.Text = WithFolder(place.Text, picked);
+            place.Text = DuplicateFolders.Add(place.Text, picked, folder);
             place.Focus(FocusState.Programmatic);
             place.Select(place.Text.Length, 0);
         }
@@ -115,7 +113,7 @@ internal sealed partial class Dialogs
 
         void Check()
         {
-            var folders = SearchedFolders(place.Text);
+            var folders = DuplicateFolders.Read(place.Text, folder);
             var compares = name.IsChecked == true || size.IsChecked == true || content.IsChecked == true;
             dialog.IsPrimaryButtonEnabled = folders.Invalid is null && compares;
             dialog.Footer = folders.Invalid is { Length: > 0 } invalid
@@ -123,53 +121,6 @@ internal sealed partial class Dialogs
                 : folders.Invalid is not null ? new DialogFooter.Detail(Strings.Get("duplicates", "enter_folder"))
                 : !compares ? new DialogFooter.Detail(Strings.Get("duplicates", "choose_shared")) : null;
         }
-    }
-
-    /// <summary>The folders a "Search in" text names, separated by semicolons. A folder whose name holds a semicolon
-    /// stands in quotes.</summary>
-    /// <returns>The full paths; with <c>Invalid</c> the first part that names no full path, or an empty text when no
-    /// folder is named.</returns>
-    private static (ImmutableArray<string> Folders, string? Invalid) SearchedFolders(string text)
-    {
-        var folders = ImmutableArray.CreateBuilder<string>();
-        var part = new StringBuilder();
-        var quoted = false;
-        foreach (var character in text.Append(';'))
-        {
-            if (character == '"')
-            {
-                quoted = !quoted;
-                continue;
-            }
-            if (character != ';' || quoted)
-            {
-                part.Append(character);
-                continue;
-            }
-            var written = part.ToString().Trim();
-            part.Clear();
-            if (written.Length == 0)
-                continue;
-            if (FullFolder(written) is not { } folder)
-                return ([], written);
-            folders.Add(folder);
-        }
-        if (folders.Count == 0)
-            return ([], string.Empty);
-        return (folders.ToImmutable(), null);
-    }
-
-    /// <returns><paramref name="text"/> with <paramref name="folder"/> added at its end, unless it names the folder
-    /// already.</returns>
-    private static string WithFolder(string text, string folder)
-    {
-        var named = SearchedFolders(text).Folders;
-        var trimmed = Path.TrimEndingDirectorySeparator(folder);
-        if (named.Any(each => string.Equals(Path.TrimEndingDirectorySeparator(each), trimmed, StringComparison.OrdinalIgnoreCase)))
-            return text;
-        var written = folder.Contains(';') ? $"\"{folder}\"" : folder;
-        var before = text.TrimEnd();
-        return before.Length == 0 ? written : before.EndsWith(';') ? $"{before} {written}" : $"{before}; {written}";
     }
 
     /// <summary>Asks which copy of each group of duplicates stays unmarked, from Total Commander's choices by date, size,
@@ -231,7 +182,7 @@ internal sealed partial class Dialogs
             Largest => new DuplicateKeep.Largest(),
             Smallest => new DuplicateKeep.Smallest(),
             FirstByPath => new DuplicateKeep.FirstByPath(),
-            InFolder => FullFolder(place.Text) is { } kept ? new DuplicateKeep.InFolder(kept) : null,
+            InFolder => DuplicateFolders.ReadOne(place.Text, folder) is { } kept ? new DuplicateKeep.InFolder(kept) : null,
             _ => NameMask.Parse(names.Text) is { } mask ? new DuplicateKeep.Unmatched(mask) : null
         };
 
@@ -241,27 +192,11 @@ internal sealed partial class Dialogs
             var unmatched = keep.SelectedIndex == Unmatched;
             place.Visibility = inFolder ? Visibility.Visible : Visibility.Collapsed;
             names.Visibility = unmatched ? Visibility.Visible : Visibility.Collapsed;
-            var folderValid = !inFolder || FullFolder(place.Text) is not null;
+            var folderValid = !inFolder || DuplicateFolders.ReadOne(place.Text, folder) is not null;
             var maskValid = !unmatched || NameMask.Parse(names.Text) is not null;
             dialog.IsPrimaryButtonEnabled = keep.SelectedIndex >= 0 && folderValid && maskValid;
             dialog.Footer = !folderValid ? new DialogFooter.Detail(Strings.Get("duplicates", "enter_folder"))
                 : !maskValid ? new DialogFooter.Detail(Strings.Get("dialogs", "enter_mask")) : null;
-        }
-    }
-
-    /// <summary>The full path the text names, without reading the disk; null when it names none.</summary>
-    private static string? FullFolder(string text)
-    {
-        text = text.Trim().Trim('"');
-        if (!Path.IsPathFullyQualified(text))
-            return null;
-        try
-        {
-            return Path.GetFullPath(text);
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return null;
         }
     }
 }

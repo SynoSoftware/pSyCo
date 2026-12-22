@@ -240,6 +240,18 @@ internal static class ChecksumChecks
         var verified = await operations.StartVerifyChecksums(
             [.. each.Outputs.Select(static output => new ChecksumSource.Listed(output.Path))], token).Completion;
         Require(verified is { Matched: 2, Checks.Length: 2 }, "Verify of checksum files in several folders must check each.");
+
+        foreach (var output in new[] { work, Path.Join(root, "several-out") })
+        {
+            var own = await operations.StartCreateChecksums(new(folders, ChecksumKind.Md5,
+                new ChecksumLayout.EachFile(output, AppendExtension: true)), token).Completion;
+            Require(own.Outputs is [{ Write: ChecksumWrite.Written } left, { Write: ChecksumWrite.Written } right] &&
+                left.Path == Path.Join(output, @"one\a.txt.md5") && right.Path == Path.Join(output, @"two\deep\a.txt.md5"),
+                "Two files of one name in different folders must each get their checksum file.");
+            verified = await operations.StartVerifyChecksums(
+                [.. own.Outputs.Select(static written => new ChecksumSource.Listed(written.Path))], token).Completion;
+            Require(verified is { Matched: 2, Checks.Length: 2 }, "Verify must find each file from its own checksum file.");
+        }
     }
 
     private static string Hex(ChecksumKind kind, ReadOnlySpan<byte> data)

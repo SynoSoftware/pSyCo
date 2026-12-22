@@ -653,8 +653,10 @@ CommandId in snake_case>`.
   function, `Strings.ShortcutText`, with the names that Windows translates,
   such as Delete and Home, in the `keys` group. A key named inside a sentence
   stays part of that sentence's message.
-- **The model holds facts, the view asks the catalogue.** A view model or the
-  engine gives a fact, a code or a typed outcome; the view turns it into text.
+- **The engine gives facts, the presentation words them.** The engine gives a
+  fact, a code or a typed outcome, never a sentence for the person. A view model
+  asks the catalogue for the text that follows from its state; a view asks for
+  its captions, tooltips and accessible names.
 - **A change of language changes every caption at once, and nothing else.** XAML
   keeps a fixed caption at its element as
   `{x:Bind Catalogue.Text.Get('menu', 'file'), Mode=OneWay}`, where `Catalogue`

@@ -605,3 +605,14 @@ public enum FileKind
     /// <summary>The open folder of a panel's `..` line, Windows' <c>SIID_FOLDEROPEN</c>.</summary>
     OpenFolder
 }
+
+/// <summary>Which checksum files Create Checksum Files writes.</summary>
+internal enum ChecksumFiles
+{
+    /// <summary>One checksum file for every file.</summary>
+    OneFile,
+    EachFile,
+
+    /// <summary>One checksum file in each folder.</summary>
+    EachFolder
+}

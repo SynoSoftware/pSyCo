@@ -61,6 +61,8 @@ public sealed class ChecksumResults : INotifyPropertyChanged
     private IReadOnlyList<ChecksumRow> _rows = [];
     private bool _problemsOnly;
     private RunState _run;
+    // What the last Select found: the files it marked, null when the panel had left the folder; null before a Select.
+    private (int? Marked, int Problems)? _selected;
 
     /// <param name="folder">The folder of the checksum files; the list names the files below it by their relative path.</param>
     /// <param name="expected">For one file checked against a pasted checksum: that checksum, which the outcome shows beside the file's.</param>
@@ -155,6 +157,7 @@ public sealed class ChecksumResults : INotifyPropertyChanged
         foreach (var row in _all)
             row.RefreshText();
         Raise(nameof(Summary));
+        Raise(nameof(SelectNotice));
         RaiseEmpty();
     }
 
@@ -202,6 +205,26 @@ public sealed class ChecksumResults : INotifyPropertyChanged
                 return _rows[index];
         }
         return null;
+    }
+
+    /// <summary>What the last Select marked, or why it marked nothing; empty before a Select.</summary>
+    public string SelectNotice => _selected switch
+    {
+        null => string.Empty,
+        ({ } marked, var problems) when marked == problems => Strings.Format("checksum_results", "selected_all", marked),
+        ({ } marked, var problems) => Strings.Format("checksum_results", "selected_some", marked, problems),
+        _ => Strings.Format("checksum_results", "panel_moved", Folder)
+    };
+
+    /// <summary>
+    /// Marks the files with problems in the panel the Verify started from, as Total Commander does, when that panel still
+    /// shows their folder. Files below that folder and missing files have no row there, so the notice counts them.
+    /// </summary>
+    internal void SelectProblems(Tab panel)
+    {
+        var names = ProblemNames(out var problems);
+        _selected = (panel.MarkOnly(Folder, names), problems);
+        Raise(nameof(SelectNotice));
     }
 
     /// <summary>The names of the files with problems that lie in <see cref="Folder"/> itself, which a panel of that folder lists.</summary>

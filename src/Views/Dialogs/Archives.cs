@@ -156,15 +156,10 @@ internal sealed partial class Dialogs
             issue.Show(null);
             Check();
         };
-        format.SelectionChanged += (_, _) =>
-        {
-            var name = Path.GetFileName(target.Text);
-            if (name.Length != 0)
-                target.Text = target.Text[..^name.Length] + ArchiveNames.WithFormat(name, Chosen());
-        };
+        format.SelectionChanged += (_, _) => target.Text = PackPrompt.WithFormat(target.Text, Chosen());
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            if (IsValidPath(target.Text))
+            if (prompt.ReadTarget(target.Text) is not null)
                 return;
             args.Cancel = true;
             issue.Show(Strings.Get("dialogs", "invalid_path"));
@@ -182,19 +177,6 @@ internal sealed partial class Dialogs
             var named = Path.GetFileName(target.Text.Trim()).Length != 0;
             dialog.IsPrimaryButtonEnabled = named;
             dialog.Footer = named ? null : new DialogFooter.Detail(Strings.Get("archives", "enter_name"));
-        }
-
-        bool IsValidPath(string text)
-        {
-            try
-            {
-                Path.GetFullPath(text.Trim(), Path.GetDirectoryName(prompt.Target)!);
-                return text.IndexOfAny(['*', '?', '"', '<', '>', '|']) < 0;
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-            {
-                return false;
-            }
         }
     }
 

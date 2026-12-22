@@ -24,10 +24,14 @@ static class MultiRenameChecks
         var token = deadline.Token;
         var session = (await FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: token)).Operations;
         var rulesFile = new RenameRulesFile(data);
+        var typedName = "";
+        var replaces = false;
+        List<string> asked = [];
         var batch = new RenameBatch(
             async (rows, names) => await session.StartRename(rows, names).Completion,
             async (report, _) => await session.UndoRename(report).Completion,
-            _ => Task.FromResult(true), () => Task.FromResult<string?>(null), LoadRulesAsync(), rulesFile.SaveAsync);
+            new(_ => Task.FromResult(true), _ => Task.FromResult<string?>(typedName), AskReplaceAsync, _ => Task.FromResult(true)),
+            () => Task.FromResult<string?>(null), LoadRulesAsync(), rulesFile.SaveAsync);
         try
         {
             batch.Open(Draft(folder, "a.txt", "b.txt", "c.txt"));
@@ -88,6 +92,19 @@ static class MultiRenameChecks
                   File.Exists(Path.Join(folder, "b-1.txt")) && !batch.Undo.CanExecute(null),
                 "Undo did not reverse both steps of the last batch, or reversed the batch before it.");
 
+            typedName = " Photos ";
+            batch.NameMask = "[N]-first";
+            await batch.SaveRulesAsync().WaitAsync(token);
+            batch.NameMask = "[N]-second";
+            await batch.SaveRulesAsync().WaitAsync(token);
+            var (kept, _) = await new RenameRulesFile(data).LoadAsync();
+            replaces = true;
+            await batch.SaveRulesAsync().WaitAsync(token);
+            var (replaced, _) = await new RenameRulesFile(data).LoadAsync();
+            Check(asked.SequenceEqual(["Photos", "Photos"]) && kept.Find("Photos")?.Fields.Name == "[N]-first" &&
+                  replaced.Find("Photos")?.Fields.Name == "[N]-second",
+                "Save replaced a saved rename without the person's yes, or did not replace it after the yes.");
+
             await batch.ForgetAsync(RenameField.Name, "[N]-[C]");
             var (reloaded, _) = await new RenameRulesFile(data).LoadAsync();
             Check(!reloaded.NameMasks.Contains("[N]-[C]") && reloaded.NameMasks.Contains("[N]-two"),
@@ -98,6 +115,12 @@ static class MultiRenameChecks
             await batch.CloseAsync();
             await session.ShutdownAsync();
             root.Delete(recursive: true);
+        }
+
+        Task<bool> AskReplaceAsync(string name)
+        {
+            asked.Add(name);
+            return Task.FromResult(replaces);
         }
 
         async Task<Syno.SyCo.Models.RenameRules> LoadRulesAsync() => (await rulesFile.LoadAsync()).Rules;

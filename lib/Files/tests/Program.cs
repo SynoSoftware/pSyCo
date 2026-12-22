@@ -1505,6 +1505,9 @@ static void CheckTransferDestination()
     Check(TransferDestination.Read(@"D:\Backup\photos", source, other, "Photos") is
         TransferDestination.Input.Accepted { Destination: TransferDestination.Typed { Path: @"D:\Backup\photos" } },
         "Text inspection discarded a case-only rename.");
+    Check(TransferDestination.Read(@"""D:\Old files""", source, other, selectedName: null) is
+        TransferDestination.Input.Accepted { Destination: TransferDestination.Folder { Path: @"D:\Old files" } },
+        "A path in quotes, as Copy as path gives it, was refused.");
     Check(TransferDestination.Read(@"D:\Backup\NUL.txt", source, other, selectedName: null) is
         TransferDestination.Input.Refused { Failure: EntryEditOutcome.InvalidName } &&
         TransferDestination.Read(@"D:\Backup\bad?name", source, other, selectedName: null) is
