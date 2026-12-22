@@ -39,7 +39,7 @@ internal sealed partial class RowView : UserControl
             Identity.FontFamily = Segoe.Font;
             Identity.Glyph = icon;
             Identity.Visibility = Visibility.Visible;
-            Identity.Margin = new Thickness(0, 0, 12, 0);
+            Identity.Margin = new Thickness(0, 0, 8, 0);
         }
         CreateEditor();
         AutomationProperties.SetAutomationId(_editor, row.Key);
@@ -70,7 +70,7 @@ internal sealed partial class RowView : UserControl
                 };
                 break;
             case IChoice choice:
-                var choices = new ComboBox { ItemsSource = choice.Labels, MinWidth = 180, MaxWidth = 280 };
+                var choices = new ComboBox { ItemsSource = choice.Labels, Width = 260 };
                 _editor = choices;
                 _read = () => choices.SelectedIndex = choice.Selected;
                 choices.SelectionChanged += async (_, _) =>
@@ -126,7 +126,11 @@ internal sealed partial class RowView : UserControl
         return state;
     }
 
-    private static ToggleSwitch Switch() => new() { MinWidth = 0, OnContent = "", OffContent = "" };
+    // WinUI keeps 12 pixels after the switch for its own On and Off words; without them, the switch stands on the row's edge.
+    private static ToggleSwitch Switch() => new()
+    {
+        MinWidth = 0, OnContent = "", OffContent = "", Margin = new Thickness(0, 0, -12, 0),
+    };
 
     /// <summary>A number with its unit and the switch that turns it on. Every such row has the same columns.</summary>
     private void Limited(Limit limit)

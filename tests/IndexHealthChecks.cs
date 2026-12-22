@@ -64,7 +64,7 @@ static class IndexHealthChecks
 
         Require(health.Drives.Count == 4 &&
                 health.Drives.Single(row => row.Name == @"C:\") is { State: IndexDriveState.Indexed } indexed &&
-                indexed.Entries == $"{1204:N0} entries" &&
+                indexed.Entries == $"{1204:N0}" &&
                 health.Drives.Single(row => row.Name == @"D:\") is { State: IndexDriveState.Indexing, StateText: "Indexing: 42%" } &&
                 health.Drives.Single(row => row.Name == @"E:\").State == IndexDriveState.LeftOut &&
                 health.Drives.Single(row => row.Name == @"H:\") is { State: IndexDriveState.NotIndexed } failed &&

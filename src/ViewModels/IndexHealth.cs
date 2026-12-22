@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using Syno.Index;
 using Syno.SyCo.Services.Desktop;
@@ -93,7 +94,8 @@ public sealed record IndexDriveRow(string Name, IndexDriveState State, ulong? Co
         _ => Reason is { Length: > 0 } reason ? Strings.Format("index", "not_indexed_reason", reason) : Strings.Get("index", "not_indexed")
     };
 
-    public string Entries => Count is { } count ? Strings.FormatCount("index", "entries", (long)count) : string.Empty;
+    /// <summary>The count alone, because the column's name says what it counts.</summary>
+    public string Entries => Count?.ToString("N0", CultureInfo.CurrentCulture) ?? string.Empty;
 }
 
 /// <summary>
@@ -488,7 +490,7 @@ internal sealed class IndexHealth : INotifyPropertyChanged
             text.AppendLine("Drives:");
             var width = Drives.Select(row => row.Name.Length).Concat(_missingDrives.Select(root => root.Length)).DefaultIfEmpty(0).Max();
             foreach (var row in Drives)
-                text.AppendLine($"  {row.Name.PadRight(width)}  {row.StateText}{(row.Entries.Length > 0 ? $", {row.Entries}" : "")}");
+                text.AppendLine($"  {row.Name.PadRight(width)}  {row.StateText}{(row.Count is { } count ? ", " + Strings.FormatCount("index", "entries", (long)count) : "")}");
             foreach (var root in _missingDrives)
                 text.AppendLine($"  {root.PadRight(width)}  Not indexed yet: the service lists no index for it");
         }

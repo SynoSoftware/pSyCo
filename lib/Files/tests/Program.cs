@@ -1382,6 +1382,9 @@ static async Task CheckDestinationNamesAsync()
     var readInterrupted = Probe(other, existing with { Name = "REPORT.TAR (2).GZ" });
     Check(continuing.Reserve(source, source.Name, read: readInterrupted, continues: true) is
         Placement.Current { Name: "REPORT.TAR (2).GZ" }, "Continue did not find a numbered output, in its observed spelling, for verification.");
+    var beside = new DestinationNames(ExistingFiles.Ask);
+    Check(beside.Reserve(source, source.Name, takesNumber: true, read: readInterrupted, continues: true) is
+        Placement.Current { Name: "REPORT.TAR (2).GZ" }, "Continue of a copy beside its source did not find the copy it had finished.");
     var skip = new DestinationNames(ExistingFiles.Skip);
     var readFolder = Probe(existing, folder);
     Check(skip.Reserve(source, source.Name, read: readFolder) is Placement.Skip &&

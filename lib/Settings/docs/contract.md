@@ -158,6 +158,8 @@ assets need an appropriate high-contrast fallback in the complete component.
 | Header / navigation / statistic icon | 20 / 24 / 24 DIPs |
 | Artwork | 96 DIPs |
 | Ordinary title/detail gap / category overview gap | 4 / 12 DIPs |
+| Gap between a subject icon and its text | 8 DIPs |
+| Width of a choice | 260 DIPs |
 
 These are shared baselines, not per-entry knobs or fixed heights. Grow for
 Windows text scaling. Trailing editors align to the real right inset; reserve

@@ -1,3 +1,4 @@
+using Syno.SyCo;
 using Syno.SyCo.ViewModels;
 
 /// <summary>The Compare window's lasting rules, on real temporary files: it opens on the first difference,

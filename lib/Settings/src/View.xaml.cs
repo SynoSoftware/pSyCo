@@ -319,7 +319,7 @@ public sealed partial class View : UserControl
 
     private static Grid Subject(string glyph, UIElement content)
     {
-        var grid = new Grid { ColumnSpacing = 24, MinHeight = 52 };
+        var grid = new Grid { ColumnSpacing = 8, MinHeight = 52 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.Children.Add(Icon(glyph, 20));

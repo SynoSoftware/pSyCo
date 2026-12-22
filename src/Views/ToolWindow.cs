@@ -29,13 +29,25 @@ internal static class ToolWindow
     }
 
     /// <summary>
-    /// Gives a window the theme the main window shows, its title bar included. Without a main
-    /// window, it gives the window the application's theme.
+    /// Gives a window the theme the main window shows, its title bar included, until it closes. Without
+    /// a main window, it gives the window the application's theme.
     /// </summary>
     internal static void FollowTheme(Window window, Window? main)
     {
-        var theme = (main?.Content as FrameworkElement)?.ActualTheme
-            ?? (Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light);
+        if (main?.Content is not FrameworkElement source)
+        {
+            SetTheme(window, Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light);
+            return;
+        }
+        SetTheme(window, source.ActualTheme);
+        source.ActualThemeChanged += Follow;
+        window.Closed += (_, _) => source.ActualThemeChanged -= Follow;
+
+        void Follow(FrameworkElement sender, object args) => SetTheme(window, sender.ActualTheme);
+    }
+
+    private static void SetTheme(Window window, ElementTheme theme)
+    {
         if (window.Content is FrameworkElement root)
             root.RequestedTheme = theme;
         window.AppWindow.TitleBar.PreferredTheme = theme switch
@@ -48,12 +60,11 @@ internal static class ToolWindow
 
     /// <summary>
     /// Sizes a window in effective pixels and centres it on the main window, inside the work area
-    /// of the main window's screen. Without a main window, it centres the window on its own screen
-    /// in pixels, as the main window places itself before it has a scale.
+    /// of the main window's screen. Without a main window, it centres the window on its own screen.
     /// </summary>
     internal static void Place(Window window, Window? main, int width, int height)
     {
-        var scale = main?.Content?.XamlRoot?.RasterizationScale ?? 1;
+        var scale = WindowScale.Of((main ?? window).AppWindow.Id);
         var area = DisplayArea.GetFromWindowId((main ?? window).AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
         var size = new SizeInt32(Math.Min((int)(width * scale), area.Width), Math.Min((int)(height * scale), area.Height));
         var owner = main is null ? area : new RectInt32(main.AppWindow.Position.X, main.AppWindow.Position.Y,

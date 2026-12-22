@@ -186,7 +186,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 return Create(name, source.Kind);
             }
         }
-        return FindNumber(source with { Name = name }, read, continues && policy == ExistingFiles.KeepBoth);
+        return FindNumber(source with { Name = name }, read, continues && (takesNumber || policy == ExistingFiles.KeepBoth));
     }
 
     private TransferEntry? ReadUnreserved(string name, Func<string, TransferEntry?>? read)

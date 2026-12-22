@@ -181,6 +181,7 @@ public sealed partial class MainWindow
     private Task ClosePresenceAsync()
     {
         _globalShortcuts.Dispose();
+        _programSwitch.Dispose();
         return _notificationIcon.CloseAsync();
     }
 }

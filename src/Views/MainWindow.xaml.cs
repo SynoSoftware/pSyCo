@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private readonly WriteWarnings _warnings;
     private readonly WorkStatus _status;
     private readonly TaskbarButton _taskbar;
+    private readonly ProgramSwitch _programSwitch;
     private readonly ActionButton[] _commanderKeys;
     private readonly IndexClient _index;
     private readonly IndexHealth _indexHealth;
@@ -197,9 +198,11 @@ public sealed partial class MainWindow : Window
         ViewerWindow.Placement = state.ViewerPlacement;
         ViewModels.CompareDocument.Choices = state.Compare;
         AppWindow.Closing += OnClosing;
+        _programSwitch = new ProgramSwitch(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         Activated += (sender, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated && _model.Page == PageId.Search &&
+            if (args.WindowActivationState != WindowActivationState.Deactivated && _programSwitch.CameFromOtherProgram &&
+                _model.Page == PageId.Search &&
                 _preferences.Current.SelectQueryOnActivation)
                 _search?.FocusQuery();
         };

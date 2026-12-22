@@ -36,7 +36,10 @@ internal sealed class ErrorLog(string directory) : TraceListener
             args is null || format is null ? format : string.Format(CultureInfo.InvariantCulture, format, args));
 
     /// <summary>Waits a short time until the entries are in the file, for a process that is about to end.</summary>
+    // TraceListener's signature allows no await. The writes run on the thread pool and need no thread that waits here.
+#pragma warning disable VSTHRD002
     public override void Flush() => _writing.Wait(FlushLimit);
+#pragma warning restore VSTHRD002
 
     // Text without a severity is no warning or error.
     public override void Write(string? message)
