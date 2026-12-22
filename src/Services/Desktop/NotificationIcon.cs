@@ -29,6 +29,7 @@ internal sealed class NotificationIcon
     private const uint NotifyIconVersion4 = 4;
     private const uint NinSelect = 0x400;
     private const uint NinKeySelect = 0x401;
+    private const uint NinBalloonUserClick = 0x405;
     private const uint WmContextMenu = 0x7B;
     private const uint WmNull = 0;
     private const uint MessageFilterAllow = 1;
@@ -53,6 +54,8 @@ internal sealed class NotificationIcon
     private int _isTipQueued;
     private Task _calls = Task.CompletedTask;
     private bool _isWanted;
+    private Action? _noticeClicked;
+    private int _notices;
     // Read and written only by the queued calls, which run one at a time.
     private WindowIcon? _icon;
     private bool _isAdded;
@@ -71,7 +74,10 @@ internal sealed class NotificationIcon
         _subclass = new WindowSubclass(window, SubclassId, OnMessage);
     }
 
-    /// <summary>Raised when the person clicks the icon, or selects it with the keyboard and presses Enter.</summary>
+    /// <summary>
+    /// Raised when the person clicks the icon, or selects it with the keyboard and presses Enter, and for a click on a
+    /// notification that has no act of its own.
+    /// </summary>
     internal event Action? Selected;
 
     /// <summary>Puts the icon in the notification area. Explorer drops it when it restarts, and the icon then returns.</summary>
@@ -108,9 +114,14 @@ internal sealed class NotificationIcon
     /// Shows a Windows notification from the icon, without a sound. Windows 10 and 11 show it as a notification of
     /// pSyCo, and keep it in the notification centre. Windows shows at most 63 characters of the title and 255 of the text.
     /// </summary>
+    /// <param name="clicked">
+    /// Runs when the person clicks the notification, while it is the only one of this run. Windows does not say which
+    /// notification was clicked, so after a second one a click raises <see cref="Selected"/> instead.
+    /// </param>
     /// <returns>Whether Explorer took the notification; false while the icon is not in the notification area.</returns>
-    internal Task<bool> ShowNoticeAsync(string title, string text)
+    internal Task<bool> ShowNoticeAsync(string title, string text, Action? clicked = null)
     {
+        _noticeClicked = ++_notices == 1 ? clicked : null;
         var shown = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Queue(() =>
         {
@@ -213,6 +224,9 @@ internal sealed class NotificationIcon
             case NinSelect:
             case NinKeySelect:
                 Selected?.Invoke();
+                break;
+            case NinBalloonUserClick:
+                (_noticeClicked ?? Selected)?.Invoke();
                 break;
             case WmContextMenu:
                 ShowMenu((short)(wParam & 0xFFFF), (short)((wParam >> 16) & 0xFFFF));

@@ -1,0 +1,44 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.WarningBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    Visibility="Collapsed">
+    <!-- The bar lies over the page, so its own background is solid and nothing shows through. -->
+    <Grid Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" CornerRadius="{ThemeResource ControlCornerRadius}">
+        <Grid MinHeight="48" Padding="16,0,8,0" ColumnSpacing="12"
+              Background="{ThemeResource InfoBarInformationalSeverityBackgroundBrush}"
+              BorderBrush="{ThemeResource InfoBarBorderBrush}" BorderThickness="1"
+              CornerRadius="{ThemeResource ControlCornerRadius}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+                <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" Glyph="{StaticResource InfoBarIconBackgroundGlyph}"
+                          FontSize="{StaticResource InlineIconSize}" Foreground="{ThemeResource WarningIconBrush}"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <FontIcon FontFamily="{x:Bind icons:Segoe.Font}" Glyph="{StaticResource InfoBarWarningIconGlyph}"
+                          FontSize="{StaticResource InlineIconSize}" Foreground="{ThemeResource WarningMarkBrush}"
+                          AutomationProperties.AccessibilityView="Raw" />
+            </Grid>
+            <TextBlock x:Name="Heading" Grid.Column="1" Style="{StaticResource IdentityTextStyle}"
+                       AutomationProperties.AutomationId="WarningTitle" />
+            <TextBlock x:Name="Message" Grid.Column="2" Style="{StaticResource BodyTextStyle}"
+                       AutomationProperties.AutomationId="WarningMessage" />
+            <!-- WinUI's InfoBar order: the action first, then Close at the right end. -->
+            <controls:ButtonRow Grid.Column="3" VerticalAlignment="Center">
+                <controls:ActionButton x:Name="ShowButton" Glyph="{x:Bind icons:Segoe.LocateFixed, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('warnings', 'show'), Mode=OneWay}"
+                                       Click="OnShow" AutomationProperties.AutomationId="WarningShow" />
+                <controls:ActionButton x:Name="CloseButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                       Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('warnings', 'close_tip'), Mode=OneWay}"
+                                       Click="OnClose" AutomationProperties.AutomationId="WarningClose" />
+            </controls:ButtonRow>
+        </Grid>
+    </Grid>
+</UserControl>

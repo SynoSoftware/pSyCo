@@ -279,6 +279,20 @@ public sealed partial class SearchPage : UserControl
     {
         if (request.Text is { } text)
             Query.Text = text;
+        // An order by writes says nothing without the figures it sorts by.
+        if (request.SortKey is SearchSortKey.Writes or SearchSortKey.Written)
+        {
+            var layout = Results.Layout;
+            Results.Layout = layout with
+            {
+                VisibilityOverrides = new Dictionary<string, bool>(layout.VisibilityOverrides)
+                {
+                    [WritesColumn.Id!] = true,
+                    [WrittenColumn.Id!] = true
+                }
+            };
+            _ = Work.ObserveAsync(Model.SetFieldsAsync(FieldsOf(ShownColumns())));
+        }
         return Model.TakeRequestAsync(request);
     }
 

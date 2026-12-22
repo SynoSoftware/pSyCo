@@ -80,7 +80,10 @@ public sealed record Preferences
     /// <summary>Select by mask also selects the folders whose names match; off, it leaves folders as they are.</summary>
     public bool MaskSelectsFolders { get; init; } = true;
 
-    // The two facts below are not settings the page shows. They live in this file because it saves each change at
+    /// <summary>When pSyCo warns about writing.</summary>
+    public WarningLimits Warnings { get; init; } = new();
+
+    // The facts below are not settings the page shows. They live in this file because it saves each change at
     // once; the view state is saved only at Exit, and a session that ends without Exit would lose them.
 
     /// <summary>When the last automatic check for updates ended; null before the first.</summary>
@@ -88,6 +91,12 @@ public sealed record Preferences
 
     /// <summary>The "still running" notice showed when the window first hid to the notification area.</summary>
     public bool HasShownRunningNotice { get; init; }
+
+    /// <summary>When a warning about writing last covered each subject, so a restart does not repeat it.</summary>
+    public ImmutableDictionary<string, DateTimeOffset> WarnedWrites { get; init; } = NoWarnedWrites;
+
+    internal static readonly ImmutableDictionary<string, DateTimeOffset> NoWarnedWrites =
+        ImmutableDictionary.Create<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>

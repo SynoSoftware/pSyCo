@@ -19,10 +19,11 @@ internal sealed class SettingsCatalog
     private const string KeyboardTask = "shortcuts";
     private const string GlobalShortcutsTask = "globalShortcuts";
     private const string IndexServiceTask = "indexService";
+    private const string DriveHealthTask = "driveHealth";
 
     /// <param name="window">The window that owns the file picker of Browse.</param>
     internal SettingsCatalog(PreferencesFile file, ShortcutEditor shortcuts, SignInStart signIn,
-        GlobalShortcutEditor globalShortcuts, IndexHealth index, WindowId window)
+        GlobalShortcutEditor globalShortcuts, IndexHealth index, DriveHealth drives, WindowId window)
     {
         async Task<string?> PickProgramAsync()
         {
@@ -35,6 +36,12 @@ internal sealed class SettingsCatalog
         Value<T> Bind<T>(string key, Func<Preferences, T> read, Func<Preferences, T, Preferences> replace,
             Func<T, string?>? validate = null) =>
             new(key, read(file.Current), async value => read(await file.UpdateAsync(current => replace(current, value))), validate);
+
+        Value<Threshold> BindLimit(string key, int most, Func<WarningLimits, WarningLimit> read,
+            Func<WarningLimits, WarningLimit, WarningLimits> replace) =>
+            Bind(key, current => new Threshold(read(current.Warnings).IsOn, read(current.Warnings).Value),
+                (current, limit) => current with { Warnings = replace(current.Warnings, new(limit.IsOn, limit.Number)) },
+                limit => limit.Number >= 1 && limit.Number <= most ? null : Strings.Format("settings", "warning_limit", most));
 
         static string? ProgramPath(string path) =>
             path.Length == 0 || Path.IsPathFullyQualified(path) ? null : Strings.Get("settings", "program_path");
@@ -82,6 +89,18 @@ internal sealed class SettingsCatalog
             static (current, on) => current with { SelectQueryOnActivation = on });
         var maskSelectsFolders = Bind("maskSelectsFolders", static current => current.MaskSelectsFolders,
             static (current, on) => current with { MaskSelectsFolders = on });
+        var driveWeeks = BindLimit("warnings.driveWeeks", WarningLimits.MostWeeks, static limits => limits.DriveWeeks,
+            static (limits, limit) => limits with { DriveWeeks = limit });
+        var fileWrites = BindLimit("warnings.fileWrites", WarningLimits.MostWrites, static limits => limits.FileWrites,
+            static (limits, limit) => limits with { FileWrites = limit });
+        var copiedIntoItself = Bind("warnings.copiedIntoItself", static current => current.Warnings.CopiedIntoItself,
+            static (current, on) => current with { Warnings = current.Warnings with { CopiedIntoItself = on } });
+        var programSize = BindLimit("warnings.programGibibytes", WarningLimits.MostGibibytes, static limits => limits.ProgramGibibytes,
+            static (limits, limit) => limits with { ProgramGibibytes = limit });
+        var folderSize = BindLimit("warnings.folderGibibytes", WarningLimits.MostGibibytes, static limits => limits.FolderGibibytes,
+            static (limits, limit) => limits with { FolderGibibytes = limit });
+        var fileSize = BindLimit("warnings.fileGibibytes", WarningLimits.MostGibibytes, static limits => limits.FileGibibytes,
+            static (limits, limit) => limits with { FileGibibytes = limit });
         var searchMenu = Enum.GetValues<SearchMenuItem>().Select(item => (Item: item, Value: Bind("searchMenu." + item,
             current => current.SearchMenu.GetValueOrDefault(item),
             (current, visibility) => current with { SearchMenu = current.SearchMenu.SetItem(item, visibility) }))).ToArray();
@@ -242,6 +261,34 @@ internal sealed class SettingsCatalog
                 "ms-appx:///Assets/Settings/general.png", [],
             [
                 new Workflow("drivesAndService.service", Strings.Get("settings", "index_service"), Segoe.Database, IndexServiceTask),
+                new Workflow("drivesAndService.health", Strings.Get("drive_health", "title"), Segoe.HardDrive, DriveHealthTask),
+                new Group("drivesAndService.warnings", Strings.Get("settings", "warn_when"),
+                [
+                    new Limit(driveWeeks, Strings.Get("settings", "warn_drive"), Strings.Get("settings", "normal_weeks"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_drive_tip"),
+                    },
+                    new Limit(fileWrites, Strings.Get("settings", "warn_file_writes"), Strings.Get("settings", "times_an_hour"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_file_writes_tip"),
+                    },
+                    new Toggle(copiedIntoItself, Strings.Get("settings", "warn_copied"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_copied_tip"),
+                    },
+                    new Limit(programSize, Strings.Get("settings", "warn_program"), Strings.Get("settings", "gibibytes_an_hour"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_program_tip"),
+                    },
+                    new Limit(folderSize, Strings.Get("settings", "warn_folder"), Strings.Get("settings", "gibibytes_an_hour"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_folder_tip"),
+                    },
+                    new Limit(fileSize, Strings.Get("settings", "warn_file"), Strings.Get("settings", "gibibytes_an_hour"))
+                    {
+                        Tooltip = Strings.Get("settings", "warn_file_tip"),
+                    },
+                ]),
             ]),
         ]);
         Tasks = new Dictionary<string, Func<FrameworkElement>>
@@ -249,6 +296,7 @@ internal sealed class SettingsCatalog
             [KeyboardTask] = () => new ShortcutEditorView(shortcuts),
             [GlobalShortcutsTask] = () => new GlobalShortcutsView(globalShortcuts),
             [IndexServiceTask] = () => new IndexServiceView(index),
+            [DriveHealthTask] = () => new DriveHealthView(drives),
         };
     }
 

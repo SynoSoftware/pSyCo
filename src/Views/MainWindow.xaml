@@ -81,6 +81,8 @@
             </Button>
         </Grid>
         <Grid x:Name="PageHost" Grid.Row="1" />
+        <!-- A warning lies over the end of the page, so nothing moves when it comes or goes. -->
+        <Grid x:Name="WarningHost" Grid.Row="1" Margin="12,0,12,8" VerticalAlignment="Bottom" />
         <Grid x:Name="BottomRow" Grid.Row="2" Padding="12,0,12,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />

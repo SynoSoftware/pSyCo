@@ -64,6 +64,8 @@ public sealed partial class MainWindow
         if (_isClosing)
             return;
 
+        // The window can have come from the notification area or back from minimized.
+        _warnings.NoteSeen();
         if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange)
             RememberPlacement();
         if (args.DidSizeChange || args.DidPresenterChange)
@@ -126,6 +128,7 @@ public sealed partial class MainWindow
 
         _isClosing = true;
         _dailyUpdates.Close();
+        _warnings.Close();
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
         _preferences.Changed -= ApplyPreferences;
         Strings.Changed -= ApplyText;

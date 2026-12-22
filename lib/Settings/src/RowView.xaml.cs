@@ -15,6 +15,8 @@ internal sealed partial class RowView : UserControl
     private Control _editor = null!;
     private Action? _read;
     private Func<bool>? _commit;
+    // Another reason than the row's own to keep the editor disabled, such as a limit that is off.
+    private Func<bool>? _isIdle;
     private bool _updating;
     private bool _composing;
     private bool _dirty;
@@ -52,10 +54,9 @@ internal sealed partial class RowView : UserControl
         switch (_row)
         {
             case Toggle toggle:
-                var state = new TextBlock { Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
-                AutomationProperties.SetAccessibilityView(state, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+                var state = StateText();
                 Editors.Children.Add(state);
-                var control = new ToggleSwitch { MinWidth = 0, OnContent = "", OffContent = "" };
+                var control = Switch();
                 _editor = control;
                 _read = () =>
                 {
@@ -89,6 +90,9 @@ internal sealed partial class RowView : UserControl
                 if (number.Unit.Length > 0)
                     Editors.Children.Add(new TextBlock { Text = number.Unit, VerticalAlignment = VerticalAlignment.Center });
                 break;
+            case Limit limit:
+                Limited(limit);
+                break;
             case Text text:
                 Input(() => text.Value.Current, input => { _ = text.Value.Submit(input); return text.Value.Error; }, 240);
                 break;
@@ -113,6 +117,63 @@ internal sealed partial class RowView : UserControl
             default:
                 throw new ArgumentException($"Unsupported settings row '{_row.GetType().Name}'.");
         }
+    }
+
+    private static TextBlock StateText()
+    {
+        var state = new TextBlock { Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetAccessibilityView(state, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        return state;
+    }
+
+    private static ToggleSwitch Switch() => new() { MinWidth = 0, OnContent = "", OffContent = "" };
+
+    /// <summary>A number with its unit and the switch that turns it on. Every such row has the same columns.</summary>
+    private void Limited(Limit limit)
+    {
+        Input(() => limit.Value.Current.Number.ToString("N0", CultureInfo.CurrentCulture), text =>
+        {
+            if (!int.TryParse(text, NumberStyles.Integer | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out var number))
+                return _strings.WholeNumber;
+            _ = limit.Value.Submit(limit.Value.Current with { Number = number });
+            return limit.Value.Error;
+        }, 96);
+        _isIdle = () => !limit.Value.Current.IsOn;
+        var unit = new TextBlock
+        {
+            Text = limit.Unit, Width = 160, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var state = StateText();
+        // On and Off differ in width, and the number beside them must not move.
+        foreach (var word in new[] { _strings.On, _strings.Off })
+        {
+            state.Text = word;
+            state.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            state.MinWidth = Math.Max(state.MinWidth, Math.Ceiling(state.DesiredSize.Width - state.Margin.Right));
+        }
+        state.TextAlignment = TextAlignment.Right;
+        var toggle = Switch();
+        AutomationProperties.SetAutomationId(toggle, limit.Key + ".on");
+        AutomationProperties.SetName(toggle, limit.Label);
+        Editors.Children.Add(unit);
+        Editors.Children.Add(state);
+        Editors.Children.Add(toggle);
+        var readNumber = _read;
+        _read = () =>
+        {
+            readNumber?.Invoke();
+            toggle.IsOn = limit.Value.Current.IsOn;
+            state.Text = toggle.IsOn ? _strings.On : _strings.Off;
+        };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (_updating)
+                return;
+            // A number that was refused goes back to the one that applies.
+            _dirty = false;
+            _invalid = null;
+            await limit.Value.Submit(limit.Value.Current with { IsOn = toggle.IsOn });
+        };
     }
 
     private void Input(Func<string> read, Func<string, string?> write, double width)
@@ -189,7 +250,11 @@ internal sealed partial class RowView : UserControl
     }
 
     internal bool Commit() => !_editor.IsEnabled || (_commit?.Invoke() ?? true);
-    internal void FocusEditor() => _editor.Focus(FocusState.Programmatic);
+
+    /// <summary>Focuses the editor, or the switch that turns it on while it is disabled.</summary>
+    internal void FocusEditor() =>
+        (_editor.IsEnabled ? _editor : Editors.Children.OfType<Control>().LastOrDefault(static control => control.IsEnabled))
+            ?.Focus(FocusState.Programmatic);
 
     internal void Refresh()
     {
@@ -199,7 +264,7 @@ internal sealed partial class RowView : UserControl
             _read?.Invoke();
             var reason = _row.Source?.Reason;
             foreach (var control in Editors.Children.OfType<Control>())
-                control.IsEnabled = reason is null && !_executing;
+                control.IsEnabled = reason is null && !_executing && (control != _editor || _isIdle?.Invoke() != true);
             ToolTipService.SetToolTip(Editors, reason ?? _row.Tooltip);
             ShowError(_invalid ?? _row.Source?.Error);
         }

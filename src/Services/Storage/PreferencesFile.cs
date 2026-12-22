@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Syno.Files;
@@ -19,6 +20,7 @@ internal sealed class PreferencesFile
     private const int MaxFileBytes = 1024 * 1024;
     private const int MaxTextChars = 32_767;
     private const int MaxShortcutsPerCommand = 16;
+    private const int MaxWarnedWrites = 256;
     private readonly SavedFile _file;
     private readonly SemaphoreSlim _writing = new(1, 1);
     private readonly JsonObject _unknown;
@@ -155,14 +157,21 @@ internal sealed class PreferencesFile
                 case "checkForUpdates" when value is JsonValue flag && flag.TryGetValue(out bool checkForUpdates):
                     preferences = preferences with { CheckForUpdates = checkForUpdates };
                     break;
-                case "lastUpdateCheck" when ReadText(value) is { } text && DateTimeOffset.TryParseExact(text, "O",
-                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var checkedAt):
+                case "lastUpdateCheck" when ReadTime(value) is { } checkedAt:
                     preferences = preferences with { LastUpdateCheck = checkedAt };
                     break;
                 case "hasShownRunningNotice" when value is JsonValue flag && flag.TryGetValue(out bool hasShownNotice):
                     preferences = preferences with { HasShownRunningNotice = hasShownNotice };
                     break;
                 case "checkForUpdates" or "lastUpdateCheck" or "hasShownRunningNotice":
+                    break;
+                case "warnings" when value is JsonObject limits:
+                    preferences = preferences with { Warnings = ReadWarnings(limits, preferences.Warnings) };
+                    break;
+                case "warnedWrites" when value is JsonObject warned:
+                    preferences = preferences with { WarnedWrites = ReadWarnedWrites(warned) };
+                    break;
+                case "warnings" or "warnedWrites":
                     break;
                 case "searchAsYouType" when value is JsonValue typing && typing.TryGetValue(out bool searchAsYouType):
                     preferences = preferences with { SearchAsYouType = searchAsYouType };
@@ -214,6 +223,38 @@ internal sealed class PreferencesFile
         }
         return visibilities.ToImmutable();
     }
+
+    /// <summary>A limit that cannot be read keeps its default, and the others still load.</summary>
+    private static WarningLimits ReadWarnings(JsonObject limits, WarningLimits defaults)
+    {
+        return new()
+        {
+            DriveWeeks = Limit("driveWeeks", defaults.DriveWeeks, WarningLimits.MostWeeks),
+            FileWrites = Limit("fileWrites", defaults.FileWrites, WarningLimits.MostWrites),
+            CopiedIntoItself = ReadBoolean(limits["copiedIntoItself"]) ?? defaults.CopiedIntoItself,
+            ProgramGibibytes = Limit("programGibibytes", defaults.ProgramGibibytes, WarningLimits.MostGibibytes),
+            FolderGibibytes = Limit("folderGibibytes", defaults.FolderGibibytes, WarningLimits.MostGibibytes),
+            FileGibibytes = Limit("fileGibibytes", defaults.FileGibibytes, WarningLimits.MostGibibytes)
+        };
+
+        WarningLimit Limit(string name, WarningLimit fallback, int most) => limits[name] is JsonObject limit
+            ? new(ReadBoolean(limit["on"]) ?? fallback.IsOn,
+                limit["value"] is JsonValue number && number.TryGetValue(out int value) && value >= 1 && value <= most ? value : fallback.Value)
+            : fallback;
+    }
+
+    private static ImmutableDictionary<string, DateTimeOffset> ReadWarnedWrites(JsonObject warned) =>
+        Preferences.NoWarnedWrites.SetItems(warned.Take(MaxWarnedWrites)
+            .Select(static entry => (Subject: entry.Key, Time: ReadTime(entry.Value)))
+            .Where(static entry => entry.Time is not null)
+            .Select(static entry => KeyValuePair.Create(entry.Subject, entry.Time!.Value)));
+
+    private static bool? ReadBoolean(JsonNode? value) =>
+        value is JsonValue flag && flag.TryGetValue(out bool read) ? read : null;
+
+    private static DateTimeOffset? ReadTime(JsonNode? value) =>
+        ReadText(value) is { } text && DateTimeOffset.TryParseExact(text, "O", CultureInfo.InvariantCulture, DateTimeStyles.None,
+            out var time) ? time : null;
 
     private static T ReadEnum<T>(JsonNode? value, T fallback) where T : struct, Enum =>
         value is JsonValue text && text.TryGetValue(out string? name) &&
@@ -334,8 +375,13 @@ internal sealed class PreferencesFile
             writer.WriteBoolean("showIcons", preferences.ShowIcons);
             writer.WriteBoolean("checkForUpdates", preferences.CheckForUpdates);
             if (preferences.LastUpdateCheck is { } checkedAt)
-                writer.WriteString("lastUpdateCheck", checkedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                writer.WriteString("lastUpdateCheck", checkedAt.ToString("O", CultureInfo.InvariantCulture));
             writer.WriteBoolean("hasShownRunningNotice", preferences.HasShownRunningNotice);
+            WriteWarnings(writer, preferences.Warnings);
+            writer.WriteStartObject("warnedWrites");
+            foreach (var (subject, time) in preferences.WarnedWrites)
+                writer.WriteString(subject, time.ToString("O", CultureInfo.InvariantCulture));
+            writer.WriteEndObject();
             writer.WriteBoolean("searchAsYouType", preferences.SearchAsYouType);
             writer.WriteBoolean("showEverythingWhenEmpty", preferences.ShowEverythingWhenEmpty);
             writer.WriteBoolean("selectQueryOnClick", preferences.SelectQueryOnClick);
@@ -350,6 +396,26 @@ internal sealed class PreferencesFile
             writer.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
+    }
+
+    private static void WriteWarnings(Utf8JsonWriter writer, WarningLimits warnings)
+    {
+        writer.WriteStartObject("warnings");
+        Write("driveWeeks", warnings.DriveWeeks);
+        Write("fileWrites", warnings.FileWrites);
+        writer.WriteBoolean("copiedIntoItself", warnings.CopiedIntoItself);
+        Write("programGibibytes", warnings.ProgramGibibytes);
+        Write("folderGibibytes", warnings.FolderGibibytes);
+        Write("fileGibibytes", warnings.FileGibibytes);
+        writer.WriteEndObject();
+
+        void Write(string name, WarningLimit limit)
+        {
+            writer.WriteStartObject(name);
+            writer.WriteBoolean("on", limit.IsOn);
+            writer.WriteNumber("value", limit.Value);
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteMembers(Utf8JsonWriter writer, JsonObject members)

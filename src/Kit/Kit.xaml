@@ -15,16 +15,23 @@
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
       <StaticResource x:Key="DialogBrush" ResourceKey="SolidBackgroundFillColorSecondaryBrush" />
       <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{StaticResource AccentFillColorDisabled}" />
+      <!-- A filled warning icon is yellow with a dark mark, as in TinyTorrent2: WinUI's caution colour is brown in Light. -->
+      <SolidColorBrush x:Key="WarningIconBrush" Color="#FCE100" />
+      <SolidColorBrush x:Key="WarningMarkBrush" Color="#E4000000" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="Dark">
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="ContentDialogTopOverlay" />
       <StaticResource x:Key="DialogBrush" ResourceKey="ContentDialogBackground" />
       <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{StaticResource ControlFillColorDisabled}" />
+      <StaticResource x:Key="WarningIconBrush" ResourceKey="SystemFillColorCautionBrush" />
+      <StaticResource x:Key="WarningMarkBrush" ResourceKey="TextFillColorInverseBrush" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="SystemColorWindowColorBrush" />
       <StaticResource x:Key="DialogBrush" ResourceKey="SystemColorWindowColorBrush" />
       <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <StaticResource x:Key="WarningIconBrush" ResourceKey="SystemColorHighlightColorBrush" />
+      <StaticResource x:Key="WarningMarkBrush" ResourceKey="SystemColorHighlightTextColorBrush" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 

@@ -21,6 +21,7 @@ await CheckSearchSnapshotsAsync();
 await CheckSearchFailuresAsync();
 await CheckStatusAsync();
 await CheckHoldersAsync();
+await CheckDrivesAsync();
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Hello","proto":21,"server":"fixture","ready":true}"""u8.ToArray());
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Error","code":"Unsupported","message":"Protocol mismatch"}"""u8.ToArray());
 await CheckRejectedReplyAsync(IndexFailureKind.InvalidReply, null);
@@ -826,6 +827,58 @@ static async Task CheckHoldersAsync()
         });
     Require(refused is IndexOutcome<IndexedHolders>.Failed { Failure.Kind: IndexFailureKind.UnknownRequest },
         "An older service's refusal was not told apart, so the window could not say that the service is too old.");
+}
+
+static async Task CheckDrivesAsync()
+{
+    var health = await ExchangeAsync((client, token) => client.ReadDriveHealthAsync(TimeSpan.FromSeconds(5), token),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            using var request = JsonDocument.Parse(await frames.ReceiveAsync(token));
+            Require(request.RootElement.GetProperty("t").GetString() == "DiskHealth", "Drive health asked another question.");
+            await SendControlAsync(frames, """
+                {"t":"DiskHealth","disks":[
+                  {"number":0,"model":"Fast","mounts":["C:\\","D:\\"],"bus":17,"used":4,"written":38386000000000,"unread":null},
+                  {"number":1,"model":null,"mounts":[],"bus":null,"used":null,"written":null,"unread":{"Failed":{"code":5}}},
+                  {"number":2,"model":"Slow","mounts":["E:\\"],"bus":11,"used":null,"written":null,"unread":"UnsupportedBus"}]}
+                """u8.ToArray(), token);
+        });
+    Require(health is IndexOutcome<IReadOnlyList<IndexedDrive>>.Available
+        {
+            Value: [{ Model: "Fast", Mounts: [@"C:\", @"D:\"], Used: 4, Written: 38386000000000, Unread: null },
+                { Model: null, Bus: null, Unread: DriveUnread.Failed, ErrorCode: 5 }, { Bus: 11, Unread: DriveUnread.UnsupportedBus }]
+        }, "A drive's figures, or the reason why it has none, were not read as the service sent them.");
+
+    var limits = new WriteLimits(FileWrites: 3600, FileBytes: null, FolderBytes: null, ProgramBytes: null, DriveWeeks: 10,
+        CopiedIntoItself: true);
+    var writes = await ExchangeAsync((client, token) =>
+        client.WaitForWritesAsync(limits, new(ulong.MaxValue - 5, 7), TimeSpan.FromSeconds(5), token),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            using var request = JsonDocument.Parse(await frames.ReceiveAsync(token));
+            Require(request.RootElement.GetRawText() ==
+                """{"t":"Wear","after":{"run":18446744073709551610,"number":7},"copies":4,"limits":{"file_writes":3600,"file_written":null,"folder_written":null,"program_written":null,"disk_week":10}}""",
+                "The question about writes did not carry the position and the limits.");
+            // 1,400 GiB is the limit of ten normal weeks of 140 GiB.
+            await SendControlAsync(frames, """
+                {"t":"Wear","run":18446744073709551610,"highest":12,"dropped":0,
+                 "events":[{"number":10,"top":"C:\\a","deepest":null,"period":1,"copies":5,"time":1}],
+                 "alarms":[
+                  {"number":11,"what":{"FileWrites":{"path":null}},"value":3601,"at_least":true,"limit":3600,"time":1},
+                  {"number":12,"what":{"DiskWeek":{"model":"Fast","mounts":["C:\\"],"since":0}},"value":3006477107200,
+                   "at_least":false,"limit":1503238553600,"time":864000000000},
+                  {"number":12,"what":"NtfsMemory","value":1,"at_least":false,"limit":1,"time":1}]}
+                """u8.ToArray(), token);
+        });
+    Require(writes is IndexOutcome<WriteEvents>.Available
+        {
+            Value: { Position: { Run: ulong.MaxValue - 5, Number: 12 }, Events: [
+                WriteEvent.CopiedIntoItself { Path: @"C:\a", Copies: 5 },
+                WriteEvent.FileWrites { Path: null, Count: 3601, IsAtLeast: true },
+                WriteEvent.DriveWeek { Model: "Fast", NormalWeeks: 20, Counted: { TotalDays: 1 } }] }
+        }, "The crossed limits were not read as the service sent them.");
 }
 
 static async Task CheckTreeTotalsAsync()

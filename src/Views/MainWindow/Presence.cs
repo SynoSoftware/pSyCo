@@ -25,8 +25,17 @@ public sealed partial class MainWindow
             GlobalShortcut.ShowCommander => CommandId.ShowCommander,
             _ => CommandId.ShowSearch
         }));
+        _warnings.Arrived += warning =>
+        {
+            if (!IsSeen())
+                _ = Work.ObserveAsync(NotifyAsync(warning));
+        };
         _statusBar.WorkChanged += (unfinished, status) => _notificationIcon.SetTip(NotificationTip.For(unfinished, status));
     }
+
+    /// <summary>Whether the window is on the screen, not in the notification area or minimized.</summary>
+    private bool IsSeen() =>
+        AppWindow.IsVisible && AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
 
     /// <summary>Gives the presence settings to their owners: the notification icon and the shortcuts.</summary>
     private void ApplyPresence(Preferences preferences)
@@ -141,6 +150,31 @@ public sealed partial class MainWindow
         {
             _isShowingRunningNotice = false;
         }
+    }
+
+    /// <summary>
+    /// Shows a warning as a Windows notification while nobody can see the window. A click goes to what it is about, or only
+    /// shows the window with its warning bar when more than one notification was shown.
+    /// </summary>
+    private async Task NotifyAsync(WriteWarning warning)
+    {
+        if (await _notificationIcon.ShowNoticeAsync(warning.Title, warning.Message, () => Post(() =>
+            {
+                BringForward();
+                if (warning.Action is not null)
+                    ShowWarning(warning);
+            })) && !_isClosing)
+            _warnings.Remember(warning);
+    }
+
+    /// <summary>Goes to what a warning is about: the drive's most written files in Search, or the entry in the active panel.</summary>
+    private void ShowWarning(WriteWarning warning)
+    {
+        // An open dialog keeps its page, as the window's own keys do.
+        if (_isClosing || _dialogs.IsOpen)
+            return;
+        _warnings.Dismiss(warning);
+        Apply(new StartRequest(null, warning.Action, []));
     }
 
     /// <summary>Releases the shortcuts and removes the icon; Exit waits for the removal, so no icon outlives the process.</summary>

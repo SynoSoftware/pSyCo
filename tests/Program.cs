@@ -219,6 +219,8 @@ LanguageChecks.Check();
 Console.WriteLine("PASS: the catalogue parses without repeated keys, holds every key the source asks for and no other, counted pairs agree, and the language falls back from the saved choice to its parent, Windows, then English.");
 FileIconChecks.Check();
 Console.WriteLine("PASS: one icon per extension in any case, own icons for folders and files without one, one per display scale, and a bounded cache.");
+await WriteWarningsChecks.CheckAsync();
+Console.WriteLine("PASS: one thing warns once about writing, also after a restart, and a drive again only after it was under its limit.");
 await IndexHealthChecks.CheckAsync();
 Console.WriteLine("PASS: each index service state shows its words and its fix, a fix runs only on a click, and a partial drive list names the drives it lacks.");
 await DriveListChecks.CheckAsync();

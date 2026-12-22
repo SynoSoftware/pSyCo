@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
     private readonly Operations _operations;
     private readonly Problems _problems;
     private readonly StatusBar _statusBar;
+    private readonly WriteWarnings _warnings;
     private readonly WorkStatus _status;
     private readonly TaskbarButton _taskbar;
     private readonly ActionButton[] _commanderKeys;
@@ -163,6 +164,10 @@ public sealed partial class MainWindow : Window
         _status.RoomChanged += FitKeyBar;
         _status.LosesFocus += () => FocusPage(_model.Page);
         StatusHost.Children.Add(_status);
+        _warnings = new WriteWarnings(index, preferences, IsSeen);
+        var warningBar = new WarningBar(_warnings, ShowWarning);
+        warningBar.LosesFocus += () => FocusPage(_model.Page);
+        WarningHost.Children.Add(warningBar);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         _operations.PropertyChanged += OnOperationsChanged;
         ConfigureCommands();
@@ -174,7 +179,7 @@ public sealed partial class MainWindow : Window
         _settings = new SettingsCatalog(preferences,
             new ShortcutEditor(_model.Commands, preferences, Strings.Caption, key => Strings.ShortcutText(key)), signIn,
             new GlobalShortcutEditor(preferences, _globalShortcuts, key => Strings.ShortcutText(key)), index: _indexHealth,
-            window: AppWindow.Id);
+            drives: new DriveHealth(_indexHealth, index), window: AppWindow.Id);
         preferences.Changed += ApplyPreferences;
         ApplyPreferences();
         _model.Commands.ShortcutsChanged += RefreshShortcuts;
@@ -199,6 +204,8 @@ public sealed partial class MainWindow : Window
                 _search?.FocusQuery();
         };
         SaveStateWhileActive();
+        // Not in OnLoaded: a start at sign-in can stay hidden, and the warnings come then too.
+        _warnings.Start();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs args)

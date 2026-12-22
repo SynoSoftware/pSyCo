@@ -153,6 +153,14 @@ public sealed record Number(Value<int> Value, string Label, string Unit = "") : 
     public override Value Source => Value;
 }
 
+/// <summary>A number that applies while its switch is on. It keeps its value while the switch is off.</summary>
+public readonly record struct Threshold(bool IsOn, int Number);
+
+public sealed record Limit(Value<Threshold> Value, string Label, string Unit) : Row(Value.Key, Label)
+{
+    public override Value Source => Value;
+}
+
 public sealed record Text(Value<string> Value, string Label) : Row(Value.Key, Label)
 {
     public override Value Source => Value;

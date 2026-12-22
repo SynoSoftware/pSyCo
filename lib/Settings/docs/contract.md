@@ -203,6 +203,7 @@ the same disclosure owner; changing the footer state updates its existing icon.
 | Finite mutually exclusive choice | ComboBox; specialized semantic compositions need a shared contract |
 | Text | Labeled TextBox |
 | Integer/limit | TextBox with native clear button; parsing/range/unit come from its owner |
+| Limit that can be off | One value of a number and a switch: TextBox, unit and ToggleSwitch in fixed columns. While the switch is off, the number stays visible and disabled |
 | Folder | Labeled path field and Browse using the host's native picker |
 | File, such as a program | The same path field and Browse, using the host's native file picker |
 | Read-only fact | Copyable value, with explicit unavailable state |
