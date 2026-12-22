@@ -35,7 +35,7 @@ public sealed partial class ChecksumWindow : Window
         _checksumFiles = checksumFiles;
         Model = new ChecksumResults(activity.Source ?? string.Empty, expected);
         InitializeComponent();
-        SourceText.Text = activity.Source ?? string.Empty;
+        SourceText.Path = activity.Source;
         StopButton.Glyph = CommandIcons.Stop;
 
         Results.Schema<ChecksumRow>()

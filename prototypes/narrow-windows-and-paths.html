@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pSyCo sketch: narrow windows and paths</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: #e9ecf1; color: #1b1b1b; font: 14px/20px "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; }
+  h1 { font-size: 28px; line-height: 36px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 20px; line-height: 28px; font-weight: 600; margin: 40px 0 12px; }
+  p { margin: 0 0 12px; max-width: 760px; }
+  ol.notes { margin: 12px 0 0; padding: 0; list-style: none; max-width: 860px; }
+  ol.notes li { display: grid; grid-template-columns: 24px 1fr; gap: 8px; margin-bottom: 8px; }
+  .n { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 10px;
+       background: #c2410c; color: #fff; font-size: 12px; font-weight: 600; flex: none; }
+  .window { background: #f9fbfe; border: 1px solid #b9bec7; border-radius: 8px; padding: 12px; overflow: hidden; }
+  .w600 { width: 600px; } .w700 { width: 700px; } .w1000 { width: 1000px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row + .row { margin-top: 8px; }
+  .grow { flex: 1; min-width: 0; }
+  .btn { height: 32px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
+         background: #fff; border: 1px solid #e0e3e8; border-bottom-color: #c9cdd4; border-radius: 4px; }
+  .btn.on { background: #005fb8; border-color: #005fb8; color: #fff; }
+  .btn.icon { width: 32px; padding: 0; }
+  .btn.off { background: #f9f9f94d; border-color: #e5e5e5; color: #0000005c; }
+  .btn.heavy { background: #00000037; border-color: transparent; color: #0000005c; }
+  .same .btn { width: 124px; }
+  .g { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 16px; line-height: 16px; }
+  .box { height: 32px; line-height: 30px; padding: 0 12px; background: #fff; border: 1px solid #e0e3e8; border-bottom-color: #8a8a8a; border-radius: 4px; white-space: nowrap; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; background: #fff; border: 1px solid #e0e3e8; margin-top: 8px; }
+  th { text-align: left; font-weight: 400; color: #5d5d5d; background: #ececee; height: 32px; padding: 0 12px; white-space: nowrap; }
+  td { height: 36px; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .num { text-align: right; } .quiet { color: #5d5d5d; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .strong { font-weight: 600; white-space: nowrap; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .text { height: 72px; background: #fff; border: 1px solid #e0e3e8; border-radius: 4px; margin-top: 4px; padding: 8px 12px; font: 13px/18px Consolas, monospace; }
+  .preview { height: 120px; display: flex; align-items: center; justify-content: center; background: #fff; border: 1px solid #e0e3e8; }
+  .facts { display: grid; grid-template-columns: 92px 1fr; row-gap: 4px; padding: 12px; background: #fff; border: 1px solid #e0e3e8; border-top: 0; }
+  .label { font-size: 12px; line-height: 16px; color: #5d5d5d; margin: 0 0 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Narrow windows and paths</h1>
+  <p>Six changes to screens that exist. A number marks each one, and the list below each screen explains it. The icons here come from Windows' own font; the app keeps its own.</p>
+
+  <h2>Search, window 600 wide (the narrowest allowed)</h2>
+  <div class="window w600">
+    <div class="row">
+      <span class="btn">Filters</span>
+      <span class="box grow">invoice 2026</span>
+      <span class="btn icon"><span class="g">&#xE8A7;</span></span>
+      <span class="btn icon"><span class="g">&#xE81D;</span></span>
+      <span class="btn icon"><span class="g">&#xE898;</span></span>
+    </div>
+    <div class="row">
+      <span class="n">1</span>
+      <span class="btn">Match case</span>
+      <span class="btn on">Match path</span>
+      <span class="btn">Start of words <span class="g" style="font-size:10px">&#xE70D;</span></span>
+    </div>
+    <table>
+      <colgroup><col style="width:168px"><col><col style="width:88px"></colgroup>
+      <tr><th>Name</th><th><span class="row">Path <span class="n">2</span></span></th><th class="num">Size</th></tr>
+      <tr><td>Invoice 0017.pdf</td><td class="quiet">C:\…\Desktop\pharmacy</td><td class="num">45,948</td></tr>
+      <tr><td>file-invoice.svg</td><td class="quiet">C:\…\node_modules\lucide\icons</td><td class="num">534</td></tr>
+      <tr><td>file-invoice.svg</td><td class="quiet">C:\…\node_modules\tabler\outline</td><td class="num">665</td></tr>
+      <tr><td>Invoice 001.txt</td><td class="quiet">D:\Accounts\2026</td><td class="num">280</td></tr>
+    </table>
+  </div>
+  <ol class="notes">
+    <li><span class="n">1</span><span>When the search box would get narrower than 200, the three match choices move to a line below it. Today the last button is cut off there. In a wider window nothing changes.</span></li>
+    <li><span class="n">2</span><span>A path that is too long loses folders after the drive and keeps its end. Today it loses its end, so the two rows for file-invoice.svg look the same. The tooltip shows the full path.</span></li>
+  </ol>
+
+  <h2>Compare, and the Copy dialog</h2>
+  <div class="window w1000">
+    <div class="pair">
+      <div><div class="row strong"><span class="n">2</span>C:\…\projects\website\left\notes.md</div><div class="text">1: # Notes<br>2: Hello</div></div>
+      <div><div class="row strong"><span class="n">2</span>C:\…\projects\website\right\notes.md</div><div class="text">1: # Notes<br>2: Hello there</div></div>
+    </div>
+  </div>
+  <ol class="notes">
+    <li><span class="n">2</span><span>The same rule for every path shown as text: Compare's two headings, "From" in Copy and Move, and the folder under the Multi-Rename title. Today both headings here end in "…" and look the same.</span></li>
+  </ol>
+
+  <h2>Commander, window 700 wide</h2>
+  <div class="window w700">
+    <div class="panels">
+      <table>
+        <colgroup><col><col style="width:124px"></colgroup>
+        <tr><th>Name</th><th class="num"><span class="row" style="justify-content:flex-end"><span class="n">3</span>Size</span></th></tr>
+        <tr><td>Photos 2025</td><td class="num">1,961</td></tr>
+        <tr><td>Reports</td><td class="num">35</td></tr>
+        <tr><td>A very long file name.docx</td><td class="num">18,204</td></tr>
+        <tr><td>Invoice 001.txt</td><td class="num">280</td></tr>
+      </table>
+      <table>
+        <colgroup><col><col style="width:124px"></colgroup>
+        <tr><th>Name</th><th class="num">Size</th></tr>
+        <tr><td>.agents</td><td class="num">45,656,976</td></tr>
+        <tr><td>.android</td><td class="num">2,453</td></tr>
+        <tr><td>.cache</td><td class="num">5,800,005,884</td></tr>
+        <tr><td>.cargo</td><td class="num">350,365,191</td></tr>
+      </table>
+    </div>
+  </div>
+  <ol class="notes">
+    <li><span class="n">3</span><span>In a panel too narrow for all its columns, Ext goes away first, because the name already ends in the extension. Then Date modified goes. Name and Size always stay whole. Today the panel's edge cuts the Size column, and Date modified is out of sight to the right. The columns come back when the panel is wide again, and your saved choice of columns does not change.</span></li>
+  </ol>
+
+  <h2>Buttons that are off, Light theme</h2>
+  <div class="window w600">
+    <p class="label">Today</p>
+    <div class="row same">
+      <span class="btn">Compare</span><span class="btn heavy">Stop</span><span class="btn heavy">Synchronize</span>
+    </div>
+    <p class="label" style="margin-top:16px">Proposed</p>
+    <div class="row same">
+      <span class="btn">Compare</span><span class="btn off">Stop</span><span class="btn off">Synchronize</span><span class="n">4</span>
+    </div>
+  </div>
+  <ol class="notes">
+    <li><span class="n">4</span><span>A button that is off uses Fluent's own fill and outline. Today it is the darkest button in its row, so the eye goes first to what you cannot press. The heavy fill was a choice in our shared styles, made so that the button stays visible on a card. The outline now does that. Dark and High Contrast do not change.</span></li>
+  </ol>
+
+  <h2>Synchronize folders</h2>
+  <div class="window w1000">
+    <table>
+      <colgroup><col style="width:96px"><col><col style="width:132px"><col style="width:168px"><col style="width:132px"><col style="width:168px"></colgroup>
+      <tr><th>Action</th><th>Path</th><th class="num"><span class="row" style="justify-content:flex-end"><span class="n">5</span>Source size</span></th><th>Source modified</th><th class="num">Destination size</th><th>Destination modified</th></tr>
+      <tr><td>Copy</td><td>Reports\March.docx</td><td class="num">18,204</td><td>12/21/2026 9:14 AM</td><td class="num">17,950</td><td>12/02/2026 4:40 PM</td></tr>
+      <tr><td>Copy</td><td>Photos 2025\beach.jpg</td><td class="num">4,120,336</td><td>8/14/2026 6:02 PM</td><td class="num quiet"></td><td class="quiet"></td></tr>
+    </table>
+  </div>
+  <ol class="notes">
+    <li><span class="n">5</span><span>Each heading says which side it is about. Today they read "Size, Modified, Size, Modified". The Path column gives up the width.</span></li>
+  </ol>
+
+  <h2>Quick View of a folder</h2>
+  <div class="window" style="width:480px">
+    <div class="preview"><span class="row">12 files and 3 folders <span class="n">6</span></span></div>
+    <div class="facts">
+      <span class="quiet">Name</span><span>Reports</span>
+      <span class="quiet">Path</span><span>D:\Accounts\2026\Reports</span>
+      <span class="quiet">Size</span><span>4.2 MiB from the index</span>
+      <span class="quiet">Modified</span><span>12/21/2026 9:14 AM</span>
+    </div>
+  </div>
+  <ol class="notes">
+    <li><span class="n">6</span><span>The middle says what the folder holds, and the Size line says how big it is. Today the size and "from the index" stand in both places. An empty folder says "Empty folder".</span></li>
+  </ol>
+</main>
+</body>
+</html>

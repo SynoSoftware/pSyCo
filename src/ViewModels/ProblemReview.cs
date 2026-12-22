@@ -584,7 +584,7 @@ public sealed class ReasonLine : INotifyPropertyChanged
         ProblemReason.Unreadable => Strings.Get("problems", "reason_unreadable"),
         ProblemReason.TooLarge => Strings.Get("problems", "reason_too_large"),
         ProblemReason.NotFound => Strings.Get("problems", "reason_not_found"),
-        _ => Strings.Get("problems", "reason_other")
+        _ => Strings.Get("problems", "other_problems")
     };
 
     /// <summary>The second text line: what became of the files, what is chosen, or how many there are.</summary>

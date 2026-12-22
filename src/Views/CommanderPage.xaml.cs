@@ -510,7 +510,7 @@ public sealed partial class CommanderPage : UserControl
         if (args.PropertyName == nameof(Tab.Path) && ReferenceEquals(tab, _selectedInStrip))
             _selectedInStrip = null;
         if (ReferenceEquals(tab, _commander.ActiveTab))
-            WorkingFolder.Text = tab.Path;
+            WorkingFolder.Path = tab.Path;
         foreach (var item in LeftTabs.TabItems.Concat(RightTabs.TabItems).OfType<TabViewItem>())
         {
             if (ReferenceEquals(item.Tag, tab))
@@ -642,7 +642,7 @@ public sealed partial class CommanderPage : UserControl
             var panel = PanelAt(side);
             panel.ShowActive(ReferenceEquals(panel, active));
         }
-        WorkingFolder.Text = _commander.ActiveTab.Path;
+        WorkingFolder.Path = _commander.ActiveTab.Path;
     }
 
     private void OnDividerKey(object sender, KeyRoutedEventArgs args)

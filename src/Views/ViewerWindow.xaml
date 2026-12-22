@@ -202,12 +202,12 @@
                 <TextBlock Text="{x:Bind Model.ModeName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
                 <TextBlock Grid.Column="1" Text="{x:Bind Model.EncodingName, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" />
                 <TextBlock Grid.Column="2" Text="{x:Bind Model.SizeText, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
-                <Grid Grid.Column="3" ColumnSpacing="8">
+                <Grid Grid.Column="3">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <controls:StatusIcon Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
+                    <controls:StatusIcon Margin="0,0,8,0" Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
                                          Tone="{x:Bind local:ViewerWindow.NoticeTone(Model.NoticeKind), Mode=OneWay}"
                                          Text="{x:Bind local:ViewerWindow.NoticeName(Model.NoticeKind), Mode=OneWay}" />
                     <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"

@@ -42,7 +42,13 @@ public sealed partial class FolderPanel : UserControl
     // What the path bar shows, split from the tab's path each time it changes.
     private PathSegment[] _segments = [];
 
-    /// <summary>The most subfolders a segment's menu lists; it counts the rest.</summary>
+    // The ids of the chosen columns that the panel hides because it is too narrow for them.
+    private ImmutableHashSet<string> _hiddenForRoom = [];
+
+    /// <summary>The table's fill leaves a name or folder column with content no less than this.</summary>
+    private const double NarrowestFlexibleColumn = 150;
+
+    /// <summary>The most subfolders a segment's menu lists beside the one on the path; it counts the rest.</summary>
     private const int SubfolderLimit = 50;
 
     public FolderPanel(Tab tab)
@@ -73,9 +79,17 @@ public sealed partial class FolderPanel : UserControl
         {
             tab.Sort = Listing.Sort is { } shown && Enum.TryParse<EntryColumn>(shown.Column.Id, out var column)
                 ? new EntrySort(column, shown.Direction == SortDirection.Descending) : null;
-            tab.Columns = SavedColumns(Listing.Layout);
+            // A column the person or a sort shows again is no longer hidden, until the panel's width changes.
+            var layout = Listing.Layout;
+            _hiddenForRoom = _hiddenForRoom.Except(Listing.Columns.Where(each => IsShown(layout, each)).Select(each => each.Id!));
+            tab.Columns = SavedColumns(layout);
             // A shown Writes column asks about the files on screen too.
             ObserveVisibleRows(Listing.RealizedItems);
+        };
+        Listing.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width != args.PreviousSize.Width)
+                FitColumnsToPanel();
         };
         tab.QuickSearch.Changed += (_, _) => ShowSummary();
         ListingFrame.PreviewKeyDown += OnTypingKey;
@@ -342,7 +356,7 @@ public sealed partial class FolderPanel : UserControl
         // An array, because the bar's items source must be a list that WinRT reads.
         _segments = [.. PathSegments.Split(_tab.Path)];
         PathBar.ItemsSource = _segments;
-        ResultsFolder.Text = _tab.Path;
+        ResultsFolder.Path = _tab.Path;
     }
 
     /// <summary>The panel shows while its tab is active.</summary>
@@ -471,7 +485,7 @@ public sealed partial class FolderPanel : UserControl
         SubfolderNames found;
         try
         {
-            found = await _tab.ReadSubfoldersAsync(folder, SubfolderLimit, cancellationToken);
+            found = await _tab.ReadSubfoldersAsync(folder, SubfolderLimit, onPath, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -530,7 +544,7 @@ public sealed partial class FolderPanel : UserControl
         var column = ColumnOf(sort.Column);
         var layout = Listing.Layout;
         var id = column.Id!;
-        if (!(layout.VisibilityOverrides.TryGetValue(id, out var visible) ? visible : column.IsVisible))
+        if (!IsShown(layout, column))
             Listing.Layout = layout with
             {
                 VisibilityOverrides = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal) { [id] = true }
@@ -538,9 +552,48 @@ public sealed partial class FolderPanel : UserControl
         Listing.Sort = new Syno.TableView.Sort(column, sort.Descending ? SortDirection.Descending : SortDirection.Ascending);
     }
 
+    private static bool IsShown(ColumnLayout layout, Column column) =>
+        layout.VisibilityOverrides.TryGetValue(column.Id!, out var shown) ? shown : column.IsVisible;
+
+    /// <summary>The person chose the column, also while the panel is too narrow to show it.</summary>
+    private bool IsChosen(ColumnLayout layout, Column column) => _hiddenForRoom.Contains(column.Id!) || IsShown(layout, column);
+
     /// <summary>
-    /// The columns the panel keeps across restarts. Folder shows exactly while the panel shows search results, and
-    /// Group while it shows duplicates, so both are left out.
+    /// Hides Ext and then Date modified while the panel is too narrow for the chosen columns, so Name and Size stay
+    /// whole, and shows them again when there is room. The sorted column stays, because the table sorts only by a shown one.
+    /// </summary>
+    private void FitColumnsToPanel()
+    {
+        if (Listing.ActualWidth <= 0)
+            return;
+        var layout = Listing.Layout;
+        var date = DateCell.FullWidth() + Listing.CellPadding.Left + Listing.CellPadding.Right;
+        var missing = Listing.Columns.Where(column => IsChosen(layout, column)).Sum(LeastWidth) - Listing.ActualWidth;
+        var hidden = ImmutableHashSet<string>.Empty;
+        foreach (var column in new[] { ExtensionColumn, ModifiedColumn })
+        {
+            if (missing <= 0 || !IsChosen(layout, column) || layout.SortColumnId == column.Id)
+                continue;
+            hidden = hidden.Add(column.Id!);
+            missing -= LeastWidth(column);
+        }
+        if (hidden.SetEquals(_hiddenForRoom))
+            return;
+        var shown = new Dictionary<string, bool>(layout.VisibilityOverrides, StringComparer.Ordinal);
+        foreach (var id in _hiddenForRoom.Union(hidden))
+            shown[id] = !hidden.Contains(id);
+        _hiddenForRoom = hidden;
+        Listing.Layout = layout with { VisibilityOverrides = shown };
+
+        double LeastWidth(Column column) =>
+            column.CanShrink ? Math.Min(column.Width, NarrowestFlexibleColumn)
+            : ReferenceEquals(column, ModifiedColumn) || ReferenceEquals(column, CreatedColumn) ? date
+            : column.Width;
+    }
+
+    /// <summary>
+    /// The columns the panel keeps across restarts, as the person chose them. Folder shows exactly while the panel shows
+    /// search results, and Group while it shows duplicates, so both are left out.
     /// </summary>
     private PanelColumns SavedColumns(ColumnLayout layout)
     {
@@ -548,7 +601,7 @@ public sealed partial class FolderPanel : UserControl
         foreach (var column in Listing.Columns)
         {
             if (column.Id is { } id && !ReferenceEquals(column, FolderColumn) && !ReferenceEquals(column, GroupColumn))
-                shown[id] = layout.VisibilityOverrides.TryGetValue(id, out var visible) ? visible : column.IsVisible;
+                shown[id] = IsChosen(layout, column);
         }
         return new PanelColumns([.. layout.Order], shown.ToImmutable());
     }
@@ -578,13 +631,12 @@ public sealed partial class FolderPanel : UserControl
             [GroupColumn.Id!] = grouped
         };
         Listing.Layout = layout with { VisibilityOverrides = shown };
+        FitColumnsToPanel();
         if (grouped)
             Listing.Sort = new Syno.TableView.Sort(GroupColumn, SortDirection.Ascending);
         else if (wasGrouped)
             // The tab gave back the folder's own order before it told the panel that duplicates no longer show.
-            Listing.Sort = _tab.Sort is { } sort
-                ? new Syno.TableView.Sort(ColumnOf(sort.Column), sort.Descending ? SortDirection.Descending : SortDirection.Ascending)
-                : null;
+            SortBy(_tab.Sort);
     }
 
     /// <summary>

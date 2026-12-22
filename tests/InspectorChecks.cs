@@ -35,6 +35,13 @@ static class InspectorChecks
                     pages.Add(page.Text);
             };
 
+            Check(new InspectorNote.FolderContents(new(0, 0, 0, FolderSizeSource.Index), true).Text == Strings.Get("inspector", "folder_empty") &&
+                    new InspectorNote.FolderContents(new(0, 0, 0, FolderSizeSource.PartialDisk), true).Text != Strings.Get("inspector", "folder_empty") &&
+                    new InspectorNote.FolderContents(new(9, 1, 2, FolderSizeSource.Index), true).Text is var held &&
+                    held.Contains(Strings.FormatCount("operations", "files", 1), StringComparison.Ordinal) &&
+                    held.Contains(Strings.FormatCount("operations", "folders", 2), StringComparison.Ordinal),
+                "A folder's preview did not say what it holds, or called a folder it could not read empty.");
+
             tab.SetMarksAndFocus([], Row("alpha.txt"));
             Check(inspector.Preview is null && inspector.Facts.IsEmpty, "The inspector took a cursor move while its pane was hidden.");
             // The pane shows and hides again before the cursor settles: the read of alpha.txt must end there.

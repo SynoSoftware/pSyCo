@@ -96,7 +96,7 @@ internal sealed partial class Dialogs
             Title = prompt.Entries is [var entry]
                 ? Strings.Format("attributes", "title_named", entry.Name) : Strings.Format("attributes", "title_many", prompt.Entries.Length),
             Glyph = Segoe.Tag,
-            Content = Lines(Fact(prompt.Folders > 1 ? Strings.Format("operations", "from_folders", prompt.Folders) : prompt.Folder.Path),
+            Content = Lines(prompt.Folders > 1 ? Fact(Strings.Format("operations", "from_folders", prompt.Folders)) : PathFact(prompt.Folder.Path),
                 grid, setDate, when, contents),
             PrimaryButtonText = Strings.Get("buttons", "apply"),
             PrimaryGlyph = Segoe.Tag,

@@ -24,7 +24,7 @@ internal sealed partial class Dialogs
 
         var names = prompt.Targets.Take(ShownNames).Select(static target => Path.GetFileName(target));
         var content = prompt.Targets.Length == 1
-            ? Lines(Fact(prompt.Targets[0]), destination, issue.Line, replace)
+            ? Lines(PathFact(prompt.Targets[0]), destination, issue.Line, replace)
             : Lines(Fact(string.Join(", ", names) + (prompt.Targets.Length > ShownNames ? "…" : string.Empty)), destination,
                 issue.Line, replace);
         var dialog = new Dialog

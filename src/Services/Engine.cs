@@ -77,11 +77,11 @@ public sealed class Engine
         if (previous?.Archive is { } shown && Enclosing(shown, path) is var (open, inner))
         {
             var opening = changedOnDisk ? await open.ReopenAsync(cancellationToken).ConfigureAwait(false) : new ArchiveOpening.Opened(open);
-            return await ListArchiveAsync(open.Path, inner, opening, previous, location.Password, location.OpensArchive, isFresh: false,
+            return await ListArchiveAsync(open.Path, inner, opening, previous, location.Passwords, location.OpensArchive, isFresh: false,
                 unpacking, cancellationToken).ConfigureAwait(false);
         }
         if (location.OpensArchive != ArchiveRequest.None)
-            return await OpenArchiveAsync(path, string.Empty, location.Password, isFresh: false, unpacking, cancellationToken)
+            return await OpenArchiveAsync(path, string.Empty, location.Passwords, isFresh: false, unpacking, cancellationToken)
                 .ConfigureAwait(false);
 
         var listing = await (changedOnDisk || location.ReadsCreated ? _folders.RefreshAsync(path, cancellationToken)
@@ -100,7 +100,7 @@ public sealed class Engine
 
         // A path below an archive file, such as one from the folder history, opens the archive.
         return FindArchive(path) is var (file, below)
-            ? await OpenArchiveAsync(file, below, location.Password, isFresh: true, unpacking, cancellationToken).ConfigureAwait(false)
+            ? await OpenArchiveAsync(file, below, location.Passwords, isFresh: true, unpacking, cancellationToken).ConfigureAwait(false)
             : new FolderRead.Unavailable();
     }
 
@@ -119,21 +119,21 @@ public sealed class Engine
         return null;
     }
 
-    private async Task<FolderRead> OpenArchiveAsync(string file, string inner, string? password, bool isFresh,
+    private async Task<FolderRead> OpenArchiveAsync(string file, string inner, ArchivePasswords? passwords, bool isFresh,
         IProgress<ArchiveUnpacking>? unpacking, CancellationToken token) =>
-        await ListArchiveAsync(file, inner, await _archives.OpenAsync(file, password, token).ConfigureAwait(false), null, password,
+        await ListArchiveAsync(file, inner, await _archives.OpenAsync(file, passwords?.For(file), token).ConfigureAwait(false), null, passwords,
             ArchiveRequest.None, isFresh, unpacking, token).ConfigureAwait(false);
 
     /// <summary>
     /// Lists the folder <paramref name="inner"/> of the archive that <paramref name="opening"/> opened. A path through an
-    /// archive stored in it opens that archive from a copy in the view folder, one level at a time; the given password
-    /// is tried on each level that asks for one.
+    /// archive stored in it opens that archive from a copy in the view folder, one level at a time, each with its own
+    /// password.
     /// </summary>
     /// <param name="isFresh">The read did not start inside an archive the panel showed, as when a saved tab or the history
     /// opens. A level or a folder that does not open then shows the nearest folder that did, and the rows say why.</param>
     /// <param name="requested">How the request named its last file: as an archive, or by its extension alone.</param>
     private async Task<FolderRead> ListArchiveAsync(string file, string inner, ArchiveOpening opening, FolderRows? previous,
-        string? password, ArchiveRequest requested, bool isFresh, IProgress<ArchiveUnpacking>? unpacking, CancellationToken token)
+        ArchivePasswords? passwords, ArchiveRequest requested, bool isFresh, IProgress<ArchiveUnpacking>? unpacking, CancellationToken token)
     {
         // The newest opened level, kept until its listing keeps it; each level keeps the one around it.
         IDisposable? kept = null;
@@ -165,7 +165,7 @@ public sealed class Engine
                     holder = Path.GetDirectoryName(stored) ?? string.Empty;
                     file = Path.Join(archive.Path, stored);
                     inner = below.Length > stored.Length ? below[(stored.Length + 1)..] : string.Empty;
-                    opening = await archive.OpenInnerAsync(stored, viewFolder, password,
+                    opening = await archive.OpenInnerAsync(stored, viewFolder, passwords?.For(file),
                         unpacking is null ? null : new UnpackingProgress(file, unpacking), token).ConfigureAwait(false);
                     continue;
                 }
@@ -259,20 +259,22 @@ public sealed class Engine
     /// through <see cref="Folders.ReadSubfoldersAsync"/>, which watches no folder.
     /// </summary>
     internal Task<SubfolderNames> ReadSubfoldersAsync(string folder, OpenedArchive? archive, bool showHiddenFiles, int limit,
-        CancellationToken cancellationToken) => Task.Run<SubfolderNames>(async () =>
+        string? onPath, CancellationToken cancellationToken) => Task.Run<SubfolderNames>(async () =>
     {
         if (archive is null || FolderRows.InnerPath(archive.Path, folder) is not { } inner)
         {
             var read = await _folders.ReadSubfoldersAsync(folder, showHiddenFiles, cancellationToken).ConfigureAwait(false);
-            return new([.. read.Names.Take(limit)], read.Names.Count, read.Failure is null, read.Failure);
+            return new([.. read.Names.Where((name, index) => index < limit || IsOnPath(name, onPath))], read.Names.Count, read.Failure is null, read.Failure);
         }
         var listing = await archive.ListAsync(inner, cancellationToken).ConfigureAwait(false);
         await using (listing.ConfigureAwait(false))
             return listing.Completeness == ListingCompleteness.Unavailable ? new([], 0, false, listing.Failure)
-                : CollectSubfolders(listing, showHiddenFiles, limit, cancellationToken);
+                : CollectSubfolders(listing, showHiddenFiles, limit, onPath, cancellationToken);
     }, cancellationToken);
 
-    private static SubfolderNames CollectSubfolders(FolderListing listing, bool showHiddenFiles, int limit,
+    private static bool IsOnPath(string name, string? onPath) => StringComparer.OrdinalIgnoreCase.Equals(name, onPath);
+
+    private static SubfolderNames CollectSubfolders(FolderListing listing, bool showHiddenFiles, int limit, string? onPath,
         CancellationToken cancellationToken)
     {
         var names = ImmutableArray.CreateBuilder<string>(limit);
@@ -289,7 +291,7 @@ public sealed class Engine
                     return new(names.ToImmutable(), total, isComplete, listing.Failure);
                 if (row.IsGone || !EntryRow.IsShown(row.Entry, showHiddenFiles))
                     continue;
-                if (names.Count < limit)
+                if (total < limit || IsOnPath(row.Entry.Name, onPath))
                     names.Add(row.Entry.Name);
                 total++;
             }

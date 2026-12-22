@@ -227,13 +227,11 @@
                         </controls:Field>
                         <controls:Field Glyph="{x:Bind icons:Segoe.Folder, Mode=OneTime}"
                                         Label="{x:Bind Catalogue.Text.Get('operations', 'from'), Mode=OneWay}">
-                            <TextBlock Text="{x:Bind Model.Detail.From, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                                       controls:Trimming.ShowsToolTip="True" />
+                            <views:PathText Path="{x:Bind Model.Detail.From, Mode=OneWay}" TextStyle="{StaticResource BodyTextStyle}" />
                         </controls:Field>
                         <controls:Field Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}"
                                         Label="{x:Bind Catalogue.Text.Get('operations', 'to'), Mode=OneWay}">
-                            <TextBlock Text="{x:Bind Model.Detail.To, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                                       controls:Trimming.ShowsToolTip="True" />
+                            <views:PathText Path="{x:Bind Model.Detail.To, Mode=OneWay}" TextStyle="{StaticResource BodyTextStyle}" />
                         </controls:Field>
                         <!-- The percentage is as wide as "100%", so the bar keeps its length while the figure grows. -->
                         <controls:Field Glyph="{x:Bind icons:Segoe.Gauge, Mode=OneTime}" HorizontalContentAlignment="Stretch"

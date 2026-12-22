@@ -66,7 +66,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
         {
             Title = title,
             Glyph = glyph,
-            Content = Lines(Fact(prompt.Parent), name, issue.Line),
+            Content = Lines(PathFact(prompt.Parent), name, issue.Line),
             PrimaryButtonText = action,
             PrimaryGlyph = glyph,
             PrimaryToolTip = tip,
@@ -154,7 +154,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
         {
             Title = Strings.Caption(CommandId.FindInPanel),
             Glyph = Segoe.Search,
-            Content = Lines(Fact(folder), names),
+            Content = Lines(PathFact(folder), names),
             PrimaryButtonText = Strings.Get("buttons", "find"),
             PrimaryGlyph = Segoe.Search,
             PrimaryToolTip = Strings.Get("dialogs", "find_tip"),
@@ -178,8 +178,8 @@ internal sealed partial class Dialogs(FrameworkElement host)
 
     internal async Task<DeleteChoice> ConfirmDeleteAsync(DeletePrompt prompt)
     {
-        var lines = Lines(Fact(prompt.Results is { Folders: > 1 } many
-            ? Strings.Format("delete", "in_folders", many.Folders) : prompt.Folder.Path));
+        var lines = Lines(prompt.Results is { Folders: > 1 } many
+            ? Fact(Strings.Format("delete", "in_folders", many.Folders)) : PathFact(prompt.Folder.Path));
         if (prompt.Results?.Size is { } size)
             lines.Children.Add(Fact(size));
         if (prompt.HasFolders)
@@ -248,7 +248,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
         {
             Title = Strings.Get("delete", "continue_title"),
             Glyph = Segoe.Trash2,
-            Content = Lines(Fact(operation.Source)),
+            Content = Lines(PathFact(operation.Source)),
             PrimaryButtonText = Strings.Caption(CommandId.Delete),
             PrimaryGlyph = Segoe.Trash2,
             PrimaryToolTip = Strings.Get("delete", "continue_tip"),
@@ -285,7 +285,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
             AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
             lines.Children.Add(title);
             foreach (var item in items.Take(Shown))
-                lines.Children.Add(Fact(item.Destination is { } destination
+                lines.Children.Add(PathFact(item.Source, item.Destination is { } destination
                     ? Strings.Format("dialogs", "exit_item_to", OperationText.Name(item.Kind), item.Source, destination)
                     : Strings.Format("dialogs", "exit_item", OperationText.Name(item.Kind), item.Source)));
             if (items.Length > Shown)
@@ -368,13 +368,17 @@ internal sealed partial class Dialogs(FrameworkElement host)
         return lines;
     }
 
-    /// <summary>One line that names a path or another fact of this case; it trims and shows the rest in a tooltip.</summary>
+    /// <summary>One line that names a fact of this case; it trims and shows the rest in a tooltip.</summary>
     private static TextBlock Fact(string text)
     {
         var fact = new TextBlock { Text = text, Style = TextStyle("SecondaryTextStyle") };
         Trimming.SetShowsToolTip(fact, true);
         return fact;
     }
+
+    /// <summary>One line that names a path, alone or inside <paramref name="sentence"/>; it keeps the path's end.</summary>
+    private static PathText PathFact(string path, string? sentence = null) =>
+        new() { Path = path, Sentence = sentence, TextStyle = TextStyle("SecondaryTextStyle") };
 
     private static TextBlock Sentence(string text) => new() { Text = text, Style = TextStyle("DescriptionTextStyle") };
 

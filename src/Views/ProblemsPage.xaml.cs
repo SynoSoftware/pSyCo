@@ -240,7 +240,7 @@ public sealed partial class ProblemsPage : UserControl
         UnreadableColumn.DisplayName = Strings.Get("problems", "column_unreadable");
         TooLargeColumn.DisplayName = Strings.Get("problems", "column_too_large");
         NotFoundColumn.DisplayName = Strings.Get("problems", "column_not_found");
-        OtherColumn.DisplayName = Strings.Get("problems", "column_other");
+        OtherColumn.DisplayName = Strings.Get("problems", "column_rest");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Folders, Strings.Get("problems", "folders"));
         ShowFactColumn();
         Model.RefreshText();

@@ -365,6 +365,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
         : _scope.Folder is { } folder ? Strings.FormatCount("rename", "scope", _scope.Entries, folder)
         : Strings.FormatCount("rename", "scope_folders", _scope.Entries, _scope.Folders);
 
+    /// <summary>The one folder that <see cref="Scope"/> names; null when it names none.</summary>
+    public string? ScopeFolder => _scope.Folder;
+
     public bool IsStatusError => _busyRun is null && !_updating && _ruleError is not null;
 
     public string EmptyTitle => _allRenamed ? Strings.Get("rename", "all_renamed") : Strings.Get("rename", "nothing_to_rename");
@@ -1169,6 +1172,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
         if (scope == _scope)
             return;
         _scope = scope;
+        Raise(nameof(ScopeFolder));
         Raise(nameof(Scope));
     }
 

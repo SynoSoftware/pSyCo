@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Kit.Controls"
     xmlns:icons="using:Syno"
+    xmlns:local="using:Syno.SyCo.Views"
     xmlns:table="using:Syno.TableView"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels">
     <Window.SystemBackdrop>
@@ -47,7 +48,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
                 <CheckBox VerticalAlignment="Center" AutomationProperties.AutomationId="SynchronizeMirror"
                           IsChecked="{x:Bind Model.Mirror, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'mirror'), Mode=OneWay}"
@@ -103,15 +104,13 @@
                                   DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_path'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
-                                <TextBlock Text="{x:Bind Path, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
-                                           controls:Trimming.ShowsToolTip="True" />
+                                <local:PathText Path="{x:Bind Path, Mode=OneTime}" TextStyle="{StaticResource IdentityTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SourceSizeColumn" Width="104"
+                    <table:Column x:Name="SourceSizeColumn" Width="132"
                                   CellAlignment="Right" CanShrink="False" CanGrow="False"
-                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_size'), Mode=OneWay}"
-                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_size_short'), Mode=OneWay}">
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_size'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind SourceSize, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
@@ -119,19 +118,17 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="SourceModifiedColumn" Width="140" CanShrink="False" CanGrow="False"
-                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_modified'), Mode=OneWay}"
-                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_modified_short'), Mode=OneWay}">
+                    <table:Column x:Name="SourceModifiedColumn" Width="168" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_source_modified'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind SourceModified, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="DestinationSizeColumn" Width="104"
+                    <table:Column x:Name="DestinationSizeColumn" Width="132"
                                   CellAlignment="Right" CanShrink="False" CanGrow="False"
-                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_size'), Mode=OneWay}"
-                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_size_short'), Mode=OneWay}">
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_size'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind DestinationSize, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
@@ -139,9 +136,8 @@
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
-                    <table:Column x:Name="DestinationModifiedColumn" Width="140" CanShrink="False" CanGrow="False"
-                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_modified'), Mode=OneWay}"
-                                  ShortName="{x:Bind Catalogue.Text.Get('synchronize', 'column_modified_short'), Mode=OneWay}">
+                    <table:Column x:Name="DestinationModifiedColumn" Width="168" CanShrink="False" CanGrow="False"
+                                  DisplayName="{x:Bind Catalogue.Text.Get('synchronize', 'column_destination_modified'), Mode=OneWay}">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:SynchronizeRow">
                                 <TextBlock Text="{x:Bind DestinationModified, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
@@ -165,7 +161,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="8"
+            <StackPanel Orientation="Horizontal" Spacing="16"
                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('synchronize', 'show'), Mode=OneWay}">
                 <CheckBox AutomationProperties.AutomationId="SynchronizeShowSourceOnly" IsChecked="{x:Bind Model.ShowSourceOnly, Mode=TwoWay}"
                           Content="{x:Bind Catalogue.Text.Get('synchronize', 'show_source_only'), Mode=OneWay}"

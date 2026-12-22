@@ -56,8 +56,8 @@ internal sealed partial class Dialogs
         };
         ToolTipService.SetToolTip(unix, Strings.Get("checksums", "unix_tip"));
 
-        var lines = Lines(Fact(prompt.Sources.Length > 1
-            ? Strings.Format("operations", "from_folders", prompt.Sources.Length) : prompt.Folder.Path));
+        var lines = Lines(prompt.Sources.Length > 1
+            ? Fact(Strings.Format("operations", "from_folders", prompt.Sources.Length)) : PathFact(prompt.Folder.Path));
         if (prompt.Entries.Any(static item => item.IsDirectory))
             lines.Children.Add(Sentence(Strings.Get("checksums", "folders_read")));
         foreach (var child in new UIElement[] { methods, layouts, target, keepExtension, replace, utf8, unix })

@@ -23,8 +23,8 @@
                         <TextBlock Text="{x:Bind Catalogue.Text.Get('commands', 'multi_rename'), Mode=OneWay}"
                                    Style="{StaticResource SurfaceTitleTextStyle}"
                                    AutomationProperties.HeadingLevel="Level1" />
-                        <TextBlock Text="{x:Bind Model.Scope, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"
-                                   controls:Trimming.ShowsToolTip="True" />
+                        <local:PathText Path="{x:Bind Model.ScopeFolder, Mode=OneWay}" Sentence="{x:Bind Model.Scope, Mode=OneWay}"
+                                        TextStyle="{StaticResource SecondaryTextStyle}" />
                         <ComboBox x:Name="SavedBox" AutomationProperties.AutomationId="RenameSavedBox" HorizontalAlignment="Stretch"
                                   Header="{x:Bind Catalogue.Text.Get('rename', 'saved'), Mode=OneWay}"
                                   AccessKey="{x:Bind Catalogue.Text.Get('rename', 'saved_key'), Mode=OneWay}"
@@ -210,12 +210,12 @@
                                       DisplayName="{x:Bind Catalogue.Text.Get('rename', 'column_status'), Mode=OneWay}">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="viewmodels:RenameItem">
-                                    <Grid ColumnSpacing="8">
+                                    <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <controls:StatusIcon Glyph="{x:Bind local:RenamePage.StateGlyph(State), Mode=OneWay}"
+                                        <controls:StatusIcon Margin="0,0,8,0" Glyph="{x:Bind local:RenamePage.StateGlyph(State), Mode=OneWay}"
                                                              Tone="{x:Bind local:RenamePage.StateTone(State), Mode=OneWay}" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneWay}"
                                                    Style="{StaticResource BodyTextStyle}"
@@ -258,8 +258,7 @@
                                       DisplayName="{x:Bind Catalogue.Text.Get('rename', 'column_location'), Mode=OneWay}">
                             <table:Column.CellTemplate>
                                 <DataTemplate x:DataType="viewmodels:RenameItem">
-                                    <TextBlock Text="{x:Bind Location, Mode=OneTime}" Style="{StaticResource SecondaryTextStyle}"
-                                               controls:Trimming.ShowsToolTip="True" />
+                                    <local:PathText Path="{x:Bind Location, Mode=OneTime}" TextStyle="{StaticResource SecondaryTextStyle}" />
                                 </DataTemplate>
                             </table:Column.CellTemplate>
                         </table:Column>
@@ -281,12 +280,12 @@
                 <ToggleButton x:Name="RulesToggle" AutomationProperties.AutomationId="RenameRulesToggle" IsChecked="True" VerticalAlignment="Center"
                               Content="{x:Bind Catalogue.Text.Get('rename', 'rules'), Mode=OneWay}"
                               AccessKey="{x:Bind Catalogue.Text.Get('rename', 'rules_key'), Mode=OneWay}" />
-                <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
+                <Grid Grid.Column="1" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <controls:StatusIcon Glyph="{x:Bind local:RenamePage.ErrorGlyph(Model.IsStatusError), Mode=OneWay}"
+                    <controls:StatusIcon Margin="0,0,8,0" Glyph="{x:Bind local:RenamePage.ErrorGlyph(Model.IsStatusError), Mode=OneWay}"
                                          Tone="Critical" Text="{x:Bind Catalogue.Text.Get('rename', 'error'), Mode=OneWay}" />
                     <TextBlock Grid.Column="1" Text="{x:Bind Model.Status, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                                controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />

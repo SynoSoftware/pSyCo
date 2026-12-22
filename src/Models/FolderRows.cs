@@ -12,14 +12,25 @@ internal readonly record struct FolderLocation(string Path, string? BasePath = n
     /// <summary>Whether the path names an archive file to open as a folder, as Enter or Ctrl+PgDn on it asks.</summary>
     internal ArchiveRequest OpensArchive { get; init; }
 
-    /// <summary>The password the person gave for the archive the path lies in. It is never saved.</summary>
-    internal string? Password { get; init; }
+    /// <summary>The passwords the person gave for the archives the path goes through. They are never saved.</summary>
+    internal ArchivePasswords? Passwords { get; init; }
 
     /// <summary>
     /// The panel shows Date created, so the folder is read from the disk: the index holds the dates only when its owner
     /// turned them on, and a listing from it would leave the column empty.
     /// </summary>
     internal bool ReadsCreated { get; init; }
+}
+
+/// <summary>The passwords given on the way to one place. An archive inside another can have a password of its own.</summary>
+/// <param name="Latest">Tried on an archive that none was given for, because the levels often share one.</param>
+internal sealed record ArchivePasswords(ImmutableDictionary<string, string> Given, string Latest)
+{
+    internal static ArchivePasswords Add(ArchivePasswords? passwords, string archive, string password) =>
+        new((passwords?.Given ?? ImmutableDictionary.Create<string, string>(StringComparer.OrdinalIgnoreCase))
+            .SetItem(archive, password), password);
+
+    internal string For(string archive) => Given.GetValueOrDefault(archive, Latest);
 }
 
 /// <summary>The result of reading a place a panel shows: a folder, or a folder inside an archive.</summary>

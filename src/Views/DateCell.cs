@@ -116,6 +116,15 @@ public sealed partial class DateCell : Panel
         VerticalAlignment = VerticalAlignment.Center
     };
 
+    /// <summary>The width of a full date in the list format. Digits are equally wide, so one long date stands for all.</summary>
+    internal static double FullWidth()
+    {
+        var line = Line();
+        line.Text = ListFormats.Date(new DateTimeOffset(new DateTime(2026, 12, 28, 10, 58, 0)));
+        line.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return line.DesiredSize.Width;
+    }
+
     // A new row or a new format: the short text is worded again when a narrow column needs it.
     private void Reset()
     {

@@ -21,7 +21,7 @@ internal sealed partial class Dialogs
         {
             Title = Strings.Caption(CommandId.RenameTab),
             Glyph = CommandIcons.Rename,
-            Content = Lines(Fact(folder), box),
+            Content = Lines(PathFact(folder), box),
             PrimaryButtonText = Strings.Caption(CommandId.Rename),
             PrimaryGlyph = CommandIcons.Rename,
             PrimaryToolTip = Strings.Get("tabs", "rename_tip"),

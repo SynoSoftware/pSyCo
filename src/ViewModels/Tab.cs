@@ -393,8 +393,8 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
     internal string? DropInto(string? folder) => folder is { Length: > 0 } && !IsInsideArchive(folder) ? folder : null;
 
     /// <summary>The subfolders of <paramref name="folder"/>, a folder of <see cref="Path"/>, as the panel shows them.</summary>
-    internal Task<SubfolderNames> ReadSubfoldersAsync(string folder, int limit, CancellationToken cancellationToken) =>
-        engine.ReadSubfoldersAsync(folder, Archive, showHiddenFiles(), limit, cancellationToken);
+    internal Task<SubfolderNames> ReadSubfoldersAsync(string folder, int limit, string? onPath, CancellationToken cancellationToken) =>
+        engine.ReadSubfoldersAsync(folder, Archive, showHiddenFiles(), limit, onPath, cancellationToken);
 
     /// <summary>
     /// Writes a file of the archive into the view folder and opens that copy with its program, as Total Commander does.
@@ -1314,7 +1314,9 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                 case FolderRead.Listed listed:
                     return listed.Rows;
                 case FolderRead.NeedsPassword asked when engine.RequestPassword is { } ask:
-                    if (await ask(new PasswordPrompt(asked.Archive, asked.WasWrong)) is not { } password)
+                    // The password of another level was only tried here, so its refusal is not the person's mistake.
+                    var wasWrong = asked.WasWrong && requested.Passwords?.Given.ContainsKey(asked.Archive) == true;
+                    if (await ask(new PasswordPrompt(asked.Archive, wasWrong)) is not { } password)
                     {
                         if (_request == request)
                             SetStatus(ref _listingMessage, new PanelStatus.PasswordRefused(asked.Archive));
@@ -1322,7 +1324,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
                     }
                     if (_request != request)
                         return null;
-                    requested = requested with { Password = password };
+                    requested = requested with { Passwords = ArchivePasswords.Add(requested.Passwords, asked.Archive, password) };
                     break;
                 // A file with an archive's extension that holds something else opens with its program, as Enter does.
                 case FolderRead.NotArchive notArchive when requested.OpensArchive == ArchiveRequest.ByContent:

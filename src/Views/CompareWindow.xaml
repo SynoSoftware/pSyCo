@@ -176,9 +176,8 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{x:Bind Model.LeftPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                           controls:Trimming.ShowsToolTip="True"
-                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'left_file'), Mode=OneWay}" />
+                <local:PathText Path="{x:Bind Model.LeftPath, Mode=OneWay}" TextStyle="{StaticResource IdentityTextStyle}"
+                                Label="{x:Bind Catalogue.Text.Get('compare', 'left_file'), Mode=OneWay}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             Visibility="{x:Bind Model.IsLeftChanged, Mode=OneWay}">
                     <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution"
@@ -192,9 +191,8 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{x:Bind Model.RightPath, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                           controls:Trimming.ShowsToolTip="True"
-                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('compare', 'right_file'), Mode=OneWay}" />
+                <local:PathText Path="{x:Bind Model.RightPath, Mode=OneWay}" TextStyle="{StaticResource IdentityTextStyle}"
+                                Label="{x:Bind Catalogue.Text.Get('compare', 'right_file'), Mode=OneWay}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             Visibility="{x:Bind Model.IsRightChanged, Mode=OneWay}">
                     <controls:StatusIcon Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}" Tone="Caution"
@@ -260,12 +258,12 @@
             </Grid.ColumnDefinitions>
             <TextBlock Text="{x:Bind Model.Summary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                        AutomationProperties.LiveSetting="Polite" />
-            <Grid Grid.Column="1" ColumnSpacing="8">
+            <Grid Grid.Column="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <controls:StatusIcon Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
+                <controls:StatusIcon Margin="0,0,8,0" Glyph="{x:Bind local:ViewerWindow.NoticeGlyph(Model.NoticeKind), Mode=OneWay}"
                                      Tone="{x:Bind local:ViewerWindow.NoticeTone(Model.NoticeKind), Mode=OneWay}"
                                      Text="{x:Bind local:ViewerWindow.NoticeName(Model.NoticeKind), Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="{x:Bind Model.Notice, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}"

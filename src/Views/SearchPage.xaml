@@ -15,13 +15,17 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <Grid ColumnSpacing="8">
+        <Grid x:Name="Toolbar" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <ToggleButton x:Name="FiltersToggle" AutomationProperties.AutomationId="SearchFiltersToggle"
                           Content="{x:Bind Catalogue.Text.Get('search', 'filters'), Mode=OneWay}"
                           AccessKey="{x:Bind Catalogue.Text.Get('search', 'filters_key'), Mode=OneWay}"
@@ -29,7 +33,7 @@
             <TextBox x:Name="Query" AutomationProperties.AutomationId="SearchQuery" Grid.Column="1" IsSpellCheckEnabled="False"
                      PlaceholderText="{x:Bind Catalogue.Text.Get('search', 'query_placeholder'), Mode=OneWay}"
                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('search', 'query_name'), Mode=OneWay}" />
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+            <StackPanel x:Name="MatchOptions" Grid.Column="2" HorizontalAlignment="Left" Orientation="Horizontal" Spacing="8">
                 <ToggleButton x:Name="MatchCaseToggle" AutomationProperties.AutomationId="SearchMatchCaseToggle"
                               Content="{x:Bind Catalogue.Text.Get('search', 'match_case'), Mode=OneWay}"
                               AccessKey="{x:Bind Catalogue.Text.Get('search', 'match_case_key'), Mode=OneWay}"
@@ -51,7 +55,7 @@
                     <ComboBoxItem Content="{x:Bind Catalogue.Text.Get('search', 'match_regex'), Mode=OneWay}" />
                 </ComboBox>
             </StackPanel>
-            <controls:ButtonRow Grid.Column="3">
+            <controls:ButtonRow x:Name="ResultButtons" Grid.Column="3">
                 <controls:ActionButton x:Name="OpenButton" Glyph="{x:Bind icons:Segoe.ExternalLink, Mode=OneTime}"
                                        Text="{x:Bind Catalogue.Text.Get('search', 'open'), Mode=OneWay}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('search', 'open_tip'), Mode=OneWay}"
@@ -288,11 +292,10 @@
                     <table:Column x:Name="PathColumn" Id="path" Width="320">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ResultRow">
-                                <TextBlock Text="{x:Bind Folder, Mode=OneWay}"
-                                           TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
-                                           Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
-                                           Style="{StaticResource SecondaryTextStyle}"
-                                           controls:Trimming.ShowsToolTip="True" />
+                                <local:PathText Path="{x:Bind Folder, Mode=OneWay}"
+                                                TextDecorations="{x:Bind local:SearchPage.TakenDecorations(IsTaken), Mode=OneWay}"
+                                                Opacity="{x:Bind local:SearchPage.TakenOpacity(IsTaken), Mode=OneWay}"
+                                                TextStyle="{StaticResource SecondaryTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -432,13 +435,13 @@
                        VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
             <TextBlock Grid.Column="1" Text="{x:Bind Model.SelectionSummary, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
                        VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-            <Grid Grid.Column="2" ColumnSpacing="8">
+            <Grid Grid.Column="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <controls:StatusIcon
-                    VerticalAlignment="Center"
+                    Margin="0,0,8,0" VerticalAlignment="Center"
                     Glyph="{x:Bind local:SearchPage.NoticeGlyph(Model.Notice, Model.IsNoticeError), Mode=OneWay}"
                     Tone="{x:Bind local:SearchPage.NoticeTone(Model.IsNoticeError), Mode=OneWay}"
                     Text="{x:Bind local:SearchPage.NoticeName(Model.IsNoticeError, Catalogue.Text), Mode=OneWay}" />

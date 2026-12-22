@@ -7,14 +7,16 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:controls="using:Kit.Controls"
 >
-  <!-- ButtonBackgroundDisabled applies to every Button, ActionButton included:
-       in Light, a disabled button keeps a visible fill against cards and
-       dialogs; Dark and High Contrast keep WinUI's disabled fills. -->
+  <!-- In Light, WinUI fills a disabled accent button darker than the buttons
+       around it, so the eye goes first to what the person cannot press. There
+       it looks like every other disabled button. -->
   <ResourceDictionary.ThemeDictionaries>
     <ResourceDictionary x:Key="Light">
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="SolidBackgroundFillColorTertiaryBrush" />
       <StaticResource x:Key="DialogBrush" ResourceKey="SolidBackgroundFillColorSecondaryBrush" />
-      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{StaticResource AccentFillColorDisabled}" />
+      <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="ControlFillColorDisabledBrush" />
+      <StaticResource x:Key="AccentButtonForegroundDisabled" ResourceKey="TextFillColorDisabledBrush" />
+      <StaticResource x:Key="AccentButtonBorderBrushDisabled" ResourceKey="ControlStrokeColorDefaultBrush" />
       <!-- A filled warning icon is yellow with a dark mark, as in TinyTorrent2: WinUI's caution colour is brown in Light. -->
       <SolidColorBrush x:Key="WarningIconBrush" Color="#FCE100" />
       <SolidColorBrush x:Key="WarningMarkBrush" Color="#E4000000" />
@@ -22,14 +24,12 @@
     <ResourceDictionary x:Key="Dark">
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="ContentDialogTopOverlay" />
       <StaticResource x:Key="DialogBrush" ResourceKey="ContentDialogBackground" />
-      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{StaticResource ControlFillColorDisabled}" />
       <StaticResource x:Key="WarningIconBrush" ResourceKey="SystemFillColorCautionBrush" />
       <StaticResource x:Key="WarningMarkBrush" ResourceKey="TextFillColorInverseBrush" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
       <StaticResource x:Key="DialogBodyBrush" ResourceKey="SystemColorWindowColorBrush" />
       <StaticResource x:Key="DialogBrush" ResourceKey="SystemColorWindowColorBrush" />
-      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{ThemeResource SystemColorButtonFaceColor}" />
       <StaticResource x:Key="WarningIconBrush" ResourceKey="SystemColorHighlightColorBrush" />
       <StaticResource x:Key="WarningMarkBrush" ResourceKey="SystemColorHighlightTextColorBrush" />
     </ResourceDictionary>
@@ -238,9 +238,11 @@
     <Setter Property="MaxWidth" Value="Infinity" />
   </Style>
   <!-- WinUI's 5-pixel top padding puts a check box label's letters one pixel
-       above the middle of the box; 6 pixels centres them. -->
+       above the middle of the box; 6 pixels centres them. Its 120-pixel
+       least width gives the boxes of one row uneven gaps. -->
   <Style TargetType="CheckBox" BasedOn="{StaticResource DefaultCheckBoxStyle}">
     <Setter Property="Padding" Value="8,6,0,0" />
+    <Setter Property="MinWidth" Value="0" />
   </Style>
 
   <Style TargetType="controls:ActionButton" BasedOn="{StaticResource DefaultButtonStyle}">

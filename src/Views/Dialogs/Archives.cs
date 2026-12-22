@@ -60,8 +60,9 @@ internal sealed partial class Dialogs
         ToolTipService.SetToolTip(ownFolders, Strings.Get("archives", "own_folders_tip"));
         AutomationProperties.SetAutomationId(ownFolders, "UnpackOwnFolders");
 
-        var source = prompt.Archives is [var archive]
-            ? Strings.Format("archives", "from", archive) : Strings.Format("archives", "from_archives", prompt.Archives.Length);
+        UIElement source = prompt.Archives is [var archive]
+            ? PathFact(archive, Strings.Format("archives", "from", archive))
+            : Fact(Strings.Format("archives", "from_archives", prompt.Archives.Length));
         var dialog = new Dialog
         {
             Title = prompt.Entries is [var entry] ? Strings.Format("archives", "unpack_named", entry)
@@ -69,7 +70,7 @@ internal sealed partial class Dialogs
                 : prompt.Archives is [var only] ? Strings.Format("archives", "unpack_named", Path.GetFileName(only))
                 : Strings.Format("archives", "unpack_archives", prompt.Archives.Length),
             Glyph = glyph,
-            Content = Lines(Fact(source), destination, issue.Line, mask, policy, effect, ownFolders),
+            Content = Lines(source, destination, issue.Line, mask, policy, effect, ownFolders),
             PrimaryButtonText = Strings.Caption(CommandId.Unpack),
             PrimaryGlyph = glyph,
             PrimaryToolTip = Strings.Get("archives", "unpack_tip"),
@@ -138,7 +139,7 @@ internal sealed partial class Dialogs
             Title = prompt.Entries is [var entry]
                 ? Strings.Format("archives", "pack_named", entry.Name) : Strings.Format("archives", "pack_items", prompt.Entries.Length),
             Glyph = glyph,
-            Content = Lines(Fact(Strings.Format("archives", "from", prompt.Folder)), target, issue.Line, format, separate),
+            Content = Lines(PathFact(prompt.Folder, Strings.Format("archives", "from", prompt.Folder)), target, issue.Line, format, separate),
             PrimaryButtonText = Strings.Caption(CommandId.Pack),
             PrimaryGlyph = glyph,
             PrimaryToolTip = Strings.Get("archives", "pack_tip"),
@@ -192,7 +193,7 @@ internal sealed partial class Dialogs
         {
             Title = Strings.Format("archives", "password_title", Path.GetFileName(prompt.Archive)),
             Glyph = Segoe.Lock,
-            Content = Lines(Fact(prompt.Archive), Sentence(Strings.Get("archives", "encrypted")), password, issue.Line),
+            Content = Lines(PathFact(prompt.Archive), Sentence(Strings.Get("archives", "encrypted")), password, issue.Line),
             PrimaryButtonText = Strings.Get("buttons", "open"),
             PrimaryGlyph = Segoe.Lock,
             PrimaryToolTip = Strings.Get("archives", "open_tip"),

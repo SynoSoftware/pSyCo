@@ -64,8 +64,8 @@
                                 <TextBlock Grid.Column="1" MaxWidth="200" VerticalAlignment="Center"
                                            Text="{x:Bind local:FavoritesEditor.TextOf(IsSeparator, Title), Mode=OneWay}"
                                            TextTrimming="CharacterEllipsis" controls:Trimming.ShowsToolTip="True" />
-                                <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{x:Bind Folder, Mode=OneWay}"
-                                           Style="{StaticResource SecondaryTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                                <local:PathText Grid.Column="2" VerticalAlignment="Center" Path="{x:Bind Folder, Mode=OneWay}"
+                                                TextStyle="{StaticResource SecondaryTextStyle}" />
                             </Grid>
                         </TreeViewItem>
                     </DataTemplate>

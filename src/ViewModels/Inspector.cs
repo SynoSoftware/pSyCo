@@ -108,15 +108,14 @@ internal abstract record InspectorNote
         internal override string Text => Totals;
     }
 
-    /// <summary>A folder's size as the panel knows it; the pane never walks the folder.</summary>
+    /// <summary>What a folder holds as the panel knows it, else its size; the pane never walks the folder. The facts name
+    /// the size beside it.</summary>
     /// <param name="OffersMeasure">The host page offers Calculate folder sizes, so the note may name it.</param>
-    internal sealed record FolderSize(FolderTotals? Totals, bool OffersMeasure) : InspectorNote
+    internal sealed record FolderContents(FolderTotals? Totals, bool OffersMeasure) : InspectorNote
     {
         internal override string Text => Totals is not { Bytes: not null } totals
             ? OffersMeasure ? Strings.Get("inspector", "folder_unmeasured") : Strings.Get("inspector", "folder_no_index_size")
-            : Inspector.ContentsOf(totals) is { } contents
-                ? Strings.Format("inspector", "folder_size_contents", Inspector.SizeOf(totals), contents)
-                : Strings.Format("inspector", "folder_size", Inspector.SizeOf(totals));
+            : Inspector.ContentsOf(totals) ?? Strings.Format("inspector", "folder_size", Inspector.SizeOf(totals));
     }
 }
 
@@ -528,9 +527,8 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
         }
     }
 
-    /// <summary>The size as the panel knows it now, from the index or a measurement; the pane never walks the folder.</summary>
     private InspectorPreview.Message FolderPreview(EntryRow row) =>
-        new(new InspectorNote.FolderSize(row.Totals, offersPanelCommands), CanOpen: false);
+        new(new InspectorNote.FolderContents(row.Totals, offersPanelCommands), CanOpen: false);
 
     internal static string SizeOf(FolderTotals totals) => totals switch
     {
@@ -540,10 +538,14 @@ internal sealed class Inspector(bool offersPanelCommands = true, bool listsMarke
         _ => Strings.Get("inspector", "not_measured")
     };
 
-    internal static string? ContentsOf(FolderTotals totals) => (totals.Files, totals.Folders) switch
+    /// <summary>The counts in words; null when the panel knows none.</summary>
+    internal static string? ContentsOf(FolderTotals totals) => totals switch
     {
-        (ulong files, ulong folders) => Strings.Format("inspector", "files_and_folders", files, folders),
-        (ulong files, null) => Strings.Format("inspector", "files", files),
+        // A partial measurement can count nothing in a folder it could not read.
+        { Files: 0, Folders: 0, Source: not FolderSizeSource.PartialDisk } => Strings.Get("inspector", "folder_empty"),
+        { Files: ulong files, Folders: ulong folders } => Strings.Format("operations", "files_and_folders",
+            Strings.FormatCount("operations", "files", (long)files), Strings.FormatCount("operations", "folders", (long)folders)),
+        { Files: ulong files } => Strings.FormatCount("operations", "files", (long)files),
         _ => null
     };
 

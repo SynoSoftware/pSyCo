@@ -44,7 +44,7 @@ internal sealed partial class Dialogs
         {
             Title = Strings.Format("dialogs", "changed_on_disk", Path.GetFileName(path)),
             Glyph = Segoe.TriangleAlert,
-            Content = Lines(Fact(path), Sentence(Strings.Get("dialogs", "changed_on_disk_detail"))),
+            Content = Lines(PathFact(path), Sentence(Strings.Get("dialogs", "changed_on_disk_detail"))),
             PrimaryButtonText = Strings.Get("buttons", "save_as"),
             PrimaryGlyph = Segoe.Save,
             PrimaryToolTip = Strings.Get("dialogs", "save_as_tip"),

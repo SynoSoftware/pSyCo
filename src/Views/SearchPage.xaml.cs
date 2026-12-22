@@ -39,6 +39,11 @@ public sealed partial class SearchPage : UserControl
     // The heading, three facts and the status line, so a pane the person makes small still says what it shows.
     private const double InspectorMinHeight = 160;
 
+    // The search box keeps this width: the buttons beside it lose their words first, then the match options go below it.
+    private const double QueryWidth = 200;
+    // Three icon-only buttons of 32 and the gaps between them.
+    private const double ResultIconsWidth = 112;
+
     private readonly nint _window;
     private readonly MainViewModel _shell;
     private readonly Inspector _inspector = new(offersPanelCommands: false);
@@ -88,6 +93,8 @@ public sealed partial class SearchPage : UserControl
                 ShowInspector();
         };
         ResultsArea.SizeChanged += (_, _) => ShowInspector();
+        foreach (var part in new FrameworkElement[] { Toolbar, FiltersToggle, MatchOptions })
+            part.SizeChanged += (_, _) => FitToolbar();
         InspectorSplit.ValueChanged += (_, height) => shell.SetSearchInspectorHeight(height);
         _columns =
         [
@@ -210,6 +217,23 @@ public sealed partial class SearchPage : UserControl
 
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
+
+    /// <summary>
+    /// Limits the row of buttons to the room beside the search box, because a ButtonRow in an Auto column never learns
+    /// that it is too wide. Where even their icons leave the box too narrow, the match options take a line of their own.
+    /// </summary>
+    private void FitToolbar()
+    {
+        var room = Toolbar.ActualWidth - FiltersToggle.ActualWidth - MatchOptions.ActualWidth - 3 * Toolbar.ColumnSpacing - QueryWidth;
+        var isBelow = room < ResultIconsWidth;
+        ResultButtons.MaxWidth = Math.Max(ResultIconsWidth, room);
+        Grid.SetRow(MatchOptions, isBelow ? 1 : 0);
+        Grid.SetColumn(MatchOptions, isBelow ? 0 : 2);
+        Grid.SetColumnSpan(MatchOptions, isBelow ? Toolbar.ColumnDefinitions.Count : 1);
+        MatchOptions.Margin = new Thickness(0, isBelow ? 8 : 0, 0, 0);
+        // The box takes the empty column too, or the column's spacing would double the gap to the buttons.
+        Grid.SetColumnSpan(Query, isBelow ? 2 : 1);
+    }
 
     /// <summary>Sets the text that code gives the page: the table's own text, its column names and the inspector's name.
     /// The row menu words its items when it opens.</summary>

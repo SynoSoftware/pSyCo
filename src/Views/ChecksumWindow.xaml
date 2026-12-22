@@ -85,8 +85,7 @@
                                   Width="360" CanHide="False">
                         <table:Column.CellTemplate>
                             <DataTemplate x:DataType="viewmodels:ChecksumRow">
-                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource IdentityTextStyle}"
-                                           controls:Trimming.ShowsToolTip="True" />
+                                <local:PathText Path="{x:Bind Name, Mode=OneTime}" TextStyle="{StaticResource IdentityTextStyle}" />
                             </DataTemplate>
                         </table:Column.CellTemplate>
                     </table:Column>
@@ -130,8 +129,8 @@
                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('checksum_results', 'problems_only_tip'), Mode=OneWay}" />
             <TextBlock Grid.Column="1" Text="{x:Bind Model.SelectNotice, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" VerticalAlignment="Center"
                        controls:Trimming.ShowsToolTip="True" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock x:Name="SourceText" Grid.Column="2" MaxWidth="400" Style="{StaticResource SecondaryTextStyle}"
-                       VerticalAlignment="Center" TextAlignment="Right" controls:Trimming.ShowsToolTip="True" />
+            <local:PathText x:Name="SourceText" Grid.Column="2" MaxWidth="400" TextStyle="{StaticResource SecondaryTextStyle}"
+                            VerticalAlignment="Center" />
         </Grid>
     </Grid>
 </Window>

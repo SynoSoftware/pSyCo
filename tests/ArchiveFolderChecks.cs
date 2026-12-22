@@ -20,6 +20,11 @@ static class ArchiveFolderChecks
         tab.RevealRequested += (_, row) => revealed = row.Name;
         try
         {
+            var passwords = ArchivePasswords.Add(ArchivePasswords.Add(null, @"C:\a.zip", "outer"), @"C:\a.zip\b.zip", "inner");
+            Check(passwords.For(@"C:\A.zip") == "outer" && passwords.For(@"C:\a.zip\b.zip") == "inner" &&
+                passwords.For(@"C:\a.zip\b.zip\c.zip") == "inner",
+                "A path through two encrypted archives lost the password of one of them.");
+
             var zip = Path.Join(root.FullName, "photos.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
             {
