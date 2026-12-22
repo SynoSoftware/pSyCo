@@ -38,6 +38,11 @@ internal static class WindowsPath
         return path.StartsWith(@"\\", StringComparison.Ordinal) ? ExtendedUnc + path[2..] : Extended + path;
     }
 
+    /// <summary>The path as a person writes it, without the prefix that <see cref="Extend"/> adds.</summary>
+    internal static string Shorten(string path) =>
+        path.StartsWith(ExtendedUnc, StringComparison.OrdinalIgnoreCase) ? @"\\" + path[ExtendedUnc.Length..]
+        : path.StartsWith(Extended, StringComparison.Ordinal) && path.Length > 5 && path[5] == ':' ? path[Extended.Length..] : path;
+
     internal static int VolumeRootLength(ReadOnlySpan<char> path, out Guid volume)
     {
         const string prefix = @"\\?\Volume{";

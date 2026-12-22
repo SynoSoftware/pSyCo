@@ -20,6 +20,7 @@ await CheckSearchAsync();
 await CheckSearchSnapshotsAsync();
 await CheckSearchFailuresAsync();
 await CheckStatusAsync();
+await CheckHoldersAsync();
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Hello","proto":21,"server":"fixture","ready":true}"""u8.ToArray());
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Error","code":"Unsupported","message":"Protocol mismatch"}"""u8.ToArray());
 await CheckRejectedReplyAsync(IndexFailureKind.InvalidReply, null);
@@ -793,6 +794,38 @@ static byte[] WrittenPage()
     // The written bytes are only a least, and none is known.
     writer.Write((byte)16);
     return stream.ToArray();
+}
+
+static async Task CheckHoldersAsync()
+{
+    var outcome = await ExchangeAsync((client, token) => client.ReadHoldersAsync([@"\D\a"], TimeSpan.FromSeconds(5), token),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            using var request = JsonDocument.Parse(await frames.ReceiveAsync(token));
+            Require(request.RootElement.GetProperty("t").GetString() == "Holders" &&
+                    request.RootElement.GetProperty("paths").GetRawText() == "[[92,68,92,97]]",
+                "The question for the programs that use items did not carry their paths as UTF-16 numbers.");
+            await SendControlAsync(frames, """
+                {"t":"Holders","files":[{"path":[92,68,92,97],"is_folder":true,
+                "open":[{"process":7,"handle":4294967300,"access":1048608}],"running":[8],"loaded":[9]}],"protected":2,"late":true}
+                """u8.ToArray(), token);
+        });
+    Require(outcome is IndexOutcome<IndexedHolders>.Available
+        {
+            Value: { Protected: 2, IsLate: true, Uses: [{ Path: @"\D\a", IsFolder: true, Running: [8], Loaded: [9],
+                Open: [{ Process: 7, Handle: 4294967300, Access: 1048608 }] }] }
+        }, "The programs that use an item were not read as the service sent them.");
+
+    var refused = await ExchangeAsync((client, token) => client.ReadHoldersAsync([@"\D\a"], TimeSpan.FromSeconds(5), token),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            await frames.ReceiveAsync(token);
+            await SendControlAsync(frames, """{"t":"Error","code":"UnknownRequest","message":"unknown variant"}"""u8.ToArray(), token);
+        });
+    Require(refused is IndexOutcome<IndexedHolders>.Failed { Failure.Kind: IndexFailureKind.UnknownRequest },
+        "An older service's refusal was not told apart, so the window could not say that the service is too old.");
 }
 
 static async Task CheckTreeTotalsAsync()

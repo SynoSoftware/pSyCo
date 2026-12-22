@@ -38,6 +38,7 @@ public sealed class FileOperations
     private readonly ArchiveOperation _archives;
     private readonly AttributeOperation _attributes;
     private readonly DuplicateOperation _duplicates;
+    private readonly HolderSearch _holders;
     private readonly OperationRecovery? _recovery;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
@@ -60,8 +61,15 @@ public sealed class FileOperations
         _archives = new ArchiveOperation(queue, recovery, recovery is null ? default : _closing.Token);
         _attributes = new AttributeOperation(queue, index);
         _duplicates = new DuplicateOperation(queue, new FileSearch(index));
+        _holders = new HolderSearch(index);
         _recovery = recovery;
     }
+
+    /// <summary>Finds the programs that use the files and folders or what lies below them, in one search for all of them.</summary>
+    /// <param name="paths">Full paths. One that is gone has no users.</param>
+    /// <remarks>Call it after an operation met files in use, or when a person asks; never before an operation.</remarks>
+    public Task<HolderReport> FindHoldersAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken = default) =>
+        RequestAsync(stop => _holders.FindAsync(paths, stop), cancellationToken);
 
     /// <summary>Loads the previous session's interrupted operations before exposing the engine for submissions.</summary>
     public static Task<OpenedFileOperations> OpenAsync(string directory, IndexClient? index = null,
