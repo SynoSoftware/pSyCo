@@ -80,8 +80,8 @@
                         <TextBlock Text="{x:Bind Model.LeftText, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
                                    AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
-                    <TextBlock Grid.Column="1" HorizontalAlignment="Right" Text="{x:Bind Model.DoneText, Mode=OneWay}"
-                               Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    <views:PathText Grid.Column="1" HorizontalAlignment="Right" Path="{x:Bind Model.DoneFolder, Mode=OneWay}"
+                                    Sentence="{x:Bind Model.DoneText, Mode=OneWay}" TextStyle="{StaticResource BodyTextStyle}" />
                     <TextBlock x:Name="SettledText" Grid.Row="1" Text="{x:Bind Model.SettledText, Mode=OneWay}"
                                Style="{StaticResource SecondaryTextStyle}" />
                     <TextBlock x:Name="SkippedText" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right"
@@ -147,7 +147,7 @@
                                             </DataTemplate>
                                         </table:Column.CellTemplate>
                                     </table:Column>
-                                    <table:Column x:Name="FactColumn" Width="140" CanGrow="False">
+                                    <table:Column x:Name="FactColumn" Width="140" CanShrink="False" CanGrow="False">
                                         <table:Column.CellTemplate>
                                             <DataTemplate x:DataType="viewmodels:Problem">
                                                 <Grid ColumnSpacing="8" Opacity="{x:Bind RowOpacity, Mode=OneWay}">

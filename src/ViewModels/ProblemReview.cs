@@ -72,6 +72,9 @@ public sealed class ProblemReview : INotifyPropertyChanged
     public string SettledText => Strings.Format("problems", "settled", _problems.Settled.Count, _problems.Settled.Count + _problems.Left.Count);
     public string SkippedText => Strings.Format("operations", "skipped", _problems.Settled.Count(static settled => settled.IsSkipped));
     public string DoneText => WordTotals(_problems.ReadTotals());
+
+    /// <summary>The one folder that <see cref="DoneText"/> names; null when it counts several or names none.</summary>
+    public string? DoneFolder => _problems.ReadTotals().Destinations is [var only] ? only : null;
     public double Fraction => _problems.Settled.Count + _problems.Left.Count is var all and not 0 ? (double)_problems.Settled.Count / all : 0;
     public bool HasProblems => _problems.Left.Count != 0;
 
@@ -532,7 +535,11 @@ public sealed class ProblemReview : INotifyPropertyChanged
         NotifyDone();
     }
 
-    private void NotifyDone() => Notify(nameof(DoneText));
+    private void NotifyDone()
+    {
+        Notify(nameof(DoneFolder));
+        Notify(nameof(DoneText));
+    }
 
     private void Notify([CallerMemberName] string property = "") => PropertyChanged?.Invoke(this, new(property));
 }
