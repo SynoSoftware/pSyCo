@@ -1,6 +1,6 @@
 # pSyCo
 
-<img src="src/Assets/pSyCo%20Logo.png" alt="pSyCo logo" width="128">
+<img src="src/Assets/pSyCo.svg" alt="pSyCo logo" width="128">
 
 Synapse Commander
 

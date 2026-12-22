@@ -16,7 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
-    <Content Remove="Assets\pSyCo Logo.png;Assets\pSyCo.ico;Assets\pSyCo.Mark.png" />
+    <Content Remove="Assets\pSyCo.svg;Assets\pSyCo.ico;Assets\pSyCo.Mark.png" />
     <Content Include="Assets\pSyCo.ico;Assets\pSyCo.Mark.png" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <!-- The Settings pages' artwork, the component sample's images with their license. -->
