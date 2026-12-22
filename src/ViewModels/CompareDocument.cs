@@ -60,6 +60,9 @@ public sealed class CompareDocument : INotifyPropertyChanged
     private Note? _notice;
     private ViewerNoticeKind _noticeKind;
     private ShownRows? _shown;
+    private string _lineText = string.Empty;
+    // The sides whose typed line is on its way into its row.
+    private readonly List<CompareSide> _entering = [];
     private long[] _pageRows = [];
     private IReadOnlyList<TextComparisonRow> _pageLines = [];
     private long _top;
@@ -223,11 +226,11 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     public CompareSide CaretSide => _caretSide;
 
-    public bool IsLeftChanged => Text?.Left.IsModified == true;
+    public bool IsLeftChanged => IsChanged(CompareSide.Left);
 
-    public bool IsRightChanged => Text?.Right.IsModified == true;
+    public bool IsRightChanged => IsChanged(CompareSide.Right);
 
-    public bool HasChanges => _session?.HasChanges == true;
+    public bool HasChanges => IsLeftChanged || IsRightChanged;
 
     public bool IsSaving => _session?.IsSaving == true;
 
@@ -715,8 +718,80 @@ public sealed class CompareDocument : INotifyPropertyChanged
         }
     }
 
-    /// <summary>Starts typing in the caret's row, or says why that side takes no typing.</summary>
-    internal CompareRowEdit? BeginEdit()
+    /// <summary>The line the person types in; null while none is open.</summary>
+    internal CompareRowEdit? OpenLine { get; private set; }
+
+    /// <summary>The text of <see cref="OpenLine"/> as typed so far. It counts as an unsaved change before it is in its row.</summary>
+    internal string LineText
+    {
+        get => _lineText;
+        set
+        {
+            if (_lineText == value)
+                return;
+            var wasTyped = IsLineTyped;
+            _lineText = value;
+            if (wasTyped != IsLineTyped)
+                RaiseChanges();
+        }
+    }
+
+    private bool IsLineTyped => OpenLine is { } line && _lineText.ReplaceLineEndings("\n") != line.Text;
+
+    private bool IsChanged(CompareSide side) => Text is { } text && Document(text, side).IsModified ||
+        IsLineTyped && OpenLine!.Side == side || _entering.Contains(side);
+
+    /// <summary>Opens the caret's line to type in, with <paramref name="typed"/> at its end, or says why that side takes no
+    /// typing.</summary>
+    internal void BeginEdit(string? typed = null)
+    {
+        if (OpenLine is not null || ReadCaretLine() is not { } line)
+            return;
+        _lineText = line.Text + typed;
+        OpenLine = line;
+        Raise(nameof(OpenLine));
+        RaiseChanges();
+    }
+
+    /// <summary>Closes the open line and puts its text in its row. Does nothing while no line is open.</summary>
+    internal async Task EnterLineAsync()
+    {
+        if (OpenLine is not { } line)
+            return;
+        var text = _lineText;
+        // Until the row has the text, the side still counts as changed, so Save does not go off under the pointer.
+        var isTyped = IsLineTyped;
+        if (isTyped)
+            _entering.Add(line.Side);
+        CloseLine();
+        if (!isTyped)
+            return;
+        try
+        {
+            await CommitEditAsync(line, text);
+        }
+        finally
+        {
+            _entering.Remove(line.Side);
+            RaiseChanges();
+        }
+    }
+
+    /// <summary>Closes the open line without its text.</summary>
+    internal void DropLine()
+    {
+        if (OpenLine is not null)
+            CloseLine();
+    }
+
+    private void CloseLine()
+    {
+        OpenLine = null;
+        Raise(nameof(OpenLine));
+        RaiseChanges();
+    }
+
+    private CompareRowEdit? ReadCaretLine()
     {
         if (!IsShown)
             return null;
@@ -743,7 +818,7 @@ public sealed class CompareDocument : INotifyPropertyChanged
     }
 
     /// <summary>Puts the typed text in the row; the engine aligns the rows again on a worker.</summary>
-    internal async Task CommitEditAsync(CompareRowEdit edit, string text)
+    private async Task CommitEditAsync(CompareRowEdit edit, string text)
     {
         text = text.ReplaceLineEndings("\n");
         if (text == edit.Text || _session is not { } session || _isClosed)
@@ -805,12 +880,15 @@ public sealed class CompareDocument : INotifyPropertyChanged
 
     /// <summary>Ctrl+S: saves each side with unsaved changes to its own file.</summary>
     internal Task<CompareSaveResult> SaveChangesAsync() => SaveAsync(
-        IsLeftChanged ? new ComparisonSaveTarget.Original() : null,
-        IsRightChanged ? new ComparisonSaveTarget.Original() : null);
+        Text?.Left.IsModified == true ? new ComparisonSaveTarget.Original() : null,
+        Text?.Right.IsModified == true ? new ComparisonSaveTarget.Original() : null);
 
-    /// <summary>Whether a side has unsaved text once the edits and the save that run have ended.</summary>
-    internal Task<bool> HasUnsavedChangesAsync() =>
-        !_isClosed && _session is { } session ? session.CheckUnsavedChangesAsync() : Task.FromResult(false);
+    /// <summary>Whether a side has unsaved text once the open line is in its row and the edits and the save that run have ended.</summary>
+    internal async Task<bool> HasUnsavedChangesAsync()
+    {
+        await EnterLineAsync();
+        return !_isClosed && _session is { } session && await session.CheckUnsavedChangesAsync();
+    }
 
     internal string PathOf(CompareSide side) => side == CompareSide.Left ? LeftPath : RightPath;
 
@@ -1142,6 +1220,8 @@ public sealed class CompareDocument : INotifyPropertyChanged
             _shownResult = result;
             _pageRows = read.Rows;
             _pageLines = read.Lines;
+            // Rows that move under an open line would put its text in another row.
+            _ = Work.ObserveAsync(EnterLineAsync());
             Page = read.Page with { Top = _top };
             Raise(nameof(Page));
             Raise(nameof(CaretPageRow));
@@ -1270,13 +1350,10 @@ public sealed class CompareDocument : INotifyPropertyChanged
             _pair = new(text.Left.Path, text.Right.Path);
         foreach (var name in new[]
                  {
-                     nameof(LeftPath), nameof(RightPath), nameof(Title), nameof(IsLeftChanged), nameof(IsRightChanged),
-                     nameof(HasChanges), nameof(IsSaving), nameof(CanSave), nameof(CanSaveLeft), nameof(CanSaveRight),
-                     nameof(CanUndo), nameof(CanRedo), nameof(CanChangeComparison), nameof(CanUseTextOptions), nameof(CanChooseHex),
-                     nameof(CanChooseEncoding), nameof(Summary),
+                     nameof(LeftPath), nameof(RightPath), nameof(IsSaving), nameof(CanUndo), nameof(CanRedo), nameof(Summary),
                  })
             Raise(name);
-        RefreshCommands();
+        RaiseChanges();
         if (!ReferenceEquals(_session!.Result, _shownResult))
         {
             _found = null;
@@ -1284,6 +1361,19 @@ public sealed class CompareDocument : INotifyPropertyChanged
             ClearResync.Refresh();
             ShowPage();
         }
+    }
+
+    /// <summary>Raises what depends on whether a side has unsaved changes.</summary>
+    private void RaiseChanges()
+    {
+        foreach (var name in new[]
+                 {
+                     nameof(Title), nameof(IsLeftChanged), nameof(IsRightChanged), nameof(HasChanges), nameof(CanSave),
+                     nameof(CanSaveLeft), nameof(CanSaveRight), nameof(CanChangeComparison), nameof(CanUseTextOptions),
+                     nameof(CanChooseHex), nameof(CanChooseEncoding),
+                 })
+            Raise(name);
+        RefreshCommands();
     }
 
     private void DetachSession()
@@ -1311,7 +1401,10 @@ public sealed class CompareDocument : INotifyPropertyChanged
     {
         State = state;
         if (state != CompareState.Shown)
+        {
+            _ = Work.ObserveAsync(EnterLineAsync());
             Page = ComparePage.Empty;
+        }
         foreach (var name in new[]
                  {
                      nameof(IsShown), nameof(EmptyTitle), nameof(EmptyDetail), nameof(CanRetry), nameof(Summary),

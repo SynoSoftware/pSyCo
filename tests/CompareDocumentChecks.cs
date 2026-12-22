@@ -36,6 +36,7 @@ static class CompareDocumentChecks
             Check(!compare.IsShown && compare.Summary.Length == 0, "A closed Compare still showed its comparison.");
 
             await CheckChangesAsync(folder.FullName, token);
+            await CheckOpenLineAsync(folder.FullName, token);
             await CheckResyncAsync(folder.FullName, token);
             CheckChoicesKept();
         }
@@ -88,6 +89,61 @@ static class CompareDocumentChecks
             Check(changed.ChangedOnDisk is [Syno.Files.CompareSide.Right] && compare.IsRightChanged &&
                   await File.ReadAllTextAsync(right, token) == "written by another program",
                 "A save wrote over a file that another program changed, instead of asking.");
+
+            var choice = SaveChoice.Cancel;
+            var questions = 0;
+            var copy = Path.Combine(folder, "edit-copy.txt");
+            var saves = new CompareSaves(compare, new(_ =>
+            {
+                questions++;
+                return Task.FromResult(choice);
+            }, path => Task.FromResult(path == right), _ => Task.FromResult<string?>(copy)));
+            Check(!await saves.SettleAsync().WaitAsync(token) && questions == 1 && compare.IsRightChanged,
+                "Cancel in the question before the close let the window close, or lost the changes.");
+            choice = SaveChoice.Save;
+            Check(await saves.SettleAsync().WaitAsync(token) && questions == 2 && !compare.IsRightChanged &&
+                  await File.ReadAllTextAsync(right, token) == "written by another program" &&
+                  await File.ReadAllTextAsync(copy, token) == "one\r\ntwo\r\nthree\r\n",
+                "Save before the close did not put the changes in the file the person chose, or wrote over another program's text.");
+        }
+        finally
+        {
+            await compare.CloseAsync().WaitAsync(token);
+        }
+    }
+
+    /// <summary>The line that is still being typed counts as an unsaved change, so Save is on and Exit asks about it.</summary>
+    private static async Task CheckOpenLineAsync(string folder, CancellationToken token)
+    {
+        var left = Path.Combine(folder, "type-left.txt");
+        var right = Path.Combine(folder, "type-right.txt");
+        await File.WriteAllTextAsync(left, "one\r\ntwo\r\nthree\r\n", token);
+        await File.WriteAllTextAsync(right, "one\r\nsecond\r\nthree\r\n", token);
+
+        var compare = new CompareDocument(new(left, right));
+        try
+        {
+            compare.Resize(10);
+            await compare.OpenAsync().WaitAsync(token);
+            await WaitUntilAsync(() => compare.Page.Left.Contains("two", StringComparison.Ordinal), token);
+            compare.IsEditing = true;
+            compare.FocusSide(Syno.Files.CompareSide.Left);
+            compare.BeginEdit();
+            Check(compare.OpenLine is { Text: "two" } && !compare.CanSave, "An open line without a change turned Save on.");
+
+            compare.LineText = "typed";
+            Check(compare.CanSave && compare.CanSaveLeft && !compare.CanSaveRight && compare.Title.StartsWith('*'),
+                "A line that is being typed did not count as an unsaved change of its side.");
+            compare.DropLine();
+            Check(compare.OpenLine is null && !compare.CanSave && !await compare.HasUnsavedChangesAsync().WaitAsync(token),
+                "A line dropped with Esc still counted as a change.");
+
+            compare.BeginEdit();
+            compare.LineText = "typed";
+            Check(await compare.HasUnsavedChangesAsync().WaitAsync(token) && compare.OpenLine is null && compare.CanSaveLeft,
+                "The question before Exit did not see the line that was still being typed.");
+            Check((await compare.SaveChangesAsync().WaitAsync(token)).IsSaved &&
+                  await File.ReadAllTextAsync(left, token) == "one\r\ntyped\r\nthree\r\n", "Save did not write the typed line.");
         }
         finally
         {

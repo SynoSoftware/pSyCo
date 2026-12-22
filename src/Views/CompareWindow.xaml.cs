@@ -42,11 +42,12 @@ public sealed partial class CompareWindow : Window
     private readonly Rectangle _rightCaret = NewCaret();
     private readonly MenuFlyoutItem _resyncItem = new();
     private readonly MenuFlyoutItem _clearResyncItem = new();
-    private (CompareRowEdit Edit, TextBox Box)? _editor;
+    // The box over the row of the model's open line; null while no line is open.
+    private TextBox? _lineBox;
     private double _lineHeight;
     private int _wheel;
     private bool _activatesMain = true;
-    private bool _isAskingClose;
+    private readonly CompareSaves _saves;
     private bool _mayClose;
     private bool _isClosed;
 
@@ -57,6 +58,7 @@ public sealed partial class CompareWindow : Window
         InitializeComponent();
         Title = Model.Title;
         _dialogs = new Dialogs(Root);
+        _saves = new CompareSaves(Model, new(_dialogs.AskSaveChangesAsync, _dialogs.AskSaveChangedFileAsync, PickSaveFileAsync));
         // The caret's outline draws under the text, above the bands of the rows that differ.
         LeftSide.Children.Insert(1, _leftCaret);
         RightSide.Children.Insert(1, _rightCaret);
@@ -84,7 +86,7 @@ public sealed partial class CompareWindow : Window
             document.ContextFlyout = sideMenu;
             document.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             document.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => OnPressed(side, args)), true);
-            document.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, _) => BeginEdit()), true);
+            document.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, _) => Model.BeginEdit()), true);
             document.GotFocus += (_, _) => Model.FocusSide(side);
             document.CharacterReceived += OnCharacterReceived;
         }
@@ -93,11 +95,11 @@ public sealed partial class CompareWindow : Window
         AddKey(VirtualKey.Up, VirtualKeyModifiers.Menu, () => Model.Previous.Execute(null));
         AddKey(VirtualKey.Left, VirtualKeyModifiers.Menu, () => Copy(CompareSide.Right));
         AddKey(VirtualKey.Right, VirtualKeyModifiers.Menu, () => Copy(CompareSide.Left));
-        SaveChangesItem.Click += (_, _) => _ = Work.ObserveAsync(SaveChangesAsync());
-        SaveLeftItem.Click += (_, _) => _ = Work.ObserveAsync(SaveSideAsync(CompareSide.Left));
-        SaveRightItem.Click += (_, _) => _ = Work.ObserveAsync(SaveSideAsync(CompareSide.Right));
-        SaveLeftAsItem.Click += (_, _) => _ = Work.ObserveAsync(SaveSideAsAsync(CompareSide.Left));
-        SaveRightAsItem.Click += (_, _) => _ = Work.ObserveAsync(SaveSideAsAsync(CompareSide.Right));
+        SaveChangesItem.Click += (_, _) => _ = Work.ObserveAsync(_saves.SaveAsync());
+        SaveLeftItem.Click += (_, _) => _ = Work.ObserveAsync(_saves.SaveSideAsync(CompareSide.Left));
+        SaveRightItem.Click += (_, _) => _ = Work.ObserveAsync(_saves.SaveSideAsync(CompareSide.Right));
+        SaveLeftAsItem.Click += (_, _) => _ = Work.ObserveAsync(_saves.SaveSideAsAsync(CompareSide.Left));
+        SaveRightAsItem.Click += (_, _) => _ = Work.ObserveAsync(_saves.SaveSideAsAsync(CompareSide.Right));
         FindButton.Click += (_, _) => ShowFind();
         FindNextButton.Click += (_, _) => Find(forward: true);
         FindPreviousButton.Click += (_, _) => Find(forward: false);
@@ -140,8 +142,8 @@ public sealed partial class CompareWindow : Window
         foreach (var (item, _, encoding) in _encodingItems)
             item.Text = ViewerWindow.EncodingText(encoding);
         ShowEncodings();
-        if (_editor is { } open)
-            NameEditor(open.Edit.Side, open.Box);
+        if (_lineBox is { } box && Model.OpenLine is { } line)
+            NameLineBox(line.Side, box);
         Model.RefreshText();
     }
 
@@ -193,7 +195,7 @@ public sealed partial class CompareWindow : Window
             if (window._isClosed || !await window.Model.HasUnsavedChangesAsync())
                 continue;
             window.Activate();
-            if (!await window.SettleChangesAsync())
+            if (!await window._saves.SettleAsync())
                 return false;
         }
         return true;
@@ -248,9 +250,10 @@ public sealed partial class CompareWindow : Window
         switch (args.PropertyName)
         {
             case nameof(CompareDocument.Page):
-                // Rows that move under an open line would put the typed text in another row.
-                EndEdit(commit: true);
                 RenderPage();
+                break;
+            case nameof(CompareDocument.OpenLine):
+                ShowLineBox();
                 break;
             case nameof(CompareDocument.CaretPageRow):
             case nameof(CompareDocument.CaretSide):
@@ -414,7 +417,7 @@ public sealed partial class CompareWindow : Window
 
     private void Copy(CompareSide source)
     {
-        EndEdit(commit: true);
+        EnterLine();
         Model.Copy(source);
     }
 
@@ -426,7 +429,7 @@ public sealed partial class CompareWindow : Window
             return;
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot);
         var inFind = ReferenceEquals(focused, FindBox);
-        var inEditor = _editor is { } open && ReferenceEquals(focused, open.Box);
+        var inEditor = _lineBox is { } box && ReferenceEquals(focused, box);
         var side = ReferenceEquals(focused, LeftDocument) ? CompareSide.Left
             : ReferenceEquals(focused, RightDocument) ? CompareSide.Right : (CompareSide?)null;
         var control = IsDown(VirtualKey.Control);
@@ -439,7 +442,7 @@ public sealed partial class CompareWindow : Window
             // A held Esc closes one Compare window, not the ones behind it.
             case VirtualKey.Escape when !repeat:
                 if (inEditor)
-                    EndEdit(commit: false);
+                    Model.DropLine();
                 else if (inFind)
                     HideFind();
                 else
@@ -448,7 +451,7 @@ public sealed partial class CompareWindow : Window
             case VirtualKey.Escape:
                 return;
             case VirtualKey.Enter when inEditor && !shift:
-                EndEdit(commit: true);
+                EnterLine();
                 return;
             case VirtualKey.Enter when inFind:
                 Find(forward: !shift);
@@ -461,10 +464,10 @@ public sealed partial class CompareWindow : Window
                 ShowFind();
                 return;
             case VirtualKey.S when control && !shift:
-                _ = Work.ObserveAsync(SaveChangesAsync());
+                _ = Work.ObserveAsync(_saves.SaveAsync());
                 return;
             case VirtualKey.F6 when !control && !shift:
-                EndEdit(commit: true);
+                EnterLine();
                 Model.ToggleEditing();
                 return;
             case VirtualKey.U when control && !shift && !inEditor && !inFind:
@@ -508,7 +511,7 @@ public sealed partial class CompareWindow : Window
             case VirtualKey.Enter:
             case VirtualKey.F2:
                 Model.FocusSide(side);
-                BeginEdit();
+                Model.BeginEdit();
                 return true;
             default:
                 return false;
@@ -518,12 +521,12 @@ public sealed partial class CompareWindow : Window
     // Typing in a side in edit mode opens its caret's line with the typed character at its end.
     private void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
     {
-        if (_editor is not null || char.IsControl(args.Character) || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu))
+        if (Model.OpenLine is not null || char.IsControl(args.Character) || IsDown(VirtualKey.Control) || IsDown(VirtualKey.Menu))
             return;
         if (!Model.IsEditing && !Model.IsHex)
             return;
         args.Handled = true;
-        BeginEdit(args.Character.ToString());
+        Model.BeginEdit(args.Character.ToString());
     }
 
     private void OnPressed(CompareSide side, PointerRoutedEventArgs args)
@@ -537,15 +540,17 @@ public sealed partial class CompareWindow : Window
         (side == CompareSide.Left ? LeftDocument : RightDocument).Focus(FocusState.Pointer);
     }
 
-    /// <summary>Opens the caret's line in a box over its row; Enter puts the text in, Shift+Enter starts a new line.</summary>
-    private void BeginEdit(string? typed = null)
+    /// <summary>Shows the model's open line in a box over its row, or takes the box away once no line is open. Enter puts the
+    /// text in, Shift+Enter starts a new line.</summary>
+    private void ShowLineBox()
     {
-        if (_editor is not null || Model.BeginEdit() is not { } edit)
+        RemoveLineBox();
+        if (Model.OpenLine is not { } edit)
             return;
         var page = edit.Side == CompareSide.Left ? LeftPage : RightPage;
         var box = new TextBox
         {
-            Text = edit.Text + typed,
+            Text = Model.LineText,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
             IsSpellCheckEnabled = false,
@@ -554,15 +559,17 @@ public sealed partial class CompareWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(4, Math.Max(0, LeftDocument.Padding.Top + edit.PageRow * _lineHeight - 6), 4, 0),
         };
-        NameEditor(edit.Side, box);
-        box.LostFocus += (_, _) => EndEdit(commit: true);
+        NameLineBox(edit.Side, box);
+        // TextChanged comes later than the key, so Enter could put in a text without the last character.
+        box.TextChanging += (_, _) => Model.LineText = box.Text;
+        box.LostFocus += (_, _) => EnterLine();
         (edit.Side == CompareSide.Left ? LeftSide : RightSide).Children.Add(box);
-        _editor = (edit, box);
+        _lineBox = box;
         box.Focus(FocusState.Programmatic);
         box.Select(box.Text.Length, 0);
     }
 
-    private static void NameEditor(CompareSide side, TextBox box)
+    private static void NameLineBox(CompareSide side, TextBox box)
     {
         AutomationProperties.SetName(box, side == CompareSide.Left
             ? Strings.Get("compare", "line_left")
@@ -570,32 +577,30 @@ public sealed partial class CompareWindow : Window
         ToolTipService.SetToolTip(box, Strings.Get("compare", "line_tip"));
     }
 
-    private void EndEdit(bool commit)
+    private void EnterLine() => _ = Work.ObserveAsync(Model.EnterLineAsync());
+
+    private void RemoveLineBox()
     {
-        if (_editor is not { } open)
+        if (_lineBox is not { } box)
             return;
-        var (edit, box) = open;
-        _editor = null;
-        var document = edit.Side == CompareSide.Left ? LeftDocument : RightDocument;
+        _lineBox = null;
+        var isLeft = LeftSide.Children.Contains(box);
         // Focus moves first, because Windows drops the focus of a control that leaves the tree.
         if (box.FocusState != FocusState.Unfocused)
-            document.Focus(FocusState.Programmatic);
-        (edit.Side == CompareSide.Left ? LeftSide : RightSide).Children.Remove(box);
-        if (commit)
-            _ = Work.ObserveAsync(Model.CommitEditAsync(edit, box.Text));
+            (isLeft ? LeftDocument : RightDocument).Focus(FocusState.Programmatic);
+        (isLeft ? LeftSide : RightSide).Children.Remove(box);
     }
 
     /// <summary>Waits for the line that was being typed, so Resync chooses a line of the text that then shows.</summary>
     private async Task ResyncAsync()
     {
-        EndEdit(commit: true);
         await Model.HasUnsavedChangesAsync();
         Model.Resync();
     }
 
     private void ShowFind()
     {
-        EndEdit(commit: true);
+        EnterLine();
         FindBar.Visibility = Visibility.Visible;
         FindBox.Focus(FocusState.Programmatic);
         FindBox.SelectAll();
@@ -619,53 +624,15 @@ public sealed partial class CompareWindow : Window
         (forward ? Model.FindNext : Model.FindPrevious).Execute(null);
     }
 
-    /// <summary>Ctrl+S: saves each changed side to its own file, once the edits typed before it are in.</summary>
-    private async Task<bool> SaveChangesAsync()
+    /// <summary>Asks where to save a side, starting next to its file; null when the person cancels.</summary>
+    private async Task<string?> PickSaveFileAsync(string path)
     {
-        EndEdit(commit: true);
-        await Model.HasUnsavedChangesAsync();
-        return await ResolveAsync(await Model.SaveChangesAsync());
-    }
-
-    private async Task<bool> SaveSideAsync(CompareSide side)
-    {
-        EndEdit(commit: true);
-        await Model.HasUnsavedChangesAsync();
-        var original = new ComparisonSaveTarget.Original();
-        return await ResolveAsync(await Model.SaveAsync(side == CompareSide.Left ? original : null,
-            side == CompareSide.Right ? original : null));
-    }
-
-    private async Task<bool> SaveSideAsAsync(CompareSide side)
-    {
-        EndEdit(commit: true);
-        var path = Model.PathOf(side);
         var picker = new FileSavePicker(AppWindow.Id)
         {
             SuggestedFileName = System.IO.Path.GetFileName(path),
             SuggestedFolder = System.IO.Path.GetDirectoryName(path) ?? string.Empty,
         };
-        var picked = await picker.PickSaveFileAsync();
-        if (picked is null || _isClosed)
-            return false;
-        await Model.HasUnsavedChangesAsync();
-        // The picker already asked whether to replace a file that has the chosen name.
-        var target = new ComparisonSaveTarget.NewFile(picked.Path) { ReplacesExisting = true };
-        return await ResolveAsync(await Model.SaveAsync(side == CompareSide.Left ? target : null,
-            side == CompareSide.Right ? target : null));
-    }
-
-    /// <summary>
-    /// A side that another program changed after Compare read it is never written over; the person chooses
-    /// whether its changes go to another file.
-    /// </summary>
-    /// <returns>Whether every requested side ended saved.</returns>
-    private async Task<bool> ResolveAsync(CompareSaveResult result)
-    {
-        var saved = result.IsSaved;
-        foreach (var side in result.ChangedOnDisk)
-            saved &= !_isClosed && await _dialogs.AskSaveChangedFileAsync(Model.PathOf(side)) && await SaveSideAsAsync(side);
-        return saved;
+        return (await picker.PickSaveFileAsync())?.Path;
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -678,43 +645,16 @@ public sealed partial class CompareWindow : Window
 
     private void RequestClose()
     {
-        if (!_isAskingClose && !_isClosed)
+        if (!_isClosed)
             _ = Work.ObserveAsync(CloseAfterQuestionAsync());
     }
 
     private async Task CloseAfterQuestionAsync()
     {
-        _isAskingClose = true;
-        bool settled;
-        try
-        {
-            settled = await SettleChangesAsync();
-        }
-        finally
-        {
-            _isAskingClose = false;
-        }
-        if (!settled || _isClosed)
+        if (!await _saves.SettleAsync() || _isClosed)
             return;
         _mayClose = true;
         Close();
-    }
-
-    /// <summary>
-    /// Asks once whether to save the unsaved changes: Save, Don't save or Cancel, with Cancel the default because
-    /// the person asked to close. True when the window may close.
-    /// </summary>
-    private async Task<bool> SettleChangesAsync()
-    {
-        EndEdit(commit: true);
-        if (!await Model.HasUnsavedChangesAsync())
-            return true;
-        return await _dialogs.AskSaveChangesAsync(Model.ChangedNames) switch
-        {
-            SaveChoice.Save => await SaveChangesAsync(),
-            SaveChoice.DontSave => true,
-            _ => false
-        };
     }
 
     private void OnScroll(object sender, ScrollEventArgs args)
