@@ -228,4 +228,23 @@ internal sealed partial class Dialogs
             ShowBlocker();
         }
     }
+
+    /// <summary>Asks before several existing files are overwritten. <paramref name="folder"/> is null when they are in several places.</summary>
+    internal async Task<bool> ConfirmReplaceAsync(int count, string? folder)
+    {
+        var dialog = new Dialog
+        {
+            Title = Strings.Format("problems", "replace_title", count),
+            Glyph = Segoe.ArrowLeftRight,
+            Content = Sentence(folder is null ? Strings.Get("problems", "replace_text_folders")
+                : Strings.Format("problems", "replace_text", folder)),
+            PrimaryButtonText = Strings.Get("operations", "replace"),
+            PrimaryGlyph = Segoe.ArrowLeftRight,
+            Destructive = true,
+            // Enter must not overwrite many files, so Cancel is the default.
+            Unasked = true,
+        };
+        AutomationProperties.SetAutomationId(dialog, "ReplaceDialog");
+        return await ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
 }

@@ -362,6 +362,16 @@ public sealed partial class Dialog : ContentDialog
     // only in its theme dictionaries, so it is repeated here.
     private const double StandardWidth = 548;
 
+    /// <summary>
+    /// Gives the focus to the Cancel button, for content that is about to hide
+    /// or disable the control that has it.
+    /// </summary>
+    public void FocusClose()
+    {
+        if (GetTemplateChild("CloseButton") is Button close)
+            close.Focus(FocusState.Programmatic);
+    }
+
     // In a window narrower than the standard width, the dialog leaves the
     // page's 24 margin at each side instead of being cut.
     private void FitWidth()

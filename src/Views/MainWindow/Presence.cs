@@ -25,7 +25,7 @@ public sealed partial class MainWindow
             GlobalShortcut.ShowCommander => CommandId.ShowCommander,
             _ => CommandId.ShowSearch
         }));
-        _status.WorkChanged += (unfinished, status) => _notificationIcon.SetTip(NotificationTip.For(unfinished, status));
+        _statusBar.WorkChanged += (unfinished, status) => _notificationIcon.SetTip(NotificationTip.For(unfinished, status));
     }
 
     /// <summary>Gives the presence settings to their owners: the notification icon and the shortcuts.</summary>

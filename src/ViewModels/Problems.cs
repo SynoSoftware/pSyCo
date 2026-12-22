@@ -1,0 +1,366 @@
+using System.Collections.Immutable;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using Syno.Files;
+
+namespace Syno.SyCo.ViewModels;
+
+/// <summary>
+/// Every file that the window's Copies, Moves and Unpacks did not do, and the person's answers to them. It follows the
+/// operations as long as the window lives, so the status bar and the Problems page agree. The UI thread owns it.
+/// </summary>
+internal sealed class Problems
+{
+    private readonly Operations _operations;
+    private readonly Dictionary<ProblemKey, Problem> _left = [];
+    private readonly Dictionary<ProblemKey, Settled> _settled = [];
+    private readonly Dictionary<OperationActivity, Run> _runs = [];
+    private long _order;
+
+    internal Problems(Operations operations)
+    {
+        _operations = operations;
+        operations.Items.CollectionChanged += OnItemsChanged;
+    }
+
+    /// <summary>The problems that wait for an answer or for the result of one.</summary>
+    internal IReadOnlyCollection<Problem> Left => _left.Values;
+
+    /// <summary>The problems that went away since the first of them came. A file that fails again leaves it.</summary>
+    internal IReadOnlyCollection<Settled> Settled => _settled.Values;
+
+    /// <summary>A Copy, Move or Unpack that failed before it reached every file, such as one that filled its destination. The
+    /// files it did not reach are no problems here, because nobody knows them. While problems are counted, only their own
+    /// operations matter.</summary>
+    internal OperationActivity? Unfinished => _runs.Values.FirstOrDefault(run => !run.IsCleared &&
+        (run.HasProblems || _left.Count == 0 && _settled.Count == 0) && run.Activity is TransferActivity
+            { Kind: FileOperationKind.Copy or FileOperationKind.Move } or ExtractActivity &&
+        run.Activity is { HasEnded: true, State: OperationState.Failed })?.Activity;
+
+    /// <summary>Whether a file was left out that the person did not skip, because its operation ended before the answer.</summary>
+    internal bool HasUnanswered => _settled.Values.Any(static settled => settled is { IsSkipped: true, Problem.Pressed: not ProblemAnswer.Skip });
+
+    /// <summary>What the last Skip gave up and <see cref="UndoAsync"/> can bring back.</summary>
+    internal IReadOnlyList<Problem> LastSkipped { get; private set; } = [];
+
+    /// <summary>Raised when problems came, went or changed their state.</summary>
+    internal event Action? Changed;
+
+    /// <summary>Raised when an operation with problems did more items.</summary>
+    internal event Action? Progressed;
+
+    /// <summary>Raised once for an operation that the person started, when only its problems are left: it ended, or it did all
+    /// it can without an answer.</summary>
+    internal event Action? Remained;
+
+    /// <summary>What the operations with problems did: how many items, of how many, and where they put them.</summary>
+    internal ProblemTotals ReadTotals()
+    {
+        // A retry also counts the folders above its files, so its files are counted here, from what it settled.
+        long done = _settled.Values.Count(static settled => !settled.IsSkipped &&
+            (settled.Problem.Failure is not null || settled.Problem.Owner.Id != settled.Problem.Key.Origin));
+        ulong? total = 0;
+        var isMove = false;
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var run in _runs.Values.Where(static run => run is { HasProblems: true, IsCleared: false }))
+        {
+            done += run.Activity.ItemsDone;
+            total += (run.Activity as TransferActivity)?.Progress.Estimate?.Items;
+            isMove |= run.Activity.Kind == FileOperationKind.Move;
+            if (run.Activity.Destination is { } destination)
+                destinations.Add(destination);
+        }
+        return new(done, total >= (ulong)done ? total : null, isMove, [.. destinations]);
+    }
+
+    /// <summary>Carries out one answer for the problems it fits; the others stay as they are.</summary>
+    internal async Task AnswerAsync(ProblemAnswer answer, IEnumerable<Problem> problems)
+    {
+        var taken = problems.Where(problem => IsLeft(problem) && problem.Takes(answer)).ToArray();
+        if (taken.Length == 0)
+            return;
+        foreach (var problem in taken)
+        {
+            problem.Pressed = answer;
+            if (answer == ProblemAnswer.Skip)
+                Settle(problem, isSkipped: true);
+        }
+        if (answer == ProblemAnswer.Skip)
+            LastSkipped = [.. taken.Where(CanUndo)];
+        Changed?.Invoke();
+        await Task.WhenAll(taken.GroupBy(static problem => problem.Owner).Select(group => AnswerAsync(group.Key, answer, [.. group])));
+    }
+
+    /// <summary>Whether a skip of the problem can be taken back.</summary>
+    internal static bool CanUndo(Problem problem) => problem.Owner is TransferActivity { CanRetry: true };
+
+    /// <summary>Brings skipped problems back. A new run asks a skipped question again, because the first run has already left
+    /// the file out.</summary>
+    internal async Task UndoAsync(IEnumerable<Problem> skipped)
+    {
+        var back = skipped.Where(problem => CanUndo(problem) && _settled.TryGetValue(problem.Key, out var settled) &&
+            settled.IsSkipped && ReferenceEquals(settled.Problem, problem)).ToArray();
+        foreach (var problem in back)
+        {
+            _settled.Remove(problem.Key);
+            _left.Add(problem.Key, problem);
+            problem.Pressed = problem.Question is null ? null : ProblemAnswer.Retry;
+        }
+        LastSkipped = [];
+        Changed?.Invoke();
+        foreach (var group in back.Where(static problem => problem.Failure is not null).GroupBy(static problem => problem.Owner))
+            _operations.TakeBack((TransferActivity)group.Key, [.. group.Select(static problem => problem.Key.Source)]);
+        await Task.WhenAll(back.Where(static problem => problem.Question is not null).GroupBy(static problem => problem.Owner)
+            .Select(group => RetryAsync((TransferActivity)group.Key, [.. group])));
+    }
+
+    private async Task AnswerAsync(OperationActivity owner, ProblemAnswer answer, Problem[] problems)
+    {
+        var questions = problems.Where(static problem => problem.Question is not null)
+            .Select(static problem => problem.Question!.QuestionId).ToArray();
+        if (questions.Length != 0)
+        {
+            await owner.AnswerAsync(questions, answer switch
+            {
+                ProblemAnswer.Replace => TransferDecision.Replace,
+                ProblemAnswer.KeepBoth => TransferDecision.KeepBoth,
+                _ => TransferDecision.Skip
+            });
+        }
+
+        var failures = problems.Where(static problem => problem.Failure is not null).ToArray();
+        if (failures.Length == 0 || owner is not TransferActivity transfer)
+            return;
+        if (answer == ProblemAnswer.Skip)
+            _operations.GiveUp(transfer, failures.Select(static problem => problem.Key.Source).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        else
+            await RetryAsync(transfer, failures);
+    }
+
+    private async Task RetryAsync(TransferActivity owner, Problem[] problems)
+    {
+        TransferItem[] items = [.. problems.Select(static problem => problem.Failure?.Item ??
+            new TransferItem.Conflict(problem.Question!.Source, problem.Question.Destination, problem.Question.Reason))];
+        if (await _operations.RetryAsync(owner, items))
+            return;
+        foreach (var problem in problems.Where(IsLeft))
+        {
+            if (problem.Question is not null)
+                Settle(problem, isSkipped: true);
+            problem.Pressed = null;
+        }
+        Changed?.Invoke();
+    }
+
+    private bool IsLeft(Problem problem) => _left.TryGetValue(problem.Key, out var left) && ReferenceEquals(left, problem);
+
+    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs change)
+    {
+        foreach (OperationActivity added in change.NewItems ?? Array.Empty<OperationActivity>())
+            Follow(added);
+        foreach (OperationActivity removed in change.OldItems ?? Array.Empty<OperationActivity>())
+            Forget(removed);
+    }
+
+    private void Follow(OperationActivity activity)
+    {
+        var transfer = activity as TransferActivity;
+        var run = new Run(activity, transfer?.Earlier is { } earlier && _runs.TryGetValue(earlier, out var before) ? before.First : null);
+        _runs.Add(activity, run);
+        activity.PropertyChanged += OnActivityChanged;
+        foreach (var entry in transfer?.TakenOverEntries ?? [])
+        {
+            if (!_left.TryGetValue(new(entry, run.First.Activity.Id), out var problem))
+                continue;
+            // Unlock starts such a run too, and then nobody has pressed Retry.
+            problem.Pressed ??= ProblemAnswer.Retry;
+            run.TakenOver.Add(problem);
+        }
+        Read(run);
+        Changed?.Invoke();
+    }
+
+    // Clear took the operation and its report away, and its problems go with them.
+    private void Forget(OperationActivity activity)
+    {
+        activity.PropertyChanged -= OnActivityChanged;
+        // A retry that still works can give a file back, and a later retry of it must find the run the person started.
+        if (_runs[activity] is { First.HasProblems: true } run)
+            run.IsCleared = true;
+        else
+            _runs.Remove(activity);
+        foreach (var problem in _left.Values.Where(problem => ReferenceEquals(problem.Owner, activity) && problem.Pressed is null).ToArray())
+            _left.Remove(problem.Key);
+        foreach (var key in _settled.Keys.Where(key => key.Origin == activity.Id).ToArray())
+            _settled.Remove(key);
+        LastSkipped = [.. LastSkipped.Where(problem => _settled.ContainsKey(problem.Key))];
+        Changed?.Invoke();
+    }
+
+    private void OnActivityChanged(object? sender, PropertyChangedEventArgs change)
+    {
+        var activity = (OperationActivity)sender!;
+        if (!_runs.TryGetValue(activity, out var run))
+            return;
+        switch (change.PropertyName)
+        {
+            case nameof(TransferActivity.Failures):
+            case nameof(OperationActivity.Handled):
+            case nameof(OperationActivity.Questions):
+                if (Read(run))
+                    Changed?.Invoke();
+                AnnounceRemaining(run);
+                break;
+            case nameof(OperationActivity.Turn):
+                AnnounceRemaining(run);
+                break;
+            case nameof(TransferActivity.Progress):
+                if (run.HasProblems)
+                    Progressed?.Invoke();
+                break;
+            // An operation announces its action when it ends.
+            case nameof(OperationActivity.Action) when activity.HasEnded:
+                End(run);
+                break;
+        }
+    }
+
+    /// <summary>Reads the failures, the finished files and the questions that came since the last read.</summary>
+    private bool Read(Run run)
+    {
+        var hasChanged = false;
+        if (run.Activity is TransferActivity { Failures: var failures } transfer)
+        {
+            for (; run.FailuresRead < failures.Count; run.FailuresRead++)
+            {
+                var failure = failures[run.FailuresRead];
+                Add(run, new(transfer, run.First.Activity, failure) { Order = OrderOf(new(failure.Item.Source, run.First.Activity.Id)) });
+                hasChanged = true;
+            }
+        }
+
+        var handled = run.Activity.Handled;
+        for (; run.HandledRead < handled.Count; run.HandledRead++)
+        {
+            // After an Undo another run asks again, and then this run's news of the Skip settles nothing.
+            if (_left.TryGetValue(new(handled[run.HandledRead], run.First.Activity.Id), out var problem) && (run.TakenOver.Contains(problem) ||
+                ReferenceEquals(problem.Owner, run.Activity) && problem.Pressed is ProblemAnswer.Replace or ProblemAnswer.KeepBoth))
+            {
+                Settle(problem, isSkipped: false);
+                hasChanged = true;
+            }
+        }
+
+        var questions = run.Activity.Questions;
+        if (ReferenceEquals(questions, run.Questions))
+            return hasChanged;
+        foreach (var (id, question) in questions)
+        {
+            if (run.Questions.ContainsKey(id))
+                continue;
+            var problem = new Problem(run.Activity, run.First.Activity, question)
+            {
+                Order = OrderOf(new(question.Source, run.First.Activity.Id))
+            };
+            run.Asked.Add(problem);
+            Add(run, problem);
+            hasChanged = true;
+        }
+        run.Questions = questions;
+        return hasChanged;
+    }
+
+    private void Add(Run run, Problem problem)
+    {
+        // Once every earlier problem is settled, the problems of another operation start a new count.
+        if (_left.Count == 0 && !run.First.HasProblems)
+        {
+            _settled.Clear();
+            LastSkipped = [];
+            foreach (var other in _runs.Values.ToArray())
+            {
+                other.HasProblems = false;
+                if (other.IsCleared)
+                    _runs.Remove(other.Activity);
+            }
+        }
+        run.First.HasProblems = true;
+        problem.HasFailedAgain = problem.Failure is not null && Known(problem.Key) is { Failure: not null } before &&
+            !ReferenceEquals(before.Owner, problem.Owner);
+        _settled.Remove(problem.Key);
+        _left[problem.Key] = problem;
+    }
+
+    private long OrderOf(ProblemKey key) => Known(key)?.Order ?? ++_order;
+
+    private Problem? Known(ProblemKey key) => _left.TryGetValue(key, out var left) ? left
+        : _settled.TryGetValue(key, out var settled) ? settled.Problem : null;
+
+    private void Settle(Problem problem, bool isSkipped)
+    {
+        _left.Remove(problem.Key);
+        _settled[problem.Key] = new(problem, isSkipped);
+    }
+
+    private void End(Run run)
+    {
+        Read(run);
+        // What is left now, the run did not reach: it ended early, or the file or its folder can't be opened any more.
+        var givenBack = run.TakenOver.Where(IsLeft).ToArray();
+        foreach (var group in givenBack.GroupBy(static problem => problem.Owner))
+            _operations.TakeBack((TransferActivity)group.Key, [.. group.Select(static problem => problem.Key.Source)]);
+        foreach (var problem in givenBack.Concat(run.Asked.Where(asked => IsLeft(asked) &&
+            asked.Pressed != ProblemAnswer.Retry)).ToArray())
+        {
+            // No run takes an answer to this question any more, so its file counts as skipped, and Undo asks again.
+            if (problem.Question is not null)
+                Settle(problem, isSkipped: true);
+            else
+                problem.HasFailedAgain |= run.Activity.State != OperationState.Stopped;
+            problem.Pressed = null;
+        }
+        run.TakenOver.Clear();
+        run.Asked.Clear();
+        Changed?.Invoke();
+        AnnounceRemaining(run);
+    }
+
+    private void AnnounceRemaining(Run run)
+    {
+        if (run.HasAnnounced || !ReferenceEquals(run, run.First) ||
+            !(run.Activity.HasEnded || run.Activity.Turn is { Mode: TurnMode.SetAside, StalledTransfer: null }) ||
+            !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && problem.Pressed is null))
+            return;
+        run.HasAnnounced = true;
+        Remained?.Invoke();
+    }
+
+    /// <summary>What was read of one operation.</summary>
+    /// <param name="first">The run the person started, when this one does its entries again.</param>
+    private sealed class Run(OperationActivity activity, Run? first)
+    {
+        internal OperationActivity Activity { get; } = activity;
+        internal Run First => first ?? this;
+        internal int FailuresRead { get; set; }
+        internal int HandledRead { get; set; }
+        internal ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions { get; set; } =
+            ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
+        internal List<Problem> Asked { get; } = [];
+        internal HashSet<Problem> TakenOver { get; } = [];
+
+        /// <summary>Whether Clear took the operation away while problems of its count remain.</summary>
+        internal bool IsCleared { get; set; }
+
+        /// <summary>Whether the count of problems includes this run's. Only a <see cref="First"/> run says so.</summary>
+        internal bool HasProblems { get; set; }
+
+        /// <summary>Whether <see cref="Remained"/> was raised for the run.</summary>
+        internal bool HasAnnounced { get; set; }
+    }
+}
+
+/// <summary>A problem that went away: the person skipped the file, or it was done after all.</summary>
+internal readonly record struct Settled(Problem Problem, bool IsSkipped);
+
+/// <param name="Total">Null when an operation does not know how many items it has.</param>
+internal readonly record struct ProblemTotals(long Done, ulong? Total, bool IsMove, ImmutableArray<string> Destinations);

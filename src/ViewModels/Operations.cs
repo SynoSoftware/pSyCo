@@ -862,6 +862,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             Items.Add(activity);
             _queueObserver ??= Work.ObserveAsync(ObserveQueueAsync(session, token));
             await Task.WhenAll(PublishTakenAsync(), activity.ObserveAsync(token));
+            _ = Work.ObserveAsync(FindHoldersAsync(activity, session));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -1157,10 +1158,16 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
 
     private async Task ShutdownWhenOpenedAsync()
     {
+        var givenUp = _givenUp.ToArray();
         try
         {
             var opened = await opening.ConfigureAwait(false);
-            await Task.Run(opened.Operations.ShutdownAsync).ConfigureAwait(false);
+            await Task.Run(() =>
+            {
+                foreach (var (earlier, entries) in givenUp)
+                    earlier.Release(opened.Operations, entries);
+                return opened.Operations.ShutdownAsync();
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (opening.IsCanceled)
         {

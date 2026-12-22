@@ -166,7 +166,7 @@
             </Grid.BackgroundTransition>
             <ContentPresenter
               x:Name="Presenter"
-              HorizontalAlignment="Center"
+              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
               VerticalAlignment="Center"
               Content="{TemplateBinding Content}"
               ContentTemplate="{TemplateBinding ContentTemplate}"

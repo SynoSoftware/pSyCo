@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sketch: Unlock</title>
+<style>
+:root{font:14px/20px "Segoe UI Variable Text","Segoe UI",sans-serif;--desk:#e8edf2;--chrome:#f3f3f3;--surface:#fff;--ink:#1b1b1b;--muted:#5d5d5d;--edge:#d9d9d9;--accent:#005fb8;--cur:#e5f1fc;--warn:#9d5d00}
+*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--desk);color:var(--ink)}
+h1{font-size:20px;line-height:28px;margin:0 0 4px}h2{font-size:16px;line-height:22px;margin:32px 0 8px}h3{font-size:14px;margin:0 0 8px}p{margin:0 0 12px;max-width:900px}ol,ul{margin:12px 0 0;padding-left:24px}li{margin:6px 0;max-width:900px}
+.win{width:1128px;background:var(--chrome);border:1px solid var(--edge);border-radius:8px;box-shadow:0 12px 32px #0002;padding:8px}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}.path{height:32px;padding:6px 10px;background:var(--surface);border:1px solid var(--edge);border-radius:4px;margin-bottom:4px}
+.bars{display:grid;gap:4px}.when{color:var(--muted);margin:16px 0 4px}.bar{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;white-space:nowrap}.bar .msg{flex:1}
+table{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--surface)}.panels table{border:1px solid var(--edge)}
+th,td{height:32px;padding:0 8px;text-align:left;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}th{color:var(--muted);border-bottom:1px solid var(--edge)}tr.cur{background:var(--cur)}.r{text-align:right}
+.s{display:flex;align-items:center;gap:8px}.x{width:12px;height:12px;flex:none;color:var(--muted)}.v{margin-left:auto}
+.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.i.x,.i.v{width:12px;height:12px;color:var(--muted)}.warn{color:var(--warn)}.ok{color:#0f7b0f}
+.btn{height:32px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 12px;border:1px solid var(--edge);border-radius:4px;background:var(--surface);white-space:nowrap}.btn.go{background:var(--accent);border-color:var(--accent);color:#fff}.btn.off{color:#a0a0a0;background:#f7f7f7}.btn.only{border:0;background:none;padding:0;width:32px}
+.dlg{width:548px;flex:none;background:var(--surface);border:1px solid var(--edge);border-radius:8px;box-shadow:0 12px 32px #0003}
+.dlg .in{padding:16px}.dlg .t{display:flex;align-items:center;gap:8px;font-size:20px;line-height:28px;font-weight:600}.dlg .line{margin-top:8px;white-space:nowrap}
+.list{position:relative;height:194px;margin-top:12px;border:1px solid var(--edge);background:var(--surface)}.list .empty{position:absolute;inset:33px 0 0;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.end{display:flex;align-items:center;gap:8px;padding:16px;background:var(--chrome);border-top:1px solid var(--edge);border-radius:0 0 8px 8px}.end .fact{flex:1;color:var(--muted);white-space:nowrap}.end .btn{min-width:96px}
+.box{display:block;width:20px;height:20px;border:1px solid #8a8a8a;border-radius:4px;background:var(--surface);font-style:normal}.box.on{background:var(--accent);border-color:var(--accent);color:#fff;line-height:18px;text-align:center}
+.sub td{color:var(--muted)}.sub td:nth-child(2){padding-left:52px}
+.pair{display:flex;gap:32px;align-items:flex-start}
+.menu{width:260px;padding:4px;background:var(--surface);border:1px solid var(--edge);border-radius:8px;box-shadow:0 8px 16px #0002}.menu div{display:flex;align-items:center;gap:12px;height:32px;padding:0 12px;border-radius:4px;white-space:nowrap}.menu .cur{background:#f0f0f0}.dot{width:8px;height:8px;flex:none;border-radius:4px}.cur .dot{background:var(--ink)}
+.n{display:inline-block;flex:none;width:20px;height:20px;border-radius:10px;background:var(--accent);color:#fff;font-size:12px;line-height:20px;text-align:center;font-weight:400}
+.slot{width:20px;flex:none}.list .x{margin-right:-4px}.list th:nth-child(2){padding-left:52px}.list th:nth-child(4){padding-left:36px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="1.500"/><path d="M8 11V7.500a4 4 0 0 1 7.700-1.500"/></symbol>
+<symbol id="app" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1.500"/><path d="M3 9h18"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="run" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+<symbol id="warn" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17v.1"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6z"/></symbol>
+<symbol id="down" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4"/></symbol>
+<symbol id="move" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol><symbol id="ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/></symbol><symbol id="right" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4"/></symbol><symbol id="list" viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol></defs></svg>
+<h1>Unlock: finish a delete or move that a program stopped</h1>
+<p>The blue numbers are not part of the screen. Program icons are placeholders: the real dialog shows each program's own icon.</p>
+
+<h2>The usual case: one click, no dialog</h2>
+<div class="win"><div class="panels">
+<div><div class="path">C:\Projects</div><table><tr class="cur"><td>Quarterly report</td><td class="r">Today 14:02</td></tr><tr><td>Templates</td><td class="r">12/3/2026</td></tr></table></div>
+<div><div class="path">D:\Backup</div><table><tr><td>2025</td><td class="r">1/8/2026</td></tr><tr><td>Photos</td><td class="r">11/19/2026</td></tr></table></div></div>
+<div class="bar"><svg class="i warn"><use href="#warn"/></svg><span class="msg">Deleted 412 items · 3 are in use by PowerShell 7 and Adobe Acrobat <b class="n">1</b></span><b class="n">2</b><span class="btn" title="Free the last 3 items, then permanently delete them. Both programs keep running"><svg class="i "><use href="#trash"/></svg>Delete</span><span class="btn only" title="Hide this message"><svg class="i "><use href="#x"/></svg></span><span class="btn" title="Open the list of operations and reports"><svg class="i "><use href="#list"/></svg>Operations</span></div></div>
+<div class="when">After the click <b class="n">3</b></div>
+<div class="win"><div class="bar"><svg class="i ok"><use href="#ok"/></svg><span class="msg">Deleted 3 items</span><span class="btn only" title="Hide this message"><svg class="i "><use href="#x"/></svg></span><span class="btn" title="Open the list of operations and reports"><svg class="i "><use href="#list"/></svg>Operations</span></div></div>
+<ol><li><b>The message names the programs.</b> You see the reason without opening anything.</li>
+<li><b>The button says what it does.</b> It frees the 3 items and deletes them, as you confirmed before. There is no dialog only when the programs just read the items or stand in their folder. After a move, the button is Move.</li>
+<li><b>The same line shows the result.</b> Nothing opens and nothing moves.</li></ol>
+
+<h2>When you must decide: two clicks</h2>
+<div class="win"><div class="bar"><svg class="i warn"><use href="#warn"/></svg><span class="msg">Moved 1,834 items · 6 are in use by 5 programs</span><b class="n">4</b><span class="btn" title="Choose what happens to the programs, then move the last 6 items"><svg class="i "><use href="#move"/></svg>Move…</span><span class="btn only" title="Hide this message"><svg class="i "><use href="#x"/></svg></span><span class="btn" title="Open the list of operations and reports"><svg class="i "><use href="#list"/></svg>Operations</span></div></div>
+<div class="pair" style="margin-top:16px"><div class="dlg"><div class="in"><div class="t"><svg class="i "><use href="#unlock"/></svg>Unlock and move</div><div class="line">6 of 1,840 items are still in use. The others are moved.</div><div class="list"><table><colgroup><col style="width:30px"><col style="width:158px"><col style="width:138px"><col></colgroup><tr><th></th><th>Program</th><th>Items</th><th>What happens</th></tr><tr class="cur"><td><i class="box on">&#10003;</i></td><td><span class="s"><span class="x"></span><svg class="i "><use href="#app"/></svg>Notepad++</span></td><td>import.csv</td><td><span class="s"><span class="slot"></span>Closes, asks to save<svg class="i v"><use href="#down"/></svg></span></td></tr><tr><td><i class="box on">&#10003;</i></td><td><span class="s"><span class="x"></span><svg class="i "><use href="#app"/></svg>Adobe Acrobat</span></td><td>Supplier 2026.pdf</td><td><span class="s"><span class="slot"></span>Keeps running<svg class="i v"><use href="#down"/></svg></span></td></tr><tr><td><i class="box on">&#10003;</i></td><td><span class="s"><svg class="i x"><use href="#right"/></svg><svg class="i "><use href="#app"/></svg>Contoso Backup</span></td><td title="Open the row to see every item">Contracts +1</td><td><span class="s"><span class="slot"></span>Keeps running<svg class="i v"><use href="#down"/></svg></span></td></tr><tr><td><i class="box"></i></td><td><span class="s"><svg class="i x"><use href="#right"/></svg><svg class="i "><use href="#gear"/></svg>SQL Server<b class="n">5</b></span></td><td title="Open the row to see every item">Shop.mdf +1</td><td><span class="s"><svg class="i warn"><use href="#warn"/></svg>Must be stopped</span></td></tr><tr><td></td><td><span class="s"><span class="x"></span><svg class="i "><use href="#app"/></svg>Windows</span></td><td>Old PC.vhdx</td><td><span class="s"><svg class="i warn"><use href="#warn"/></svg>Eject it first<b class="n">6</b></span></td></tr></table></div></div><div class="end"><span class="fact">3 items stay <b class="n">7</b></span><span class="btn go" title="Free 3 items, then move them. Windows asks once for permission"><svg class="i "><use href="#shield"/></svg>Move</span><span class="btn " title="Leave the items and the programs as they are"><svg class="i "><use href="#x"/></svg>Cancel</span></div></div>
+<div><h3>The choices in “What happens” <b class="n">8</b></h3><div class="menu"><div class="cur"><span class="dot"></span>Unlock, it keeps running</div><div><span class="dot"></span>Close, it asks to save</div><div><span class="dot"></span>End, unsaved work is lost</div></div></div>
+</div>
+<ol start="4"><li><b>The three dots mean that a dialog opens,</b> as everywhere in Windows. It opens when a program can write to an item, when a service must stop, or when something can't be unlocked.</li>
+<li><b>What can lose work or stops a service starts unchecked.</b> You decide by checking it. Enter never does harm that you did not choose.</li>
+<li><b>What can't be unlocked says what to do.</b> Here the file is a disk that Windows has mounted.</li>
+<li><b>The result is known before the press.</b> The count changes at once when you check a program. The shield means that Windows asks for administrator permission.</li>
+<li><b>pSyCo proposes the gentlest safe way.</b> A program that can write to the item closes and asks to save. A program that only reads it keeps running. Another way is in the same cell.</li></ol>
+
+<h2>The other moments</h2>
+<div class="pair"><div><h3>After you pressed Cancel in Word's own question <b class="n">9</b></h3><div class="dlg"><div class="in"><div class="t"><svg class="i "><use href="#unlock"/></svg>Unlock and move</div><div class="line">2 of 1,840 items are still in use. The others are moved.</div><div class="list"><table><colgroup><col style="width:30px"><col style="width:158px"><col style="width:138px"><col></colgroup><tr><th></th><th>Program</th><th>Items</th><th>What happens</th></tr><tr class="cur"><td><i class="box on">&#10003;</i></td><td><span class="s"><svg class="i x"><use href="#down"/></svg><svg class="i "><use href="#app"/></svg>Microsoft Word</span></td><td title="Open the row to see every item">Report.docx +1</td><td><span class="s"><svg class="i warn"><use href="#warn"/></svg>Still open<svg class="i v"><use href="#down"/></svg></span></td></tr><tr class="sub"><td></td><td colspan="2">Quarterly report\Report.docx</td><td></td></tr><tr class="sub"><td></td><td colspan="2">Quarterly report\~$Report.docx</td><td></td></tr></table></div></div><div class="end"><span class="fact"></span><span class="btn go" title="Ask Word again, then move the 2 items"><svg class="i "><use href="#move"/></svg>Move</span><span class="btn " title="Leave the items and the programs as they are"><svg class="i "><use href="#x"/></svg>Cancel</span></div></div></div>
+<div><h3>For selected items that nothing uses <b class="n">10</b></h3><div class="dlg"><div class="in"><div class="t"><svg class="i "><use href="#unlock"/></svg>Unlock</div><div class="line">No program uses “Budget.xlsx”.</div></div><div class="end"><span class="fact"></span><span class="btn"><svg class="i "><use href="#x"/></svg>Close</span></div></div></div></div>
+<ol start="9"><li><b>Nothing else is closed after your Cancel.</b> The row says what happened, and Move tries again. An open row shows its items with their folders.</li>
+<li><b>Unlock… also works on any selection,</b> from the File menu and with Ctrl+Shift+U. It always shows the list first, and nothing is deleted or moved.</li></ol>
+
+<h2>Rules it keeps</h2>
+<ul><li><b>Nothing opens by itself.</b></li>
+<li><b>No check per file before a delete or move.</b> After one fails, pSyCo asks gozler's service one question about all the items, in the background.</li>
+<li><b>The button appears when the answer is there,</b> so its word never changes under your pointer. Until then the message says “3 are in use”.</li>
+<li><b>If the service can't answer,</b> the button has the three dots, and the dialog shows what pSyCo could find itself.</li>
+<li><b>The offer is not lost</b> when another operation takes over the status bar. The report on the Operations page has the same button.</li></ul>
+</body></html>

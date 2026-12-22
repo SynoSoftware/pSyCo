@@ -21,7 +21,8 @@ _Avoid_: Commander mode
 
 **Secondary page**:
 A page opened from another page, with a Back arrow that returns to it: the
-Search page, the Multi-Rename page, the File operations page and Settings.
+Search page, the Multi-Rename page, the File operations page, the Problems page
+and Settings.
 _Avoid_: Peer page, dialog
 
 **Search page**:
@@ -33,6 +34,17 @@ _Avoid_: Search mode, Find Files
 The secondary page that lists every operation for inspection, reordering and
 scheduling.
 _Avoid_: Transfer manager, operations window, File transfers pane
+
+**Problems page**:
+The secondary page where the person settles the problems of every Copy, Move
+and Unpack, by reason or by folder.
+_Avoid_: Error list, conflict window
+
+**Problem**:
+A file or folder that a Copy or Move could not do, or whose name is taken at the
+destination of a Copy, Move or Unpack, so that it waits for an answer. What an
+Unpack could not do is only in its report.
+_Avoid_: Conflict, error
 
 **Viewer**:
 A separate window that shows a file as text or hex. From a captured set of
@@ -172,6 +184,17 @@ _Avoid_: Drive, root (when a link leads elsewhere)
 **Report**:
 What an operation actually did: done, skipped and failed items, and why.
 _Avoid_: Log, result
+
+**Item in use**:
+A file or folder that a Delete or Move could not finish with, because a
+program has it open, runs from it or stands in it.
+_Avoid_: Locked file, blocked file
+
+**Unlock**:
+Freeing items in use from the programs that use them. After a Delete or Move
+the button that finishes the operation does it. The Unlock command does it for
+selected items and changes nothing else.
+_Avoid_: Force delete, kill
 
 **Recovery**:
 Continuing an interrupted operation after verifying what it already did.

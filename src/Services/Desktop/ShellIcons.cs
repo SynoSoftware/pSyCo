@@ -112,6 +112,7 @@ internal static class ShellIcons
                 FileKind.Folder => StockIndex(StockFolder),
                 FileKind.OpenFolder => StockIndex(StockFolderOpen),
                 FileKind.NoExtension => StockIndex(StockNoAssociation),
+                FileKind.Program => ProgramIndex(type.Program) ?? ExtensionIndex(".exe"),
                 _ => ExtensionIndex(type.Extension)
             };
             if (index is not { } found)
@@ -170,6 +171,13 @@ internal static class ShellIcons
         var info = new ShellFileInfo();
         return SHGetFileInfoW("file" + extension, FileAttributeNormal, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(),
             InfoSystemIconIndex | InfoUseFileAttributes) != 0 ? info.Icon : null;
+    }
+
+    /// <summary>The icon inside the program's file.</summary>
+    private static int? ProgramIndex(string path)
+    {
+        var info = new ShellFileInfo();
+        return SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), InfoSystemIconIndex) != 0 ? info.Icon : null;
     }
 
     private static int? StockIndex(uint stock)

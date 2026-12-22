@@ -159,6 +159,9 @@ internal sealed record CommandActions
     /// <summary>Asks how the marked entries' attributes and date change, then starts the change.</summary>
     internal Func<Tab, Task>? ChangeAttributes { get; init; }
 
+    /// <summary>Lists the programs that use the marked entries and frees the ones the person chooses.</summary>
+    internal Func<Tab, Task>? Unlock { get; init; }
+
     /// <summary>Asks how to write the checksums of the marked entries, then starts the Create.</summary>
     internal Func<Tab, Task>? CreateChecksums { get; init; }
 
@@ -611,6 +614,13 @@ public sealed class CommandTable
             : new Command(CommandId.ChangeAttributes, () => _ = Work.ObserveAsync(requestAttributes(commander.ActiveTab)), HasTargets);
         if (changeAttributes is not null)
             onTargets.Add(changeAttributes);
+        var unlock = actions.Unlock is not { } requestUnlock ? null
+            : new Command(CommandId.Unlock, () => _ = Work.ObserveAsync(requestUnlock(commander.ActiveTab)), HasTargets)
+            {
+                DefaultShortcuts = [new(VirtualKey.U, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift)],
+            };
+        if (unlock is not null)
+            onTargets.Add(unlock);
         // No default keys: Total Commander gives Create Checksum Files and Verify Checksums none.
         Command[] checksums =
         [
@@ -886,6 +896,7 @@ public sealed class CommandTable
                 RunsInEditor = true,
             },
             new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
+            new(CommandId.ShowProblems, () => window.Show(PageId.Problems), () => window.Page != PageId.Problems),
             new(CommandId.ShowSettings, () => window.Show(PageId.Settings), () => window.Page != PageId.Settings)
             {
                 // Ctrl+comma opens the settings of most Windows programs: VK_OEM_COMMA.
@@ -916,6 +927,7 @@ public sealed class CommandTable
             .. (newFile is null ? Array.Empty<Command>() : new[] { newFile }),
             .. (delete is null ? Array.Empty<Command>() : new[] { delete }),
             .. (changeAttributes is null ? Array.Empty<Command>() : new[] { changeAttributes }),
+            .. (unlock is null ? Array.Empty<Command>() : new[] { unlock }),
             .. checksums,
             .. clipboard,
             .. listing,

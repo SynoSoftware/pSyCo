@@ -449,7 +449,7 @@ Implementation may refine planned type names under the
 **Owner rulings, 2026-11-01:** one main window shows one page at a time
 ([ADR 0002](adr/0002-one-window-of-pages.md)). The Commander page is home.
 The Search page (`Alt+F7`), the Multi-Rename page (`Ctrl+M`), the File
-operations page and Settings are secondary pages. Viewer and Compare by
+operations page, the Problems page and Settings are secondary pages. Viewer and Compare by
 content windows have their own document lifetime. F4 starts the external
 editor. The window always opens on the Commander page.
 
@@ -595,7 +595,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `App` | Startup, single-instance handoff, creation and closing of the engine session, and the main window. |
 | `Shell.MainWindow` | Chrome, the page views, dialogs, focus movement between regions, splitter mechanics and the order of the Close and Exit steps. |
 | `ViewModels.MainViewModel` | The shown page, its navigation history and the active list: the active panel's tab on the Commander page, or the results on the Search page. Also the context for command availability, the message bar and the model steps of Close and Exit. |
-| `Views.WorkStatus` | The status bar. It reads the ordered items of `Services.Work` and `Operations.State` and owns only how they look. |
+| `ViewModels.StatusBar`, `Views.WorkStatus` | The status bar. The model reads the ordered operations and the problems, and chooses the one thing the bar says and what its button does. The view owns only how they look, the widths and the focus. |
 | `CommandTable` | The one command table: identity, which names the caption ([Language](#language)), the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
 | `ViewModels.Inspector` | The inspector's activity, observation of the active list's accepted selection, subject, displayed content and the lifetime of its reads, under the rules of [publication and activity](#publication-and-activity). |
 | `Panels.Commander` | Both `Panel`s, the active side and Swap (A10). The other panel's folder is the default destination for Copy and Move. It also owns what covers the side opposite the active panel, and the two covers as its parts: the Quick View inspector and the folder tree. One rule decides which tabs are active and which tab each cover follows; the Commander page only places the panes and moves focus. |
@@ -604,6 +604,8 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
 | `Operations.Page` | The File operations page: the transfer and Delete lists and selection in them. Reorder, Pause, Stop, Cancel all copies and Cancel all deletes are requests to the engine. |
+| `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Problems page show the same number. |
+| `ViewModels.ProblemReview` | The Problems page's Find, open reason, selection and folder grid. It works only while the page is the visible one, and builds the groups and folders on a worker. |
 | `Operations` drafts | The unfinished choices of one Copy, Move, Delete, New folder, Sync, Mirror or Multi-Rename request, until the engine accepts or refuses it. |
 | `Viewers.Viewer` | One viewer window's `Syno.Files` viewer reader, bounded reads and placement. |
 | `Settings` | Catalogue declarations for `Syno.Settings` and the typed preferences they bind. |
@@ -843,7 +845,9 @@ key is kept unless the table says otherwise.
 | Esc | Closes quick search or the quick filter; in the command line, clears it and returns to the panel | Clears the search box | Closes temporary UI only |
 
 The File operations page has no default key, as in Total Commander; the
-status bar's operations button and the menu open it. FTP is not planned, so
+status bar's operations button and the menu open it. The Problems page has no
+default key either: it slides in when only problems are left, and the status
+bar's problems button and the menu open it. FTP is not planned, so
 Total Commander's FTP keys, such as Ctrl+F, are free.
 
 ### Publication and activity
@@ -1089,6 +1093,28 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   entry. A folder that existed keeps its own.
 - **A file that the destination cannot hold is refused before its data is
   written,** such as a file of 4 GB on a FAT32 drive. The other files go on.
+- **Unlock finishes a Delete or Move that met items in use.** Only after the
+  operation ended does `Syno.Files` look for the programs that use what it
+  left, once for all items and in the background. It asks gozlerd's
+  `Holders`; when the service cannot answer, or for a network share, it looks
+  itself, which leaves out programs that run as administrator. The status bar
+  and the report then offer one button; nothing opens by itself. When every
+  program only reads the items or stands in their folder, the button frees
+  them and finishes at once, and the programs keep running. If one does not
+  let go, the freed items are finished and the dialog opens for what is left.
+  `ViewModels.UnlockOffer` owns the button's state and command, and
+  `ViewModels.UnlockPlan` the choices and the act; their views only bind, move
+  the focus and open menus. For any other use the button opens the dialog. It
+  shows each program with the gentlest safe way: a program that can
+  write is closed and asks to save, and what can lose work or stops a service
+  waits for the person to check it. The finishing run takes only what the
+  first one left; a file that a Move already copied is not copied again.
+  Before pSyCo closes a file inside another program, it checks that the
+  handle still names that file with the same rights. Programs of an
+  administrator are released by a second pSyCo process, started with
+  `--unlock`, so Windows asks once; it runs only orders whose hash is on its
+  command line. The accepted remaining risk: a program that only reads a file
+  can show an error or, rarely, stop when the file is taken from it.
 - **Transfer reports count routine outcomes.** Keep the outcomes of selected
   roots and the descendants that need attention. Count completed, already-current
   and skipped descendants without retaining a detail row for each one.

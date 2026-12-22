@@ -1,0 +1,88 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.ReasonLineView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:icons="using:Syno"
+    xmlns:views="using:Syno.SyCo.Views">
+    <!-- A reason with its count, and its answers in three columns that every
+         line shares: what overwrites, what copies without loss, and Skip. -->
+    <Grid x:Name="Frame" Height="56" Visibility="{x:Bind Line.IsShown, Mode=OneWay}"
+          BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <views:ReasonToggle x:Name="Toggle" Style="{StaticResource SubtleButtonStyle}" Width="Auto" Height="Auto"
+                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch" Click="OnToggle"
+                            IsEnabled="{x:Bind views:ReasonLineView.Not(Line.IsSettled), Mode=OneWay}"
+                            IsExpanded="{x:Bind Line.IsOpen, Mode=OneWay}"
+                            AutomationProperties.Name="{x:Bind Line.Title, Mode=OneWay}"
+                            AutomationProperties.HelpText="{x:Bind Line.Fact, Mode=OneWay}">
+            <Grid Padding="12,0,8,0" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="20" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <FontIcon Glyph="{x:Bind views:ReasonLineView.Chevron(Line.IsOpen), Mode=OneWay}"
+                          FontSize="{StaticResource ChevronIconSize}"
+                          Visibility="{x:Bind views:ViewerWindow.VisibleUnless(Line.IsSettled), Mode=OneWay}"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <controls:StatusIcon Glyph="{x:Bind icons:Segoe.CircleCheck, Mode=OneTime}" Tone="Success"
+                                     Visibility="{x:Bind Line.IsSettled, Mode=OneWay}" />
+                <FontIcon x:Name="Badge" Grid.Column="1" Style="{StaticResource InlineIconStyle}"
+                          FontSize="{StaticResource BadgeIconSize}"
+                          Opacity="{x:Bind views:ReasonLineView.Dim(Line.IsSettled), Mode=OneWay}"
+                          Glyph="{x:Bind views:ReasonLineView.Glyph(Line.Reason), Mode=OneTime}" />
+                <StackPanel Grid.Column="2" VerticalAlignment="Center"
+                            Opacity="{x:Bind views:ReasonLineView.Dim(Line.IsSettled), Mode=OneWay}">
+                    <TextBlock Text="{x:Bind Line.Title, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                               controls:Trimming.ShowsToolTip="True" />
+                    <TextBlock Text="{x:Bind Line.Fact, Mode=OneWay}" Style="{StaticResource MetadataTextStyle}"
+                               controls:Trimming.ShowsToolTip="True" />
+                </StackPanel>
+            </Grid>
+        </views:ReasonToggle>
+        <Rectangle Width="3" Height="24" RadiusX="1.5" RadiusY="1.5" HorizontalAlignment="Left" IsHitTestVisible="False"
+                   Fill="{ThemeResource AccentFillColorDefaultBrush}" Visibility="{x:Bind Line.IsOpen, Mode=OneWay}" />
+        <Grid x:Name="Answers" Grid.Column="1" ColumnSpacing="8" Margin="0,0,16,0" VerticalAlignment="Center">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <controls:ActionButton x:Name="ReplaceButton" HorizontalAlignment="Stretch" Destructive="True"
+                                   Text="{x:Bind Catalogue.Text.Get('operations', 'replace'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.ArrowLeftRight, Mode=OneTime}"
+                                   Visibility="{x:Bind Line.CanAnswer, Mode=OneWay}"
+                                   Command="{x:Bind Line.Replace.Command, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Line.Replace.ToolTip, Mode=OneWay}" />
+            <controls:ActionButton x:Name="KeepBothButton" Grid.Column="1" HorizontalAlignment="Stretch"
+                                   Text="{x:Bind Catalogue.Text.Get('operations', 'keep_both'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.FilePlus, Mode=OneTime}"
+                                   Visibility="{x:Bind Line.CanAnswer, Mode=OneWay}"
+                                   Command="{x:Bind Line.KeepBoth.Command, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Line.KeepBoth.ToolTip, Mode=OneWay}" />
+            <controls:ActionButton x:Name="RetryButton" Grid.Column="1" HorizontalAlignment="Stretch"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                   Visibility="{x:Bind Line.CanRetry, Mode=OneWay}"
+                                   Command="{x:Bind Line.Retry.Command, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Line.Retry.ToolTip, Mode=OneWay}" />
+            <controls:ActionButton x:Name="SkipButton" Grid.Column="2" HorizontalAlignment="Stretch"
+                                   Text="{x:Bind Catalogue.Text.Get('operations', 'skip'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.Ban, Mode=OneTime}"
+                                   Visibility="{x:Bind views:ViewerWindow.VisibleUnless(Line.IsSettled), Mode=OneWay}"
+                                   Command="{x:Bind Line.Skip.Command, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Line.Skip.ToolTip, Mode=OneWay}" />
+            <controls:ActionButton x:Name="UndoButton" Grid.Column="2" HorizontalAlignment="Stretch"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'undo'), Mode=OneWay}"
+                                   Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}"
+                                   Visibility="{x:Bind Line.CanTakeBack, Mode=OneWay}"
+                                   Command="{x:Bind Line.TakeBack.Command, Mode=OneTime}"
+                                   ToolTipService.ToolTip="{x:Bind Line.TakeBack.ToolTip, Mode=OneWay}" />
+        </Grid>
+    </Grid>
+</UserControl>

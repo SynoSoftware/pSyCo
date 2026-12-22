@@ -181,11 +181,12 @@ public static class FileIcons
         }
         // A type not read yet shows the icon Windows gives a file of no known type, as File Explorer does.
         var standIn = key with { Type = FileType.NoExtension };
-        cell.Source = type.Kind == FileKind.ByExtension ? Cache.Find(standIn) : null;
+        var hasStandIn = type.Kind is FileKind.ByExtension or FileKind.Program;
+        cell.Source = hasStandIn ? Cache.Find(standIn) : null;
         if (!request)
             return;
         Request(key, cell);
-        if (type.Kind == FileKind.ByExtension && cell.Source is null)
+        if (hasStandIn && cell.Source is null)
             Request(standIn, cell);
     }
 

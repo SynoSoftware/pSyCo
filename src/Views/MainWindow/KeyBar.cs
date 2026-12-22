@@ -10,8 +10,8 @@ namespace Syno.SyCo.Views;
 // The window's last row: the key bar at the left and the status bar at the right.
 public sealed partial class MainWindow
 {
-    // The least room in which a message with its progress and Stop can be read.
-    private const double MessageWidth = 360;
+    // The least room in which a message with its progress can be read.
+    private const double MessageWidth = 320;
 
     private bool _keysShowWords = true;
 
@@ -41,8 +41,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Gives the row's width to what the person needs: first the keys lose their words, then Operations does, and in the
-    /// narrowest window a message takes the keys' place until it closes. The row keeps its height, so the page above it
+    /// Gives the row's width to what the person needs: first the keys lose their words, then the status bar's buttons do, and
+    /// in the narrowest window a message takes the keys' place until it closes. The row keeps its height, so the page above it
     /// never moves.
     /// </summary>
     private void FitKeyBar()
@@ -57,8 +57,9 @@ public sealed partial class MainWindow
 
         if (_keysShowWords != words)
             ShowKeyWords(words);
-        _status.ShowsWords = !isOn || fits || yields;
-        KeyBar.Visibility = isOn && !yields ? Visibility.Visible : Visibility.Collapsed;
+        var showsKeys = isOn && !yields;
+        _status.ShowsWords = showsKeys ? fits : message + _status.ButtonsWidth <= room;
+        KeyBar.Visibility = showsKeys ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShowKeyWords(bool shown)

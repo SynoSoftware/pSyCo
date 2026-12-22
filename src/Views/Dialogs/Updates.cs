@@ -14,78 +14,56 @@ internal sealed partial class Dialogs
     /// the dialog cancels the check. A failure offers Retry.
     /// </summary>
     /// <returns>The release's page when the person chose Download; otherwise null.</returns>
-    internal async Task<Uri?> CheckForUpdatesAsync(UpdateCheck check)
+    internal async Task<Uri?> CheckForUpdatesAsync(UpdateInquiry inquiry)
     {
         var text = Sentence(string.Empty);
         AutomationProperties.SetLiveSetting(text, AutomationLiveSetting.Polite);
         var dialog = new Dialog { Glyph = Segoe.Download, Content = Lines(text) };
         AutomationProperties.SetAutomationId(dialog, "UpdateDialog");
-        // Not disposed: a check that ends after the dialog closes still reads its token.
-        var closing = new CancellationTokenSource();
-        Uri? page = null;
-        var isChecking = false;
-        dialog.Opened += (_, _) =>
-        {
-            if (!isChecking && page is null)
-                _ = Work.ObserveAsync(RunAsync());
-        };
+        dialog.Opened += (_, _) => _ = Work.ObserveAsync(inquiry.CheckAsync());
         dialog.PrimaryButtonClick += (sender, args) =>
         {
-            if (page is not null)
+            if (inquiry.Page is not null)
                 return;
             // Retry checks again in this dialog.
             args.Cancel = true;
-            if (!isChecking)
-                _ = Work.ObserveAsync(RunAsync());
+            _ = Work.ObserveAsync(inquiry.CheckAsync());
         };
-        dialog.Closed += (_, _) => closing.Cancel();
-        ShowChecking();
+        dialog.Closed += (_, _) => inquiry.Close();
+        inquiry.Changed += Show;
+        Show();
         var result = await ShowAsync(dialog);
-        closing.Cancel();
-        return result == ContentDialogResult.Primary ? page : null;
+        inquiry.Close();
+        return result == ContentDialogResult.Primary ? inquiry.Page : null;
 
-        async Task RunAsync()
+        void Show()
         {
-            isChecking = true;
-            ShowChecking();
-            UpdateOutcome outcome;
-            try
+            var running = inquiry.Running;
+            // Retry stays in its place, disabled, while the check runs again, so the buttons do not move.
+            switch (inquiry.Outcome)
             {
-                outcome = await check.CheckAsync(closing.Token);
+                case UpdateOutcome.Available:
+                    SetPrimary(Strings.Get("buttons", "download"), Segoe.Download, Strings.Get("updates", "download_tip"));
+                    break;
+                case UpdateOutcome.Failed:
+                    SetPrimary(Strings.Get("buttons", "retry"), Segoe.RotateCw, Strings.Get("updates", "retry_tip"));
+                    break;
+                default:
+                    dialog.IsPrimaryButtonEnabled = false;
+                    dialog.Unasked = true;
+                    break;
             }
-            catch (OperationCanceledException) when (closing.IsCancellationRequested)
+            if (inquiry.IsChecking || inquiry.Outcome is null)
             {
+                dialog.Title = Strings.Caption(CommandId.CheckForUpdates);
+                text.Text = Strings.Get("updates", "checking");
                 return;
             }
-            finally
-            {
-                isChecking = false;
-            }
-            if (closing.IsCancellationRequested)
-                return;
-            Show(outcome);
-        }
-
-        // Retry stays in its place, disabled, while the check runs again, so the buttons do not move.
-        void ShowChecking()
-        {
-            dialog.Title = Strings.Caption(CommandId.CheckForUpdates);
-            text.Text = Strings.Get("updates", "checking");
-            dialog.IsPrimaryButtonEnabled = false;
-            if (dialog.PrimaryButtonText.Length == 0)
-                dialog.Unasked = true;
-        }
-
-        void Show(UpdateOutcome outcome)
-        {
-            var running = check.Running;
-            switch (outcome)
+            switch (inquiry.Outcome)
             {
                 case UpdateOutcome.Available available:
-                    page = available.Page;
                     dialog.Title = Strings.Format("updates", "available", available.Latest);
                     text.Text = Strings.Format("updates", "running", running);
-                    SetPrimary(Strings.Get("buttons", "download"), Segoe.Download, Strings.Get("updates", "download_tip"));
                     dialog.CloseButtonText = Strings.Get("buttons", "close");
                     break;
                 case UpdateOutcome.Current current:
@@ -93,14 +71,11 @@ internal sealed partial class Dialogs
                     text.Text = running.IsNewerThan(current.Latest)
                         ? Strings.Format("updates", "running_newer", running, current.Latest)
                         : Strings.Format("updates", "running_latest", running);
-                    dialog.PrimaryButtonText = string.Empty;
-                    dialog.Unasked = true;
                     dialog.CloseButtonText = Strings.Get("buttons", "close");
                     break;
                 case UpdateOutcome.Failed failed:
                     dialog.Title = Strings.Get("updates", "failed");
                     text.Text = Describe(failed.Reason);
-                    SetPrimary(Strings.Get("buttons", "retry"), Segoe.RotateCw, Strings.Get("updates", "retry_tip"));
                     break;
             }
         }
@@ -110,7 +85,7 @@ internal sealed partial class Dialogs
             dialog.PrimaryButtonText = word;
             dialog.PrimaryGlyph = glyph;
             dialog.PrimaryToolTip = tip;
-            dialog.IsPrimaryButtonEnabled = true;
+            dialog.IsPrimaryButtonEnabled = !inquiry.IsChecking;
             dialog.Unasked = false;
         }
     }

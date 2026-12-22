@@ -125,6 +125,7 @@ public sealed partial class MainWindow
             return;
 
         _isClosing = true;
+        _dailyUpdates.Close();
         _model.Commands.ShortcutsChanged -= RefreshShortcuts;
         _preferences.Changed -= ApplyPreferences;
         Strings.Changed -= ApplyText;

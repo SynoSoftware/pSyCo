@@ -22,7 +22,6 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private readonly OperationCommand[] _commands;
     private OperationLane _selectedLane;
     private IReadOnlyList<OperationRow> _selection = [];
-    private IReadOnlyList<ConflictRow> _selectedConflicts = [];
     private OperationCounts _counts;
     private bool _isAttached;
 
@@ -32,6 +31,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _operations = operations;
         _shell = shell;
         _confirmDelete = confirmDelete;
+        Detail = new(new UnlockOffer(operations));
         Pause = new(() => SetPaused(true), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
         Resume = new(() => SetPaused(false), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: true }));
         Stop = new(StopSelected, () => _selection.Any(static row => row.Activity is { HasEnded: false, CanAct: true }));
@@ -41,11 +41,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         RunNow = new(RunSelectedNow, () => LaneHead() is not null);
         StopTransfers = new(() => StopLane(OperationLane.Transfers), () => IsQueued(OperationLane.Transfers));
         StopDeletes = new(() => StopLane(OperationLane.Deletes), () => IsQueued(OperationLane.Deletes));
-        Skip = new(() => Answer(TransferDecision.Skip), () => _selectedConflicts.Count != 0);
-        KeepBoth = new(() => Answer(TransferDecision.KeepBoth), () => _selectedConflicts.Count != 0);
-        Replace = new(() => Answer(TransferDecision.Replace),
-            () => _selectedConflicts.Count != 0 && _selectedConflicts.All(static row => row.Question.CanReplace));
-        _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes, Skip, KeepBoth, Replace];
+        _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes];
         shell.PropertyChanged += OnShellChanged;
         FollowVisiblePage();
     }
@@ -58,7 +54,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public bool HasMirrorQuestions => MirrorQuestions.Count != 0;
     /// <summary>The counts beside the page title, such as "2 running · 1 waiting · 3 questions".</summary>
     public string Summary => OperationText.Summary(_counts);
-    public OperationDetail Detail { get; } = new();
+    public OperationDetail Detail { get; }
 
     public OperationCommand Pause { get; }
     public OperationCommand Resume { get; }
@@ -69,9 +65,6 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand RunNow { get; }
     public OperationCommand StopTransfers { get; }
     public OperationCommand StopDeletes { get; }
-    public OperationCommand Skip { get; }
-    public OperationCommand KeepBoth { get; }
-    public OperationCommand Replace { get; }
 
     /// <summary>The first transfer whose file questions wait, in lane order.</summary>
     internal OperationRow? FirstAsking => Transfers.FirstOrDefault(static row => row.Activity is { Questions.IsEmpty: false });
@@ -147,17 +140,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
             return;
         _selectedLane = lane;
         _selection = rows;
-        _selectedConflicts = [];
         Detail.Show(rows is [var single] ? single : null);
         RefreshCommands();
-    }
-
-    internal void SelectConflicts(IReadOnlyList<object> items)
-    {
-        _selectedConflicts = items.OfType<ConflictRow>().ToArray();
-        Skip.Refresh();
-        KeepBoth.Refresh();
-        Replace.Refresh();
     }
 
     internal void Continue(InterruptedRow row) =>
@@ -436,14 +420,6 @@ public sealed class OperationLanes : INotifyPropertyChanged
             _ = Work.ObserveAsync(_operations.MoveBeforeAsync(row.Activity.Id, head.Id));
     }
 
-    private void Answer(TransferDecision decision)
-    {
-        if (Detail.Row?.Activity is not { } asking || _selectedConflicts.Count == 0)
-            return;
-        var questions = _selectedConflicts.Select(static row => row.Question.QuestionId).ToArray();
-        _ = Work.ObserveAsync(asking.AnswerAsync(questions, decision));
-    }
-
     private void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
 }
 
@@ -531,7 +507,6 @@ public sealed class OperationRow : INotifyPropertyChanged
 /// </summary>
 public sealed class OperationDetail : INotifyPropertyChanged
 {
-    private readonly Dictionary<TransferQuestionId, ConflictRow> _conflictRows = [];
     private string _message = OperationText.None;
     private string _from = OperationText.None;
     private string _to = OperationText.None;
@@ -541,10 +516,14 @@ public sealed class OperationDetail : INotifyPropertyChanged
     private string _amount = OperationText.None;
     private string _file = OperationText.None;
     private string _filePercent = OperationText.None;
-    private IReadOnlyList<ConflictRow> _conflicts = [];
+    private bool _hasQuestions;
     private IReadOnlyList<ReportLine> _report = [];
 
+    internal OperationDetail(UnlockOffer unlock) => Unlock = unlock;
+
     internal OperationRow? Row { get; private set; }
+    /// <summary>The offer to finish the selected operation when programs kept it from its items.</summary>
+    public UnlockOffer Unlock { get; }
     public string Message { get => _message; private set => Set(ref _message, value); }
     public string From { get => _from; private set => Set(ref _from, value); }
     public string To { get => _to; private set => Set(ref _to, value); }
@@ -555,16 +534,9 @@ public sealed class OperationDetail : INotifyPropertyChanged
     public string Amount { get => _amount; private set => Set(ref _amount, value); }
     public string File { get => _file; private set => Set(ref _file, value); }
     public string FilePercent { get => _filePercent; private set => Set(ref _filePercent, value); }
-    public IReadOnlyList<ConflictRow> Conflicts
-    {
-        get => _conflicts;
-        private set
-        {
-            var had = HasConflicts;
-            if (Set(ref _conflicts, value) && had != HasConflicts)
-                Notify(nameof(HasConflicts));
-        }
-    }
+
+    /// <summary>Whether the operation asks about files. The Problems page takes the answers.</summary>
+    public bool HasQuestions { get => _hasQuestions; private set => Set(ref _hasQuestions, value); }
     public IReadOnlyList<ReportLine> Report
     {
         get => _report;
@@ -575,7 +547,6 @@ public sealed class OperationDetail : INotifyPropertyChanged
                 Notify(nameof(HasReport));
         }
     }
-    public bool HasConflicts => _conflicts.Count != 0;
     public bool HasReport => _report.Count != 0;
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -585,17 +556,11 @@ public sealed class OperationDetail : INotifyPropertyChanged
         if (ReferenceEquals(Row, row))
             return;
         Row = row;
-        _conflictRows.Clear();
         Read(property: null);
     }
 
-    /// <summary>Words every value again after the language changed. The questions and the report keep their rows.</summary>
-    internal void RefreshText()
-    {
-        Read(property: null);
-        foreach (var row in _conflicts)
-            row.RefreshText();
-    }
+    /// <summary>Words every value again after the language changed. The report keeps its rows.</summary>
+    internal void RefreshText() => Read(property: null);
 
     /// <summary>Reads the values that the named activity property affects, or every value when it is null.</summary>
     internal void Read(string? property)
@@ -613,9 +578,11 @@ public sealed class OperationDetail : INotifyPropertyChanged
         if (property is null or nameof(TransferActivity.CurrentFile))
             ReadFile(activity as TransferActivity);
         if (property is null or nameof(TransferActivity.Questions) or nameof(OperationActivity.Action))
-            ReadConflicts(activity);
+            HasQuestions = activity is { Questions.IsEmpty: false };
         if (property is null or nameof(OperationActivity.Action))
             Report = activity?.ReportLines ?? [];
+        if (property is null or nameof(OperationActivity.InUse) or nameof(OperationActivity.Action))
+            Unlock.Show(activity);
     }
 
     private void ReadOverall(OperationActivity? activity)
@@ -643,27 +610,6 @@ public sealed class OperationDetail : INotifyPropertyChanged
             ? OperationText.Percent((double)current.BytesReady / total) : OperationText.None;
     }
 
-    // Each question keeps its row while it waits, so the table keeps its selection when others arrive or leave.
-    private void ReadConflicts(OperationActivity? activity)
-    {
-        var questions = activity?.Questions;
-        if (questions is null || questions.IsEmpty)
-        {
-            _conflictRows.Clear();
-            Conflicts = [];
-            return;
-        }
-
-        foreach (var id in _conflictRows.Keys.Where(id => !questions.ContainsKey(id)).ToArray())
-            _conflictRows.Remove(id);
-        var rows = questions.Values.OrderBy(static question => question.QuestionId.Value)
-            .Select(question => _conflictRows.TryGetValue(question.QuestionId, out var row) ? row
-                : _conflictRows[question.QuestionId] = new ConflictRow(question))
-            .ToArray();
-        if (!rows.SequenceEqual(Conflicts))
-            Conflicts = rows;
-    }
-
     private bool Set<T>(ref T field, T value, [System.Runtime.CompilerServices.CallerMemberName] string property = "")
     {
         if (EqualityComparer<T>.Default.Equals(field, value))
@@ -674,28 +620,6 @@ public sealed class OperationDetail : INotifyPropertyChanged
     }
 
     private void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
-}
-
-/// <summary>A file the transfer asks about: the name in use at its destination and why.</summary>
-public sealed class ConflictRow : INotifyPropertyChanged
-{
-    internal ConflictRow(TransferQuestion question)
-    {
-        Question = question;
-        Name = Path.GetFileName(question.Source) is { Length: > 0 } name ? name : question.Source;
-        Destination = question.Destination;
-    }
-
-    internal TransferQuestion Question { get; }
-    public string Name { get; }
-    public string Destination { get; }
-    public string Reason => OperationText.Reason(Question.Reason);
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void RefreshText() => PropertyChanged?.Invoke(this, new(nameof(Reason)));
-
-    public override string ToString() => Name;
 }
 
 /// <summary>One item of an ended operation's report: what it is, its full path, and why it needs attention.</summary>
@@ -988,6 +912,8 @@ internal static class OperationText
             case TransferActivity { Report: { } report }:
                 if (report.PreparationFailure is { } preparation)
                     lines.Add(new(PathOf(preparation) ?? activity.Source, () => Reason(preparation)));
+                if (report.DestinationFailure is { } full)
+                    lines.Add(new(full.Path, () => Reason(full)));
                 if (report.RecoveryFailure is { } recoveryFailure)
                     lines.Add(new(PathOf(recoveryFailure) ?? activity.Source, () => Reason(recoveryFailure)));
                 foreach (var item in report.Details)
@@ -1008,19 +934,11 @@ internal static class OperationText
     }
 
     /// <summary>The items a transfer's report lists: those not done as the person asked.</summary>
-    private static bool NeedsAttention(TransferItem item) => item switch
-    {
-        TransferItem.Edit { Outcome: EntryEditOutcome.Applied or EntryEditOutcome.Unchanged } => false,
-        TransferItem.Edit => true,
-        TransferItem.Kept { AlreadyCurrent: false } => true,
-        TransferItem.Conflict => true,
-        TransferItem.Folder { Completed: false } => true,
-        TransferItem.Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } => true,
-        _ => false
-    };
+    private static bool NeedsAttention(TransferItem item) =>
+        item is TransferItem.Kept { AlreadyCurrent: false } or TransferItem.Folder { Completed: false } || item.HasFailed;
 
     /// <summary>Why a transfer's item needs attention, for an item that <see cref="NeedsAttention(TransferItem)"/> lists.</summary>
-    private static string Reason(TransferItem item) => item switch
+    internal static string Reason(TransferItem item) => item switch
     {
         TransferItem.Edit edit => Reason(edit.Outcome),
         TransferItem.Kept => Strings.Get("outcomes", "skipped"),
@@ -1081,7 +999,14 @@ internal static class OperationText
         EntryEditOutcome.UnsupportedEntry => Strings.Get("outcomes", "unsupported_entry"),
         EntryEditOutcome.DestinationInsideSource => Strings.Get("outcomes", "destination_inside_source"),
         EntryEditOutcome.UnresolvedPath => Strings.Get("outcomes", "not_found"),
+        // Only making a symbolic link asks for this right, ERROR_PRIVILEGE_NOT_HELD.
+        EntryEditOutcome.CopyFailed { HResult: unchecked((int)0x80070522) } => Strings.Get("outcomes", "symbolic_link_right"),
+        // ERROR_FILE_TOO_LARGE.
+        EntryEditOutcome.CopyFailed { HResult: unchecked((int)0x800700DF) } => Strings.Get("outcomes", "file_too_large"),
         EntryEditOutcome.CopyFailed failed => WindowsMessage(failed.HResult),
+        EntryEditOutcome.DestinationFull { Needed: { } needed, Free: { } free } =>
+            Strings.Format("outcomes", "destination_too_small", ByteSize.Format(needed), ByteSize.Format(free)),
+        EntryEditOutcome.DestinationFull => Strings.Get("outcomes", "destination_full"),
         EntryEditOutcome.Interrupted => Strings.Get("outcomes", "interrupted"),
         EntryEditOutcome.RecoveryFailed failed => Strings.Format("outcomes", "recovery_failed", WindowsMessage(failed.HResult)),
         EntryEditOutcome.RecoveryStorageOverlap => Strings.Get("outcomes", "recovery_storage_overlap"),
@@ -1114,11 +1039,12 @@ internal static class OperationText
         EntryEditOutcome.Refused refused => refused.Path,
         EntryEditOutcome.OutsideBase outside => outside.Path,
         EntryEditOutcome.CopyDiffers differs => differs.Path,
+        EntryEditOutcome.DestinationFull full => full.Path,
         _ => null
     };
 
     // Windows' own words for an error code or an HRESULT, without the closing full stop.
-    private static string WindowsMessage(int code)
+    internal static string WindowsMessage(int code)
     {
         const int Win32Facility = unchecked((int)0x80070000);
         var text = (code & unchecked((int)0xFFFF0000)) switch

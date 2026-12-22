@@ -15,6 +15,8 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
     internal override string Destination => destination;
     internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
+    internal override long ItemsDone => Progress.Files;
+    internal override ImmutableList<string> Handled => Progress.Handled;
     protected override OperationAmount? Amount => null;
     protected override string Running => Strings.Get("operations", "unpacking");
     protected override string? ProgressText =>
@@ -94,6 +96,8 @@ internal sealed class ExtractActivity(ExtractRun operation, string destination)
         PublishMessage();
         if (!ReferenceEquals(previous.Questions, progress.Questions))
             Notify(nameof(Questions));
+        if (!ReferenceEquals(previous.Handled, progress.Handled))
+            Notify(nameof(Handled));
         Notify(nameof(Progress));
     }
 

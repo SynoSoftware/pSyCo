@@ -177,7 +177,7 @@ internal static partial class Strings
     internal static string MenuText(CommandId id) => id is CommandId.Rename or CommandId.Copy or CommandId.Move
         or CommandId.NewFolder or CommandId.Delete
         or CommandId.SelectByMask or CommandId.UnselectByMask or CommandId.MultiRename or CommandId.SynchronizeFolders
-        or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes
+        or CommandId.SaveListing or CommandId.NewFile or CommandId.ChangeAttributes or CommandId.Unlock
         or CommandId.OpenWith or CommandId.CopyToSameFolder or CommandId.CreateShortcut
         or CommandId.CreateChecksums
         or CommandId.Pack or CommandId.Unpack

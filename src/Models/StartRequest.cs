@@ -15,6 +15,9 @@ internal abstract record StartAction
     internal sealed record Reveal(string Path) : StartAction;
     internal sealed record Open(string Path) : StartAction;
     internal sealed record Compare(string Left, string Right) : StartAction;
+
+    /// <summary>Frees items as administrator for another pSyCo process, without a window.</summary>
+    internal sealed record Unlock(string File, string Key) : StartAction;
 }
 
 /// <summary>Why a start of pSyCo did not use an argument, or part of what it asked.</summary>
@@ -66,6 +69,9 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
 
     /// <summary>The argument of the start that Windows makes at sign-in.</summary>
     internal const string SignInArgument = "--sign-in";
+
+    /// <summary>The argument that pSyCo starts itself with as administrator; the file of orders and its key follow.</summary>
+    internal const string UnlockArgument = "--unlock";
 
     /// <summary>Windows started pSyCo at sign-in, so nobody waits for its window.</summary>
     internal bool IsSignIn { get; init; }
@@ -160,6 +166,10 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                 case "--compare":
                     if (Values(option, 2) is [var left, var right] && FullPath(left) is { } leftPath && FullPath(right) is { } rightPath)
                         Take(option, new StartAction.Compare(leftPath, rightPath));
+                    break;
+                case UnlockArgument:
+                    if (Values(option, 2) is [var orders, var orderKey] && FullPath(orders) is { } ordersPath)
+                        Take(option, new StartAction.Unlock(ordersPath, orderKey));
                     break;
                 case ['-', _, ..]:
                     problems.Add(new StartProblem.UnknownOption(option));

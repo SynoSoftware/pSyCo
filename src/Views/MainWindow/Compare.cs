@@ -17,19 +17,25 @@ public sealed partial class MainWindow
             return;
         switch (targets)
         {
-            case CompareTargets.Pair pair when _preferences.Current.Comparison is { Program.Length: > 0 } setting:
-                await StartComparisonToolAsync(ComparisonTool.From(setting), pair);
-                break;
             case CompareTargets.Pair pair:
-                CompareWindow.Open(pair, this);
+                await CompareAsync(pair);
                 break;
             case CompareTargets.First first:
-                _status.ShowNotice(Strings.Format("panel", "compare_no_counterpart", Path.GetFileName(first.Path)));
+                _statusBar.ShowNotice(Strings.Format("panel", "compare_no_counterpart", Path.GetFileName(first.Path)));
                 break;
             default:
-                _status.ShowNotice(Strings.Get("panel", "compare_needs_two"));
+                _statusBar.ShowNotice(Strings.Get("panel", "compare_needs_two"));
                 break;
         }
+    }
+
+    /// <summary>Compares two files in the comparison tool that Settings names, or else in a Compare window.</summary>
+    private async Task CompareAsync(CompareTargets.Pair pair)
+    {
+        if (_preferences.Current.Comparison is { Program.Length: > 0 } setting)
+            await StartComparisonToolAsync(ComparisonTool.From(setting), pair);
+        else
+            CompareWindow.Open(pair, this);
     }
 
     /// <summary>Starts the comparison tool that Settings names, or says in the status bar why it did not start.</summary>
@@ -42,7 +48,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception)
         {
             if (!_isClosing)
-                _status.ShowNotice(Strings.Format("panel", "compare_tool_failed", tool.Program, error.Message));
+                _statusBar.ShowNotice(Strings.Format("panel", "compare_tool_failed", tool.Program, error.Message));
         }
     }
 }

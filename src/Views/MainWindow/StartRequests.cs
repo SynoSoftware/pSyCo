@@ -59,7 +59,7 @@ public sealed partial class MainWindow
                 break;
         }
         if (!problems.IsEmpty)
-            _status.ShowNotice(ProblemNotice(problems));
+            _statusBar.ShowNotice(ProblemNotice(problems));
     }
 
     /// <summary>What the person reads about the parts of a command line that pSyCo could not use. The option names stay as typed.</summary>

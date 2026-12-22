@@ -40,6 +40,8 @@ public sealed partial class App : Application
         var arguments = Environment.GetCommandLineArgs()[1..];
         var currentDirectory = Environment.CurrentDirectory;
         var request = StartRequest.Parse(arguments, currentDirectory);
+        if (request.Action is StartAction.Unlock unlock)
+            Environment.Exit(await HolderRelease.RunSavedAsync(unlock.File, unlock.Key));
         // Git's difftool deletes its temporary files when the tool's process ends, so --compare runs in a
         // process of its own that holds no data folder and ends when its one window closes.
         if (request.Action is StartAction.Compare compare)

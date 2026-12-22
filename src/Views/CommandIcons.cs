@@ -11,6 +11,7 @@ internal static class CommandIcons
     internal const string Stop = "";
     internal const string Sync = "";
     internal const string Redo = "";
+    internal const string Unlock = "\uE785";
 
     internal static string For(CommandId id) => id switch
     {
@@ -23,8 +24,10 @@ internal static class CommandIcons
         CommandId.Pack => Segoe.FileArchive,
         CommandId.Unpack => Segoe.FolderDown,
         CommandId.Edit => Segoe.Pencil,
+        CommandId.Unlock => Unlock,
         CommandId.ShowSearch => Segoe.Search,
         CommandId.ShowOperations => Segoe.ListChecks,
+        CommandId.ShowProblems => Segoe.TriangleAlert,
         CommandId.Back => Segoe.ArrowLeft,
         CommandId.Exit => Segoe.Power,
         _ => string.Empty

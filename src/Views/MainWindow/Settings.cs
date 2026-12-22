@@ -37,7 +37,6 @@ public sealed partial class MainWindow
         ApplyListFormats(preferences);
         ApplyKeyBar();
         FileIcons.SetShown(preferences.ShowIcons);
-        ApplyUpdateSetting(preferences);
         Search.SearchesAsYouType = preferences.SearchAsYouType;
         SearchPage.SelectsQueryOnClick = preferences.SelectQueryOnClick;
         SearchPage.RowMenuChoices = preferences.SearchMenu;

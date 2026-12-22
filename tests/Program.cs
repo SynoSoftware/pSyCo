@@ -70,7 +70,11 @@ Console.WriteLine("PASS: relative dates name today, yesterday and tomorrow by th
 ListFormatsChecks.CheckShortDates();
 Console.WriteLine("PASS: a narrow date column shows Now, minutes, hours, Yesterday, Tomorrow or the short date, at their borders.");
 await VerifyDefaultChecks.CheckAsync();
+UnlockChecks.Check();
+Console.WriteLine("PASS: items are freed without a question only from programs that lose nothing, and a service waits for the person.");
 Console.WriteLine("PASS: the Verify default is off in an earlier settings file, falls back alone, and survives a restart.");
+ProblemsChecks.Check();
+Console.WriteLine("PASS: the files a Copy did not do are listed by reason and folder, and Retry, Skip, Undo and Replace settle only their own.");
 CheckSortKeys(window);
 Console.WriteLine("PASS: sort keys reverse on the second press, as the column header does.");
 await CheckViewStateAsync();

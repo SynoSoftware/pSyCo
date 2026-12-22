@@ -1,5 +1,3 @@
-using System.Collections.Specialized;
-using System.ComponentModel;
 using System.Windows.Input;
 using Kit.Controls;
 using Microsoft.UI.Xaml;
@@ -9,35 +7,24 @@ using Syno.SyCo.ViewModels;
 
 namespace Syno.SyCo.Views;
 
-/// <summary>
-/// The status bar. It shows one thing in this order of need: a refusal the person must read, the operation that
-/// runs or waits, the operations interrupted by the last exit, or the latest result. Every operation and report
-/// stays on the File operations page, which its buttons open.
-/// </summary>
+/// <summary>The status bar. It renders <see cref="StatusBar"/> and owns its widths and the focus.</summary>
 public sealed partial class WorkStatus : UserControl
 {
-    private readonly Operations _operations;
-    private OperationActivity? _shown;
-    private OperationActivity? _latestResult;
-    private string? _notice;
-    private int _unfinished;
-    private string? _updateVersion;
-    // What the action button does: stop the shown operation (true) or hide the shown message (false); null before either.
-    private bool? _actionStops;
+    // The button's word and tip that the bar shows now; a progress report sets neither again.
+    private StatusAction? _shownAction;
 
-    internal WorkStatus(Operations operations, ICommand showOperations)
+    internal WorkStatus(StatusBar model, ICommand showOperations, ICommand showProblems, ICommand checkForUpdates)
     {
-        _operations = operations;
+        Model = model;
         InitializeComponent();
         Open.Command = showOperations;
         Questions.Command = showOperations;
-        Act.Click += (_, _) => RunAction();
-        operations.Items.CollectionChanged += OnItemsChanged;
-        operations.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == nameof(Operations.Recovery))
-                Show();
-        };
+        ProblemsButton.Command = showProblems;
+        Update.Command = checkForUpdates;
+        Act.Click += (_, _) => Model.Act();
+        model.Changed += Show;
+        model.Advanced += ShowWork;
+        model.UnlockEnding += LeaveUnlock;
         Loaded += (sender, args) =>
         {
             Strings.Changed += ApplyText;
@@ -51,48 +38,74 @@ public sealed partial class WorkStatus : UserControl
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
 
+    internal StatusBar Model { get; }
+
     /// <summary>
-    /// Sets the text that code builds from the bar's state in the current language; the operations it shows do not
-    /// change. The bar's own name is set here too: neither owner app binds an attribute of a control's root element, so
-    /// that form is unproven.
+    /// Words the bar in the current language. The bar's own name is set here too: neither owner app binds an attribute
+    /// of a control's root element, so that form is unproven.
     /// </summary>
     private void ApplyText()
     {
         AutomationProperties.SetName(this, Strings.Get("status", "name"));
-        ShowUpdateText();
-        ShowActionText();
+        _shownAction = null;
         Show();
     }
 
-    /// <summary>
-    /// Raised with the number of unfinished operations and the status of the one the bar shows first, null when
-    /// none is unfinished.
-    /// </summary>
-    internal event Action<int, string?>? WorkChanged;
-
     /// <summary>Raised when a message appears or goes, or the buttons change their width, so the key bar beside them can fit.</summary>
     internal event Action? RoomChanged;
+
+    /// <summary>Raised before the button that has the focus goes, so the window can give the focus to its page.</summary>
+    internal event Action? LosesFocus;
 
     internal bool HasMessage => Summary.Visibility == Visibility.Visible;
 
     internal double ButtonsWidth { get; private set; }
 
-    /// <summary>The width while Operations shows its icon alone.</summary>
+    /// <summary>The width while every button shows its icon alone.</summary>
     internal double WordlessButtonsWidth { get; private set; }
 
-    /// <summary>Whether Operations shows its word; the window takes it away where the key bar needs the room.</summary>
+    /// <summary>Whether the buttons show their words; the window takes the words away where the row has no room for them.</summary>
     internal bool ShowsWords
     {
         get => !Open.IconOnly;
-        set => Open.IconOnly = !value;
+        set
+        {
+            if (value == ShowsWords)
+                return;
+            var buttons = Buttons.Children.OfType<ActionButton>().ToArray();
+            foreach (var button in buttons)
+            {
+                button.ClearValue(MinWidthProperty);
+                button.IconOnly = !value;
+            }
+            if (value)
+            {
+                var width = ButtonRow.WidestOf(buttons.Where(static button => button.Visibility == Visibility.Visible));
+                foreach (var button in buttons)
+                    button.MinWidth = width;
+            }
+            ShowToolTips();
+        }
+    }
+
+    /// <summary>An icon alone hides its button's count, so the tooltip then starts with it.</summary>
+    private void ShowToolTips()
+    {
+        Show(ProblemsButton, Strings.Get("status", "problems_tip"));
+        Show(Questions, Strings.Get("status", "questions_tip"));
+        Show(Open, Strings.Get("status", "open_tip"));
+
+        static void Show(ActionButton button, string tip) =>
+            ToolTipService.SetToolTip(button, button.IconOnly ? $"{button.Text}\n{tip}" : tip);
     }
 
     // What decides the widths, so a progress report measures nothing.
-    private (bool, string, string, Visibility, Visibility) _room;
+    private (bool HasMessage, string Buttons) _room;
 
     private void PublishRoom()
     {
-        var room = (HasMessage, Open.Text, Questions.Text, Questions.Visibility, Update.Visibility);
+        var room = (HasMessage, string.Join('|', Buttons.Children.OfType<ActionButton>()
+            .Select(static button => button.Visibility == Visibility.Visible ? button.Text : string.Empty)));
         if (room == _room)
             return;
         _room = room;
@@ -114,177 +127,71 @@ public sealed partial class WorkStatus : UserControl
         }
     }
 
-    /// <summary>Shows a refusal of something the person asked for. It stays until the person closes it.</summary>
-    internal void ShowNotice(string message)
-    {
-        _notice = message;
-        Show();
-    }
-
-    /// <summary>Shows that a newer release exists. The command is Check for updates, whose dialog offers its page.</summary>
-    internal void ShowUpdate(string version, ICommand checkForUpdates)
-    {
-        Update.Command = checkForUpdates;
-        _updateVersion = version;
-        ShowUpdateText();
-        Update.Visibility = Visibility.Visible;
-        PublishRoom();
-    }
-
-    private void ShowUpdateText()
-    {
-        if (_updateVersion is not { } version)
-            return;
-        ToolTipService.SetToolTip(Update, Strings.Format("status", "update_tip", version));
-        AutomationProperties.SetHelpText(Update, Strings.Format("status", "update_name", version));
-    }
-
-    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs change)
-    {
-        foreach (OperationActivity added in change.NewItems ?? Array.Empty<OperationActivity>())
-            added.PropertyChanged += OnActivityChanged;
-        foreach (OperationActivity removed in change.OldItems ?? Array.Empty<OperationActivity>())
-        {
-            removed.PropertyChanged -= OnActivityChanged;
-            if (ReferenceEquals(_latestResult, removed))
-                _latestResult = null;
-        }
-        Show();
-    }
-
-    private void OnActivityChanged(object? sender, PropertyChangedEventArgs change)
-    {
-        var activity = (OperationActivity)sender!;
-        switch (change.PropertyName)
-        {
-            // An operation raises Action when it ends, and IsAdvancing when the engine starts, pauses or queues it.
-            case nameof(OperationActivity.Action):
-                if (activity.HasEnded)
-                    _latestResult = activity;
-                Show();
-                break;
-            case nameof(OperationActivity.IsAdvancing):
-            case nameof(TransferActivity.Questions):
-            case nameof(TransferActivity.MirrorQuestion):
-                Show();
-                break;
-            case nameof(OperationActivity.Message) or nameof(OperationActivity.OverallFraction)
-                or nameof(OperationActivity.CanAct) when ReferenceEquals(activity, _shown) && !activity.HasEnded:
-                if (_notice is null)
-                    ShowActivity(activity);
-                if (change.PropertyName == nameof(OperationActivity.Message))
-                    PublishWork();
-                break;
-        }
-    }
-
     private void Show()
     {
-        var active = 0;
-        var questions = 0;
-        OperationActivity? running = null;
-        OperationActivity? waiting = null;
-        foreach (var item in _operations.Items)
+        Open.Text = Model.Unfinished == 0 ? Strings.Get("status", "operations")
+            : Strings.FormatCount("status", "operations", Model.Unfinished);
+        Questions.Text = Strings.FormatCount("status", "questions", Model.Questions);
+        Questions.Visibility = Model.Questions == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ProblemsButton.Text = Strings.FormatCount("status", "problems", Model.ProblemCount);
+        ProblemsButton.Visibility = Model.ProblemCount == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (Model.NewRelease is { } release)
         {
-            if (item.HasEnded)
-                continue;
-            active++;
-            if (item.IsAdvancing)
-                running ??= item;
-            else
-                waiting ??= item;
-            questions += item.QuestionCount;
+            ToolTipService.SetToolTip(Update, Strings.Format("status", "update_tip", release));
+            AutomationProperties.SetHelpText(Update, Strings.Format("status", "update_name", release));
+            Update.Visibility = Visibility.Visible;
         }
 
-        Open.Text = active == 0 ? Strings.Get("status", "operations") : Strings.FormatCount("status", "operations", active);
-        Questions.Text = Strings.FormatCount("status", "questions", questions);
-        Questions.Visibility = questions == 0 ? Visibility.Collapsed : Visibility.Visible;
-
-        _shown = running ?? waiting ?? _latestResult;
-        var interrupted = _operations.Recovery?.Operations.Length ?? 0;
-        if (_notice is { } notice)
-            ShowText(Segoe.CircleX, Tone.Critical, notice, canClose: true);
-        else if (_shown is { HasEnded: false } activity)
-            ShowActivity(activity);
-        else if (interrupted != 0)
-            ShowText(Segoe.History, Tone.Caution, Strings.FormatCount("status", "interrupted", interrupted), canClose: false);
-        else if (_shown is { } result)
-            ShowText(CommandIcons.For(result.Kind), Tone.Neutral, result.Message, canClose: true);
-        else
-            Summary.Visibility = Visibility.Collapsed;
-        _unfinished = active;
-        PublishWork();
+        Summary.Visibility = Model.Subject == StatusSubject.None ? Visibility.Collapsed : Visibility.Visible;
+        (Icon.Glyph, Icon.Tone) = Model.Subject switch
+        {
+            StatusSubject.Notice => (Segoe.CircleX, Tone.Critical),
+            StatusSubject.Interrupted => (Segoe.History, Tone.Caution),
+            StatusSubject.Work => (CommandIcons.For(Model.Operation!.Kind), Tone.Neutral),
+            StatusSubject.Result => Model.Operation! switch
+            {
+                { InUse.Entries.IsEmpty: false } => (Segoe.TriangleAlert, Tone.Caution),
+                { Finishes: not null, State: OperationState.Finished } => (Segoe.CircleCheck, Tone.Success),
+                var result => (CommandIcons.For(result.Kind), Tone.Neutral)
+            },
+            _ => (string.Empty, Tone.Neutral)
+        };
+        ShowWork();
+        ShowToolTips();
         PublishRoom();
     }
 
-    private void PublishWork() => WorkChanged?.Invoke(_unfinished, _shown is { HasEnded: false } activity ? activity.Message : null);
-
-    private void ShowActivity(OperationActivity activity)
+    /// <summary>Shows what a progress report changes: the message, the progress and whether the button acts.</summary>
+    private void ShowWork()
     {
-        Summary.Visibility = Visibility.Visible;
-        Icon.Glyph = CommandIcons.For(activity.Kind);
-        Icon.Tone = Tone.Neutral;
-        SetText(activity.Message);
+        if (Message.Text != Model.Message)
+            Message.Text = Model.Message;
 
-        var fraction = activity.OverallFraction;
-        Progress.Visibility = fraction is not null || activity.IsAdvancing ? Visibility.Visible : Visibility.Collapsed;
-        Progress.IsIndeterminate = fraction is null;
+        var work = Model.Subject == StatusSubject.Work ? Model.Operation : null;
+        var fraction = work?.OverallFraction;
+        Progress.Visibility = fraction is not null || work is { IsAdvancing: true } ? Visibility.Visible : Visibility.Collapsed;
+        Progress.IsIndeterminate = work is not null && fraction is null;
         Progress.Value = fraction ?? 0;
         Percent.Visibility = Progress.Visibility;
         Percent.Text = fraction is { } known ? Strings.Format("status", "percent", Math.Floor(known * 100)) : string.Empty;
 
-        ShowAction(stops: true, activity.CanAct);
-    }
-
-    private void ShowText(string glyph, Tone tone, string text, bool canClose)
-    {
-        Summary.Visibility = Visibility.Visible;
-        Icon.Glyph = glyph;
-        Icon.Tone = tone;
-        SetText(text);
-        Progress.Visibility = Visibility.Collapsed;
-        Percent.Visibility = Visibility.Collapsed;
-        Act.Visibility = canClose ? Visibility.Visible : Visibility.Collapsed;
-        if (canClose)
-            ShowAction(stops: false, enabled: true);
-    }
-
-    private void SetText(string text)
-    {
-        if (Message.Text != text)
-            Message.Text = text;
-    }
-
-    private void ShowAction(bool stops, bool enabled)
-    {
-        Act.Visibility = Visibility.Visible;
-        Act.IsEnabled = enabled;
-        if (_actionStops == stops)
+        Act.Visibility = Model.Action is null ? Visibility.Collapsed : Visibility.Visible;
+        Act.IsEnabled = Model.CanAct;
+        if (Model.Action is not { } action || action == _shownAction)
             return;
-        _actionStops = stops;
-        ShowActionText();
-    }
-
-    private void ShowActionText()
-    {
-        if (_actionStops is not { } stops)
-            return;
+        _shownAction = action;
+        var stops = action == StatusAction.Stop;
         Act.Glyph = stops ? CommandIcons.Stop : Segoe.X;
-        Act.Text = stops ? Strings.Get("status", "stop") : Strings.Get("status", "hide");
-        ToolTipService.SetToolTip(Act, stops ? Strings.Get("status", "stop_tip") : Strings.Get("status", "hide_tip"));
+        Act.Text = stops ? Strings.Get("status", "stop") : Strings.Get("buttons", "close");
+        ToolTipService.SetToolTip(Act, stops ? Strings.Get("status", "stop_tip") : Strings.Get("status", "close_tip"));
     }
 
-    private void RunAction()
+    // The button goes once the finishing run starts.
+    private void OnUnlock(object sender, RoutedEventArgs args) => LeaveUnlock();
+
+    private void LeaveUnlock()
     {
-        if (_notice is not null)
-            _notice = null;
-        else if (_shown is { HasEnded: false } activity)
-        {
-            _ = Services.Work.ObserveAsync(activity.StopAsync());
-            return;
-        }
-        else
-            _latestResult = null;
-        Show();
+        if (UnlockButton.FocusState != FocusState.Unfocused)
+            LosesFocus?.Invoke();
     }
 }

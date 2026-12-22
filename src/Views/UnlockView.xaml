@@ -1,0 +1,110 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.UnlockView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:desktop="using:Syno.SyCo.Services.Desktop"
+    xmlns:table="using:Syno.TableView"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels"
+    xmlns:views="using:Syno.SyCo.Views">
+    <!-- How many items are in use, the programs that use them, and what the search could not look into. -->
+    <StackPanel Spacing="12">
+        <TextBlock Text="{x:Bind Plan.Line, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True"
+                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="UnlockLine" />
+        <Border x:Name="List" Height="194" BorderThickness="1"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+            <table:Table x:Name="Programs" IsTabStop="True" SelectionMode="Single" CellPadding="6"
+                         ItemsSource="{x:Bind Plan.Rows, Mode=OneWay}"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('unlock', 'list_name'), Mode=OneWay}"
+                         AutomationProperties.AutomationId="UnlockPrograms">
+                <table:Table.Columns>
+                    <table:Column x:Name="CheckColumn" Width="32" CanHide="False" CanShrink="False" CanGrow="False">
+                        <!-- The table reads the column's name to a person who hears it; a check box needs no heading to see. -->
+                        <table:Column.HeaderTemplate>
+                            <DataTemplate>
+                                <Grid />
+                            </DataTemplate>
+                        </table:Column.HeaderTemplate>
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:UnlockRow">
+                                <!-- Not a tab stop: Space on the row does what a click does. -->
+                                <CheckBox MinWidth="0" MinHeight="0" Padding="0" IsTabStop="False"
+                                          IsChecked="{x:Bind IsChecked, Mode=TwoWay}" IsEnabled="{x:Bind CanChange, Mode=OneWay}"
+                                          Visibility="{x:Bind CanChoose, Mode=OneTime}"
+                                          AutomationProperties.Name="{x:Bind Name, Mode=OneTime}" />
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="ProgramColumn" Width="158" CanHide="False" CellAlignment="Stretch">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:UnlockRow">
+                                <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind NameTip, Mode=OneTime}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Image Width="16" Height="16" VerticalAlignment="Center"
+                                           desktop:FileIcons.FileType="{x:Bind FileType, Mode=OneTime}"
+                                           AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
+                                </Grid>
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="ItemsColumn" Width="110" CanHide="False">
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:UnlockRow">
+                                <!-- At the left, so the count stands beside a short name and stays when a long one is cut. -->
+                                <Grid ColumnSpacing="4" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind ItemTip, Mode=OneTime}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind Item, Mode=OneTime}" Style="{StaticResource BodyTextStyle}" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind More, Mode=OneTime}" Style="{StaticResource SecondaryTextStyle}" />
+                                </Grid>
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                    <table:Column x:Name="HappensColumn" Width="200" CanHide="False" CanShrink="False" CanGrow="False" CellAlignment="Stretch">
+                        <!-- The heading stands above the words, not above the icon's place. -->
+                        <table:Column.HeaderTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" Margin="28,0,0,0" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </table:Column.HeaderTemplate>
+                        <table:Column.CellTemplate>
+                            <DataTemplate x:DataType="viewmodels:UnlockRow">
+                                <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind HappensTip, Mode=OneWay}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="20" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <controls:StatusIcon Tone="Caution" Glyph="{x:Bind views:UnlockView.WarningGlyph(IsWarning), Mode=OneWay}"
+                                                         AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Happens, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                                               VerticalAlignment="Center" controls:Trimming.ShowsToolTip="True"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <!-- Not a tab stop: the row's own menu holds the same choices. -->
+                                    <Button Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" Width="20" Height="20" MinWidth="0"
+                                            Padding="0" IsTabStop="False" Tag="{x:Bind}" Click="OnChoose"
+                                            Visibility="{x:Bind HasChoices, Mode=OneTime}" IsEnabled="{x:Bind CanChange, Mode=OneWay}"
+                                            ToolTipService.ToolTip="{x:Bind views:UnlockView.ChooseTip, Mode=OneTime}"
+                                            AutomationProperties.Name="{x:Bind views:UnlockView.ChooseTip, Mode=OneTime}">
+                                        <FontIcon FontSize="{StaticResource ChevronIconSize}" Glyph="&#xE70D;" />
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </table:Column.CellTemplate>
+                    </table:Column>
+                </table:Table.Columns>
+            </table:Table>
+        </Border>
+        <TextBlock Text="{x:Bind Plan.Missing, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap"
+                   Visibility="{x:Bind views:IndexServiceView.HasText(Plan.Missing), Mode=OneWay}"
+                   AutomationProperties.AutomationId="UnlockMissing" />
+    </StackPanel>
+</UserControl>

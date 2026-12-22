@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
 
     private readonly Dialogs _dialogs;
     private readonly Operations _operations;
+    private readonly Problems _problems;
+    private readonly StatusBar _statusBar;
     private readonly WorkStatus _status;
     private readonly TaskbarButton _taskbar;
     private readonly ActionButton[] _commanderKeys;
@@ -40,6 +42,7 @@ public sealed partial class MainWindow : Window
     // The Search filter pane as the last run kept it, saved again unchanged when the Search page never opens.
     private readonly SearchFilterPane _searchFilterPane;
     private OperationsPage? _operationsPage;
+    private ProblemsPage? _problemsPage;
     private RenamePage? _renamePage;
     private readonly RenameRulesFile _renameRules;
     private SynchronizeWindow? _synchronize;
@@ -53,6 +56,7 @@ public sealed partial class MainWindow : Window
         _index = index;
         _searchFilterPane = state.SearchFilterPane;
         _preferences = preferences;
+        _dailyUpdates = new DailyUpdateCheck(_updates, preferences);
         _opening = opening;
         InitializeComponent();
         _commanderKeys = [RenameKey, ViewKey, CopyKey, MoveKey, NewFolderKey, DeleteKey];
@@ -71,6 +75,7 @@ public sealed partial class MainWindow : Window
             _dialogs.ConfirmTransferAsync)
         {
             ArchiveQuestions = new(_dialogs.ConfirmUnpackAsync, _dialogs.ConfirmPackAsync, _dialogs.RequestPasswordAsync),
+            ShowUnlock = _dialogs.ShowUnlockAsync,
         };
         commander.ObserveOperations(_operations);
         commander.RequestFavorites = _dialogs.EditFavoritesAsync;
@@ -93,6 +98,7 @@ public sealed partial class MainWindow : Window
                 ShowAbout = _dialogs.ShowAboutAsync,
                 CheckForUpdates = CheckForUpdatesAsync,
                 ChangeAttributes = tab => _operations.ChangeAttributesAsync(tab, _dialogs.EditAttributesAsync),
+                Unlock = _operations.UnlockAsync,
                 CreateChecksums = tab => _operations.CreateChecksumsAsync(tab, _dialogs.EditChecksumsAsync),
                 VerifyChecksums = tab => _operations.VerifyChecksumsAsync(tab, (activity, files) =>
                 {
@@ -148,8 +154,14 @@ public sealed partial class MainWindow : Window
             FocusPage(_model.Page);
         };
         Root.PreviewKeyDown += (_, _) => _leavesMenus = false;
-        _status = new WorkStatus(_operations, CommandFor(CommandId.ShowOperations));
+        _problems = new Problems(_operations);
+        _problems.Remained += ShowRemainingProblems;
+        _statusBar = new StatusBar(_operations, _problems);
+        _dailyUpdates.Found += _statusBar.ShowRelease;
+        _status = new WorkStatus(_statusBar, CommandFor(CommandId.ShowOperations), CommandFor(CommandId.ShowProblems),
+            CommandFor(CommandId.CheckForUpdates));
         _status.RoomChanged += FitKeyBar;
+        _status.LosesFocus += () => FocusPage(_model.Page);
         StatusHost.Children.Add(_status);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         _operations.PropertyChanged += OnOperationsChanged;
@@ -204,12 +216,12 @@ public sealed partial class MainWindow : Window
 #endif
         _ = Work.ObserveAsync(_commander.LoadFoldersAsync());
         _ = Work.ObserveAsync(_operations.RestoreAsync());
-        _ = Work.ObserveAsync(CheckForUpdatesWhenDueAsync());
+        _ = Work.ObserveAsync(_dailyUpdates.CheckWhenDueAsync());
     }
 
     private Task ShowNoticeAsync(string message)
     {
-        _status.ShowNotice(message);
+        _statusBar.ShowNotice(message);
         return Task.CompletedTask;
     }
 
@@ -217,6 +229,23 @@ public sealed partial class MainWindow : Window
     {
         if (change.PropertyName == nameof(Operations.Taskbar))
             _taskbar.Show(_operations.Taskbar is not null, _operations.Taskbar?.Fraction);
+    }
+
+    /// <summary>Opens the Problems page when a copy leaves problems, unless the person is busy with something it would cover:
+    /// another page, a dialog, a menu, a text box or a quick search, which types into the panel itself.</summary>
+    private void ShowRemainingProblems()
+    {
+        if (!_isClosing && _model.VisiblePage == PageId.Commander && !_dialogs.IsOpen &&
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).All(static popup => popup.Child is ToolTip) &&
+            FocusManager.GetFocusedElement(Root.XamlRoot) is not (TextBox or RichEditBox or PasswordBox) &&
+            _model.Commander.ActiveTab.QuickSearch.Mode == QuickSearchMode.Closed)
+            _model.Show(PageId.Problems);
+    }
+
+    private void CompareProblem(Problem problem)
+    {
+        if (problem.Question is { } question)
+            _ = Work.ObserveAsync(CompareAsync(new CompareTargets.Pair(question.Source, question.Destination)));
     }
 
     // Commander shows first, because a hidden panel does not move its cursor to the entry.
@@ -270,7 +299,7 @@ public sealed partial class MainWindow : Window
     [
         CommandId.View, CommandId.Edit, CommandId.OpenWith, null,
         CommandId.NewFolder, CommandId.NewFile, null,
-        CommandId.Copy, CommandId.Move, CommandId.Rename, CommandId.MultiRename, CommandId.Delete, null,
+        CommandId.Copy, CommandId.Move, CommandId.Rename, CommandId.MultiRename, CommandId.Delete, CommandId.Unlock, null,
         CommandId.Pack, CommandId.Unpack, null,
         CommandId.CompareByContent, CommandId.SynchronizeFolders, null,
         CommandId.ShowProperties, null,
@@ -286,7 +315,7 @@ public sealed partial class MainWindow : Window
 
     private static readonly CommandId?[] ViewItems =
     [
-        CommandId.ShowSearch, CommandId.ShowOperations, CommandId.ShowSettings, null,
+        CommandId.ShowSearch, CommandId.ShowOperations, CommandId.ShowProblems, CommandId.ShowSettings, null,
         CommandId.QuickView, CommandId.TreeInPanel, CommandId.BranchView, CommandId.FilterByMask, null,
         CommandId.VerticalArrangement, CommandId.ToggleHiddenFiles, null,
         CommandId.RefreshFolder, CommandId.SwapPanels,
@@ -645,7 +674,12 @@ public sealed partial class MainWindow : Window
             _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)
-            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _model, _dialogs.ConfirmContinueDeleteAsync));
+            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _model, _dialogs.ConfirmContinueDeleteAsync,
+                CommandFor(CommandId.ShowProblems)));
+        if (page == PageId.Problems && _problemsPage is null)
+            PageHost.Children.Add(_problemsPage = new ProblemsPage(_problems, _operations, _model, _dialogs.ConfirmReplaceAsync,
+                CompareProblem, problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath)),
+                () => CommandFor(CommandId.Back).Execute(null)));
 
         var onCommander = Shown(page == PageId.Commander);
         _commander.Visibility = onCommander;
@@ -659,6 +693,7 @@ public sealed partial class MainWindow : Window
             _search.Visibility = Shown(page == PageId.Search);
         if (_operationsPage is not null)
             _operationsPage.Visibility = Shown(page == PageId.Operations);
+        _problemsPage?.SetShown(page == PageId.Problems);
         if (_renamePage is not null)
             _renamePage.Visibility = Shown(page == PageId.MultiRename);
         ShowSettingsPage(page == PageId.Settings);
@@ -682,6 +717,8 @@ public sealed partial class MainWindow : Window
                 return _search!.FocusQuery();
             case PageId.Operations:
                 return _operationsPage!.FocusContent();
+            case PageId.Problems:
+                return _problemsPage!.FocusContent();
             case PageId.MultiRename:
                 return _renamePage!.FocusContent();
             case PageId.Settings:

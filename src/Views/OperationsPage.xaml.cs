@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using Kit.Controls;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -12,7 +13,7 @@ using Windows.UI.Core;
 namespace Syno.SyCo.Views;
 
 /// <summary>
-/// The File operations page: the queue of every operation, its questions and its reports. The page renders
+/// The File operations page: the queue of every operation, Mirror's questions and the reports. The page renders
 /// <see cref="OperationLanes"/> and owns only focus, the row menu and where the details stand.
 /// </summary>
 public sealed partial class OperationsPage : UserControl
@@ -28,10 +29,12 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _runNowItem;
     private readonly MenuFlyoutItem _clearItem;
 
-    internal OperationsPage(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete)
+    internal OperationsPage(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete,
+        ICommand showProblems)
     {
         Model = new OperationLanes(operations, shell, confirmDelete);
         InitializeComponent();
+        ProblemsButton.Command = showProblems;
 
         foreach (var (table, lane) in new[] { (TransfersTable, OperationLane.Transfers), (DeletesTable, OperationLane.Deletes) })
         {
@@ -49,8 +52,6 @@ public sealed partial class OperationsPage : UserControl
             };
             table.PreviewKeyDown += OnLaneKey;
         }
-        ConflictsTable.Schema<ConflictRow>().Key(static row => row.Question.QuestionId);
-        ConflictsTable.SelectionChanged += (_, selection) => Model.SelectConflicts(selection.Items);
         ReportTable.Schema<ReportLine>();
         Model.Clearing += rows =>
         {
@@ -89,6 +90,15 @@ public sealed partial class OperationsPage : UserControl
 
     public static string StopGlyph => CommandIcons.Stop;
 
+    public static string KindGlyph(FileOperationKind kind) => CommandIcons.For(kind);
+
+    // The button goes once the finishing run starts, and the report beside it stays.
+    private void OnUnlock(object sender, RoutedEventArgs args)
+    {
+        if (UnlockButton.FocusState is not FocusState.Unfocused and var state)
+            ReportTable.FocusRows(state);
+    }
+
     /// <summary>
     /// Focuses what the person acts on first: a Mirror question on its Keep them, an interrupted operation on its
     /// Continue, the transfer whose files wait for an answer, or else the lanes. Returns false while the first
@@ -103,13 +113,7 @@ public sealed partial class OperationsPage : UserControl
             return InterruptedList.ContainerFromIndex(0) is DependencyObject interrupted &&
                 FocusManager.FindFirstFocusableElement(interrupted) is Control resume && resume.Focus(FocusState.Keyboard);
         if (Model.FirstAsking is { } asking)
-        {
             TransfersTable.Selection = new Selection([asking], asking);
-            // The questions' table shows only once the selection reaches the details, which is after this layout.
-            if (!ConflictsTable.FocusRows(FocusState.Keyboard))
-                DispatcherQueue.TryEnqueue(() => ConflictsTable.FocusRows(FocusState.Keyboard));
-            return true;
-        }
         var lane = Model.Transfers.Count == 0 && Model.Deletes.Count != 0 ? DeletesTable : TransfersTable;
         return lane.FocusRows(FocusState.Keyboard);
     }
@@ -165,7 +169,7 @@ public sealed partial class OperationsPage : UserControl
         SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), string.Empty);
         SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.ShortcutText(VirtualKey.Delete, VirtualKeyModifiers.Control));
 
-        foreach (var table in new[] { TransfersTable, DeletesTable, ConflictsTable, ReportTable })
+        foreach (var table in new[] { TransfersTable, DeletesTable, ReportTable })
             table.Strings = Strings.Table;
         foreach (var column in new[] { TransfersStatusColumn, DeletesStatusColumn })
             column.DisplayName = Strings.Get("operations", "status");
@@ -173,10 +177,8 @@ public sealed partial class OperationsPage : UserControl
             column.DisplayName = Strings.Get("operations", "operation");
         foreach (var column in new[] { TransfersProgressColumn, DeletesProgressColumn })
             column.DisplayName = Strings.Get("operations", "progress");
-        ConflictNameColumn.DisplayName = Strings.Get("operations", "name");
         ReportItemColumn.DisplayName = Strings.Get("operations", "item");
-        foreach (var column in new[] { ConflictReasonColumn, ReportReasonColumn })
-            column.DisplayName = Strings.Get("operations", "reason");
+        ReportReasonColumn.DisplayName = Strings.Get("operations", "reason");
 
         Model.RefreshText();
     }

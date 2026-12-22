@@ -3,7 +3,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Kit.Controls"
-    xmlns:icons="using:Syno">
+    xmlns:icons="using:Syno"
+    xmlns:views="using:Syno.SyCo.Views">
     <!-- The bar keeps its height while idle, so starting or ending work never moves the page above it. -->
     <Grid Height="32" ColumnSpacing="8">
         <Grid.ColumnDefinitions>
@@ -16,7 +17,6 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <controls:StatusIcon x:Name="Icon" />
             <TextBlock x:Name="Message" Grid.Column="1" Style="{StaticResource BodyTextStyle}"
@@ -25,16 +25,25 @@
             <!-- As wide as "100%", so the bar does not move while the figure grows. -->
             <TextBlock x:Name="Percent" Grid.Column="3" Style="{StaticResource SecondaryTextStyle}"
                        MinWidth="36" TextAlignment="Right" AutomationProperties.AccessibilityView="Raw" />
-            <controls:ActionButton x:Name="Act" Grid.Column="4" IconOnly="True" />
         </Grid>
+        <!-- One row of buttons of one width: all show their words, or all show their icons alone. -->
         <StackPanel x:Name="Buttons" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+            <controls:ActionButton x:Name="UnlockButton" Visibility="{x:Bind Model.Unlock.IsOffered, Mode=OneWay}"
+                                   Text="{x:Bind Model.Unlock.Word, Mode=OneWay}"
+                                   Glyph="{x:Bind views:OperationsPage.KindGlyph(Model.Unlock.Kind), Mode=OneWay}"
+                                   Command="{x:Bind Model.Unlock.Accept, Mode=OneTime}" Click="OnUnlock"
+                                   ToolTipService.ToolTip="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
+                                   AutomationProperties.HelpText="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
+                                   AutomationProperties.AutomationId="StatusUnlock" />
+            <controls:ActionButton x:Name="Act" AutomationProperties.AutomationId="StatusAct" />
+            <controls:ActionButton x:Name="ProblemsButton" Visibility="Collapsed"
+                                   Glyph="{x:Bind icons:Segoe.TriangleAlert, Mode=OneTime}"
+                                   AutomationProperties.AutomationId="ShowProblems" />
             <controls:ActionButton x:Name="Questions" Visibility="Collapsed"
                                    Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
-                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'questions_tip'), Mode=OneWay}"
                                    AutomationProperties.AutomationId="OperationQuestions" />
             <controls:ActionButton x:Name="Open"
                                    Glyph="{x:Bind icons:Segoe.ListChecks, Mode=OneTime}"
-                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'open_tip'), Mode=OneWay}"
                                    AutomationProperties.AutomationId="ShowOperations" />
             <!-- A newer release that the automatic check found: quiet, at the bar's right end, never a dialog. -->
             <controls:ActionButton x:Name="Update" Visibility="Collapsed"

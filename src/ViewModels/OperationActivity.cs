@@ -18,6 +18,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     private string _message = string.Empty;
     private string? _messageLanguage;
     private OperationState _endedState;
+    private int _takenOver;
 
     internal FileOperationKind Kind { get; } = kind;
     internal OperationId Id { get; } = id;
@@ -36,6 +37,14 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool IsAdvancing { get; private set; } = true;
     /// <summary>What the ended operation failed, skipped or left for attention, built once when it ends. Empty while it runs.</summary>
     internal IReadOnlyList<ReportLine> ReportLines { get; private set; } = [];
+    /// <summary>What an ended Delete or Move left because programs use it; null when nothing is known to be in use.</summary>
+    internal ItemsInUse? InUse { get; private set; }
+    /// <summary>How many items a later run took over from this one.</summary>
+    internal virtual int TakenOver => _takenOver;
+    /// <summary>How many items this run finishes for an earlier one; null for a run of its own.</summary>
+    internal int? Finishes { get; init; }
+    /// <summary>How many items the ended operation did and how many it could not do.</summary>
+    internal virtual (long Done, long Failed) Settled => default;
     internal OperationAmount? Overall => HasEnded ? null : Amount;
     internal double? OverallFraction => Overall?.Fraction;
     /// <summary>
@@ -52,8 +61,14 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal virtual ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
 
+    /// <summary>The sources of answered questions, and of entries this run does again, that it is finished with.</summary>
+    internal virtual ImmutableList<string> Handled => ImmutableList<string>.Empty;
+
     /// <summary>Every question that waits for the person; 0 once the operation ended.</summary>
     internal virtual int QuestionCount => Questions.Count;
+
+    /// <summary>How many items the operation did, with those that were already done.</summary>
+    internal virtual long ItemsDone => 0;
 
     /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
     internal virtual Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) => Task.CompletedTask;
@@ -69,11 +84,36 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     protected abstract OperationState ReadEndedState();
     protected abstract bool HasDetails { get; }
     protected abstract OperationAmount? Amount { get; }
+    /// <summary>What the ended operation left and a program that uses it can have kept.</summary>
+    protected virtual ImmutableArray<BlockedEntry> Blocked => [];
 
     protected string CouldNotFinishText => Strings.Format("operations", "could_not_finish", OperationText.Name(Kind));
     protected string StoppedText => Strings.Format("operations", "stopped", OperationText.Name(Kind));
 
     protected static string NeedAttentionText(long count) => Strings.Format("operations", "need_attention", count);
+
+    /// <summary>Adds the items in use to an ended operation's status line, and the other items that it could not do.</summary>
+    protected string WithFailures(string message)
+    {
+        var inUse = InUse?.Entries.Length ?? 0;
+        if (inUse != 0)
+        {
+            message = OperationText.Join(message, InUse?.Users is { } users
+                ? Strings.FormatCount("unlock", "in_use_by", inUse, users) : Strings.FormatCount("unlock", "in_use", inUse));
+        }
+        var others = Settled.Failed - inUse - TakenOver;
+        return others > 0 ? OperationText.Join(message, NeedAttentionText(others)) : message;
+    }
+
+    /// <summary>Publishes what is still in use after a search for the programs or after a later run took items over.</summary>
+    internal void PublishInUse(ItemsInUse? items, int takenOver = 0)
+    {
+        // A search that found no program for items that Windows only denied leaves nothing to unlock.
+        InUse = items is { Holders: not null, Entries.IsEmpty: true } ? null : items;
+        _takenOver += takenOver;
+        PublishMessage();
+        Notify(nameof(InUse));
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -145,6 +185,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         var amount = Overall;
         HasEnded = true;
         ReportLines = OperationText.Report(this);
+        InUse = Blocked is { IsEmpty: false } blocked ? new(blocked) : null;
         var ended = ReadEndedState();
         _endedState = ended == OperationState.Finished && ReportLines.Count != 0 ? OperationState.Issues : ended;
         var wasQueued = Turn is not null;
@@ -289,10 +330,14 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
                 return CouldNotFinishText;
             var message = State == OperationState.Failed ? CouldNotFinishText
                 : State == OperationState.Stopped ? OperationText.Join(StoppedText, Strings.Format("operations", "removed", report.Items))
-                : Strings.FormatCount("operations", "deleted", (long)report.Items);
-            return report.Issues.Count == 0 ? message : OperationText.Join(message, NeedAttentionText(report.Issues.Count));
+                : Strings.FormatCount("operations", "deleted", Settled.Done);
+            return WithFailures(message);
         }
     }
+    // A finishing run counts the items that the earlier run could not do, not the emptied folders it removes with them.
+    internal override (long Done, long Failed) Settled => Report is not { } report ? default
+        : (Finishes is { } items ? Math.Max(items - report.Issues.Count, 0) : (long)report.Items, report.Issues.Count);
+    protected override ImmutableArray<BlockedEntry> Blocked => Report?.Blocked ?? [];
     protected override bool HasDetails => Report is { } report && (report.Failure is not null || report.Issues.Count != 0);
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
@@ -574,6 +619,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     : OperationActivity(kind, operation.Id, operation.StopAsync)
 {
     private readonly OperationRate _rate = new(TimeProvider.System);
+    private readonly HashSet<string> _letGo = new(StringComparer.OrdinalIgnoreCase);
 
     internal TransferProgress Progress { get; private set; }
     internal TransferReport? Report { get; private set; }
@@ -583,6 +629,57 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
     internal MirrorQuestion? MirrorQuestion => HasEnded ? null : Progress.MirrorQuestion;
     internal override int QuestionCount => base.QuestionCount + (MirrorQuestion is null ? 0 : 1);
+    internal override long ItemsDone => Progress.Counts.Completed + Progress.Counts.AlreadyCurrent;
+    internal override ImmutableList<string> Handled => Progress.Handled;
+
+    /// <summary>The items a Copy or Move could not do so far, in the order it met them. The failures of a Sync or Mirror
+    /// stand only in the report, because another comparison finds them again.</summary>
+    internal ImmutableList<TransferFailure> Failures => Kind is FileOperationKind.Copy or FileOperationKind.Move
+        ? Progress.Failures : ImmutableList<TransferFailure>.Empty;
+
+    /// <summary>The run whose entries this one does again; null for a run of its own.</summary>
+    internal TransferActivity? Earlier { get; init; }
+
+    /// <summary>The entries of <see cref="Earlier"/> that this run does again.</summary>
+    internal ImmutableArray<string> TakenOverEntries { get; init; } = [];
+
+    /// <summary>Whether <see cref="Retry"/> can do items of this run again.</summary>
+    internal bool CanRetry => operation.CanRetry;
+
+    /// <summary>Starts a run that does items of this one again.</summary>
+    internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, CancellationToken token) =>
+        new(session.Retry(operation, items, token), Kind, Target)
+        {
+            Source = Source, Finishes = items.Count, Earlier = this, TakenOverEntries = [.. items.Select(static item => item.Source)]
+        };
+
+    /// <summary>The failed items among the entries that <see cref="LetGo"/> gave away. An answered question has not failed. It
+    /// is read from the entries, so the number given to <see cref="OperationActivity.PublishInUse"/> does not count here.</summary>
+    internal override int TakenOver => _letGo.Count == 0 || Report is not { } report ? 0
+        : report.Details.Count(item => item.HasFailed && _letGo.Contains(item.Source));
+
+    /// <summary>Takes entries out of what this run left: another run does them, or the person skipped them. The programs of the
+    /// items that stay in use are unknown until the next search.</summary>
+    internal void LetGo(IReadOnlySet<string> entries)
+    {
+        _letGo.UnionWith(entries);
+        ItemsInUse? left = null;
+        if (InUse is { } items && items.Asked.Any(entry => !entries.Contains(entry.Entry)))
+            left = new([.. items.Asked.Where(entry => !entries.Contains(entry.Entry))]);
+        PublishInUse(left);
+    }
+
+    /// <summary>Takes back entries that <see cref="LetGo"/> gave away: the person undid the skip, or the other run did not
+    /// reach them.</summary>
+    internal void TakeBack(IEnumerable<string> entries)
+    {
+        var back = entries.Where(_letGo.Remove).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ImmutableArray<BlockedEntry> asked = [.. InUse?.Asked ?? [], .. Blocked.Where(entry => back.Contains(entry.Entry))];
+        PublishInUse(asked.IsEmpty ? null : new(asked));
+    }
+
+    /// <summary>Gives up items, so the next session does not offer to continue them.</summary>
+    internal void Release(FileOperations session, IEnumerable<string> sources) => session.Release(operation, sources);
 
     protected override string Running => Kind switch
     {
@@ -623,9 +720,12 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         {
             if (Report is not { } report)
                 return CouldNotFinishText;
-            var message = State == OperationState.Failed ? CouldNotFinishText
-                : State == OperationState.Stopped ? StoppedText : Strings.Format("operations", "finished", OperationText.Name(Kind));
-            message = OperationText.Join(message, Strings.Format("operations", "completed", report.Counts.Completed));
+            var message = Kind == FileOperationKind.Move && State is not (OperationState.Failed or OperationState.Stopped)
+                ? Strings.FormatCount("operations", "moved", Settled.Done)
+                : OperationText.Join(State == OperationState.Failed ? CouldNotFinishText
+                        : State == OperationState.Stopped ? StoppedText
+                        : Strings.Format("operations", "finished", OperationText.Name(Kind)),
+                    Strings.Format("operations", "completed", report.Counts.Completed));
             if (report.Counts.Skipped != 0)
                 message = OperationText.Join(message, Strings.Format("operations", "skipped", report.Counts.Skipped));
             if (report.Counts.LeftOut != 0)
@@ -647,15 +747,29 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
                 if (!mirror.Refusals.IsEmpty)
                     message = OperationText.Join(message, NeedAttentionText(mirror.Refusals.Length));
             }
-            return message;
+            return Kind == FileOperationKind.Move ? WithFailures(message) : message;
         }
     }
+    internal override (long Done, long Failed) Settled
+    {
+        get
+        {
+            if (Report is not { } report)
+                return default;
+            var failed = report.Details.Count(static item => item.HasFailed);
+            return (Finishes is { } items ? Math.Max(items - failed, 0) : report.Counts.Completed, failed);
+        }
+    }
+    protected override ImmutableArray<BlockedEntry> Blocked => Report is not { } report ? []
+        : _letGo.Count == 0 ? report.Blocked : [.. report.Blocked.Where(entry => !_letGo.Contains(entry.Entry))];
     protected override bool HasDetails => Report is { } report &&
-        (report.PreparationFailure is not null || report.RecoveryFailure is not null || report.Mirror is not null || !report.Details.IsEmpty);
+        (report.PreparationFailure is not null || report.DestinationFailure is not null || report.RecoveryFailure is not null ||
+         report.Mirror is not null || !report.Details.IsEmpty);
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
 
+    internal TransferDestination Target => destination;
     internal override string Destination => destination.Path;
 
     internal bool Affects(string folder) => StringComparer.OrdinalIgnoreCase.Equals(folder, destination.Path) ||
@@ -675,8 +789,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         operation is MirrorOperation mirror ? Task.Run(() => mirror.Answer(decision)) : Task.FromResult(false);
 
     protected override OperationState ReadEndedState() =>
-        Report is not { } report || report.PreparationFailure is not null || report.RecoveryFailure is not null ||
-        report.Mirror?.Failure is not null ? OperationState.Failed
+        Report is not { } report || report.PreparationFailure is not null || report.DestinationFailure is not null ||
+        report.RecoveryFailure is not null || report.Mirror?.Failure is not null ? OperationState.Failed
         : report.Stopped ? OperationState.Stopped
         : OperationState.Finished;
 
@@ -722,6 +836,10 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             Notify(nameof(Questions));
         if (mirrorQuestionChanged)
             Notify(nameof(MirrorQuestion));
+        if (!ReferenceEquals(previous.Failures, progress.Failures))
+            Notify(nameof(Failures));
+        if (!ReferenceEquals(previous.Handled, progress.Handled))
+            Notify(nameof(Handled));
         Notify(nameof(Progress));
     }
 
@@ -760,6 +878,7 @@ internal static class ByteSize
     /// <summary>Formats a byte count in binary units, such as "3.2 GiB" or "512 B".</summary>
     internal static string Format(double bytes) => bytes switch
     {
+        >= 1L << 40 => Strings.Format("operations", "size_tib", bytes / (1L << 40)),
         >= 1 << 30 => Strings.Format("operations", "size_gib", bytes / (1 << 30)),
         >= 1 << 20 => Strings.Format("operations", "size_mib", bytes / (1 << 20)),
         >= 1 << 10 => Strings.Format("operations", "size_kib", bytes / (1 << 10)),

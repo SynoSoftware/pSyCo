@@ -137,6 +137,24 @@ static class UpdateCheckChecks
         var reopened = await PreferencesFile.OpenAsync(folder);
         Check(reopened.LoadError is null && reopened.Current.CheckForUpdates && reopened.Current.LastUpdateCheck == checkedAt &&
             reopened.Current.HasShownRunningNotice, "The update setting or a remembered fact did not survive a restart.");
+
+        var reads = 0;
+        var found = new TaskCompletionSource<ReleaseVersion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await file.UpdateAsync(current => current with { CheckForUpdates = false, LastUpdateCheck = null });
+        var daily = new DailyUpdateCheck(new UpdateCheck(_ =>
+        {
+            Interlocked.Increment(ref reads);
+            return Task.FromResult(Reply("v1.4.0", ReleasePage));
+        }, Running, UpdateCheck.DefaultTimeout), file);
+        daily.Found += release => found.TrySetResult(release);
+        await daily.CheckWhenDueAsync();
+        Check(reads == 0, "pSyCo asked GitHub for updates while the setting was off.");
+        await file.UpdateAsync(current => current with { CheckForUpdates = true });
+        var release = await found.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await daily.CheckWhenDueAsync();
+        Check(release.ToString() == "1.4.0" && reads == 1 && file.Current.LastUpdateCheck is not null,
+            "Turning the setting on did not check at once, or the check ran twice in a day.");
+        daily.Close();
     }
 
     private const string ReleasePage = "https://github.com/SynoSoftware/pSyCo/releases/tag/v1";

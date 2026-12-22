@@ -26,8 +26,30 @@ public enum PageId
     Commander,
     Search,
     Operations,
+    Problems,
     MultiRename,
     Settings
+}
+
+/// <summary>Why a Copy, Move or Unpack did not do a file, in the order the Problems page lists the reasons.</summary>
+public enum ProblemReason
+{
+    InUse,
+    AccessDenied,
+    Exists,
+    Unreadable,
+    TooLarge,
+    NotFound,
+    Other
+}
+
+/// <summary>What the person can do about a problem.</summary>
+public enum ProblemAnswer
+{
+    Retry,
+    KeepBoth,
+    Replace,
+    Skip
 }
 
 public enum CommandId
@@ -36,6 +58,7 @@ public enum CommandId
     ShowCommander,
     ShowSearch,
     ShowOperations,
+    ShowProblems,
     NewFolder,
     Rename,
     CalculateFolderSizes,
@@ -117,6 +140,7 @@ public enum CommandId
     About,
     NewFile,
     ChangeAttributes,
+    Unlock,
     CreateChecksums,
     VerifyChecksums,
     VerifyClipboardChecksum,
@@ -480,6 +504,12 @@ internal enum CompareState
     Failed
 }
 
+/// <summary>The one thing the status bar says, in the order of need.</summary>
+internal enum StatusSubject { None, Notice, Work, Interrupted, Result }
+
+/// <summary>What the button beside the status bar's message does.</summary>
+internal enum StatusAction { Stop, Close }
+
 /// <summary>The answer to "Save changes?" when a window with unsaved text closes.</summary>
 internal enum SaveChoice { Cancel, Save, DontSave }
 
@@ -602,6 +632,8 @@ public enum FileKind
     Folder,
     NoExtension,
     ByExtension,
+    /// <summary>One program, which has an icon of its own inside its file.</summary>
+    Program,
     /// <summary>The open folder of a panel's `..` line, Windows' <c>SIID_FOLDEROPEN</c>.</summary>
     OpenFolder
 }
@@ -615,4 +647,24 @@ internal enum ChecksumFiles
 
     /// <summary>One checksum file in each folder.</summary>
     EachFolder
+}
+
+/// <summary>What the Unlock dialog does once the items are free.</summary>
+internal enum UnlockPurpose
+{
+    Delete,
+    Move,
+
+    /// <summary>Nothing more: the person asked only to free them.</summary>
+    Unlock
+}
+
+/// <summary>Where the Unlock dialog is with one program.</summary>
+internal enum UnlockStep
+{
+    Waiting,
+    Releasing,
+
+    /// <summary>The person kept the program open, or Windows did not let pSyCo free its items.</summary>
+    Refused
 }

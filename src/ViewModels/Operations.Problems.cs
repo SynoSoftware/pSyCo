@@ -1,0 +1,83 @@
+using System.Collections.Immutable;
+using Syno.Files;
+using Syno.SyCo.Services;
+
+namespace Syno.SyCo.ViewModels;
+
+internal sealed partial class Operations
+{
+    private readonly Dictionary<TransferActivity, HashSet<string>> _givenUp = [];
+
+    /// <summary>Starts a run that does items of a Copy or Move again, also while that run still works or waits for answers.</summary>
+    /// <param name="earlier">A run whose <see cref="TransferActivity.CanRetry"/> is true.</param>
+    /// <returns>False when it could not start; the items then stay with the earlier run.</returns>
+    internal async Task<bool> RetryAsync(TransferActivity earlier, IReadOnlyCollection<TransferItem> items)
+    {
+        var token = _closing.Token;
+        var entries = items.Select(static item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var folders = await Task.Run(() => FoldersOf(earlier.Source, entries));
+        if (await StartAsync(session => earlier.Retry(session, items, token)) is not var (activity, engine))
+            return false;
+        // First, because the end of the new run gives back what it did not reach.
+        earlier.LetGo(entries);
+        _ = Work.ObserveAsync(ObserveAsync(activity, engine, folders, token));
+        _ = Work.ObserveAsync(FindHoldersAsync(earlier, engine));
+        return true;
+    }
+
+    /// <summary>Gives up items that a Copy or Move could not do. It changes no file. The engine hears of it when the window
+    /// closes, because until then the person can take them back, and the next session still has to offer them.</summary>
+    internal void GiveUp(TransferActivity earlier, IReadOnlySet<string> entries)
+    {
+        if (!_givenUp.TryGetValue(earlier, out var given))
+            _givenUp.Add(earlier, given = new(StringComparer.OrdinalIgnoreCase));
+        given.UnionWith(entries);
+        earlier.LetGo(entries);
+        _ = Work.ObserveAsync(FindHoldersAsync(earlier));
+    }
+
+    /// <summary>Takes back items after <see cref="GiveUp"/>, or after a <see cref="RetryAsync"/> that did not reach them.</summary>
+    internal void TakeBack(TransferActivity earlier, IReadOnlyList<string> entries)
+    {
+        if (_givenUp.TryGetValue(earlier, out var given))
+            given.ExceptWith(entries);
+        earlier.TakeBack(entries);
+        _ = Work.ObserveAsync(FindHoldersAsync(earlier));
+    }
+
+    private async Task FindHoldersAsync(TransferActivity earlier) =>
+        await FindHoldersAsync(earlier, (await RestoreSessionAsync()).Operations);
+
+    /// <summary>Finds the programs that use files an operation could not do, in one search for all of them.</summary>
+    /// <returns>For each file the names of its programs, none when no program was found; null when the window is closing.</returns>
+    internal async Task<IReadOnlyList<string>[]?> FindProgramsAsync(ImmutableArray<BlockedEntry> blocked)
+    {
+        var token = _closing.Token;
+        if (token.IsCancellationRequested)
+            return null;
+        try
+        {
+            var session = (await RestoreSessionAsync()).Operations;
+            var found = await FindHoldersAsync(session, blocked, token);
+            return await Task.Run(() =>
+            {
+                var programs = new List<string>[blocked.Length];
+                for (var index = 0; index < programs.Length; index++)
+                    programs[index] = [];
+                foreach (var holder in found.Holders?.Holders ?? [])
+                {
+                    foreach (var hold in holder.Holds)
+                    {
+                        if (!programs[hold.Item].Contains(holder.Name))
+                            programs[hold.Item].Add(holder.Name);
+                    }
+                }
+                return programs;
+            }, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+}
