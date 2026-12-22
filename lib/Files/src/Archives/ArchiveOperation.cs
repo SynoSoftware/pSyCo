@@ -293,9 +293,9 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         using var extraction = new ArchiveExtraction(part.Places.Destination, job.Policy, work,
             (files, bytes) => operation.Update((files, bytes),
                 static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes }),
-            (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(
-                Path.Join(job.Source.Path, job.Folder, relative), Path.Join(job.Destination.Path, relative),
-                TransferConflict.Replacement), canReplace: true, attributes), part.Record, continues) { Mask = job.Mask };
+            (relative, attributes) => answers.Ask(operation, new TransferItem.Conflict(SourceOf(relative),
+                Path.Join(job.Destination.Path, relative), TransferConflict.Replacement), canReplace: true, attributes),
+            part.Record, continues) { Mask = job.Mask };
         try
         {
             var opening = part.Open(stop);
@@ -306,7 +306,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             }
             archive.Pass(extraction, job.Folder, job.Names, stop);
             if (!extraction.Stopped && extraction.RecoveryFailure is null)
-                await ApplyAnswersAsync(extraction, answers, work, stop).ConfigureAwait(false);
+                await ApplyAnswersAsync(extraction, answers, work, placed => operation.Update(SourceOf(placed),
+                    static (progress, handled) => progress with { HandledEntries = progress.Handled.Add(handled) }), stop).ConfigureAwait(false);
         }
         // Stop, or a work period the queue refused because the turn is ending.
         catch (OperationCanceledException)
@@ -320,6 +321,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
         // Disposing the extraction removes the files of unanswered questions.
         return extraction.Report();
+
+        string SourceOf(string relative) => Path.Join(job.Source.Path, job.Folder, relative);
     }
 
     /// <summary>One archive of a copy out and the places it holds until the run ends.</summary>
@@ -408,8 +411,9 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     }
 
     /// <summary>Waits for each question's answer with the turn set aside, then applies it inside a work period.</summary>
+    /// <param name="handled">Takes the path of each file that was placed or left out as the answer said.</param>
     private static async Task ApplyAnswersAsync(ArchiveExtraction extraction, TransferAnswers answers, OperationWork work,
-        CancellationToken stop)
+        Action<string> handled, CancellationToken stop)
     {
         while (extraction.HasQuestions)
         {
@@ -427,7 +431,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 throw new OperationCanceledException(stop);
             try
             {
-                extraction.Apply(answer);
+                if (extraction.Apply(answer) is { } relative)
+                    handled(relative);
             }
             finally
             {

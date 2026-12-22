@@ -1062,6 +1062,31 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
 - **Stop keeps finished work.** Each operation's status bar item has its own
   Stop. The report says how far the operation got, such as "Stopped: 37 of
   120 copied". Stop asks nothing.
+- **A full destination ends the transfer.** The first copy that Windows
+  refuses for lack of space ends it, with one reason in the report. The
+  finished copies stay, and Continue can take the rest. When the total is
+  known, a transfer that cannot fit ends early. It does so only when nothing
+  at the destination is replaced and every byte needs new space, because
+  otherwise the total does not prove that the drive is too small. The first
+  copy never waits for the total.
+- **A link is copied as a link.** A junction or symbolic link gets the same
+  target text at the destination. No transfer enters a link or changes what
+  it leads to. Two links are the same when they are of one kind and have the
+  same target, whatever their dates. A link and an ordinary file or folder of
+  one name are a conflict. Mirror counts and deletes a link as one entry.
+- **A Move does not check first whether it can delete a source.** When
+  another program keeps the source from being deleted, the file is copied,
+  the original stays, and the report says so. The report follows from the
+  work; a check would cost every file an extra open.
+- **A held file never holds the others.** A file that another program has
+  open is set aside at once and tried again after all other files. Scanners
+  usually release it by then. Files refused within the last 200 ms wait for
+  the rest of that time together, so the wait does not grow with their number.
+- **A created folder keeps its source folder's attributes and date.** The
+  attributes are set when the folder is created, and the date after its last
+  entry. A folder that existed keeps its own.
+- **A file that the destination cannot hold is refused before its data is
+  written,** such as a file of 4 GB on a FAT32 drive. The other files go on.
 - **Transfer reports count routine outcomes.** Keep the outcomes of selected
   roots and the descendants that need attention. Count completed, already-current
   and skipped descendants without retaining a detail row for each one.
@@ -1108,6 +1133,11 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   file, such as one that waits for its turn or one paused before it started,
   is not saved, as in goz DESIGN "Interrupted operations"; the Exit question
   lists it as not going to run.
+- **Continue keeps the names of the selected entries.** A Move leaves no
+  source to compare with, so a file at the destination can be the only copy
+  of another selected entry with the same name. The first such entry in the
+  selection has the name, unless the recovery record names another holder.
+  The record also names each numbered folder, and Continue adds to it.
 - **One state type holds each operation's mode.** In `Syno.Files` an
   operation is Preparing, Waiting, Running, Yielded, SetAside (no remaining
   entry can run, because each waits for an answer, for its location, or

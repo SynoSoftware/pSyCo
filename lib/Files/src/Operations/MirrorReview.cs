@@ -272,15 +272,15 @@ internal sealed class MirrorReview : IDisposable
         var name = folder.Listing.Current.Name;
         var path = new PathComponent(folder.RelativePath, name);
         var listed = folder.Listing.Tag;
-        CheckLink(path, listed);
+        CheckReadable(path, listed);
         using var source = FindSource(folder, name);
         var sourceTag = source is null ? (EntryTag?)null : ReadTag(source, path);
         if (sourceTag is { } existing)
         {
-            CheckLink(path, existing);
-            if (listed.IsDirectory != existing.IsDirectory)
+            CheckReadable(path, existing);
+            if (listed.IsDirectory != existing.IsDirectory || listed.IsNameSurrogate != existing.IsNameSurrogate)
                 throw new InvalidDataException($"The source and destination have different kinds at {path.Relative}.");
-            if (!listed.IsDirectory)
+            if (!listed.IsDirectory || listed.IsNameSurrogate)
                 return true;
         }
 
@@ -291,7 +291,8 @@ internal sealed class MirrorReview : IDisposable
         MirrorEntry? extra = null;
         if (source is null)
             extra = Capture(destination, path, tag);
-        if (tag.IsDirectory)
+        // A link is one entry: what it leads to is outside both trees.
+        if (tag.IsDirectory && !tag.IsNameSurrogate)
             Descend(folder, path, new(destination, tag, extra),
                 source is not null && sourceTag is { } matched ? new OpenEntry(source, matched) : null);
         else
@@ -362,9 +363,9 @@ internal sealed class MirrorReview : IDisposable
         return error == 0 ? tag : throw Failure(path.Relative, error);
     }
 
-    private static void CheckLink(PathComponent path, EntryTag tag)
+    private static void CheckReadable(PathComponent path, EntryTag tag)
     {
-        if (tag.IsNameSurrogate || ((tag.Attributes & FileAttributes.ReparsePoint) != 0 && tag.Tag == 0))
+        if ((tag.Attributes & FileAttributes.ReparsePoint) != 0 && tag.Tag == 0)
             throw new InvalidDataException($"Cannot review a reparse point at {path.Relative}.");
     }
 

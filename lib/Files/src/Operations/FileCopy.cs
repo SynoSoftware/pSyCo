@@ -55,10 +55,14 @@ internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false
 internal static partial class FileCopy
 {
     private const uint FailIfExists = 0x00000001;
+    private const uint CopyDirectory = 0x00000080;
+    private const uint OpenAndCopyReparsePoint = 0x00200000;
     private const uint CopySymlink = 0x00000800;
     private const uint NoBuffering = 0x00001000;
     private const int FileExists = unchecked((int)0x80070050);
     private const int AlreadyExists = unchecked((int)0x800700B7);
+    /// <summary>ERROR_FILE_TOO_LARGE.</summary>
+    internal const int FileTooLarge = unchecked((int)0x800700DF);
     private const int RequestAborted = unchecked((int)0x800704D3);
     private const int ContinueCopy = 0;
     private const int CancelCopy = 1;
@@ -86,6 +90,29 @@ internal static partial class FileCopy
         using var verification = new Verification(source.Identity, destination, plan.FlushWrites);
         return Create(source.Path, Path.Join(parent, destination.Name), plan.Mode, new Progress(activity, verification));
     }
+
+    /// <summary>Copies a link itself. A symbolic link needs its own flag: with the flag of the other links and without
+    /// the right to make symbolic links, Windows reports success and copies what the link leads to.</summary>
+    internal static unsafe FileCopyOutcome CreateLink(string source, string destination, bool isSymbolicLink, bool isFolder)
+    {
+        if (WindowsPath.Extend(source) is not { } from)
+            return new FileCopyOutcome.InvalidPath(source);
+        if (WindowsPath.Extend(destination) is not { } to)
+            return new FileCopyOutcome.InvalidPath(destination);
+        var parameters = new COPYFILE2_EXTENDED_PARAMETERS
+        {
+            dwSize = (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+            dwCopyFlags = FailIfExists | (isSymbolicLink ? CopySymlink : OpenAndCopyReparsePoint) | (isFolder ? CopyDirectory : 0)
+        };
+        return LinkResult(CopyFile2(from, to, &parameters));
+    }
+
+    internal static FileCopyOutcome LinkResult(int hresult) => hresult switch
+    {
+        >= 0 => Created,
+        FileExists or AlreadyExists => NameInUse,
+        _ => new FileCopyOutcome.Failed(hresult)
+    };
 
     internal readonly record struct CapturedCopy(string Path, EntryIdentity Identity);
 
@@ -168,9 +195,9 @@ internal static partial class FileCopy
         return progress.Verification?.Check(message) ?? ContinueCopy;
     }
 
-    /// <summary>For the checks: runs with the output's name after each chunk of a verified copy; true fails the copy as a
-    /// read error (ERROR_READ_FAULT) would.</summary>
-    internal static Func<string, bool>? ChunkFinished { private get; set; }
+    /// <summary>For the checks: runs with the output's name after each chunk of a verified copy and gives the HRESULT that
+    /// fails the copy, or 0 to let it go on.</summary>
+    internal static Func<string, int>? ChunkFinished { private get; set; }
 
     private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
 
@@ -208,19 +235,22 @@ internal static partial class FileCopy
         {
             if (Failure is not null)
                 return CancelCopy;
-            if (message->Type == CopyMessageType.ChunkFinished && ChunkFinished?.Invoke(destination.Name) == true)
-                Failure = new FileCopyOutcome.Failed(unchecked((int)0x8007001E));
+            if (message->Type == CopyMessageType.ChunkFinished && ChunkFinished?.Invoke(destination.Name) is { } hresult and not 0)
+                Failure = new FileCopyOutcome.Failed(hresult);
             Failure ??= message->Type switch
             {
-                CopyMessageType.StreamStarted => Start(message->Source, message->Destination),
+                CopyMessageType.StreamStarted => Start(message->Source, message->Destination, message->Bytes.InitialStreamSize),
                 CopyMessageType.StreamFinished => Finish(message->Destination),
                 _ => null
             };
             return Failure is null ? ContinueCopy : CancelCopy;
         }
 
-        private FileCopyOutcome? Start(nint from, nint to)
+        private FileCopyOutcome? Start(nint from, nint to, ulong size)
         {
+            // Without this, a copy writes 4 GB to a FAT32 drive before it fails.
+            if (_output is null && !destination.Parent.CanHoldFile(size))
+                return new FileCopyOutcome.Failed(FileTooLarge);
             var error = EntryHandle.ReadBorrowedIdentity(from, out var actualSource);
             if (error != 0)
                 return WindowsFailure(error);
@@ -287,6 +317,7 @@ internal static partial class FileCopy
     [StructLayout(LayoutKind.Explicit)]
     private struct CopyMessageBytes
     {
+        [FieldOffset(0)] internal ulong InitialStreamSize;
         [FieldOffset(8)] internal ulong InitialFileSize;
         [FieldOffset(16)] internal ulong StreamFileSize;
         [FieldOffset(24)] internal ulong StreamWritten;

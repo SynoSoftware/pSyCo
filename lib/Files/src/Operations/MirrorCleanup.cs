@@ -110,7 +110,7 @@ internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, Mirror
             return DestinationFailure(path, result);
         if (attributes != candidate.Tag || metadata.Size != candidate.Size || metadata.Modified != candidate.Modified)
             return new EntryEditOutcome.DestinationChanged(path);
-        if ((attributes.Attributes & FileAttributes.ReparsePoint) != 0)
+        if (!attributes.IsNameSurrogate && (attributes.Attributes & FileAttributes.ReparsePoint) != 0)
             return new EntryEditOutcome.UnsupportedEntry(path);
         if (CheckSource(source, candidate.RelativePath, token) is { } refusal)
             return refusal;

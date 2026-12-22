@@ -24,7 +24,7 @@ internal static class EmptyFolderChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: skipped empty folders: a kept path merges an existing folder and continues, a folder named " +
-            "like a file is one conflict, a link creates no folder, a folder never created takes no name, a waiting folder gets " +
+            "like a file is one conflict, a link creates its folder, a folder never created takes no name, a waiting folder gets " +
             "a numbered name after a subfolder was entered, and a Move merges a waiting folder.");
     }
 
@@ -68,7 +68,7 @@ internal static class EmptyFolderChecks
     }
 
     // "G" is a file at the destination: one conflict for the folder, as without the form. "L" holds only a link, which
-    // a Copy does not take, so "L" is not created.
+    // is an entry like a file, so "L" is created.
     private static async Task CheckUnplacedAsync(DirectoryInfo root, CancellationToken token)
     {
         var source = root.CreateSubdirectory("unplaced-from").FullName;
@@ -93,9 +93,8 @@ internal static class EmptyFolderChecks
               report.Details.Count(static item => item is TransferItem.Conflict { Reason: TransferConflict.DifferentKind }) == 1 &&
               Read(to, "G") is [9],
             "A waiting folder whose name is a file at the destination did not give one conflict.");
-        Check(!linked || !Directory.Exists(Path.Join(to, "L")) &&
-              report.Details.Any(static item => item is TransferItem.Edit { Outcome: EntryEditOutcome.UnsupportedEntry }),
-            "A link that a Copy does not take created its waiting folder.");
+        Check(!linked || new DirectoryInfo(Path.Join(to, "L", "link")).LinkTarget == Path.Join(root.FullName, "unplaced-outside"),
+            "A link did not create its waiting folder.");
     }
 
     // Both folders hold "G"; the first holds no match, so the second gets the name "G".

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Runtime.Versioning;
 
 namespace Syno.Files;
 
@@ -15,6 +17,7 @@ internal enum TransferKind
 {
     File,
     Folder,
+    FileLink,
     FolderLink
 }
 
@@ -23,9 +26,16 @@ internal readonly record struct TransferEntry(string Name, TransferKind Kind, lo
     internal EntryIdentity? Identity { get; init; }
     internal EntryTag? Tag { get; init; }
 
-    internal static TransferEntry From(FolderEntry row, EntryTag tag) =>
-        new(row.Name, !tag.IsDirectory ? TransferKind.File : tag.IsNameSurrogate ? TransferKind.FolderLink :
-            TransferKind.Folder, row.Size, row.Modified);
+    /// <summary>Where a link leads; null for another entry, and for a link that a folder listing gives.</summary>
+    internal LinkTarget? Link { get; init; }
+
+    internal static TransferEntry From(FolderEntry row, EntryTag tag) => new(row.Name, (tag.IsDirectory, tag.IsNameSurrogate) switch
+    {
+        (false, false) => TransferKind.File,
+        (false, true) => TransferKind.FileLink,
+        (true, true) => TransferKind.FolderLink,
+        _ => TransferKind.Folder
+    }, row.Size, row.Modified);
 }
 
 internal readonly record struct NameClaim(string Name, long Version);
@@ -131,9 +141,10 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         }
     }
 
-    /// <remarks>The caller supplies a validated leaf name and establishes self-copy by identity.
+    /// <remarks>The caller supplies a validated leaf name.
     /// At placement it must claim a new name exclusively or recheck an existing entry without following links.</remarks>
-    internal Placement Reserve(TransferEntry source, string name, bool isSelfCopy = false,
+    /// <param name="takesNumber">The entry is copied beside itself, or another selected entry has the name.</param>
+    internal Placement Reserve(TransferEntry source, string name, bool takesNumber = false,
         Func<string, TransferEntry?>? read = null, bool continues = false)
     {
         var observed = ReadUnreserved(name, read);
@@ -144,14 +155,14 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
             {
                 if (reservation.Kind != source.Kind)
                     return new Placement.TypeMismatch(reservedName);
-                if (!isSelfCopy && policy == ExistingFiles.Skip)
+                if (!takesNumber && policy == ExistingFiles.Skip)
                     return Skip;
             }
             else if (observed is { } existing)
             {
                 if (existing.Kind != source.Kind)
                     return new Placement.TypeMismatch(existing.Name);
-                if (!isSelfCopy)
+                if (!takesNumber)
                 {
                     if (existing.Kind == TransferKind.Folder)
                         return new Placement.Merge(existing.Name);
@@ -168,9 +179,9 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                         return Update(source, existing);
                 }
             }
-            else if (!isSelfCopy)
+            else if (!takesNumber)
             {
-                if (source.Kind == TransferKind.File)
+                if (source.Kind != TransferKind.Folder)
                     Sync?.NoteNoDestination(source.Name, ignoreCase: !IsCaseSensitive);
                 return Create(name, source.Kind);
             }
@@ -194,6 +205,9 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     {
         if (ReservesNames)
             _names[existing.Name] = new Reservation(++_nextClaim, existing.Kind);
+        // Two links that lead to the same place leave nothing to ask.
+        if (source.Link is not null && MetadataMatches(source, existing))
+            return Current;
         if (policy == ExistingFiles.Ask)
             return new Placement.Replace(existing);
         if (Sync is { } sync)
@@ -206,13 +220,14 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         // A metadata match can complete a Copy. A Move still keeps its source.
         if (MetadataMatches(source, existing))
             return Current;
-        if (source.Kind == TransferKind.File && policy == ExistingFiles.UpdateNewer &&
+        if (policy == ExistingFiles.UpdateNewer &&
             (source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified))
             return Skip;
         return new Placement.Replace(existing);
     }
 
-    /// <summary>Sync's rule for a file that is already current: both are files with the same known size and last write time.</summary>
+    /// <summary>Sync's rule for an entry that is already current: both are files with the same known size and last write
+    /// time, or links that lead to the same place.</summary>
     internal static bool MetadataMatches(TransferEntry source, TransferEntry existing) =>
         default(FileMatch).MetadataMatches(source, existing);
 
@@ -270,7 +285,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     private Placement FindNumber(TransferEntry source, Func<string, TransferEntry?>? read, bool verifyExisting, int firstNumber = 2)
     {
         var (name, kind, _, _) = source;
-        var split = WindowsPath.ExtensionStart(name, kind != TransferKind.File);
+        var split = WindowsPath.ExtensionStart(name, kind is TransferKind.Folder or TransferKind.FolderLink);
         var stem = name.AsSpan(0, split);
         var extension = name.AsSpan(split);
         for (var number = firstNumber; ; number++)
@@ -300,6 +315,106 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     }
 
     private readonly record struct Reservation(long Version, TransferKind Kind, bool IsNumbered = false);
+}
+
+/// <summary>Which selected entry of a Copy or Move has which path at the destination. All runs of one request share it: each
+/// run has its own names tables, and the file that a later run finds can be the only copy of another selected entry.</summary>
+/// <remarks>Of the entries with one name, the first one selected gets it, unless it failed before it was placed. A later run
+/// expects that order, so the recovery record holds only the names that differ from it.</remarks>
+/// <param name="source">The selection that the request started with.</param>
+[SupportedOSPlatform("windows")]
+internal sealed class SelectedNames(TransferSource source)
+{
+    private readonly Lazy<Dictionary<string, FirstEntry>> _first = new(() => ReadFirst(source));
+    // Only paths that another selected entry can want.
+    private readonly ConcurrentDictionary<string, Holder> _taken = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _numberedFolders = new(StringComparer.Ordinal);
+    // An earlier session placed entries, so a path that nothing names belongs to the first entry that wants it.
+    private bool _restored;
+
+    /// <returns>True when a later run would expect another entry at the path, so the recovery record needs the name.</returns>
+    internal bool Take(string path, string source)
+    {
+        if (!_first.Value.TryGetValue(Path.GetFileName(path), out var first))
+            return false;
+        var isFirst = first.Source == source;
+        if (isFirst && !first.IsShared)
+            return false;
+        var holder = new Holder(path, source);
+        var isTaken = _taken.TryGetValue(path, out var known);
+        if (isTaken && known == holder)
+            return false;
+        _taken[path] = holder;
+        return isTaken || !isFirst;
+    }
+
+    internal void Release(string path, string source) => _taken.TryRemove(new(path, new(path, source)));
+
+    internal bool IsTakenByAnother(string path, string source, bool ignoreCase) =>
+        FindHolder(path) is { } holder && holder.Source != source && (ignoreCase || holder.Path == path);
+
+    private Holder? FindHolder(string path)
+    {
+        if (_taken.TryGetValue(path, out var holder))
+            return holder;
+        return _restored && _first.Value.TryGetValue(Path.GetFileName(path), out var first)
+            ? new Holder(Path.Join(Path.GetDirectoryName(path), first.Name), first.Source) : null;
+    }
+
+    /// <summary>Notes the folder that was made for a source folder whose name was taken, so a later run adds to it.</summary>
+    internal void NoteNumberedFolder(string source, string name) => _numberedFolders[source] = name;
+
+    /// <returns>The name of that folder; null when none was made.</returns>
+    internal string? NumberedFolder(string source) => _numberedFolders.GetValueOrDefault(source);
+
+    /// <summary>The names that the recovery record of a retry needs, because it lists only the entries that run again.</summary>
+    internal IEnumerable<OperationRecovery.SavedName> NamesFor(string folder, ImmutableArray<FolderEntry> entries, string destination)
+    {
+        foreach (var entry in entries)
+        {
+            var source = Path.Join(folder, entry.Name);
+            if (FindHolder(Path.Join(destination, entry.Name)) is { } holder && holder.Source != source)
+                yield return new(holder.Source, holder.Path, IsNumberedFolder: false);
+            if (NumberedFolder(source) is { } made)
+                yield return new(source, Path.Join(destination, made), IsNumberedFolder: true);
+        }
+    }
+
+    /// <summary>Takes over the names of the runs of an earlier session.</summary>
+    internal void Restore(IEnumerable<OperationRecovery.SavedName> names)
+    {
+        _restored = true;
+        foreach (var name in names)
+        {
+            if (name.IsNumberedFolder)
+                NoteNumberedFolder(name.Source, Path.GetFileName(name.Path));
+            else
+                _taken[name.Path] = new(name.Path, name.Source);
+        }
+    }
+
+    // Entries that keep their folders' paths go to different folders, so their names cannot meet.
+    private static Dictionary<string, FirstEntry> ReadFirst(TransferSource source)
+    {
+        var names = new Dictionary<string, FirstEntry>(StringComparer.OrdinalIgnoreCase);
+        if (source.KeptFoldersBase is not null)
+            return names;
+        foreach (var part in source.Parts.OfType<TransferSource.Selection>())
+        {
+            var folder = EntryEdits.NormalizeParent(part.Path) ?? part.Path;
+            foreach (var entry in part.Entries)
+                names[entry.Name] = names.TryGetValue(entry.Name, out var first) ? first with { IsShared = true }
+                    : new FirstEntry(folder, entry.Name, IsShared: false);
+        }
+        return names;
+    }
+
+    private readonly record struct Holder(string Path, string Source);
+
+    private readonly record struct FirstEntry(string Folder, string Name, bool IsShared)
+    {
+        internal string Source => Path.Join(Folder, Name);
+    }
 }
 
 /// <summary>Owns the destination name tables of a selected transfer.</summary>

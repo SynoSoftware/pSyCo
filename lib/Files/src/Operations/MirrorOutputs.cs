@@ -28,7 +28,7 @@ internal sealed class MirrorOutputs : IDisposable
     {
         if (Failure is not null)
             return;
-        if (tag.IsNameSurrogate || (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
+        if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
             (!tag.IsDirectory && (size is null || modified is null)))
         {
             Refuse(new EntryEditOutcome.UnsupportedEntry(path));

@@ -6,7 +6,11 @@ namespace Syno.Files;
 
 /// <param name="Folders">The selected entries by the folder that holds them, each folder once.</param>
 /// <param name="Review">The accepted overlap review of a selection from one folder.</param>
-internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, ReviewedDelete? Review = null);
+internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, ReviewedDelete? Review = null)
+{
+    /// <summary>The recovery record of an earlier run, when this one takes over everything it left.</summary>
+    internal Guid? EarlierRecord { get; init; }
+}
 
 /// <summary>Schedules a captured selection of one or more folders for permanent Delete.</summary>
 [SupportedOSPlatform("windows")]
@@ -31,21 +35,24 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     private async Task<DeleteReport> RemoveAsync(DeleteSelection selection,
         Operation<DeleteProgress, DeleteReport> operation, CancellationToken cancellationToken)
     {
-        var (folders, review) = selection;
+        var (folders, review) = (selection.Folders, selection.Review);
         if (cancellationToken.IsCancellationRequested || folders.All(static folder => folder.Entries.IsDefaultOrEmpty))
             return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, []);
 
         // A folder that cannot be read is reported, and the other folders still run.
         List<PreparedFolder> prepared = [];
         List<DeleteIssue> issues = [];
+        var opened = ImmutableArray.CreateBuilder<SourceFolder>(folders.Length);
         try
         {
             foreach (var folder in folders)
             {
                 if (cancellationToken.IsCancellationRequested)
                     break;
-                if (!folder.Entries.IsDefaultOrEmpty && Prepare(folder, folders.Length > 1) is { } ready)
-                    prepared.Add(ready);
+                if (folder.Entries.IsDefaultOrEmpty || Prepare(folder, folders.Length > 1) is not { } ready)
+                    continue;
+                prepared.Add(ready);
+                opened.Add(folder);
             }
             if (cancellationToken.IsCancellationRequested || prepared.Count == 0)
                 return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly());
@@ -60,7 +67,11 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             var report = await RunAsync(prepared, review, restored: null, continues: false, operation, record, cancellationToken)
                 .ConfigureAwait(false);
             report = WithIssues(report, issues);
-            return record?.Finish(report) ?? report;
+            report = record?.Finish(report) ?? report;
+            // Until this run has a record of its own or needs none, the earlier one still says what is left.
+            if (selection.EarlierRecord is { } earlier && (report.RecoveryId is not null || report is { Stopped: false, Failure: null, Issues.Count: 0 }))
+                recovery?.Supersede(earlier);
+            return report.From(opened.ToImmutable());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -255,7 +266,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
 
             var restored = saved.HasHolds ? RestoreHolds(saved, prepared[0].Volume.VolumeGuid, token) : null;
             var report = await RunAsync(prepared, review: null, restored, continues: true, operation, record, token).ConfigureAwait(false);
-            return record.Finish(WithIssues(report, issues));
+            return record.Finish(WithIssues(report, issues)).From(entries.ToImmutable());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

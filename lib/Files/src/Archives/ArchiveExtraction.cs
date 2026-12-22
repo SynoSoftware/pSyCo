@@ -24,6 +24,9 @@ public readonly record struct ExtractProgress(int Files, long Bytes) : IQuestion
     /// <summary>Files of the same name that wait for the person: Skip, Keep both or Replace.</summary>
     public ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         PendingQuestions ?? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
+    internal ImmutableList<string>? HandledEntries { get; init; }
+    /// <summary>The sources of answered questions that the copy out is finished with. One that failed is only in the report.</summary>
+    public ImmutableList<string> Handled => HandledEntries ?? ImmutableList<string>.Empty;
 
     ExtractProgress IQuestionProgress<ExtractProgress>.WithQuestions(
         ImmutableDictionary<TransferQuestionId, TransferQuestion>? pending) => this with { PendingQuestions = pending };
@@ -206,10 +209,11 @@ internal sealed class ArchiveExtraction : IDisposable
     }
 
     /// <summary>Places a file deferred by a question as the person answered. Call inside a work period.</summary>
-    internal void Apply(TransferAnswer answer)
+    /// <returns>The file's path below the selected archive folder; null when it could not be placed.</returns>
+    internal string? Apply(TransferAnswer answer)
     {
         if (!_deferred.Remove(answer.QuestionId, out var deferred))
-            return;
+            return null;
         using (deferred.Parent)
         {
             var outcome = answer.Decision switch
@@ -222,6 +226,7 @@ internal sealed class ArchiveExtraction : IDisposable
                 _ => Discard(deferred.File, new ExtractOutcome.Skipped())
             };
             _items.Add(new(deferred.Relative, outcome));
+            return outcome is ExtractOutcome.Written or ExtractOutcome.Skipped ? deferred.Relative : null;
         }
     }
 
@@ -530,7 +535,12 @@ internal sealed class ArchiveExtraction : IDisposable
         if (parent.OpenChild(name, EntryAccess.Inspect) is not EntryOpen.Opened { Entry: var child })
             return null;
         using (child)
-            return child.ReadTransferEntry(name, out var existing, out var tag) == 0 ? existing with { Tag = tag } : null;
+            // Copy out replaces a file link as it replaces a file, and leaves what the link leads to alone.
+            return child.ReadTransferEntry(name, out var existing, out var tag) == 0 ? existing with
+            {
+                Tag = tag,
+                Kind = existing.Kind == TransferKind.FileLink ? TransferKind.File : existing.Kind
+            } : null;
     }
 
     /// <returns>The folder below the destination, opened or created one segment at a time; null with the Windows error.</returns>

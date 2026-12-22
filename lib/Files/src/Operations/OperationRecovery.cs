@@ -295,6 +295,19 @@ internal sealed class OperationRecovery(string directory)
         return outcome;
     }
 
+    /// <summary>Deletes the record of an operation of this session whose rest another operation has taken over.</summary>
+    /// <remarks>A record that cannot be deleted stays, and the next session offers it again.</remarks>
+    internal void Supersede(Guid id)
+    {
+        try
+        {
+            File.Delete(PathFor(id));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     internal Task<CompletedTransfer?> ObserveTransfer(Guid id)
     {
         if (_transfers.TryGetValue(id, out var existing))
@@ -556,6 +569,9 @@ internal sealed class OperationRecovery(string directory)
     private const int StagedMarker = -2;
     private const int SettledMarker = -3;
     private const int EndedMarker = -4;
+    private const int NameMarker = -5;
+    private const int MinNameBytes = sizeof(byte) + 2 * (sizeof(int) + sizeof(char));
+    private const int MaxNameBytes = sizeof(byte) + 2 * (sizeof(int) + MaxPathLength * sizeof(char));
     private const byte StagedDirectory = 1;
     private const byte StagedNumbers = 2;
     private const int MinStagedBytes = sizeof(int) + 3 * sizeof(ulong) + 3 * (sizeof(int) + sizeof(char)) + sizeof(byte);
@@ -642,6 +658,7 @@ internal sealed class OperationRecovery(string directory)
     {
         Dictionary<int, EntryIdentity>? captures = null;
         Dictionary<FragmentEntry, FragmentEntry>? fragments = null;
+        List<SavedName> names = [];
         FolderEntry[] entries = [.. saved.Sources.SelectMany(static source => source.Entries)];
         var synchronizes = saved.Kind is FileOperationKind.Sync or FileOperationKind.Mirror;
         var ended = false;
@@ -658,8 +675,8 @@ internal sealed class OperationRecovery(string directory)
                 continue;
             }
             ended = false;
-            // The fragment's length or the capture's identity is not complete.
-            if (recordEnd - stream.Position < (index == FragmentMarker ? sizeof(int) : CaptureBytes - sizeof(int)))
+            // The length of a fragment or a name, or the capture's identity, is not complete.
+            if (recordEnd - stream.Position < ((index is FragmentMarker or NameMarker) ? sizeof(int) : CaptureBytes - sizeof(int)))
             {
                 stream.Position = start;
                 break;
@@ -684,14 +701,36 @@ internal sealed class OperationRecovery(string directory)
                 (fragments ??= [])[source] = destination;
                 continue;
             }
+            if (index == NameMarker)
+            {
+                var length = reader.ReadInt32();
+                if (synchronizes || length is < MinNameBytes or > MaxNameBytes)
+                    throw new InvalidDataException("Invalid entry name in the operation recovery record.");
+                if (length > recordEnd - stream.Position)
+                {
+                    stream.Position = start;
+                    break;
+                }
+
+                var end = stream.Position + length;
+                var isNumberedFolder = reader.ReadByte();
+                var name = new SavedName(ReadText(reader, stream), ReadText(reader, stream), isNumberedFolder == 1);
+                if (stream.Position != end || isNumberedFolder > 1 || !IsEntryPath(name.Source) || !IsEntryPath(name.Path))
+                    throw new InvalidDataException("Invalid entry name in the operation recovery record.");
+                names.Add(name);
+                continue;
+            }
 
             var identity = ReadIdentity(reader);
             if ((uint)index >= (uint)entries.Length || entries[index].Identity.HasValue ||
                 !(captures ??= []).TryAdd(index, identity))
                 throw new InvalidDataException("Invalid captured selection identity in the operation recovery record.");
         }
-        return saved with { Captures = captures, Fragments = fragments, RunEnded = ended };
+        return saved with { Captures = captures, Fragments = fragments, Names = names, RunEnded = ended };
     }
+
+    private static bool IsEntryPath(string path) =>
+        WindowsPath.Extend(path) is not null && Path.GetDirectoryName(path) is not null && WindowsPath.IsLeaf(Path.GetFileName(path));
 
     private static Saved.Rename ReadStaged(BinaryReader reader, FileStream stream, Saved.Rename saved, CancellationToken token)
     {
@@ -738,9 +777,6 @@ internal sealed class OperationRecovery(string directory)
                 (flags & StagedDirectory) != 0, (flags & StagedNumbers) != 0);
         }
         return saved with { Staged = [.. staged.Values.OrderBy(static entry => entry.Row)] };
-
-        static bool IsEntryPath(string path) =>
-            WindowsPath.Extend(path) is not null && Path.GetDirectoryName(path) is not null && WindowsPath.IsLeaf(Path.GetFileName(path));
     }
 
     /// <remarks>The record lists no temporary files: their names carry the record's id, so recovery finds them.</remarks>
@@ -895,6 +931,9 @@ internal sealed class OperationRecovery(string directory)
             internal IReadOnlyDictionary<int, EntryIdentity>? Captures { get; init; }
             internal IReadOnlyDictionary<FragmentEntry, FragmentEntry>? Fragments { get; init; }
 
+            /// <summary>The names that the order of the selection does not tell, oldest first.</summary>
+            internal IReadOnlyList<SavedName> Names { get; init; } = [];
+
             /// <summary>Every run of a Sync or Mirror ended with its cut-off outputs in <see cref="Fragments"/>. False after
             /// a run that ended without a clean exit, which can have left an output that nothing names.</summary>
             internal bool RunEnded { get; init; }
@@ -977,12 +1016,18 @@ internal sealed class OperationRecovery(string directory)
     internal readonly record struct Capture(int Index, EntryIdentity Identity);
     internal readonly record struct FragmentEntry(EntryIdentity Parent, string Name, EntryIdentity Identity);
 
+    /// <summary>The destination path that a selected entry of a Copy or Move has.</summary>
+    /// <param name="IsNumberedFolder">The path is the folder that was made under a number for the source folder.</param>
+    internal readonly record struct SavedName(string Source, string Path, bool IsNumberedFolder);
+
     internal sealed class Lease(OperationRecovery owner, Guid id, Saved saved, CancellationToken token,
         FileStream? claim = null, TaskCompletionSource<CompletedTransfer?>? completion = null) : IDisposable
     {
         private readonly bool _startedHere = claim is null;
         // A run names every output it cuts off, so the record names them all when no earlier run ended without the marker.
         private readonly bool _namesCutOff = claim is null || saved is Saved.Transfer { RunEnded: true };
+        // The names to write with the record, until it is written.
+        private readonly List<SavedName> _names = [];
         private FileStream? _claim = claim;
         private EntryEditOutcome? _failure;
         private Action<bool>? _publish;
@@ -1021,6 +1066,38 @@ internal sealed class OperationRecovery(string directory)
             {
                 return _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
             }
+        }
+
+        /// <summary>Saves the name of a selected entry. A record that is not written yet takes the name when it is.</summary>
+        /// <remarks>After a failed write, <see cref="BeforeChange"/> refuses every change.</remarks>
+        internal void SaveName(SavedName name)
+        {
+            if (_failure is not null)
+                return;
+            if (_claim is not { } file)
+            {
+                _names.Add(name);
+                return;
+            }
+            try
+            {
+                using var writer = new BinaryWriter(file, Encoding.UTF8, leaveOpen: true);
+                WriteName(writer, name);
+                file.Flush(flushToDisk: true);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                _failure = new EntryEditOutcome.RecoveryFailed(owner.PathFor(id), error.HResult);
+            }
+        }
+
+        private static void WriteName(BinaryWriter writer, SavedName name)
+        {
+            writer.Write(NameMarker);
+            writer.Write(sizeof(byte) + 2 * sizeof(int) + (name.Source.Length + name.Path.Length) * sizeof(char));
+            writer.Write(name.IsNumberedFolder);
+            WriteText(writer, name.Source);
+            WriteText(writer, name.Path);
         }
 
         // A plain Sync's record ends after its header, which older versions require.
@@ -1148,6 +1225,8 @@ internal sealed class OperationRecovery(string directory)
                         WriteSelection(writer, stop);
                         if (capture is { } first)
                             WriteCapture(writer, first);
+                        foreach (var name in _names)
+                            WriteName(writer, name);
                     }
                     stop.ThrowIfCancellationRequested();
                     stream.Flush(flushToDisk: true);
@@ -1355,7 +1434,7 @@ internal sealed class OperationRecovery(string directory)
             if (!report.CanRetireRecovery || report.Mirror is { Failure: not null } or { Refusals.IsEmpty: false })
             {
                 SaveEnded();
-                return report;
+                return report with { RecoveryId = IsWritten ? id : null };
             }
             return Retire() is { } failure ? report with { RecoveryFailure = failure } : report;
         }
@@ -1364,7 +1443,7 @@ internal sealed class OperationRecovery(string directory)
         {
             if (report.Stopped || report.Failure is not null ||
                 report.Issues.Any(static issue => issue.Outcome is not DeleteOutcome.KeptForTransfer))
-                return report;
+                return report with { RecoveryId = IsWritten ? id : null };
             return Retire() is { } failure ? report with { Failure = failure } : report;
         }
 

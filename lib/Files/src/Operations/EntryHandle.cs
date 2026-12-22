@@ -93,30 +93,34 @@ internal sealed partial class EntryHandle : IDisposable
     internal EntryOpen OpenChild(string name, EntryAccess access, EntryOpenOptions options = default) =>
         OpenNamed(name, access, options, OpenPurpose.Existing);
 
-    internal EntryOpen CreateChildDirectory(string name, bool ignoreCase, bool writeThrough) =>
+    /// <param name="attributes">What the folder gets of these: read-only, hidden, system, archive and not indexed.</param>
+    internal EntryOpen CreateChildDirectory(string name, bool ignoreCase, bool writeThrough, FileAttributes attributes = 0) =>
         OpenNamed(name, EntryAccess.Traverse, new(IgnoreCase: ignoreCase),
-            writeThrough ? OpenPurpose.CreateDirectoryWriteThrough : OpenPurpose.CreateDirectory);
+            writeThrough ? OpenPurpose.CreateDirectoryWriteThrough : OpenPurpose.CreateDirectory, attributes);
 
     internal EntryOpen CreateChildFile(string name, bool ignoreCase = false) => OpenNamed(name,
         EntryAccess.GenericWrite | EntryAccess.Delete | EntryAccess.List, new(Share: FileShare.None, IgnoreCase: ignoreCase),
         OpenPurpose.CreateFile);
 
-    private EntryOpen OpenNamed(string name, EntryAccess access, EntryOpenOptions options, OpenPurpose purpose)
+    private EntryOpen OpenNamed(string name, EntryAccess access, EntryOpenOptions options, OpenPurpose purpose,
+        FileAttributes created = 0)
     {
         if (!WindowsPath.IsLeaf(name))
             return new EntryOpen.Failed(InvalidName);
         if (name.Length > ushort.MaxValue / sizeof(char))
             return new EntryOpen.Failed(NameTooLong);
 
-        return OpenRelative(name, access, options, purpose);
+        return OpenRelative(name, access, options, purpose, created);
     }
 
     // An empty relative name reopens the same entry with the requested access.
     internal EntryOpen Reopen(EntryAccess access) => OpenRelative(string.Empty, access);
 
     private unsafe EntryOpen OpenRelative(string name, EntryAccess access, EntryOpenOptions open = default,
-        OpenPurpose purpose = OpenPurpose.Existing)
+        OpenPurpose purpose = OpenPurpose.Existing, FileAttributes created = 0)
     {
+        const FileAttributes settable = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System |
+            FileAttributes.Archive | FileAttributes.NotContentIndexed;
         var create = purpose != OpenPurpose.Existing;
         var ownsHandle = false;
         try
@@ -142,7 +146,7 @@ internal sealed partial class EntryHandle : IDisposable
                     options |= NoIntermediateBuffering;
                 var share = (uint)(open.Share ?? ShareAll);
                 var status = create
-                    ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)FileAttributes.Normal,
+                    ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)(created & settable | FileAttributes.Normal),
                         share, CreateNew, purpose switch
                         {
                             OpenPurpose.CreateFile => NonDirectoryFile | SynchronousIo,
@@ -220,6 +224,27 @@ internal sealed partial class EntryHandle : IDisposable
         return Write(InformationClass.FileBasicInfo, info);
     }
 
+    /// <summary><see cref="WriteLastWriteTime"/> for a handle that was opened without the right to change attributes.</summary>
+    internal int ReopenAndWriteLastWriteTime(DateTimeOffset time)
+    {
+        var opened = Reopen(EntryAccess.ChangeAttributes);
+        if (opened is EntryOpen.Failed failure)
+            return failure.WindowsError;
+        using var entry = ((EntryOpen.Opened)opened).Entry;
+        return entry.WriteLastWriteTime(time);
+    }
+
+    /// <summary>Whether a file of this size can exist on the volume: FAT and FAT32 keep a size in 32 bits.</summary>
+    internal unsafe bool CanHoldFile(ulong size)
+    {
+        if (size <= uint.MaxValue)
+            return true;
+        const int nameLength = 32;
+        var name = stackalloc char[nameLength];
+        return GetVolumeInformationByHandleW(_handle, null, 0, null, null, null, name, nameLength) == 0 ||
+            new string(name).ToUpperInvariant() is not ("FAT" or "FAT32");
+    }
+
     internal static int ReadBorrowedIdentity(nint handle, out EntryIdentity identity)
     {
         using var borrowed = new SafeFileHandle(handle, ownsHandle: false);
@@ -278,10 +303,13 @@ internal sealed partial class EntryHandle : IDisposable
         return null;
     }
 
-    internal int ReadAttributes(out FileAttributes attributes)
+    internal int ReadAttributes(out FileAttributes attributes) => ReadAttributes(out attributes, out _);
+
+    internal int ReadAttributes(out FileAttributes attributes, out DateTimeOffset? modified)
     {
         var error = Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info);
         attributes = info.FileAttributes;
+        modified = LastWriteTime(info.LastWriteTime);
         return error;
     }
 
@@ -340,7 +368,46 @@ internal sealed partial class EntryHandle : IDisposable
             modified = LastWriteTime(times.LastWriteTime);
         }
         entry = TransferEntry.From(new FolderEntry(name, tag.Attributes, size, modified), tag);
-        return 0;
+        if (!tag.IsNameSurrogate)
+            return 0;
+        error = ReadLink(out var link);
+        entry = entry with { Link = link };
+        return error;
+    }
+
+    private unsafe int ReadLink(out LinkTarget? link)
+    {
+        const uint getReparsePoint = 0x000900A8;
+        const int maximumReparseData = 16 * 1024;
+        link = null;
+        // Without SYNCHRONIZE, a control request that a share does not answer at once cannot be waited for.
+        var opened = Reopen(EntryAccess.Inspect | EntryAccess.Synchronize);
+        if (opened is EntryOpen.Failed failure)
+            return failure.WindowsError;
+        using var entry = ((EntryOpen.Opened)opened).Entry;
+        Span<byte> data = stackalloc byte[maximumReparseData];
+        uint returned = 0;
+        fixed (byte* output = data)
+        {
+            if (DeviceIoControl(entry._handle, getReparsePoint, null, 0, output, (uint)data.Length, &returned, 0) == 0)
+                return Marshal.GetLastPInvokeError();
+        }
+        link = LinkTarget.Parse(data[..(int)returned]);
+        return link is null ? InvalidData : 0;
+    }
+
+    /// <summary>Whether a file written into this folder can take less room than its size: the folder compresses new
+    /// files, or its volume shares the blocks of a file with a copy on the same volume.</summary>
+    internal unsafe bool CanStoreSmaller(bool fromSameVolume)
+    {
+        const uint supportsBlockSharing = 0x08000000;
+        if (ReadAttributes(out var attributes) != 0 || (attributes & FileAttributes.Compressed) != 0)
+            return true;
+        if (!fromSameVolume)
+            return false;
+        uint flags = 0;
+        return GetVolumeInformationByHandleW(_handle, null, 0, null, null, &flags, null, 0) == 0 ||
+            (flags & supportsBlockSharing) != 0;
     }
 
     internal static DateTimeOffset? LastWriteTime(long value) => value is >= 0 && value <= MaxFileTime
@@ -663,6 +730,15 @@ internal sealed partial class EntryHandle : IDisposable
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static unsafe partial int SetFileInformationByHandle(SafeFileHandle hFile,
         InformationClass FileInformationClass, void* lpFileInformation, uint dwBufferSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static unsafe partial int DeviceIoControl(SafeFileHandle hDevice, uint dwIoControlCode, void* lpInBuffer,
+        uint nInBufferSize, void* lpOutBuffer, uint nOutBufferSize, uint* lpBytesReturned, nint lpOverlapped);
+
+    [LibraryImport("kernel32.dll")]
+    private static unsafe partial int GetVolumeInformationByHandleW(SafeFileHandle hFile, char* lpVolumeNameBuffer,
+        uint nVolumeNameSize, uint* lpVolumeSerialNumber, uint* lpMaximumComponentLength, uint* lpFileSystemFlags,
+        char* lpFileSystemNameBuffer, uint nFileSystemNameSize);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial int FlushFileBuffers(nint hFile);

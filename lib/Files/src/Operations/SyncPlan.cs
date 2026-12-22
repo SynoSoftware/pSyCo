@@ -198,9 +198,9 @@ internal sealed class SyncFolder
 
     internal SyncVerdict Decide(TransferEntry source, TransferEntry existing, bool ignoreCase)
     {
-        if (source.Kind != TransferKind.File)
-            return SyncVerdict.Replace;
         var matches = _plan.Match.MetadataMatches(source, existing);
+        if (source.Kind != TransferKind.File)
+            return matches ? SyncVerdict.Current : SyncVerdict.Replace;
         if (_state == ListState.Unlisted)
             return ByRule(matches, source, existing);
         if (_state == ListState.Listed)

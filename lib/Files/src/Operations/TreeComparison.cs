@@ -12,15 +12,16 @@ public enum TreeDifference
 {
     /// <summary>Only the source has it, so Sync copies it.</summary>
     SourceOnly,
-    /// <summary>Both have the file and the <see cref="FileMatch"/> calls them different, or By content could not
+    /// <summary>Both have the file or link and the <see cref="FileMatch"/> calls them different, or By content could not
     /// read them, so Sync replaces it.</summary>
     Changed,
     Same,
     /// <summary>Only the destination has it: Sync keeps it and Mirror deletes it.</summary>
     DestinationOnly,
-    /// <summary>A file on one side and a folder on the other, which Sync and Mirror refuse.</summary>
+    /// <summary>Entries of different kinds, such as a file and a folder or a link and a file, which Sync and Mirror
+    /// refuse.</summary>
     KindConflict,
-    /// <summary>The entry could not be read, or it is a link or another item that Sync does not copy.</summary>
+    /// <summary>The entry could not be read, or it is an item that Sync does not copy, such as a cloud file.</summary>
     NotCompared
 }
 
@@ -399,11 +400,45 @@ internal sealed class TreeComparison : IDisposable
             case TransferKind.Folder:
                 EnterPair(pair, name, tag, existing);
                 break;
+            case TransferKind.FileLink or TransferKind.FolderLink:
+                CompareLinks(pair, existing.Entry.Name, source, destination);
+                break;
             default:
                 var unsupported = Path.Join(pair.Path, name);
                 NotCompared(unsupported, row.IsDirectory, new EntryEditOutcome.UnsupportedEntry(Path.Join(_sourceRoot, unsupported)));
                 break;
         }
+    }
+
+    /// <summary>Reads where two links of one kind lead, which their listings do not give, and compares that.</summary>
+    private void CompareLinks(PairFrame pair, string destinationName, TransferEntry source, TransferEntry destination)
+    {
+        var path = Path.Join(pair.Path, source.Name);
+        if ((ReadLink(pair.Source.Directory, ref source, Path.Join(_sourceRoot, path)) ??
+             ReadLink(pair.Destination.Directory, ref destination, Path.Join(_destinationRoot, pair.Path, destinationName))) is { } failure)
+            NotCompared(path, source.Kind == TransferKind.FolderLink, failure);
+        else if (_match.MetadataMatches(source, destination))
+            Same(path, source, destination);
+        else
+        {
+            AddCopy(1, bytes: 0);
+            List(new(path, IsFolder: false, TreeDifference.Changed, Side(source), Side(destination)));
+        }
+    }
+
+    private static EntryEditOutcome? ReadLink(EntryHandle parent, ref TransferEntry link, string path)
+    {
+        var opened = parent.OpenChild(link.Name, EntryAccess.Inspect);
+        if (opened is EntryOpen.Failed failure)
+            return new EntryEditOutcome.Refused(path, failure.WindowsError);
+        using var entry = ((EntryOpen.Opened)opened).Entry;
+        var error = entry.ReadTransferEntry(link.Name, out var read, out _);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(path, error);
+        if (read.Kind != link.Kind)
+            return new EntryEditOutcome.UnresolvedPath(path);
+        link = link with { Link = read.Link };
+        return null;
     }
 
     /// <summary>By content's count: counts a pair of files that the comparison reads, and enters a pair of folders.</summary>
@@ -447,6 +482,10 @@ internal sealed class TreeComparison : IDisposable
                     _frames.Push(new CountFrame(folder, path, new Subtree(TreeDifference.SourceOnly, source.Modified, tag.Attributes),
                         isTop: true));
                 break;
+            case TransferKind.FileLink or TransferKind.FolderLink:
+                AddCopy(1, bytes: 0);
+                List(new(path, IsFolder: false, TreeDifference.SourceOnly, Side(source), null));
+                break;
             default:
                 NotCompared(path, tag.IsDirectory, new EntryEditOutcome.UnsupportedEntry(Path.Join(_sourceRoot, path)));
                 break;
@@ -470,8 +509,10 @@ internal sealed class TreeComparison : IDisposable
                         new Subtree(TreeDifference.DestinationOnly, entry.Modified, extra.Tag.Attributes), isTop: true));
                 break;
             default:
-                // Mirror refuses to review a link in the destination.
-                NotCompared(path, isFolder: true, new EntryEditOutcome.UnsupportedEntry(Path.Join(_destinationRoot, path)));
+                // Mirror deletes a link itself and counts a folder link as a folder.
+                var isFolder = entry.Kind == TransferKind.FolderLink;
+                AddExtra(files: isFolder ? 0 : 1, folders: isFolder ? 1 : 0, bytes: 0, extra.Tag.Attributes);
+                List(new(path, IsFolder: false, TreeDifference.DestinationOnly, null, Side(entry)));
                 break;
         }
     }
@@ -501,6 +542,13 @@ internal sealed class TreeComparison : IDisposable
                 subtree.Folders++;
                 subtree.Attributes |= tag.Attributes;
                 _frames.Push(new CountFrame(folder, path, subtree, isTop: false));
+                break;
+            case TransferKind.FileLink or TransferKind.FolderLink:
+                if (!readsSource && entry.Kind == TransferKind.FolderLink)
+                    subtree.Folders++;
+                else
+                    subtree.Files++;
+                subtree.Attributes |= tag.Attributes;
                 break;
             default:
                 var unsupported = Path.Join(frame.Path, row.Name);

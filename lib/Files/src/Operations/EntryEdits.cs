@@ -46,6 +46,12 @@ public abstract record EntryEditOutcome
     /// <summary>The copy, read back from the disk, differs from the source. The copy stays for the person to check.</summary>
     /// <param name="Path">The copy.</param>
     public sealed record CopyDiffers(string Path) : EntryEditOutcome;
+    /// <summary>The destination's volume has no room for the rest, so the transfer ended early.</summary>
+    /// <param name="Path">The destination folder.</param>
+    /// <param name="Needed">The transfer's total bytes when they alone showed that it cannot fit; null when the volume
+    /// became full during the transfer.</param>
+    /// <param name="Free">The bytes that were free when the transfer started; null as <paramref name="Needed"/> is.</param>
+    public sealed record DestinationFull(string Path, ulong? Needed = null, ulong? Free = null) : EntryEditOutcome;
 }
 
 public abstract record RenamePreparation
@@ -297,6 +303,9 @@ public static class EntryEdits
     internal readonly record struct MoveTarget(EditParent Parent, EntryIdentity Identity, EntryIdentity SourceParent)
     {
         internal Func<EntryHandle, EntryEditOutcome?>? RemoveExisting { get; init; }
+        /// <summary>The source folder's date for a destination folder that the transfer created; null for a folder that
+        /// existed, which keeps its own date.</summary>
+        internal DateTimeOffset? SourceModified { get; init; }
     }
 
     internal abstract record EditParentOpen
@@ -403,7 +412,7 @@ public static class EntryEdits
 
             if (destination.RemoveExisting is { } remove)
             {
-                if (!FileTransfer.IsOrdinaryFile(tag))
+                if (!FileTransfer.IsFileOrLink(tag))
                     return new EntryEditOutcome.SourceChanged(Path.Join(_original.Directory, _original.Name));
                 token.ThrowIfCancellationRequested();
                 if (remove(entry) is { } refused)

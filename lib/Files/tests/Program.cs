@@ -22,6 +22,11 @@ if (OperatingSystem.IsWindows())
     await CheckCopySelectionAsync();
     await CheckFilteredTransferAsync();
     await EmptyFolderChecks.RunAsync();
+    await CopiedFolderChecks.RunAsync();
+    await LinkChecks.RunAsync();
+    await FullDestinationChecks.RunAsync();
+    await HolderChecks.RunAsync();
+    await RetryChecks.RunAsync();
     await CheckParallelCopyAsync();
     await CheckMissingDestinationAsync();
     await CheckNamedTransferAsync();
@@ -1381,7 +1386,7 @@ static async Task CheckDestinationNamesAsync()
     var readFolder = Probe(existing, folder);
     Check(skip.Reserve(source, source.Name, read: readFolder) is Placement.Skip &&
           skip.Reserve(folder, folder.Name, read: readFolder) == new Placement.Merge(folder.Name) &&
-          skip.Reserve(folder, folder.Name, isSelfCopy: true, read: readFolder) is Placement.Numbered { Name: "data.v1 (2)" },
+          skip.Reserve(folder, folder.Name, takesNumber: true, read: readFolder) is Placement.Numbered { Name: "data.v1 (2)" },
         "Skip must keep files, merge folders and number a folder copied into its own parent.");
 
     var dotfile = source with { Name = ".gitignore" };

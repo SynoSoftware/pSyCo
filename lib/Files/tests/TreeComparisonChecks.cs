@@ -366,9 +366,10 @@ internal static class TreeComparisonChecks
         FileCopy.ChunkFinished = name =>
         {
             if (name != "big.bin")
-                return false;
+                return 0;
             File.SetAttributes(output, FileAttributes.ReadOnly);
-            return true;
+            // ERROR_READ_FAULT
+            return unchecked((int)0x8007001E);
         };
         try
         {

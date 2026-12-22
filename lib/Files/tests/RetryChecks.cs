@@ -1,0 +1,280 @@
+using System.Collections.Immutable;
+using System.Runtime.Versioning;
+using Syno.Files;
+
+/// <summary>Items that a Copy could not do: they are known while the Copy still waits for an answer, they can run again
+/// before it ends, and once they are done or given up the next session does not offer to continue the Copy.</summary>
+[SupportedOSPlatform("windows")]
+internal static class RetryChecks
+{
+    internal static async Task RunAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-Retry-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try
+        {
+            await CheckRetryAsync(root.CreateSubdirectory("retry").FullName, deadline.Token);
+            await CheckGiveUpAsync(root.CreateSubdirectory("skip").FullName, deadline.Token);
+            await CheckSameNamesAsync(root.CreateSubdirectory("names").FullName, deadline.Token);
+            await CheckFolderBesideItselfAsync(root.CreateSubdirectory("beside").FullName, deadline.Token);
+            await CheckContinuedNamesAsync(root.CreateSubdirectory("continued").FullName, retries: false, deadline.Token);
+            await CheckContinuedNamesAsync(root.CreateSubdirectory("retried").FullName, retries: true, deadline.Token);
+            await CheckContinuedFolderAsync(root.CreateSubdirectory("folders").FullName, deadline.Token);
+            CheckCoverage();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+        Console.WriteLine("PASS: a failed file of a Copy runs again while the Copy waits for an answer, touches nothing else, and " +
+            "leaves nothing to continue; so does one that is given up. A retry, and Continue after a restart, keep the names that the first run gave.");
+    }
+
+    private static async Task CheckRetryAsync(string root, CancellationToken token)
+    {
+        var (from, to, records) = Prepare(root);
+        var held = Path.Join(from, "folder", "held.txt");
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        TransferRun copy;
+        TransferProgress waiting;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            copy = operations.StartCopy(Select(from, to), token);
+            waiting = await WaitAsync(copy, static progress => progress is { Questions.Count: 1, Failures.Count: 1 }, token);
+        }
+        var failure = waiting.Failures[0];
+        var question = waiting.Questions.Values.Single();
+        Check(failure is { Reason: TransferFailureReason.InUse, CanRetry: true } && failure.Item.Source == held && copy.CanRetry,
+            "A Copy that waits for an answer did not name the file that was open.");
+        Check(question is { SourceVersion.Size: 3, ExistingVersion.Size: 5 }, "The question did not carry both files' sizes.");
+
+        // The person changed this copy meanwhile, and the retry must not touch it.
+        var free = Path.Join(to, "folder", "free.txt");
+        File.WriteAllText(free, "mine");
+        var retry = operations.Retry(copy, [failure.Item], token);
+        var retried = await retry.Completion.WaitAsync(token);
+        Check(retried is { Stopped: false, CanRetireRecovery: true } && File.ReadAllText(Path.Join(to, "folder", "held.txt")) == "held" &&
+              File.ReadAllText(free) == "mine", "The retry did not copy the released file, or touched another one.");
+        Check(retry.ReadProgress().Progress.Handled is [var done] && done == held, "The retry did not say that it finished its file.");
+
+        var gone = operations.Retry(copy, [new TransferItem.Edit(Path.Join(from, "folder", "gone.txt"), new EntryEditOutcome.UnresolvedPath(from))], token);
+        await gone.Completion.WaitAsync(token);
+        Check(gone.ReadProgress().Progress.Handled.IsEmpty, "A retry said that it finished a file that is no longer there.");
+
+        Check(copy.Answer(question.QuestionId, TransferDecision.Skip), "The waiting Copy did not take its answer.");
+        await copy.Completion.WaitAsync(token);
+        Check(copy.ReadProgress().Progress.Handled.Contains(question.Source), "The Copy did not say that it carried out its answer.");
+        await CheckNothingLeftAsync(operations, records, token);
+    }
+
+    private static async Task CheckGiveUpAsync(string root, CancellationToken token)
+    {
+        var (from, to, records) = Prepare(root);
+        var held = Path.Join(from, "folder", "held.txt");
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        TransferRun copy;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            copy = operations.StartCopy(Select(from, to), token);
+            var waiting = await WaitAsync(copy, static progress => progress is { Questions.Count: 1, Failures.Count: 1 }, token);
+            copy.Answer(waiting.Questions.Keys.Single(), TransferDecision.Skip);
+            await copy.Completion.WaitAsync(token);
+        }
+        operations.Release(copy, [held]);
+        await CheckNothingLeftAsync(operations, records, token);
+    }
+
+    // A retry holds only the entries that failed, and the file it finds under their name is the only copy of another one.
+    private static async Task CheckSameNamesAsync(string root, CancellationToken token)
+    {
+        var first = Directory.CreateDirectory(Path.Join(root, "first")).FullName;
+        var second = Directory.CreateDirectory(Path.Join(root, "second")).FullName;
+        var missing = Path.Join(root, "missing");
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        File.WriteAllText(Path.Join(first, "same.txt"), "first");
+        var held = Path.Join(second, "same.txt");
+        File.WriteAllText(held, "second file");
+        ImmutableArray<SourceFolder> sources = [.. new[] { first, second, missing }.Select(static folder =>
+            new SourceFolder(new FolderReference(folder), [new("same.txt", FileAttributes.Normal, null, null)]))];
+
+        var operations = new FileOperations();
+        TransferRun move;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            move = operations.StartMove(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+            await move.Completion.WaitAsync(token);
+        }
+        var failures = move.ReadProgress().Progress.Failures;
+        Check(failures.Select(static failure => failure.Item.Source).Order().SequenceEqual(new[] { missing, held }.Order()) &&
+              File.ReadAllText(Path.Join(to, "same.txt")) == "first", "The Move did not name the open file and the missing folder.");
+
+        Directory.CreateDirectory(missing);
+        File.WriteAllText(Path.Join(missing, "same.txt"), "the third file");
+        foreach (var source in new[] { held, missing })
+        {
+            var item = failures.Single(failure => failure.Item.Source == source).Item;
+            await operations.Retry(move, [item], token).Completion.WaitAsync(token);
+        }
+        Check(File.ReadAllText(Path.Join(to, "same.txt")) == "first" && File.ReadAllText(Path.Join(to, "same (2).txt")) == "second file" &&
+              File.ReadAllText(Path.Join(to, "same (3).txt")) == "the third file" && !File.Exists(held),
+            "A retry of a Move replaced the only copy of another file with the same name.");
+    }
+
+    private static async Task CheckFolderBesideItselfAsync(string root, CancellationToken token)
+    {
+        var folder = Directory.CreateDirectory(Path.Join(root, "folder")).FullName;
+        var held = Path.Join(folder, "held.txt");
+        File.WriteAllText(held, "held");
+        File.WriteAllText(Path.Join(folder, "free.txt"), "free");
+        var operations = new FileOperations();
+        TransferRun copy;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            copy = operations.StartCopy(new TransferSelection(root, root, [new("folder", FileAttributes.Directory, null, null)],
+                ExistingFiles.UpdateChanged), token);
+            await copy.Completion.WaitAsync(token);
+        }
+        await operations.Retry(copy, [copy.ReadProgress().Progress.Failures.Single().Item], token).Completion.WaitAsync(token);
+        Check(File.ReadAllText(Path.Join(root, "folder (2)", "held.txt")) == "held" &&
+              File.ReadAllText(Path.Join(root, "folder (2)", "free.txt")) == "free" && Directory.GetDirectories(root).Length == 2,
+            "A retry did not put the file into the numbered folder that the Copy made.");
+    }
+
+    // The first entry's file was moved, so after a restart only its order or the saved name says whose file is there.
+    private static async Task CheckContinuedNamesAsync(string root, bool retries, CancellationToken token)
+    {
+        var first = Directory.CreateDirectory(Path.Join(root, "first")).FullName;
+        var second = Directory.CreateDirectory(Path.Join(root, "second")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        File.WriteAllText(Path.Join(first, "same.txt"), "first");
+        var held = Path.Join(second, "same.txt");
+        var other = Path.Join(second, "other.txt");
+        File.WriteAllText(held, "second file");
+        File.WriteAllText(other, "other");
+        ImmutableArray<SourceFolder> sources = [await ReadFolderAsync(first, token), await ReadFolderAsync(second, token)];
+
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            TransferRun move;
+            using (new FileStream(other, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                move = operations.StartMove(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+                await move.Completion.WaitAsync(token);
+            }
+            // The record of this retry lists only the second folder.
+            if (retries)
+                await operations.Retry(move, [.. move.ReadProgress().Progress.Failures.Select(static failure => failure.Item)], token)
+                    .Completion.WaitAsync(token);
+        }
+        Check(File.ReadAllText(Path.Join(to, "same.txt")) == "first" && File.Exists(held) && File.Exists(other) != retries,
+            "The Move did not leave exactly the files that were open.");
+        await operations.ShutdownAsync().WaitAsync(token);
+        // A name whose write was cut off.
+        using (var torn = new BinaryWriter(new FileStream(Directory.GetFiles(records, "*.transfer").Single(), FileMode.Append)))
+        {
+            torn.Write(-5);
+            torn.Write(128);
+            torn.Write(new byte[22]);
+        }
+
+        await ContinueAsync(records, token);
+        Check(File.ReadAllText(Path.Join(to, "same.txt")) == "first" && File.ReadAllText(Path.Join(to, "same (2).txt")) == "second file" &&
+              File.ReadAllText(Path.Join(to, "other.txt")) == "other" && !File.Exists(held),
+            $"Continue of a Move replaced the only copy of another file with the same name (after a retry: {retries}).");
+    }
+
+    private static async Task CheckContinuedFolderAsync(string root, CancellationToken token)
+    {
+        var first = Directory.CreateDirectory(Path.Join(root, "first")).FullName;
+        var second = Directory.CreateDirectory(Path.Join(root, "second")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        File.WriteAllText(Path.Join(Directory.CreateDirectory(Path.Join(first, "sub")).FullName, "first.txt"), "first");
+        var folder = Directory.CreateDirectory(Path.Join(second, "sub")).FullName;
+        File.WriteAllText(Path.Join(folder, "free.txt"), "free");
+        var held = Path.Join(folder, "held.txt");
+        File.WriteAllText(held, "held");
+        ImmutableArray<SourceFolder> sources = [await ReadFolderAsync(first, token), await ReadFolderAsync(second, token)];
+
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+            await operations.StartCopy(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token)
+                .Completion.WaitAsync(token);
+        await operations.ShutdownAsync().WaitAsync(token);
+
+        await ContinueAsync(records, token);
+        Check(File.ReadAllText(Path.Join(to, "sub (2)", "held.txt")) == "held" && File.Exists(Path.Join(to, "sub (2)", "free.txt")) &&
+              Directory.GetFiles(Path.Join(to, "sub")) is [var only] && Path.GetFileName(only) == "first.txt" &&
+              Directory.GetDirectories(to).Length == 2,
+            "Continue did not put the file into the numbered folder that the Copy made.");
+    }
+
+    private static async Task ContinueAsync(string records, CancellationToken token)
+    {
+        var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
+        await reopened.Operations.ContinueTransfer(reopened.Interrupted.Operations.Single(), token).Completion.WaitAsync(token);
+        await reopened.Operations.ShutdownAsync().WaitAsync(token);
+    }
+
+    /// <summary>The folder with its entries as a panel selects them: Continue needs the identities that the listing gives.</summary>
+    private static async Task<SourceFolder> ReadFolderAsync(string path, CancellationToken token)
+    {
+        await using var listing = await new Folders(index: null).OpenAsync(path, token);
+        return new(new FolderReference(path),
+            [.. listing.ReadPage(0, FolderListing.PageLimit).Rows.ToArray().Select(static row => row.Entry)]);
+    }
+
+    private static void CheckCoverage()
+    {
+        const string folder = @"C:\from\folder";
+        const string held = @"C:\from\folder\held.txt";
+        var report = new TransferReport([new TransferItem.Edit(held, new EntryEditOutcome.Refused(held, 32)),
+            new TransferItem.Edit(folder, new EntryEditOutcome.Refused(folder, 64))], Stopped: false);
+        Check(!report.IsCoveredBy(new EntryPaths((string[])[held])) && report.IsCoveredBy(new EntryPaths((string[])[folder])),
+            "A folder that could not be read to its end counted as done with one file inside it.");
+    }
+
+    // "same.txt" exists at the destination with another size, so the Copy asks about it.
+    private static (string From, string To, string Records) Prepare(string root)
+    {
+        var from = Directory.CreateDirectory(Path.Join(root, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        Directory.CreateDirectory(Path.Join(from, "folder"));
+        File.WriteAllText(Path.Join(from, "folder", "held.txt"), "held");
+        File.WriteAllText(Path.Join(from, "folder", "free.txt"), "free");
+        File.WriteAllText(Path.Join(from, "same.txt"), "new");
+        File.WriteAllText(Path.Join(to, "same.txt"), "older");
+        return (from, to, Directory.CreateDirectory(Path.Join(root, "records")).FullName);
+    }
+
+    private static TransferSelection Select(string from, string to) => new(from, to,
+        [new("folder", FileAttributes.Directory, null, null), new("same.txt", FileAttributes.Normal, null, null)], ExistingFiles.Ask);
+
+    private static async Task CheckNothingLeftAsync(FileOperations operations, string records, CancellationToken token)
+    {
+        await operations.ShutdownAsync().WaitAsync(token);
+        var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
+        Check(reopened.Interrupted.Operations.IsEmpty, "The next session offered to continue a Copy with nothing left to do.");
+        await reopened.Operations.ShutdownAsync().WaitAsync(token);
+    }
+
+    private static async Task<TransferProgress> WaitAsync(TransferRun run, Func<TransferProgress, bool> isReached, CancellationToken token)
+    {
+        while (true)
+        {
+            var snapshot = run.ReadProgress();
+            if (isReached(snapshot.Progress))
+                return snapshot.Progress;
+            Check(!snapshot.Ended, "The Copy ended before it reached the expected state.");
+            await run.WaitForProgressAsync(snapshot, token);
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

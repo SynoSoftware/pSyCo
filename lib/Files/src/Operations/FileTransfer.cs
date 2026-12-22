@@ -21,7 +21,7 @@ internal readonly record struct TransferFileSource(EditParent Parent, PreparedRe
         error = handle.ReadTransferEntry(Entry.Name, out var current, out var tag);
         if (error != 0)
             return new EntryEditOutcome.Refused(Path, error);
-        return current != Entry || !FileTransfer.IsOrdinaryFile(tag) ? new EntryEditOutcome.SourceChanged(Path) : null;
+        return current != Entry || !FileTransfer.IsFileOrLink(tag) ? new EntryEditOutcome.SourceChanged(Path) : null;
     }
 }
 
@@ -31,7 +31,7 @@ internal readonly record struct TransferFileDestination(EditParent Parent, strin
     internal DestinationNames.NumberedFile? Numbered { get; init; }
 }
 
-/// <summary>Authorizes removing only the ordinary destination entry that the placement policy inspected.</summary>
+/// <summary>Authorizes removing only the destination file or link that the placement policy inspected.</summary>
 [SupportedOSPlatform("windows")]
 internal readonly record struct FileReplacement(TransferEntry Observed, bool IgnoreCase, UInt128? ReportFolder = null)
 {
@@ -39,8 +39,8 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
     internal FileAttributes ApprovedAttributes { get; init; }
 
     internal bool CanApprove(EntryIdentity source) => Observed.Identity is { } identity && identity != source &&
-        Observed.Tag is { } tag && FileTransfer.IsOrdinaryFile(tag) &&
-        Observed is { Size: not null, Modified: not null };
+        Observed.Tag is { } tag &&
+        (Observed.Link is not null || FileTransfer.IsOrdinaryFile(tag) && Observed is { Size: not null, Modified: not null });
 
     internal bool CanReplace(EntryIdentity source) => CanApprove(source) && (ProtectedAttributes & ~ApprovedAttributes) == 0;
 
@@ -225,6 +225,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         FileCopyOutcome copy;
         if (replacement is { } existing)
         {
+            // The copy checks this too, but only after the existing file is gone.
+            if (source.Entry.Size is > 0 and var size && !destination.Parent.Handle.CanHoldFile((ulong)size))
+                return new TransferItem.Edit(from, new EntryEditOutcome.CopyFailed(to, FileCopy.FileTooLarge));
             if (continues && !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
                 TryResume(source, destination, existing) is { } resumed)
                 return resumed;
@@ -278,6 +281,26 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             };
             return replacement.HasValue ? new EntryEditOutcome.ReplacementIncomplete(to, failure) : failure;
         }
+    }
+
+    /// <summary>Makes a link that leads where the source link leads, without following either link, and for a Move
+    /// removes the source link.</summary>
+    internal TransferItem ApplyLink(TransferFileSource source, TransferFileDestination destination, FileReplacement? replacement = null)
+    {
+        var from = source.Path;
+        var to = destination.Path;
+        EntryIdentity created;
+        var outcome = replacement is { } existing
+            ? LinkCopy.Replace(source, destination, existing, delete, activity.Token, out created)
+            : LinkCopy.Create(source, destination, delete, out created);
+        if (outcome is not EntryEditOutcome.Applied)
+            return new TransferItem.Edit(from, outcome);
+
+        destination.Numbered?.Record(created);
+        if (replacement is { ReportFolder: { } folderId, Observed.Identity: { } before })
+            RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, created));
+        return action == TransferAction.Move ? KeepOutput(RemoveCopied(source, to, delete), created, source.Entry)
+            : new TransferItem.Edit(from, outcome);
     }
 
     /// <param name="decidesElsewhere">A Sync plan decides an output that cannot be resumed, so this returns null for it
@@ -348,13 +371,16 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                 return written;
             // Without a read-back, a Move removes its source while the output is still held against writers.
             if (!Verifies)
-                return moving ? RemoveSource(source.Path, target.Path, original, delete) : written;
+                return moving ? Remove() : written;
         }
 
         // The output's handle shares nothing, so the read-back starts once it is closed.
         if (ReadBack(source, target, replacement.Observed.Identity!.Value) is { } unverified)
             return moving ? new TransferItem.Copied(source.Path, target.Path, unverified) : new TransferItem.Edit(source.Path, unverified);
-        return moving ? RemoveSource(source.Path, target.Path, original, delete) : written;
+        return moving ? Remove() : written;
+
+        TransferItem Remove() => KeepOutput(RemoveSource(source.Path, target.Path, original, delete),
+            replacement.Observed.Identity!.Value, source.Entry);
     }
 
     /// <summary>Writes the source's bytes after the output's matching prefix and gives the output the source's date.</summary>
@@ -570,7 +596,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         var to = destination.Path;
         var target = destination.Parent.Handle.OpenChild(destination.Name, EntryAccess.ReadData, new(Share: FileShare.Read));
         if (target is EntryOpen.Failed unavailable)
-            return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, unavailable.WindowsError));
+            return new TransferItem.Copied(from, to, new EntryEditOutcome.Refused(to, unavailable.WindowsError))
+            {
+                Output = new(output, source.Entry)
+            };
         using var targetHandle = ((EntryOpen.Opened)target).Entry;
         var error = targetHandle.ReadIdentity(out var targetId);
         if (error != 0)
@@ -580,20 +609,29 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         error = targetHandle.ReadTransferEntry(destination.Name, out var targetEntry, out var targetTag);
         if (error != 0)
             return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, error));
-        if (targetEntry.Size != source.Entry.Size || !IsOrdinaryFile(targetTag))
+        var isWhole = source.Entry.Link is null ? targetEntry.Size == source.Entry.Size && IsOrdinaryFile(targetTag)
+            : DestinationNames.MetadataMatches(source.Entry, targetEntry);
+        if (!isWhole)
             return new TransferItem.Edit(from, new EntryEditOutcome.UnresolvedPath(to));
 
+        return KeepOutput(RemoveCopied(source, to, delete), output, source.Entry);
+    }
+
+    /// <summary>Notes the copy that a source which stays already has, so a later run removes the source and copies nothing.</summary>
+    private static TransferItem KeepOutput(TransferItem item, EntryIdentity output, TransferEntry source) =>
+        item is TransferItem.Copied copied ? copied with { Output = new(output, source) } : item;
+
+    /// <summary>Removes a Move's source once its copy is confirmed; a source that changed or cannot be opened stays.</summary>
+    private static TransferItem RemoveCopied(TransferFileSource source, string to, EntryDelete delete)
+    {
+        var from = source.Path;
         var opened = source.Parent.Handle.OpenChild(source.Entry.Name, EntryAccess.Delete, new(Share: FileShare.Read));
         if (opened is EntryOpen.Failed failure)
-            return Kept(new EntryEditOutcome.Refused(from, failure.WindowsError));
+            return new TransferItem.Copied(from, to, new EntryEditOutcome.Refused(from, failure.WindowsError));
 
         using var sourceHandle = ((EntryOpen.Opened)opened).Entry;
-        if (source.Verify(sourceHandle) is { } changed)
-            return Kept(changed);
-
-        return RemoveSource(from, to, sourceHandle, delete);
-
-        TransferItem Kept(EntryEditOutcome reason) => new TransferItem.Copied(from, to, reason);
+        return source.Verify(sourceHandle) is { } changed ? new TransferItem.Copied(from, to, changed)
+            : RemoveSource(from, to, sourceHandle, delete);
     }
 
     private static TransferItem RemoveSource(string source, string destination, EntryHandle verified, EntryDelete delete) =>
@@ -603,6 +641,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             DeleteOutcome.Failed failed => new TransferItem.Copied(source, destination, new EntryEditOutcome.Refused(source, failed.WindowsError)),
             _ => new TransferItem.Copied(source, destination, new EntryEditOutcome.SourceChanged(source))
         };
+
+    /// <summary>Whether a transfer copies the entry itself: an ordinary file, or a link, which is never followed. A
+    /// folder is entered, and other reparse points, such as cloud files, are not copied.</summary>
+    internal static bool IsFileOrLink(EntryTag tag) => IsOrdinaryFile(tag) || tag.IsNameSurrogate;
 
     internal static bool IsOrdinaryFile(EntryTag tag) =>
         (tag.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;

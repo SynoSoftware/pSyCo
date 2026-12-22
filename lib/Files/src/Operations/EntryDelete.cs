@@ -19,6 +19,8 @@ public abstract record DeleteOutcome
 internal sealed class EntryDelete
 {
     private const int InvalidFunction = 1;
+    private const int SharingViolation = 32;
+    private const int LockViolation = 33;
     private const int NotSupported = 50;
     private const int InvalidParameter = 87;
     private const int DirectoryNotEmpty = 145;
@@ -33,7 +35,7 @@ internal sealed class EntryDelete
         var retry = new Retry(cancellationToken);
         var access = Access(child.Attributes);
         var opened = parent.OpenChild(child.Name, access);
-        if (opened is EntryOpen.Failed failure && Retry.IsBusy(failure.WindowsError))
+        if (opened is EntryOpen.Failed failure && IsBusy(failure.WindowsError))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (parent.OpenChild(child.Name, EntryAccess.Inspect) is EntryOpen.Opened captured)
@@ -47,6 +49,9 @@ internal sealed class EntryDelete
 
         return Apply(opened, new Removal(access), expected, ref retry);
     }
+
+    /// <summary>Whether another program holds the entry in a way that refuses this use of it.</summary>
+    internal static bool IsBusy(int windowsError) => windowsError is SharingViolation or LockViolation;
 
     internal enum OpenedRemoval { Ordinary, PreserveAttributes, EmptyAncestor }
 
@@ -156,15 +161,11 @@ internal sealed class EntryDelete
 
     private struct Retry(CancellationToken token, bool retryNotEmpty = true)
     {
-        private const int SharingViolation = 32;
-        private const int LockViolation = 33;
         private const int LimitMilliseconds = 200;
         private long? _started;
         private double _delay = 1;
 
         internal CancellationToken Token { get; } = token;
-
-        internal static bool IsBusy(int error) => error is SharingViolation or LockViolation;
 
         internal bool Wait(int error)
         {

@@ -31,8 +31,9 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                 return false;
             }
             var entry = _entries.Current;
-            Failure = Check(_source!, review.Source, entry, source: true, ignoresDate: false, token) ??
-                Check(_destination!, review.Destination, entry, source: false, outputs.IgnoresDate, token);
+            LinkTarget? link = null;
+            Failure = Check(_source!, review.Source, entry, source: true, ignoresDate: false, ref link, token) ??
+                Check(_destination!, review.Destination, entry, source: false, outputs.IgnoresDate, ref link, token);
             return Failure is null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException)
@@ -87,9 +88,12 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
         return (opened as EditParentOpen.Failed)?.Outcome;
     }
 
+    /// <param name="link">Where a link leads: read from the source, and required of the destination.</param>
     private static EntryEditOutcome? Check(EntryHandle root, TransferRoot binding, MirrorEntry expected, bool source,
-        bool ignoresDate, CancellationToken token)
+        bool ignoresDate, ref LinkTarget? link, CancellationToken token)
     {
+        // A link can have another date than its source: Sync keeps one that already leads to the same place.
+        ignoresDate |= !source && expected.Tag.IsNameSurrogate;
         var remaining = expected.RelativePath.AsSpan();
         var current = root;
         try
@@ -117,7 +121,10 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                     var error = current.ReadTransferEntry(name, out var actual, out var tag);
                     if (error != 0)
                         return Refused(error);
-                    if ((tag.Attributes & FileAttributes.ReparsePoint) != 0 || tag.IsDirectory != expected.Tag.IsDirectory ||
+                    if (source)
+                        link = actual.Link;
+                    if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                        actual.Link != link || tag.IsDirectory != expected.Tag.IsDirectory ||
                         actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified)
                         return Changed();
                     if (!source)

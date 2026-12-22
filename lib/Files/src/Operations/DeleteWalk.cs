@@ -11,6 +11,40 @@ public sealed record DeleteIssue(string Path, DeleteOutcome Outcome);
 public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadOnlyList<DeleteIssue> Issues)
 {
     public EntryEditOutcome? Failure { get; init; }
+
+    /// <summary>The recovery record that this run left for what it did not finish.</summary>
+    internal Guid? RecoveryId { get; init; }
+
+    /// <summary>The entries that a program using them can have kept, for <see cref="FileOperations.FinishDelete"/>.</summary>
+    public ImmutableArray<BlockedEntry> Blocked { get; private init; } = [];
+
+    /// <summary>The folders that were opened, with their selected entries.</summary>
+    internal ImmutableArray<SourceFolder> Sources { get; private init; } = [];
+
+    internal DeleteReport From(ImmutableArray<SourceFolder> sources)
+    {
+        // The issues of one opened folder are named below it.
+        var folder = sources is [var only] ? only.Folder.Path : string.Empty;
+        var folders = sources.Select(static source => Path.TrimEndingDirectorySeparator(source.Folder.Path))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return this with
+        {
+            Sources = sources,
+            Blocked = [.. Issues.Select(issue => issue.Outcome is DeleteOutcome.Failed failed && Path.Combine(folder, issue.Path) is var path &&
+                IsBelowSource(path) ? BlockedEntry.From(path, path, failed.WindowsError) : null).OfType<BlockedEntry>()]
+        };
+
+        // A folder that could not be opened itself has an issue too, and a later run would have nothing in it to delete.
+        bool IsBelowSource(string path)
+        {
+            for (var above = Path.GetDirectoryName(path); above is not null; above = Path.GetDirectoryName(above))
+            {
+                if (folders.Contains(above))
+                    return true;
+            }
+            return false;
+        }
+    }
 }
 
 public readonly record struct DeleteProgress(ulong Items, ulong Bytes)

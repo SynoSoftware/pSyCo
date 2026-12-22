@@ -95,6 +95,16 @@ internal sealed partial class OperationVolume
         return new OperationVolume(new(device.ToUpperInvariant()), []);
     }
 
+    /// <returns>The bytes this person can still write on the volume that holds <paramref name="folder"/>; null when
+    /// Windows does not say.</returns>
+    internal static ulong? ReadFreeBytes(string folder)
+    {
+        if (WindowsPath.Extend(folder) is not { } path)
+            return null;
+        // A share's path needs the closing backslash.
+        return GetDiskFreeSpaceExW(path.EndsWith('\\') ? path : path + "\\", out var available, out _, out _) != 0 ? available : null;
+    }
+
     internal static OperationVolume? FromShare(ReadOnlySpan<char> path)
     {
         if (path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase))
@@ -217,6 +227,10 @@ internal sealed partial class OperationVolume
         }
         return numbers.Select(number => new DeviceId("disk:" + number.ToString(CultureInfo.InvariantCulture))).ToImmutableArray();
     }
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int GetDiskFreeSpaceExW(string lpDirectoryName, out ulong lpFreeBytesAvailableToCaller,
+        out ulong lpTotalNumberOfBytes, out ulong lpTotalNumberOfFreeBytes);
 
     [LibraryImport("mpr.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static unsafe partial uint WNetGetConnectionW(string lpLocalName, char* lpRemoteName, uint* lpnLength);

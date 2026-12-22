@@ -173,6 +173,53 @@ public sealed class FileOperations
                 source, selection.Destination.Path));
     }
 
+    /// <summary>Runs a Move again for entries that it left because programs used them. The other entries stay as they are,
+    /// and a file that is already at the destination is not copied again.</summary>
+    /// <param name="entries">Entries of <see cref="TransferReport.Blocked"/>, after the programs let go of them.</param>
+    public TransferRun FinishMove(TransferReport earlier, IReadOnlyCollection<BlockedEntry> entries,
+        CancellationToken cancellationToken = default)
+    {
+        if (earlier.Request is not { } request || entries.Count == 0)
+            throw new ArgumentException("The Move left no entry in use.", nameof(entries));
+        var paths = new EntryPaths(entries);
+        var record = earlier.IsCoveredBy(paths) ? earlier.RecoveryId : null;
+        return Finish(request.Narrow(paths), new(paths, UnfinishedTransfer.CopiesIn(earlier.Details), request.Name)
+        {
+            TakenOver = () => Supersede(record)
+        }, cancellationToken);
+    }
+
+    /// <summary>Runs a Copy or Move again for items that it could not do, also while it still waits for answers. The other
+    /// entries stay as they are.</summary>
+    /// <param name="earlier">A run whose <see cref="TransferRun.CanRetry"/> is true.</param>
+    /// <param name="items">Items of the run's <see cref="TransferProgress.Failures"/> or of its report.</param>
+    public TransferRun Retry(TransferRun earlier, IReadOnlyCollection<TransferItem> items, CancellationToken cancellationToken = default)
+    {
+        if (earlier.Accepted is not { } request || items.Count == 0)
+            throw new ArgumentException("The transfer left no item to try again.", nameof(items));
+        string[] sources = [.. items.Select(static item => item.Source)];
+        var paths = new EntryPaths(sources);
+        return Finish(request.Narrow(paths), new(paths, UnfinishedTransfer.CopiesIn(items), request.Name)
+        {
+            TakenOver = () => Release(earlier, sources)
+        }, cancellationToken);
+    }
+
+    /// <summary>Gives up items that a Copy or Move could not do. Once nothing else is left of it, the next session does not
+    /// offer to continue it.</summary>
+    public void Release(TransferRun earlier, IEnumerable<string> sources) => Supersede(earlier.Release(sources));
+
+    private void Supersede(Guid? record)
+    {
+        if (record is { } unneeded)
+            _recovery?.Supersede(unneeded);
+    }
+
+    private TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token) =>
+        Submit(() => _transfers.Finish(rest, unfinished, token, _transferStop.Token), static operation => operation.Completion,
+            operation => DescribeTransfer(operation, rest.Action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
+                rest.Source, rest.Destination));
+
     public TransferRun StartSync(string source, string destination,
         CancellationToken cancellationToken = default) =>
         StartSync(new TransferSource.Folder(source), new TransferDestination.Root(destination), cancellationToken);
@@ -335,6 +382,27 @@ public sealed class FileOperations
             throw new ArgumentException("A Delete requires a folder.", nameof(folders));
         var source = SourceFolder.CommonFolder(folders.Select(static folder => folder.Folder.Path));
         return Submit(() => _deletes.Start(new(folders), cancellationToken, _deleteStop.Token),
+            static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, source, null));
+    }
+
+    /// <summary>Runs a confirmed Delete again for entries that it left because programs used them.</summary>
+    /// <param name="entries">Entries of <see cref="DeleteReport.Blocked"/>, after the programs let go of them.</param>
+    public Operation<DeleteProgress, DeleteReport> FinishDelete(DeleteReport earlier, IReadOnlyCollection<BlockedEntry> entries,
+        CancellationToken cancellationToken = default)
+    {
+        var paths = new EntryPaths(entries);
+        ImmutableArray<SourceFolder> rest = [.. earlier.Sources
+            .Select(folder => folder with { Entries = paths.Narrow(folder.Folder.Path, folder.Entries) })
+            .Where(static folder => !folder.Entries.IsEmpty)];
+        if (rest.IsEmpty)
+            throw new ArgumentException("The Delete left no entry in use.", nameof(entries));
+        var selection = new DeleteSelection(rest)
+        {
+            EarlierRecord = !earlier.Stopped && earlier.Failure is null &&
+                earlier.Issues.Count == entries.Count ? earlier.RecoveryId : null
+        };
+        var source = SourceFolder.CommonFolder(rest.Select(static folder => folder.Folder.Path));
+        return Submit(() => _deletes.Start(selection, cancellationToken, _deleteStop.Token),
             static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, source, null));
     }
 

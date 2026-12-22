@@ -11,12 +11,118 @@ public sealed record TransferQuestion(TransferQuestionId QuestionId, string Sour
     bool CanReplace)
 {
     public FileAttributes ProtectedAttributes { get; init; }
+
+    /// <summary>The source file as the transfer read it.</summary>
+    public FileVersion SourceVersion { get; init; }
+
+    /// <summary>The file that has the name at the destination, as the transfer read it; null when it read none.</summary>
+    public FileVersion? ExistingVersion { get; init; }
+}
+
+/// <param name="Size">Null when it is not known.</param>
+/// <param name="Modified">Null when it is not known.</param>
+public readonly record struct FileVersion(long? Size, DateTimeOffset? Modified);
+
+/// <summary>Why a transfer could not do an item, as far as it decides what a person can do about it.</summary>
+public enum TransferFailureReason { InUse, AccessDenied, Unreadable, TooLarge, NotFound, Other }
+
+/// <summary>An item that a transfer could not do.</summary>
+/// <param name="Size">The file's size; null for a folder and when it is not known.</param>
+public sealed record TransferFailure(TransferItem Item, long? Size)
+{
+    public TransferFailureReason Reason { get; } = ReasonOf(OutcomeOf(Item));
+
+    /// <summary>Whether another try can end differently without a change to the item's name, size or place.</summary>
+    public bool CanRetry { get; } = OutcomeOf(Item) is not (EntryEditOutcome.InvalidName or EntryEditOutcome.UnsupportedEntry or
+        EntryEditOutcome.DestinationInsideSource or EntryEditOutcome.OutsideBase) && ReasonOf(OutcomeOf(Item)) != TransferFailureReason.TooLarge;
+
+    /// <summary>What Windows refused, for <see cref="FileOperations.FindHoldersAsync"/>; null when no program can have caused
+    /// the failure.</summary>
+    public BlockedEntry? Blocked { get; } = OutcomeOf(Item) is { } outcome ? BlockedEntry.From(Item.Source, outcome) : null;
+
+    /// <returns>Null when the transfer did the item, when the item is a folder that only holds others that failed, or when a
+    /// Stop interrupted its copy.</returns>
+    internal static TransferFailure? From(TransferItem item, long? size) => item switch
+    {
+        TransferItem.InterruptedOutput { Failure: { } failure } => new(new TransferItem.Edit(item.Source, failure), size),
+        TransferItem.Edit { Outcome: EntryEditOutcome.Interrupted or
+            EntryEditOutcome.ReplacementIncomplete { Failure: EntryEditOutcome.Interrupted } } => null,
+        { HasFailed: true } => new(item, size),
+        _ => null
+    };
+
+    private static EntryEditOutcome? OutcomeOf(TransferItem item) => item switch
+    {
+        TransferItem.Edit edit => edit.Outcome,
+        TransferItem.Copied copied => copied.RemovalFailure,
+        _ => null
+    };
+
+    private static TransferFailureReason ReasonOf(EntryEditOutcome? outcome) => outcome switch
+    {
+        EntryEditOutcome.ReplacementIncomplete incomplete => ReasonOf(incomplete.Failure),
+        EntryEditOutcome.UnresolvedPath => TransferFailureReason.NotFound,
+        EntryEditOutcome.Refused refused => ReasonOf(refused.WindowsError),
+        EntryEditOutcome.CopyFailed failed when (failed.HResult & 0xFFFF0000) == 0x80070000 => ReasonOf(failed.HResult & 0xFFFF),
+        _ => TransferFailureReason.Other
+    };
+
+    private static TransferFailureReason ReasonOf(int windowsError) => windowsError switch
+    {
+        _ when BlockedEntry.From(string.Empty, string.Empty, windowsError) is { } blocked =>
+            blocked.IsInUse ? TransferFailureReason.InUse : TransferFailureReason.AccessDenied,
+        // ERROR_CRC, ERROR_SEEK, ERROR_SECTOR_NOT_FOUND, ERROR_READ_FAULT, ERROR_IO_DEVICE and ERROR_FILE_CORRUPT.
+        23 or 25 or 27 or 30 or 1117 or 1392 => TransferFailureReason.Unreadable,
+        // ERROR_FILE_TOO_LARGE.
+        223 => TransferFailureReason.TooLarge,
+        2 or 3 => TransferFailureReason.NotFound,
+        _ => TransferFailureReason.Other
+    };
 }
 
 /// <summary>Observes a transfer and accepts answers to its file placement questions.</summary>
 public class TransferRun : Operation<TransferProgress, TransferReport>
 {
     private readonly TransferAnswers _answers;
+    private readonly Lock _gate = new();
+    // The entries that nobody needs from this run any more: another run took them over, or the person skipped them.
+    private readonly HashSet<string> _released = new(StringComparer.OrdinalIgnoreCase);
+    private TransferReport? _ended;
+    private volatile AcceptedTransfer? _accepted;
+
+    /// <summary>What a Copy or Move runs with; null for another transfer, and until it has reached its destination.</summary>
+    internal AcceptedTransfer? Accepted { get => _accepted; set => _accepted = value; }
+
+    /// <summary>Whether <see cref="FileOperations.Retry"/> can run entries of this transfer again.</summary>
+    public bool CanRetry => _accepted is not null;
+
+    /// <returns>The recovery record of this run when nothing in it is needed any more; otherwise null.</returns>
+    internal Guid? Release(IEnumerable<string> sources)
+    {
+        lock (_gate)
+        {
+            _released.UnionWith(sources);
+            return TakeUnneededRecord();
+        }
+    }
+
+    /// <inheritdoc cref="Release"/>
+    internal Guid? End(TransferReport report)
+    {
+        lock (_gate)
+        {
+            _ended = report;
+            return TakeUnneededRecord();
+        }
+    }
+
+    private Guid? TakeUnneededRecord()
+    {
+        if (_released.Count == 0 || _ended is not { RecoveryId: { } record } report || !report.IsCoveredBy(new EntryPaths(_released)))
+            return null;
+        _ended = report with { RecoveryId = null };
+        return record;
+    }
 
     internal TransferRun(TransferAnswers answers,
         Func<Operation<TransferProgress, TransferReport>, CancellationToken, Task<TransferReport>> run,
@@ -45,7 +151,8 @@ internal sealed class TransferAnswers
     internal ChannelReader<TransferAnswer> Ready => _answers.Reader;
 
     internal TransferQuestionId Ask<TProgress, TReport>(Operation<TProgress, TReport> operation, TransferItem.Conflict conflict,
-        bool canReplace, FileAttributes protectedAttributes) where TProgress : struct, IQuestionProgress<TProgress>
+        bool canReplace, FileAttributes protectedAttributes, FileVersion source = default, FileVersion? existing = null)
+        where TProgress : struct, IQuestionProgress<TProgress>
     {
         lock (_gate)
         {
@@ -53,7 +160,9 @@ internal sealed class TransferAnswers
             var questions = operation.ReadProgress().Progress.Questions;
             var question = new TransferQuestion(id, conflict.Source, conflict.Destination, conflict.Reason, canReplace)
             {
-                ProtectedAttributes = protectedAttributes
+                ProtectedAttributes = protectedAttributes,
+                SourceVersion = source,
+                ExistingVersion = existing
             };
             Publish(operation, questions.Add(id, question));
             return id;
