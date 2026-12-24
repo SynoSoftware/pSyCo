@@ -74,13 +74,49 @@ internal static class VerifyChecks
                 FileTransfer.ReadBackStarting = null;
             }
             await CheckResumedAsync(root.CreateSubdirectory("resumed").FullName, deadline.Token);
+            foreach (var policy in new[] { ExistingFiles.Ask, ExistingFiles.UpdateChanged, ExistingFiles.UpdateNewer, ExistingFiles.Skip,
+                         ExistingFiles.KeepBoth })
+                await CheckRetryAsync(from, root.CreateSubdirectory("retry-" + policy).FullName, policy, deadline.Token);
         }
         finally
         {
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: Verify reads each copy back past the file cache, also a file that Continue resumes, " +
-            "and reports and keeps a copy that differs.");
+            "reports and keeps a copy that differs, and replaces that copy on Retry.");
+    }
+
+    /// <summary>The copy that differs has the size and the date of its source, as after a disk fault, so only the first run
+    /// knows that it is bad.</summary>
+    private static async Task CheckRetryAsync(string from, string to, ExistingFiles policy, CancellationToken token)
+    {
+        const string name = "changed.bin";
+        var source = Path.Join(from, name);
+        var output = Path.Join(to, name);
+        var operations = new FileOperations();
+        TransferRun copy;
+        FileTransfer.ReadBackStarting = path =>
+        {
+            using (var written = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                written.WriteByte(9);
+            File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(source));
+        };
+        try
+        {
+            copy = operations.StartCopy(new TransferSelection(from, to, [Entry(name)], policy) { Verify = true }, token);
+            await copy.Completion.WaitAsync(token);
+        }
+        finally
+        {
+            FileTransfer.ReadBackStarting = null;
+        }
+        Check(copy.ReadProgress().Progress.Failures is [{ CanRetry: true }] && File.ReadAllBytes(output)[0] == 9,
+            "A Copy did not offer Retry for a copy that differs.");
+
+        var report = await operations.Retry(copy, [copy.ReadProgress().Progress.Failures[0].Item], token).Completion.WaitAsync(token);
+        Check(report is { Counts.Completed: 1, CanRetireRecovery: true } && Directory.GetFiles(to) is [var only] && only == output &&
+              File.ReadAllBytes(output).AsSpan().SequenceEqual(File.ReadAllBytes(source)),
+            $"Retry counted a copy that differs as done, or left it beside a new one ({policy}).");
     }
 
     /// <summary>Continue resumes a cut-off copy of a verified Copy, and the hook changes its tail before the read-back.</summary>

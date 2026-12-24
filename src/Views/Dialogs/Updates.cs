@@ -67,6 +67,8 @@ internal sealed partial class Dialogs
                     dialog.CloseButtonText = Strings.Get("buttons", "close");
                     break;
                 case UpdateOutcome.Current current:
+                    // A check before this one can have shown Retry.
+                    dialog.PrimaryButtonText = string.Empty;
                     dialog.Title = Strings.Get("updates", "up_to_date");
                     text.Text = running.IsNewerThan(current.Latest)
                         ? Strings.Format("updates", "running_newer", running, current.Latest)

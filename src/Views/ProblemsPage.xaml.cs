@@ -88,6 +88,7 @@ public sealed partial class ProblemsPage : UserControl
         Files.Schema<Problem>().Key(static problem => problem.Key)
             .SortKey(NameColumn, static problem => problem.Name, StringComparer.CurrentCultureIgnoreCase)
             .SortKey(PlaceColumn, static problem => problem.Place, StringComparer.CurrentCultureIgnoreCase);
+        Model.InShownOrder = InShownOrder;
         Files.SelectionChanged += (_, selection) => Model.Select(selection.Items);
         Files.ItemContextRequested += (_, request) =>
         {
@@ -300,6 +301,15 @@ public sealed partial class ProblemsPage : UserControl
         foreach (var answer in new[] { RetryButton, KeepBothButton, ReplaceButton, SkipButton })
             answer.Visibility = Shown(showsFolders);
         Model.ShowsFolders = showsFolders;
+    }
+
+    private IEnumerable<Problem> InShownOrder(IEnumerable<Problem> files)
+    {
+        if (Files.Sort is not { } sort)
+            return files;
+        Func<Problem, string> key = ReferenceEquals(sort.Column, NameColumn) ? static problem => problem.Name : static problem => problem.Place;
+        return sort.Direction == SortDirection.Descending ? files.OrderByDescending(key, StringComparer.CurrentCultureIgnoreCase)
+            : files.OrderBy(key, StringComparer.CurrentCultureIgnoreCase);
     }
 
     private void ShowFiles(IReadOnlyList<Problem> selection)

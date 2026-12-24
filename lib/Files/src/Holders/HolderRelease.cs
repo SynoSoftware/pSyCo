@@ -46,6 +46,11 @@ public static class HolderRelease
     private const int SharingViolation = 32;
     private const int Cancelled = 1223;
     private const int MostOrderBytes = 16 << 20;
+    private const int GeneralFailure = 31;
+    // An exit code holds a Windows error in its low 16 bits and one bit for each of the first orders above them. A process
+    // that ends with an exception has a negative code.
+    private const int ExitErrorBits = 16;
+    private const int ExitOrderBits = 15;
     private static readonly TimeSpan EndWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(100);
@@ -200,28 +205,40 @@ public static class HolderRelease
             if (!File.Exists(file))
                 stop.Cancel();
         }, null, Poll, Poll);
-        var result = 0;
+        var firstError = 0;
+        var released = 0;
         try
         {
-            foreach (var order in orders)
+            for (var index = 0; index < orders.Length; index++)
             {
-                switch (await ReleaseAsync(order, stop.Token).ConfigureAwait(false))
+                switch (await ReleaseAsync(orders[index], stop.Token).ConfigureAwait(false))
                 {
+                    case ReleaseOutcome.Released when index < ExitOrderBits:
+                        released |= 1 << ExitErrorBits + index;
+                        break;
                     case ReleaseOutcome.Declined:
-                        return Cancelled;
-                    case ReleaseOutcome.Failed failed when result == 0:
-                        result = failed.WindowsError;
+                        return released | Cancelled;
+                    case ReleaseOutcome.Failed failed when firstError == 0:
+                        firstError = failed.WindowsError is > 0 and < 1 << ExitErrorBits ? failed.WindowsError : GeneralFailure;
                         break;
                 }
             }
         }
         catch (OperationCanceledException)
         {
-            return Cancelled;
+            return released | Cancelled;
         }
-        return result;
+        return released | firstError;
     }
 
-    /// <summary>What the exit code of an administrator's copy says about all the orders it had.</summary>
-    public static ReleaseOutcome ReadExitCode(int code) => code == Cancelled ? new ReleaseOutcome.Declined() : Outcome(code);
+    /// <summary>What the exit code of an administrator's copy says about each of the orders it had.</summary>
+    /// <remarks>The orders that did not succeed share the first failure. When one failed, an order after the first 15 counts
+    /// as failed too, because the code has no place for it.</remarks>
+    public static ImmutableArray<ReleaseOutcome> ReadExitCode(int code, int orders)
+    {
+        var error = code < 0 ? code : code & (1 << ExitErrorBits) - 1;
+        ReleaseOutcome rest = error == Cancelled ? new ReleaseOutcome.Declined() : Outcome(error);
+        return [.. Enumerable.Range(0, orders).Select(index =>
+            code >= 0 && index < ExitOrderBits && (code >> ExitErrorBits + index & 1) != 0 ? new ReleaseOutcome.Released() : rest)];
+    }
 }

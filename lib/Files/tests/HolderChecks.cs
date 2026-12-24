@@ -12,6 +12,7 @@ internal static class HolderChecks
         try
         {
             await CheckFolderOfProgramAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
+            await CheckPartOfFolderAsync(root.CreateSubdirectory("part").FullName, deadline.Token);
             await CheckMoveAsync(root.CreateSubdirectory("move").FullName, deadline.Token);
             await CheckSavedOrdersAsync(root.FullName, deadline.Token);
         }
@@ -20,7 +21,8 @@ internal static class HolderChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: a program in a folder is found and lets go of it while it keeps running, a Delete and a Move finish " +
-            "only what was left, and changed orders of an administrator's run are refused.");
+            "only what was left, also when files came into the folder since, changed orders of an administrator's run are refused, " +
+            "and its exit code names each program that let go.");
     }
 
     private static async Task CheckFolderOfProgramAsync(string root, CancellationToken token)
@@ -51,6 +53,14 @@ internal static class HolderChecks
             Check(await HolderRelease.ReleaseAsync(ReleaseOrder.For(holder!, ReleaseWay.Unlock), token) is ReleaseOutcome.Released &&
                 !program.HasExited, "The program did not let go of the folder, or it did not keep running.");
 
+            // The Delete had emptied the folder, so this file came later and nobody chose to delete it.
+            var later = Path.Join(folder, "later.txt");
+            File.WriteAllText(later, "later");
+            var kept = await operations.FinishDelete(report, report.Blocked, token).Completion.WaitAsync(token);
+            Check(kept is { Issues.Count: 1, Items: 0 } && File.Exists(later),
+                "Finishing a Delete took a file that came into the freed folder later, or did not say that the folder stays.");
+            File.Delete(later);
+
             report = await operations.FinishDelete(report, report.Blocked, token).Completion.WaitAsync(token);
             Check(report is { Issues.Count: 0, Items: 1 } && !Directory.Exists(folder), "The Delete did not finish with the freed folder.");
         }
@@ -59,6 +69,38 @@ internal static class HolderChecks
             program.Kill();
             await program.WaitForExitAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task CheckPartOfFolderAsync(string root, CancellationToken token)
+    {
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        var folder = Directory.CreateDirectory(Path.Join(root, "Work")).FullName;
+        var below = Directory.CreateDirectory(Path.Join(folder, "Drafts")).FullName;
+        var held = Path.Join(below, "held.txt");
+        File.WriteAllText(held, "held");
+        File.WriteAllText(Path.Join(folder, "free.txt"), "free");
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        DeleteReport report;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            report = await operations.StartDelete(root, [Entry("Work", FileAttributes.Directory)], token).Completion.WaitAsync(token);
+        }
+        Check(report.Blocked is [{ IsInUse: true } blocked] && blocked.Path == held && !File.Exists(Path.Join(folder, "free.txt")),
+            "A Delete of a folder did not name the one file that was open in it, or did not delete the free one.");
+
+        var added = Path.Join(folder, "added.txt");
+        var addedBelow = Directory.CreateDirectory(Path.Join(folder, "New")).FullName;
+        File.WriteAllText(added, "added");
+        File.WriteAllText(Path.Join(addedBelow, "added.txt"), "added");
+        report = await operations.FinishDelete(report, report.Blocked, token).Completion.WaitAsync(token);
+        Check(report is { Stopped: false, Issues.Count: 0, Items: 2 } && !Directory.Exists(below) && File.Exists(added) &&
+                File.Exists(Path.Join(addedBelow, "added.txt")),
+            "Finishing a Delete did not take exactly the freed file and the folder that it emptied.");
+
+        await operations.ShutdownAsync().WaitAsync(token);
+        var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
+        Check(reopened.Interrupted.Operations.IsEmpty, "The next session offered to delete the folder again after the Delete was finished.");
+        await reopened.Operations.ShutdownAsync().WaitAsync(token);
     }
 
     private static async Task CheckMoveAsync(string root, CancellationToken token)
@@ -94,6 +136,20 @@ internal static class HolderChecks
         var file = Path.Join(root, "orders.json");
         var key = await HolderRelease.SaveAsync(file, [], token);
         Check(await HolderRelease.RunSavedAsync(file, key) == 0, "Saved orders did not run with their key.");
+
+        // This process has no window to close, and no program has the other image.
+        var id = (uint)Environment.ProcessId;
+        ProgramProcess own = new(id, RunningProcess.ReadImage(id)!);
+        ReleaseOrder[] orders = [new(own, ReleaseWay.Close, [], []), new(own with { Image = "ended" }, ReleaseWay.End, [], [])];
+        var code = await HolderRelease.RunSavedAsync(file, await HolderRelease.SaveAsync(file, [.. orders], token));
+        Check(HolderRelease.ReadExitCode(code, orders.Length) is [ReleaseOutcome.Failed { WindowsError: 32 }, ReleaseOutcome.Released],
+            "One program that stayed open hid that another one had let go.");
+        const int crashed = unchecked((int)0xE0434352);
+        Check(HolderRelease.ReadExitCode(crashed, orders.Length).All(static outcome => outcome is ReleaseOutcome.Failed) &&
+                HolderRelease.ReadExitCode(0, orders.Length).All(static outcome => outcome is ReleaseOutcome.Released),
+            "The exit code of an administrator's run was read wrong.");
+
+        key = await HolderRelease.SaveAsync(file, [], token);
         File.AppendAllText(file, " ");
         Check(await HolderRelease.RunSavedAsync(file, key) == invalidData, "Changed orders ran with the key of the saved ones.");
     }

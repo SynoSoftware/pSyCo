@@ -256,8 +256,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                     RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, verified.Identity));
                 // A copy that differs stays for the person to check, and a Move keeps its source.
                 if (Verifies && ReadBack(source, destination, verified.Identity) is { } unverified)
-                    return action == TransferAction.Move ? new TransferItem.Copied(from, to, unverified)
-                        : new TransferItem.Edit(from, unverified);
+                    return Unverified(source, destination, verified.Identity, unverified);
                 if (action == TransferAction.Move)
                     return Commit(source, destination, verified.Identity, delete);
                 return new TransferItem.Edit(from, new EntryEditOutcome.Applied(to));
@@ -372,7 +371,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
 
         // The output's handle shares nothing, so the read-back starts once it is closed.
         if (ReadBack(source, target, replacement.Observed.Identity!.Value) is { } unverified)
-            return moving ? new TransferItem.Copied(source.Path, target.Path, unverified) : new TransferItem.Edit(source.Path, unverified);
+            return Unverified(source, target, replacement.Observed.Identity!.Value, unverified);
         return moving ? Remove() : written;
 
         TransferItem Remove() => KeepOutput(RemoveSource(source.Path, target.Path, original, delete),
@@ -487,6 +486,14 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path) =>
         FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
             new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move || Verifies), activity);
+
+    private TransferItem Unverified(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,
+        EntryEditOutcome reason)
+    {
+        TransferItem item = action == TransferAction.Move ? new TransferItem.Copied(source.Path, destination.Path, reason)
+            : new TransferItem.Edit(source.Path, reason);
+        return item with { Leftover = output };
+    }
 
     /// <summary>Reads the copy back past the Windows file cache and compares it with the source, block by block.</summary>
     /// <remarks>CopyFile2 does not show the bytes it copies, so the source is read a second time; a file that fits in

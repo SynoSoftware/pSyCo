@@ -374,17 +374,17 @@ internal sealed class UnlockPlan : INotifyPropertyChanged
                 foreach (var row in step)
                     row.Show(UnlockStep.Releasing);
                 ImmutableArray<ReleaseOrder> orders = [.. step.Select(static row => ReleaseOrder.For(row.Holder!, row.Way!.Value))];
-                var outcome = step[0].Holder!.NeedsAdministrator
+                var outcomes = step[0].Holder!.NeedsAdministrator
                     ? await AdministratorRelease.RunAsync(orders, token)
-                    : await HolderRelease.ReleaseAsync(orders[0], token);
-                foreach (var row in step)
+                    : [await HolderRelease.ReleaseAsync(orders[0], token)];
+                foreach (var (row, outcome) in step.Zip(outcomes))
                 {
                     if (outcome is ReleaseOutcome.Released)
                         _released.Add(row.Holder!);
                     else
                         row.Show(UnlockStep.Refused, outcome);
                 }
-                if (outcome is ReleaseOutcome.Declined)
+                if (outcomes.Any(static outcome => outcome is ReleaseOutcome.Declined))
                     break;
             }
 

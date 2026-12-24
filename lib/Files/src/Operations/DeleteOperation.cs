@@ -7,6 +7,9 @@ namespace Syno.Files;
 /// <param name="Review">The accepted overlap review of a selection from one folder.</param>
 internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, ReviewedDelete? Review = null)
 {
+    /// <summary>The only entries to delete below the selected ones, when this run finishes an earlier Delete.</summary>
+    internal EntryPaths? Unfinished { get; init; }
+
     /// <summary>The recovery record of an earlier run, when this one takes over everything it left.</summary>
     internal Guid? EarlierRecord { get; init; }
 }
@@ -55,20 +58,30 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             if (cancellationToken.IsCancellationRequested || prepared.Count == 0)
                 return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly());
 
-            Estimate(prepared, operation, cancellationToken);
-            using var record = recovery?.PrepareDelete(new([.. prepared.Select(static folder => folder.Save())])
+            // A finishing run has no record of its own, because a record names whole selected entries. The earlier run's
+            // record says what is left until this run has finished it.
+            var finishes = selection.Unfinished is not null;
+            if (!finishes)
+                Estimate(prepared, operation, cancellationToken);
+            using var record = finishes ? null : recovery?.PrepareDelete(new([.. prepared.Select(static folder => folder.Save())])
             {
                 Holds = review?.SaveHolds(prepared[0].Roots, cancellationToken),
                 HeldChildren = review?.SaveChildren(prepared[0].Roots, cancellationToken)
             }, cancellationToken);
             record?.ObserveRecord(operation.SetRecoveryRecord);
-            var report = await RunAsync(prepared, review, restored: null, continues: false, operation, record, cancellationToken)
-                .ConfigureAwait(false);
+            if (selection.EarlierRecord.HasValue)
+                operation.SetRecoveryRecord(true);
+            var report = await RunAsync(prepared, review, restored: null, selection.Unfinished, continues: false, operation, record,
+                cancellationToken).ConfigureAwait(false);
             report = WithIssues(report, issues);
             report = record?.Finish(report) ?? report;
-            // Until this run has a record of its own or needs none, the earlier one still says what is left.
-            if (selection.EarlierRecord is { } earlier && (report.RecoveryId is not null || report is { Stopped: false, Failure: null, Issues.Count: 0 }))
-                recovery?.Supersede(earlier);
+            if (selection.EarlierRecord is { } earlier)
+            {
+                if (report is { Stopped: false, Failure: null, Issues.Count: 0 })
+                    recovery?.Supersede(earlier);
+                else
+                    report = report with { RecoveryId = earlier };
+            }
             return report.From(opened.ToImmutable());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -263,7 +276,8 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 return new DeleteReport(0, 0, false, issues.AsReadOnly());
 
             var restored = saved.HasHolds ? RestoreHolds(saved, prepared[0].Volume.VolumeGuid, token) : null;
-            var report = await RunAsync(prepared, review: null, restored, continues: true, operation, record, token).ConfigureAwait(false);
+            var report = await RunAsync(prepared, review: null, restored, unfinished: null, continues: true, operation, record, token)
+                .ConfigureAwait(false);
             return record.Finish(WithIssues(report, issues)).From(entries.ToImmutable());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -328,8 +342,10 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     /// <summary>Removes every folder's entries in one turn that holds the devices of all their volumes.</summary>
     /// <param name="review">The overlap review of a Delete of one folder.</param>
     /// <param name="restored">The saved holds of a Delete of one folder.</param>
+    /// <param name="unfinished">The only entries to delete, when the run finishes an earlier Delete.</param>
     private async Task<DeleteReport> RunAsync(IReadOnlyList<PreparedFolder> folders, ReviewedDelete? review, DeleteWork? restored,
-        bool continues, Operation<DeleteProgress, DeleteReport> operation, OperationRecovery.Lease? record, CancellationToken token)
+        EntryPaths? unfinished, bool continues, Operation<DeleteProgress, DeleteReport> operation, OperationRecovery.Lease? record,
+        CancellationToken token)
     {
         foreach (var folder in folders)
         {
@@ -357,16 +373,15 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 }
 
                 if (folders is [var only])
-                    return await new DeleteWalk(workers, work, only.Volume.VolumeGuid, continues)
-                        .RemoveAsync(only.Parent.Handle, restored ?? review?.Bind(only.Roots, stop) ?? new DeleteWork(only.Roots),
-                            operation, stop).ConfigureAwait(false);
+                    return await Walk(only).RemoveAsync(only.Parent.Handle,
+                        restored ?? review?.Bind(only.Roots, stop) ?? new DeleteWork(only.Roots), operation, stop).ConfigureAwait(false);
 
                 List<DeleteIssue> issues = [];
                 var stopped = false;
                 foreach (var folder in folders)
                 {
-                    var report = await new DeleteWalk(workers, work, folder.Volume.VolumeGuid, continues)
-                        .RemoveAsync(folder.Parent.Handle, new DeleteWork(folder.Roots), operation, stop).ConfigureAwait(false);
+                    var report = await Walk(folder).RemoveAsync(folder.Parent.Handle, new DeleteWork(folder.Roots), operation, stop)
+                        .ConfigureAwait(false);
                     foreach (var issue in report.Issues)
                         issues.Add(issue with { Path = Path.Join(folder.Parent.Path, issue.Path) });
                     stopped = report.Stopped;
@@ -375,6 +390,11 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 }
                 var counts = operation.ReadProgress().Progress;
                 return new DeleteReport(counts.Items, counts.Bytes, stopped || stop.IsCancellationRequested, issues.AsReadOnly());
+
+                DeleteWalk Walk(PreparedFolder folder) => new(workers, work, folder.Volume.VolumeGuid, continues)
+                {
+                    Unfinished = unfinished is null ? null : (unfinished, folder.Parent.Path)
+                };
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {

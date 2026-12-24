@@ -49,14 +49,17 @@
                                                ToolTipService.ToolTip="{x:Bind Model.Retry.ToolTip, Mode=OneWay}" />
                         <controls:ActionButton x:Name="KeepBothButton" Text="{x:Bind Catalogue.Text.Get('operations', 'keep_both'), Mode=OneWay}"
                                                Glyph="{x:Bind icons:Segoe.FilePlus, Mode=OneTime}" Visibility="Collapsed"
+                                               AccessKey="{x:Bind Catalogue.Text.Get('operations', 'keep_both_key'), Mode=OneWay}"
                                                Command="{x:Bind Model.KeepBoth.Command, Mode=OneTime}"
                                                ToolTipService.ToolTip="{x:Bind Model.KeepBoth.ToolTip, Mode=OneWay}" />
                         <controls:ActionButton x:Name="ReplaceButton" Text="{x:Bind Catalogue.Text.Get('operations', 'replace'), Mode=OneWay}"
                                                Glyph="{x:Bind icons:Segoe.ArrowLeftRight, Mode=OneTime}" Visibility="Collapsed"
+                                               AccessKey="{x:Bind Catalogue.Text.Get('operations', 'replace_key'), Mode=OneWay}"
                                                Destructive="True" Command="{x:Bind Model.Replace.Command, Mode=OneTime}"
                                                ToolTipService.ToolTip="{x:Bind Model.Replace.ToolTip, Mode=OneWay}" />
                         <controls:ActionButton x:Name="SkipButton" Text="{x:Bind Catalogue.Text.Get('operations', 'skip'), Mode=OneWay}"
                                                Glyph="{x:Bind icons:Segoe.Ban, Mode=OneTime}" Visibility="Collapsed"
+                                               AccessKey="{x:Bind Catalogue.Text.Get('operations', 'skip_key'), Mode=OneWay}"
                                                Command="{x:Bind Model.Skip.Command, Mode=OneTime}"
                                                ToolTipService.ToolTip="{x:Bind Model.Skip.ToolTip, Mode=OneWay}" />
                     </controls:ButtonRow>

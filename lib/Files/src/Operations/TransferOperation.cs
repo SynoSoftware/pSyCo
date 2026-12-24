@@ -103,6 +103,10 @@ public abstract record TransferItem(string Source)
         Edit { Outcome: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) } or
         Copied { RemovalFailure: not (EntryEditOutcome.Applied or EntryEditOutcome.Unchanged) };
 
+    /// <summary>The file that this transfer wrote at the destination and that is not known to be a whole copy. Another try
+    /// replaces it whatever the policy for existing files is, because it is not the person's file.</summary>
+    internal EntryIdentity? Leftover { get; init; }
+
     /// <summary>An output left with part of the source's bytes, which the recovery record names for Continue.</summary>
     /// <param name="Failure">The outcome to report for a copy that failed or a resume that did not finish; null for a
     /// copy that was stopped.</param>
@@ -759,7 +763,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         var filter = request.Source.CopyFilter;
         using var stall = work is { } active ? new TransferStallWatch(active, TimeProvider.System, progress) : null;
         using var readAhead = request.Action == TransferAction.Copy ? new DirectoryReadAhead() : null;
-        using var hints = readAhead is not null && !continues && sources.All(static part => part.VolumeGuid.HasValue) &&
+        // The hints name files of the whole folder, and a retry takes only some of them.
+        using var hints = readAhead is not null && !continues && request.Unfinished is null && sources.All(static part => part.VolumeGuid.HasValue) &&
             index is { } client ? new FileHints(client, token) : null;
         var walk = new Walk(request.Policy,
             new Dispatch(request.Action, work, stall, progress, transfer.Reservations, work.HasValue ? transfer.CopyWorkers : 1),
@@ -782,6 +787,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         // The total says what a transfer writes only when it takes everything, starts from nothing and needs no rename.
         var fromSameVolume = sources.Any(part => part.Identity.Volume == destinationId.Volume);
         var writesTotal = request.Source is not TransferSource.Folder && filter is null && !continues &&
+            request.Unfinished is not { Copies.Count: > 0 } &&
             request.Source.KeptFoldersBase is null && !(request.Action == TransferAction.Move && fromSameVolume);
         // The index gives a folder's total with everything below it, so a filter that leaves out folders, or a retry
         // inside a selected folder, has no total: the progress then shows amounts without a percent.
@@ -1191,7 +1197,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             foreach (var file in _deferred.Values)
                 _details.Add(file.Conflict);
             foreach (var file in _held)
-                _details.Add(file.Refusal);
+                _details.Add(KeepLeftover(file.Refusal));
             foreach (var folder in _deferredFolders)
                 _details.Add(folder.Report(completed: false));
             return new(_details.ToImmutable(), stopped, Counts: dispatch.Progress.ReadProgress().Progress.Counts)
@@ -2326,7 +2332,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>Notes the name that <paramref name="placement"/> gives a selected entry.</summary>
         private void NoteName(Folders folders, string source, string requestedName, Placement placement)
         {
-            var path = Path.Join(folders.TargetPath, placement is Placement.Create create ? create.Name : requestedName);
+            var path = Path.Join(folders.TargetPath, placement switch
+            {
+                Placement.Create create => create.Name,
+                Placement.Replace replace => replace.Existing.Name,
+                _ => requestedName
+            });
             // The direct attempt can have taken the name before it found an entry of another kind there.
             if (placement is Placement.TypeMismatch)
                 SelectedNames.Release(path, source);
@@ -2350,7 +2361,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (names is null)
             {
                 var sensitive = folders.Target.Parent.Handle.IsCaseSensitiveDirectory();
-                names = new DestinationNames(policy, sensitive, reservesNames: tables is not null) { Sync = folders.Sync };
+                names = new DestinationNames(policy, sensitive, reservesNames: tables is not null)
+                {
+                    Sync = folders.Sync,
+                    ReplacesLeftovers = Unfinished is { Leftovers.Count: > 0 }
+                };
                 if (tables is not null)
                     names = tables.GetOrAdd(folders.Target.Identity, names);
                 else if (!sensitive && folders.Source.Handle.IsCaseSensitiveDirectory())
@@ -2374,7 +2389,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 Record(new TransferItem.Edit(source, new EntryEditOutcome.Refused(source, error)), parent);
                 return false;
             }
-            var placement = names.Reserve(entry, destinationName, takesNumber, folders.Read, continues);
+            var leftover = Unfinished is not null && Unfinished.Leftovers.TryGetValue(source, out var left) ? left : (EntryIdentity?)null;
+            var placement = names.Reserve(entry, destinationName, takesNumber, folders.Read, continues, leftover);
             if (parent is null && dispatch.ReportSelectedRoots)
                 NoteName(folders, source, destinationName, placement);
             _metExisting |= placement is not Placement.Create;
@@ -2419,6 +2435,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             };
             var protectedAttributes = replacement?.ProtectedAttributes ?? 0;
             var needsAnswer = policy == ExistingFiles.Ask || protectedAttributes != 0;
+            // A leftover is not the person's file, and it got its attributes from the source, so nothing is left to ask.
+            if (leftover is not null && replacement is { } own && own.Observed.Identity == leftover)
+            {
+                replacement = own with { ApprovedAttributes = protectedAttributes };
+                needsAnswer = false;
+            }
             TransferItem item = placement switch
             {
                 Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered),
@@ -2650,7 +2672,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var outcome = recoveryRecord?.SaveFragment(new(folders.Target.SourceParent, source.Entry.Name, source.Capture.Identity),
                 new(folders.Target.Identity, target.Name, partial.Identity)) ?? partial.Failure ?? new EntryEditOutcome.Interrupted(target.Path);
             return new TransferItem.Edit(source.Path, replacement is not null && partial.Failure is null
-                ? new EntryEditOutcome.ReplacementIncomplete(target.Path, outcome) : outcome);
+                ? new EntryEditOutcome.ReplacementIncomplete(target.Path, outcome) : outcome) { Leftover = partial.Identity };
         }
 
         private FileTransfer FilesFor(TransferStallWatch.CopyFile? file) => new(dispatch.Action, _delete,
@@ -2909,6 +2931,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private void RecordSettled(TransferItem item, FolderTransfer? folder, long? bytes, TransferStallWatch.CopyFile? copied,
             bool? isRoot = null)
         {
+            item = KeepLeftover(item);
             var reportRoot = dispatch.ReportSelectedRoots && (isRoot ?? folder is null);
             if (reportRoot)
                 _details.Add(item);
@@ -2952,6 +2975,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
             folder?.Retain(item.Source, skipOnRestart: moving);
         }
+
+        /// <summary>A retry can fail before it replaces the <see cref="TransferItem.Leftover"/> of the run before it, and the
+        /// next retry must still know that file.</summary>
+        private TransferItem KeepLeftover(TransferItem item) => item is { HasFailed: true, Leftover: null } && Unfinished is { } unfinished &&
+            unfinished.Leftovers.TryGetValue(item.Source, out var leftover) ? item with { Leftover = leftover } : item;
 
         /// <summary>Tells that the run is finished with an entry, when the entry is one that a retry asked for.</summary>
         private void PublishAsked(string source)

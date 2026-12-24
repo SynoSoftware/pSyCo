@@ -6,7 +6,11 @@ using System.Threading.Channels;
 
 namespace Syno.Files;
 
-public sealed record DeleteIssue(string Path, DeleteOutcome Outcome);
+public sealed record DeleteIssue(string Path, DeleteOutcome Outcome)
+{
+    /// <summary>The Delete emptied this folder and could not remove the folder itself.</summary>
+    internal bool IsEmptied { get; init; }
+}
 public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadOnlyList<DeleteIssue> Issues)
 {
     public EntryEditOutcome? Failure { get; init; }
@@ -30,7 +34,8 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
         {
             Sources = sources,
             Blocked = [.. Issues.Select(issue => issue.Outcome is DeleteOutcome.Failed failed && Path.Combine(folder, issue.Path) is var path &&
-                IsBelowSource(path) ? BlockedEntry.From(path, path, failed.WindowsError) : null).OfType<BlockedEntry>()]
+                IsBelowSource(path) && BlockedEntry.From(path, path, failed.WindowsError) is { } blocked
+                    ? blocked with { IsEmptied = issue.IsEmptied } : (BlockedEntry?)null).OfType<BlockedEntry>()]
         };
 
         // A folder that could not be opened itself has an issue too, and a later run would have nothing in it to delete.
@@ -82,6 +87,10 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
     private readonly Guid? _volumeGuid = volumeGuid;
     private readonly OperationWork? _operation = operation;
     private readonly bool _continues = continues;
+
+    /// <summary>The only entries to delete, when the walk finishes an earlier Delete, and the path of the folder that holds
+    /// the roots. A folder above them goes only when it is empty; everything else in it stays.</summary>
+    internal (EntryPaths Entries, string Folder)? Unfinished { private get; init; }
 
     /// <remarks>The caller holds the parent and disposes roots left unvisited on Stop.</remarks>
     internal async Task<DeleteReport> RemoveAsync(EntryHandle parent, DeleteWork plan,
@@ -390,7 +399,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                     yield break;
                 yield return roots.Branches?.GetValueOrDefault(root) is { } branch
                     ? new SplitTree(null, root.Row, root, branch)
-                    : new Tree(null, root.Row, root);
+                    : new Tree(null, root.Row, root) { Path = ReadRootPath(root.Row) };
             }
 
             if (!roots.Released.IsDefaultOrEmpty)
@@ -402,6 +411,14 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                     yield return ReleasedTree(null, branch);
                 }
             }
+        }
+
+        private string? ReadRootPath(FolderEntry root)
+        {
+            if (walk.Unfinished is not { } unfinished)
+                return null;
+            var path = Path.Join(unfinished.Folder, root.Name);
+            return unfinished.Entries.Named(path) is null ? path : null;
         }
 
         private IEnumerable<Job> List(Tree tree)
@@ -448,10 +465,22 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                         }
                         continue;
                     }
+                    string? path = null;
+                    if (tree.Path is { } above && walk.Unfinished is { Entries: var unfinished })
+                    {
+                        path = Path.Join(above, row.Name);
+                        if (unfinished.Named(path) is not null)
+                            path = null;
+                        else if (!row.IsDirectory || !unfinished.IsAbove(path))
+                        {
+                            folder.Keep = true;
+                            continue;
+                        }
+                    }
                     if (row.IsDirectory)
                     {
                         folder.AddChild();
-                        yield return new Tree(folder, row);
+                        yield return new Tree(folder, row) { Path = path };
                     }
                     else
                     {
@@ -545,9 +574,14 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
 
                 if (!tag.IsDirectory || tag.IsNameSurrogate)
                 {
-                    var outcome = tree is SplitTree or CleanupTree ? new DeleteOutcome.Changed()
+                    var outcome = tree is SplitTree or CleanupTree || tree.Path is not null ? new DeleteOutcome.Changed()
                         : walk._delete.RemoveOpened(entry, tag.Attributes, stop.Token);
                     Record(outcome, tree.Parent, row);
+                    return null;
+                }
+                if (tree.Path is { } path && walk.Unfinished?.Entries.IsEmptied(path) == true)
+                {
+                    Record(walk._delete.RemoveOpened(entry, tag.Attributes, stop.Token), tree.Parent, row, isEmptied: true);
                     return null;
                 }
 
@@ -633,7 +667,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                         var removal = folder.IsCleanup ? EntryDelete.OpenedRemoval.EmptyAncestor : EntryDelete.OpenedRemoval.Ordinary;
                         var outcome = walk._delete.RemoveOpened(folder.Entry, folder.Row.Attributes, stop.Token, removal);
                         keep = outcome is not DeleteOutcome.Accepted;
-                        Record(outcome, folder.Parent, folder.Row);
+                        Record(outcome, folder.Parent, folder.Row, isEmptied: true);
                     }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -654,7 +688,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
             }
         }
 
-        private void Record(DeleteOutcome result, Folder? parent, FolderEntry row)
+        private void Record(DeleteOutcome result, Folder? parent, FolderEntry row, bool isEmptied = false)
         {
             if (result is DeleteOutcome.Accepted)
             {
@@ -668,7 +702,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
             names.Push(row.Name);
             for (var folder = parent; folder is not null; folder = folder.Parent)
                 names.Push(folder.Row.Name);
-            _issues.Enqueue(new DeleteIssue(string.Join(Path.DirectorySeparatorChar, names), result));
+            _issues.Enqueue(new DeleteIssue(string.Join(Path.DirectorySeparatorChar, names), result) { IsEmptied = isEmptied });
         }
 
         private void Publish(DeleteProgress deleted)
@@ -688,7 +722,12 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
     private sealed record Roots(IEnumerable<DeleteRoot> Entries, ImmutableDictionary<DeleteRoot, DeleteBranch.Split>? Branches = null,
         ImmutableArray<ReleasedBranch> Released = default)
         : Job(Parent: null);
-    private record Tree(Folder? Parent, FolderEntry Row, DeleteRoot? Root = null) : Job(Parent);
+    private record Tree(Folder? Parent, FolderEntry Row, DeleteRoot? Root = null) : Job(Parent)
+    {
+        /// <summary>The path of a folder that only leads to the entries of <see cref="Unfinished"/>; null for one that goes
+        /// with everything in it.</summary>
+        internal string? Path { get; init; }
+    }
     private sealed record SplitTree(Folder? Parent, FolderEntry Row, DeleteRoot? Root, DeleteBranch.Split Branch)
         : Tree(Parent, Row, Root);
     private sealed record CleanupTree(Folder? Parent, ReleasedBranch.Ancestor Branch)

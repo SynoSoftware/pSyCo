@@ -100,6 +100,9 @@ public sealed class ProblemReview : INotifyPropertyChanged
 
     internal ImmutableArray<ProblemFolder> Folders { get; private set; } = [];
 
+    /// <summary>Puts files of the open line in the order in which the page lists them.</summary>
+    internal Func<IEnumerable<Problem>, IEnumerable<Problem>> InShownOrder { private get; set; } = static files => files;
+
     /// <summary>How many lines the folder grid has room for.</summary>
     internal int FolderRoom { get; set; } = 12;
 
@@ -382,10 +385,8 @@ public sealed class ProblemReview : INotifyPropertyChanged
         var left = files.Where(problem => keys.Contains(problem.Key)).ToArray();
         if (left.Length != 0 || isNewFind)
             return left;
-        var place = 0;
-        while (place < before.Length && !keys.Contains(before[place].Key))
-            place++;
-        return [files[Math.Min(place, files.Length - 1)]];
+        var place = InShownOrder(before).TakeWhile(problem => !keys.Contains(problem.Key)).Count();
+        return [InShownOrder(files).ElementAt(Math.Min(place, files.Length - 1))];
     }
 
     private void TakeFolders(ImmutableArray<ProblemFolder> folders, bool isNewFind)

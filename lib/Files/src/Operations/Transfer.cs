@@ -44,7 +44,8 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
     /// Stop interrupted its copy.</returns>
     internal static TransferFailure? From(TransferItem item, long? size) => item switch
     {
-        TransferItem.InterruptedOutput { Failure: { } failure } => new(new TransferItem.Edit(item.Source, failure), size),
+        TransferItem.InterruptedOutput { Failure: { } failure } partial =>
+            new(new TransferItem.Edit(item.Source, failure) { Leftover = partial.Identity }, size),
         TransferItem.Edit { Outcome: EntryEditOutcome.Interrupted or
             EntryEditOutcome.ReplacementIncomplete { Failure: EntryEditOutcome.Interrupted } } => null,
         { HasFailed: true } => new(item, size),

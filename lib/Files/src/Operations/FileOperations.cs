@@ -181,7 +181,7 @@ public sealed class FileOperations
             throw new ArgumentException("The Move left no entry in use.", nameof(entries));
         var paths = new EntryPaths(entries);
         var record = earlier.IsCoveredBy(paths) ? earlier.RecoveryId : null;
-        return Finish(request.Narrow(paths), new(paths, UnfinishedTransfer.CopiesIn(earlier.Details), request.Name)
+        return Finish(request.Narrow(paths), new(paths, earlier.Details, request.Name)
         {
             TakenOver = () => Supersede(record)
         }, cancellationToken);
@@ -197,7 +197,7 @@ public sealed class FileOperations
             throw new ArgumentException("The transfer left no item to try again.", nameof(items));
         string[] sources = [.. items.Select(static item => item.Source)];
         var paths = new EntryPaths(sources);
-        return Finish(request.Narrow(paths), new(paths, UnfinishedTransfer.CopiesIn(items), request.Name)
+        return Finish(request.Narrow(paths), new(paths, items, request.Name)
         {
             TakenOver = () => Release(earlier, sources)
         }, cancellationToken);
@@ -383,7 +383,8 @@ public sealed class FileOperations
             static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, source, null));
     }
 
-    /// <summary>Runs a confirmed Delete again for entries that it left because programs used them.</summary>
+    /// <summary>Runs a confirmed Delete again for entries that it left because programs used them, and removes the folders
+    /// above them that are empty then. Everything else in the selected folders stays.</summary>
     /// <param name="entries">Entries of <see cref="DeleteReport.Blocked"/>, after the programs let go of them.</param>
     public Operation<DeleteProgress, DeleteReport> FinishDelete(DeleteReport earlier, IReadOnlyCollection<BlockedEntry> entries,
         CancellationToken cancellationToken = default)
@@ -396,6 +397,7 @@ public sealed class FileOperations
             throw new ArgumentException("The Delete left no entry in use.", nameof(entries));
         var selection = new DeleteSelection(rest)
         {
+            Unfinished = paths,
             EarlierRecord = !earlier.Stopped && earlier.Failure is null &&
                 earlier.Issues.Count == entries.Count ? earlier.RecoveryId : null
         };

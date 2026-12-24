@@ -14,8 +14,9 @@ internal static class AdministratorRelease
 {
     private const int ErrorCancelled = 1223;
 
-    internal static Task<ReleaseOutcome> RunAsync(ImmutableArray<ReleaseOrder> orders, CancellationToken token) =>
-        Task.Run<ReleaseOutcome>(async () =>
+    /// <returns>The outcome of each order, in their order.</returns>
+    internal static Task<ImmutableArray<ReleaseOutcome>> RunAsync(ImmutableArray<ReleaseOrder> orders, CancellationToken token) =>
+        Task.Run<ImmutableArray<ReleaseOutcome>>(async () =>
     {
         var file = Path.Combine(Path.GetTempPath(), $"pSyCo-unlock-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
         try
@@ -29,26 +30,28 @@ internal static class AdministratorRelease
             };
             using var process = Process.Start(start);
             if (process is null)
-                return new ReleaseOutcome.Declined();
+                return ForAll(new ReleaseOutcome.Declined());
             // The other process stops when its orders are gone.
             await using var cancelling = token.Register(() => Delete(file)).ConfigureAwait(false);
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return HolderRelease.ReadExitCode(process.ExitCode);
+            return HolderRelease.ReadExitCode(process.ExitCode, orders.Length);
         }
         catch (Win32Exception error)
         {
-            return error.NativeErrorCode == ErrorCancelled ? new ReleaseOutcome.Declined()
-                : new ReleaseOutcome.Failed(error.NativeErrorCode);
+            return ForAll(error.NativeErrorCode == ErrorCancelled ? new ReleaseOutcome.Declined()
+                : new ReleaseOutcome.Failed(error.NativeErrorCode));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return new ReleaseOutcome.Failed(error.HResult & 0xFFFF);
+            return ForAll(new ReleaseOutcome.Failed(error.HResult & 0xFFFF));
         }
         finally
         {
             Delete(file);
         }
+
+        ImmutableArray<ReleaseOutcome> ForAll(ReleaseOutcome outcome) => [.. Enumerable.Repeat(outcome, orders.Length)];
     }, token);
 
     private static void Delete(string file)

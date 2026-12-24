@@ -48,6 +48,7 @@ public sealed partial class WorkStatus : UserControl
     {
         AutomationProperties.SetName(this, Strings.Get("status", "name"));
         _shownAction = null;
+        Model.Unlock.RefreshText();
         Show();
     }
 

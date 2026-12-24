@@ -57,6 +57,9 @@ public sealed class UnlockOffer : INotifyPropertyChanged
         IsOffered = IsFor(activity);
     }
 
+    /// <summary>Words the offer again after the language changed.</summary>
+    internal void RefreshText() => Show(_activity);
+
     private static string WordToolTip(bool moves, ItemsInUse items, HolderReport report)
     {
         var count = items.Entries.Length;

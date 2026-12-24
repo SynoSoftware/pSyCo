@@ -8,6 +8,9 @@ namespace Syno.Files;
 /// <param name="IsInUse">False when Windows only denied access, which another program or missing rights can cause.</param>
 public readonly record struct BlockedEntry(string Entry, string Path, bool IsInUse)
 {
+    /// <summary>A folder that a Delete emptied and could not remove. What it holds now arrived later.</summary>
+    internal bool IsEmptied { get; init; }
+
     internal static BlockedEntry? From(string entry, string path, int windowsError)
     {
         const int accessDenied = 5;
@@ -36,23 +39,40 @@ internal sealed class EntryPaths
 {
     private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _above = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _emptied = new(StringComparer.OrdinalIgnoreCase);
 
     internal EntryPaths(IEnumerable<string> paths)
     {
         foreach (var path in paths)
         {
             _paths.Add(path);
-            for (var folder = Path.GetDirectoryName(path); folder is not null && _above.Add(folder);)
-                folder = Path.GetDirectoryName(folder);
+            AddAbove(Path.GetDirectoryName(path));
         }
     }
 
-    internal EntryPaths(IEnumerable<BlockedEntry> entries) : this(entries.Select(static entry => entry.Entry)) { }
+    internal EntryPaths(IReadOnlyCollection<BlockedEntry> entries)
+        : this(entries.Where(static entry => !entry.IsEmptied).Select(static entry => entry.Entry))
+    {
+        foreach (var entry in entries)
+        {
+            if (entry.IsEmptied && _emptied.Add(entry.Entry))
+                AddAbove(entry.Entry);
+        }
+    }
+
+    private void AddAbove(string? folder)
+    {
+        while (folder is not null && _above.Add(folder))
+            folder = Path.GetDirectoryName(folder);
+    }
 
     /// <returns>The path that names the entry itself, as it was given; null when none does.</returns>
     internal string? Named(string entry) => _paths.TryGetValue(entry, out var path) ? path : null;
 
-    /// <summary>Whether the folder holds one of the paths, at any depth.</summary>
+    /// <summary>Whether only the folder itself is left, and nothing that it holds now.</summary>
+    internal bool IsEmptied(string folder) => _emptied.Contains(folder);
+
+    /// <summary>Whether the folder holds one of the paths, at any depth, or is one that <see cref="IsEmptied"/> names.</summary>
     internal bool IsAbove(string folder) => _above.Contains(folder);
 
     /// <summary>Whether the entry is one of the paths, or lies above or below one.</summary>
@@ -76,13 +96,36 @@ internal sealed class EntryPaths
 
 /// <summary>What a Copy or Move that runs again does: only the entries that an earlier run left, and only the source of a file
 /// that an earlier Move already copied.</summary>
-internal sealed record UnfinishedTransfer(EntryPaths Entries, IReadOnlyDictionary<string, TransferItem.Copied> Copies, string? Name)
+internal sealed class UnfinishedTransfer
 {
+    // Two files of a case-sensitive folder can differ only in the case of their names.
+    private readonly Dictionary<string, TransferItem.Copied> _copies = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EntryIdentity> _leftovers = new(StringComparer.Ordinal);
+
+    /// <param name="items">What the earlier run reported for the entries.</param>
+    internal UnfinishedTransfer(EntryPaths entries, IEnumerable<TransferItem> items, string? name)
+    {
+        Entries = entries;
+        Name = name;
+        foreach (var item in items)
+        {
+            if (item is TransferItem.Copied { Output: not null } copied)
+                _copies[item.Source] = copied;
+            if (item.Leftover is { } leftover)
+                _leftovers[item.Source] = leftover;
+        }
+    }
+
+    internal EntryPaths Entries { get; }
+    internal string? Name { get; }
+
+    /// <summary>The files that an earlier Move copied without removing their source, by source path.</summary>
+    internal IReadOnlyDictionary<string, TransferItem.Copied> Copies => _copies;
+
+    /// <summary>The <see cref="TransferItem.Leftover"/> of each source that has one.</summary>
+    internal IReadOnlyDictionary<string, EntryIdentity> Leftovers => _leftovers;
+
     /// <summary>Runs once this run has a recovery record of its own or needs none, because until then the earlier run's
     /// record still says what is left.</summary>
     internal required Action TakenOver { get; init; }
-
-    internal static IReadOnlyDictionary<string, TransferItem.Copied> CopiesIn(IEnumerable<TransferItem> items) =>
-        items.OfType<TransferItem.Copied>().Where(static item => item.Output is not null)
-            .ToDictionary(static item => item.Source, StringComparer.OrdinalIgnoreCase);
 }

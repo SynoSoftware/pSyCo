@@ -33,6 +33,7 @@ public sealed partial class ReasonLineView : UserControl
         }
         line.PropertyChanged += (_, _) =>
         {
+            ShowAccessKeys();
             // Undo goes once its files are back, and only then the toggle can take the focus.
             if (!line.CanTakeBack && ReferenceEquals(_focused, UndoButton))
                 DispatcherQueue.TryEnqueue(() => Toggle.Focus(FocusState.Programmatic));
@@ -98,6 +99,16 @@ public sealed partial class ReasonLineView : UserControl
         ProblemReason.NotFound => Segoe.FileSearch,
         _ => Segoe.CircleQuestionMark
     };
+
+    // Every line has these buttons, so the keys belong to the open one.
+    private void ShowAccessKeys()
+    {
+        SkipButton.AccessKey = Key("skip_key");
+        KeepBothButton.AccessKey = Key("keep_both_key");
+        ReplaceButton.AccessKey = Key("replace_key");
+
+        string Key(string name) => Line.IsOpen ? Strings.Get("operations", name) : string.Empty;
+    }
 
     private void OnToggle(object sender, RoutedEventArgs args) => Toggled?.Invoke(this);
 
