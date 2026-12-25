@@ -6,6 +6,8 @@ internal static class WindowsPath
 {
     private const string Extended = @"\\?\";
     internal const string ExtendedUnc = @"\\?\UNC\";
+    /// <summary>What a device path, such as <c>\Device\Name\folder</c>, follows to open as a file path.</summary>
+    internal const string GlobalRoot = @"\\?\GLOBALROOT";
     private static readonly char[] InvalidLeafCharacters = Path.GetInvalidFileNameChars();
 
     internal static bool IsLeaf(string name) =>
@@ -33,7 +35,8 @@ internal static class WindowsPath
             var root = path.AsSpan(Extended.Length);
             if (root.Length >= 3 && root[1] == ':' && root[2] == '\\' && char.IsAsciiLetter(root[0]))
                 return path;
-            return VolumeRootLength(path, out _) > 0 ? path : null;
+            return VolumeRootLength(path, out _) > 0 ||
+                path.StartsWith(GlobalRoot + @"\Device\", StringComparison.OrdinalIgnoreCase) ? path : null;
         }
         return path.StartsWith(@"\\", StringComparison.Ordinal) ? ExtendedUnc + path[2..] : Extended + path;
     }

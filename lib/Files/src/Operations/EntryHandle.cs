@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
 namespace Syno.Files;
@@ -165,14 +166,39 @@ internal sealed partial class EntryHandle : IDisposable
 
     internal int ReadIdentity(out EntryIdentity identity) => ReadIdentity(_handle, out identity);
 
+    /// <summary>What tells the entry from another one: the file ID where the filesystem has one. FAT, exFAT and the
+    /// drives that programs make, such as WinFsp's, have none. There it is the file index, which a later file can get
+    /// again. Where the index is zero too, it is a hash of the entry's path, which a rename changes.</summary>
     internal static unsafe int ReadIdentity(SafeFileHandle handle, out EntryIdentity identity)
     {
         FILE_ID_INFO info = default;
-        var read = GetFileInformationByHandleEx(handle, InformationClass.FileIdInfo, &info, (uint)sizeof(FILE_ID_INFO));
-        var error = read == 0 ? Marshal.GetLastPInvokeError() : 0;
-        identity = new EntryIdentity(info.VolumeSerialNumber, info.FileIdLow, info.FileIdHigh);
         // A filesystem without 128-bit IDs can report success and return a zero ID.
-        return error == 0 && info.FileIdLow == 0 && info.FileIdHigh == 0 ? NotSupported : error;
+        if (GetFileInformationByHandleEx(handle, InformationClass.FileIdInfo, &info, (uint)sizeof(FILE_ID_INFO)) != 0 &&
+            (info.FileIdLow | info.FileIdHigh) != 0)
+        {
+            identity = new EntryIdentity(info.VolumeSerialNumber, info.FileIdLow, info.FileIdHigh);
+            return 0;
+        }
+
+        identity = default;
+        BY_HANDLE_FILE_INFORMATION indexed = default;
+        if (GetFileInformationByHandle(handle, &indexed) == 0)
+            return Marshal.GetLastPInvokeError();
+        var index = (ulong)indexed.FileIndexHigh << 32 | indexed.FileIndexLow;
+        if (index != 0)
+        {
+            identity = new EntryIdentity(indexed.VolumeSerialNumber, index, 0);
+            return 0;
+        }
+
+        if (ReadFinalPath(handle, VolumePath.Nt, normalized: true) is not { } path)
+            return NotSupported;
+        // Two spellings of one name must give one identity, because a filesystem need not return the stored spelling.
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(MemoryMarshal.AsBytes(path.ToUpperInvariant().AsSpan()), hash);
+        identity = new EntryIdentity(indexed.VolumeSerialNumber, BinaryPrimitives.ReadUInt64LittleEndian(hash),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[sizeof(ulong)..]));
+        return 0;
     }
 
     internal int ReadAt(Span<byte> buffer, long offset) => RandomAccess.Read(_handle, buffer, offset);
@@ -276,11 +302,15 @@ internal sealed partial class EntryHandle : IDisposable
         if (ReadFinalPath(VolumePath.Guid, normalized: true) is { } local)
             return local;
         // Shares lack volume GUID paths. A local DOS path cannot be compared with a GUID path.
-        var remote = ReadFinalPath(VolumePath.Dos, normalized: true);
-        return remote?.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) == true ? remote : null;
+        if (ReadFinalPath(VolumePath.Dos, normalized: true) is { } remote)
+            return remote.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) ? remote : null;
+        // A drive that a program makes, such as WinFsp's, has neither path. Its device path opens below GLOBALROOT.
+        return ReadFinalPath(VolumePath.Nt, normalized: true) is { } device ? WindowsPath.GlobalRoot + device : null;
     }
 
-    internal unsafe string? ReadFinalPath(VolumePath format, bool normalized = false)
+    internal string? ReadFinalPath(VolumePath format, bool normalized = false) => ReadFinalPath(_handle, format, normalized);
+
+    private static unsafe string? ReadFinalPath(SafeFileHandle handle, VolumePath format, bool normalized)
     {
         const uint fileNameOpened = 8;
         var flags = (uint)format | (normalized ? 0u : fileNameOpened);
@@ -289,7 +319,7 @@ internal sealed partial class EntryHandle : IDisposable
         {
             uint length;
             fixed (char* path = buffer)
-                length = GetFinalPathNameByHandleW(_handle, path, (uint)buffer.Length, flags);
+                length = GetFinalPathNameByHandleW(handle, path, (uint)buffer.Length, flags);
 
             if (length == 0 || length > 32_768)
                 return null;
@@ -666,6 +696,22 @@ internal sealed partial class EntryHandle : IDisposable
         internal ulong FileIdHigh;
     }
 
+    // The times are FILETIME values, which align to four bytes.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct BY_HANDLE_FILE_INFORMATION
+    {
+        internal FileAttributes FileAttributes;
+        internal long CreationTime;
+        internal long LastAccessTime;
+        internal long LastWriteTime;
+        internal uint VolumeSerialNumber;
+        internal uint FileSizeHigh;
+        internal uint FileSizeLow;
+        internal uint NumberOfLinks;
+        internal uint FileIndexHigh;
+        internal uint FileIndexLow;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct FILE_BASIC_INFO
     {
@@ -724,6 +770,9 @@ internal sealed partial class EntryHandle : IDisposable
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static unsafe partial int GetFileInformationByHandleEx(SafeFileHandle hFile,
         InformationClass FileInformationClass, void* lpFileInformation, uint dwBufferSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static unsafe partial int GetFileInformationByHandle(SafeFileHandle hFile, BY_HANDLE_FILE_INFORMATION* lpFileInformation);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static unsafe partial int SetFileInformationByHandle(SafeFileHandle hFile,

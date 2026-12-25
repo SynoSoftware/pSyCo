@@ -82,12 +82,14 @@ internal sealed partial class OperationVolume
                 return mapped;
         }
 
-        const string diskPrefix = @"\Device\HarddiskVolume";
+        // A volume without a GUID path, such as a drive that a WinFsp program makes, is known by its device. Windows
+        // does not say what stores it, so it copies one file at a time.
+        const string devices = @"\Device\";
         var ntPath = entry.ReadFinalPath(VolumePath.Nt);
-        if (ntPath is null || !ntPath.StartsWith(diskPrefix, StringComparison.OrdinalIgnoreCase))
+        if (ntPath is null || ntPath.Length == devices.Length || !ntPath.StartsWith(devices, StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var separator = ntPath.IndexOf('\\', diskPrefix.Length);
+        var separator = ntPath.IndexOf('\\', devices.Length);
         var device = separator < 0 ? ntPath : ntPath[..separator];
         return new OperationVolume(new(device.ToUpperInvariant()), []);
     }
