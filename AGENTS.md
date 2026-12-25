@@ -47,6 +47,16 @@ earn its place.
   such as the free space of the drive.
 - Otherwise start the work. Handle a refusal for the file that meets it, go
   on with the others, and report it.
+- **Owner ruling: speed is never traded for safety.** Speed and a correct
+  result come first, and they come together: an operation that does the wrong
+  thing is a defect to fix. A protection on top of a correct result that slows
+  the work has no place: the Recycle Bin, a verify pass, a second look at each
+  file. So a change, a fix or a proposal adds no call for each file, and no
+  round trip for each file on a share, to the path that copies, moves or
+  deletes. A check costs the person nothing when it runs once for an
+  operation, once for a folder, or only on Retry, Continue or Cancel. When the
+  only fix for a defect costs a call for each file, bring it to the owner with
+  that cost.
 
 ## Code and ownership
 
