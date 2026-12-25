@@ -2002,18 +2002,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (LacksRoom())
                     return true;
                 _selection!.Unplaced = index + 1;
-                EntryIdentity? captured = null;
-                if (continues && entry.Identity is null)
-                {
-                    if (recoveryRecord?.Intent is not OperationRecovery.Saved.Transfer saved ||
-                        saved.Captures is not { } captures || !captures.TryGetValue(index, out var identity))
-                    {
-                        var path = Path.Join(folders.Source.Path, entry.Name);
-                        Record(new TransferItem.Edit(path, new EntryEditOutcome.UnresolvedPath(path)), folder: null);
-                        return true;
-                    }
-                    captured = identity;
-                }
+                // An entry that its listing gave no identity must be the one that the interrupted run captured. An
+                // entry that the run did not reach has no capture, and is taken by its name, as that run takes it.
+                EntryIdentity? captured = continues && entry.Identity is null &&
+                    recoveryRecord?.Intent is OperationRecovery.Saved.Transfer { Captures: { } captures } &&
+                    captures.TryGetValue(index, out var identity) ? identity : null;
                 Place(folders, entry.Name, parent: null, selected: new(index, entry.Identity, captured, destinationName),
                     listed: entry.Attributes);
                 return true;
@@ -2095,7 +2088,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         return;
                     }
                 }
-                if (!continues && selected is { Listed: null } root && recoveryRecord is not null &&
+                if (selected is { Listed: null, Captured: null } root && recoveryRecord is not null &&
                     recoveryRecord.BeforeChange(token, new OperationRecovery.Capture(root.Index, capture.Identity)) is { } saveFailure)
                 {
                     Record(new TransferItem.Edit(source, saveFailure), parent);

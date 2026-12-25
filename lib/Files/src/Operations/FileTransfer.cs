@@ -126,7 +126,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             return new TransferItem.Edit(from, new EntryEditOutcome.DestinationChanged(to));
 
         token.ThrowIfCancellationRequested();
-        if (!original.HasPlainFileData() || !copy.HasPlainFileData())
+        // Equal data proves the copy only where neither file holds more than its data.
+        if (original.HasPlainFileData() is false || copy.HasPlainFileData() is false)
             return new TransferItem.Conflict(from, to, TransferConflict.UnverifiedContent);
 
         try
@@ -427,9 +428,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             }
             if (moving)
             {
-                if (!original.HasPlainFileData())
+                if (original.HasPlainFileData() is not true)
                     return Incomplete(new EntryEditOutcome.SourceChanged(source.Path));
-                if (!output.HasPlainFileData())
+                if (output.HasPlainFileData() is not true)
                     return Incomplete(new EntryEditOutcome.DestinationChanged(target.Path));
             }
             return new TransferItem.Edit(source.Path, new EntryEditOutcome.Applied(target.Path));
@@ -449,11 +450,13 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                 new EntryEditOutcome.ReplacementIncomplete(target.Path, failure));
     }
 
+    /// <summary>Whether bytes may be written into the file to finish it. That needs the filesystem's own answer that
+    /// the file holds only its data. Where the filesystem has none, the file is copied again.</summary>
     private static bool CanResume(EntryHandle file)
     {
         const FileAttributes ordinary = FileAttributes.Normal | FileAttributes.Archive | FileAttributes.ReadOnly |
             FileAttributes.Hidden | FileAttributes.System | FileAttributes.NotContentIndexed;
-        return file.ReadAttributes(out var attributes) == 0 && (attributes & ~ordinary) == 0 && file.HasPlainFileData();
+        return file.ReadAttributes(out var attributes) == 0 && (attributes & ~ordinary) == 0 && file.HasPlainFileData() is true;
     }
 
     private bool WriteTail(EntryHandle original, EntryHandle output, long offset, long size)

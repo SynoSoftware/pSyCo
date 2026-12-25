@@ -54,6 +54,7 @@ internal sealed partial class EntryHandle : IDisposable
     private const uint Delete = 0x00000001;
     private const uint PosixSemantics = 0x00000002;
     private const uint IgnoreReadOnly = 0x00000010;
+    private const int InvalidFunction = 1;
     private const int InvalidData = 13;
     private const int NotSupported = 50;
     private const int InvalidParameter = 87;
@@ -441,7 +442,10 @@ internal sealed partial class EntryHandle : IDisposable
     internal static DateTimeOffset? LastWriteTime(long value) => value is >= 0 && value <= MaxFileTime
         ? new DateTimeOffset(DateTime.FromFileTimeUtc(value)) : null;
 
-    internal unsafe bool HasPlainFileData()
+    /// <summary>Whether the file holds its data and nothing else: no named stream and no extended attribute.</summary>
+    /// <returns>Null where the filesystem has no list of streams to give, as a drive that a WinFsp program makes.
+    /// CopyFile2 finds the streams in the same list, so there the data is all that a copy has.</returns>
+    internal unsafe bool? HasPlainFileData()
     {
         const int streamHeaderBytes = 24;
         const string defaultStream = "::$DATA";
@@ -451,7 +455,7 @@ internal sealed partial class EntryHandle : IDisposable
         fixed (byte* buffer = stream)
         {
             if (GetFileInformationByHandleEx(_handle, InformationClass.FileStreamInfo, buffer, (uint)stream.Length) == 0)
-                return false;
+                return Marshal.GetLastPInvokeError() is InvalidFunction or NotSupported or InvalidParameter ? null : false;
         }
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(stream) != 0 ||
