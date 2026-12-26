@@ -661,6 +661,11 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                     Record(new DeleteOutcome.Failed(error), tree.Parent, row);
                     return null;
                 }
+                if (tree.Root is { } selected && CheckNamed(entry, selected, tag) is { } changed)
+                {
+                    Record(changed, tree.Parent, row);
+                    return null;
+                }
 
                 if (!tag.IsDirectory || tag.IsNameSurrogate)
                 {
@@ -728,6 +733,27 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                 return new DeleteOutcome.Changed();
 
             return null;
+        }
+
+        /// <summary>Checks a file that was selected without an identity, so only its name says that it is the same one.</summary>
+        /// <remarks>A folder that took the name of a file holds entries that nobody selected. A Continue can run days later,
+        /// when a new file can have the name, so it also compares the size and the date.</remarks>
+        private DeleteOutcome? CheckNamed(EntryHandle entry, DeleteRoot root, EntryTag tag)
+        {
+            var row = root.Row;
+            if (root.Identity.HasValue || row.Identity.HasValue)
+                return null;
+            if (tag.IsDirectory != row.IsDirectory)
+                return new DeleteOutcome.Changed();
+            if (!walk._continues)
+                return null;
+
+            var error = entry.ReadTransferEntry(row.Name, out var found, out _);
+            if (error != 0)
+                return new DeleteOutcome.Failed(error);
+            var isKnown = row.Size.HasValue || row.Modified.HasValue;
+            return isKnown && (row.Size ?? found.Size) == found.Size && (row.Modified ?? found.Modified) == found.Modified
+                ? null : new DeleteOutcome.Changed();
         }
 
         private bool Read(DirectoryScan scan, Folder folder)

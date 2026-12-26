@@ -393,7 +393,7 @@ internal sealed class OperationRecovery(string directory)
             if (!includeSelection)
                 return new Saved.Delete([new(source, volume, [])]);
             var roots = ReadDeleteRoots(reader, stream, count, token);
-            var holds = format is HeldDeleteFormat or HeldChildrenFormat ? ReadHolds(reader, stream, count, token) : null;
+            var holds = format is HeldDeleteFormat or HeldChildrenFormat ? ReadHolds(reader, stream, roots, token) : null;
             var children = format == HeldChildrenFormat ? ReadHeldChildren(reader, stream, roots, token) : null;
             if (format == HeldDeleteFormat && holds!.Count == 0 ||
                 children is not null && holds is not null && children.Keys.Any(holds.ContainsKey))
@@ -553,7 +553,14 @@ internal sealed class OperationRecovery(string directory)
         for (var index = 0; index < count; index++)
         {
             token.ThrowIfCancellationRequested();
-            roots.Add(new(ReadEntry(reader, stream), ReadIdentity(reader)));
+            var row = ReadEntry(reader, stream);
+            var identity = ReadIdentity(reader);
+            if (identity != default)
+                roots.Add(new(row, identity));
+            else if (!row.IsDirectory)
+                roots.Add(new(row));
+            else
+                throw new InvalidDataException("A folder in the Delete record has no identity.");
         }
         return roots;
     }
@@ -578,10 +585,10 @@ internal sealed class OperationRecovery(string directory)
     private const int MinimumHeldChildBytes = MinimumRowBytes + 3 * sizeof(ulong) + sizeof(int) + HoldBytes;
 
     private static Dictionary<int, ImmutableArray<SavedDependency>> ReadHolds(BinaryReader reader, FileStream stream,
-        int roots, CancellationToken token)
+        IReadOnlyList<DeleteRoot> roots, CancellationToken token)
     {
         var count = ReadCount(reader, stream, 2 * sizeof(int) + HoldBytes, allowEmpty: true);
-        if (count > roots)
+        if (count > roots.Count)
             throw new InvalidDataException("More held roots than selected entries in the Delete record.");
 
         var holds = new Dictionary<int, ImmutableArray<SavedDependency>>();
@@ -589,7 +596,7 @@ internal sealed class OperationRecovery(string directory)
         {
             token.ThrowIfCancellationRequested();
             var root = reader.ReadInt32();
-            if ((uint)root >= (uint)roots || holds.ContainsKey(root))
+            if ((uint)root >= (uint)roots.Count || !roots[root].Identity.HasValue || holds.ContainsKey(root))
                 throw new InvalidDataException("Invalid held root in the Delete record.");
 
             holds.Add(root, ReadDependencies(reader, stream, token));
@@ -1360,7 +1367,9 @@ internal sealed class OperationRecovery(string directory)
             {
                 stop.ThrowIfCancellationRequested();
                 WriteEntry(writer, root.Row with { Identity = null });
-                WriteIdentity(writer, root.Identity ?? throw new InvalidDataException("A Delete root has no verified identity."));
+                // Zeros stand for a file that was selected without an identity.
+                WriteIdentity(writer, root.Identity ?? (root.Row.IsDirectory
+                    ? throw new InvalidDataException("A folder of a Delete has no verified identity.") : default(EntryIdentity)));
             }
         }
 

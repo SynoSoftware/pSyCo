@@ -204,20 +204,25 @@ static async Task CheckDeleteAdmissionAsync()
         File.Move(path, original);
         File.WriteAllBytes(path, [2]);
         var legacyPath = Path.Combine(root.FullName, legacy.Name);
-        File.Move(legacyPath, Path.Combine(root.FullName, "legacy-original.bin"));
+        var renamed = Path.Combine(root.FullName, "legacy-original.bin");
+        File.Move(legacyPath, renamed);
         File.WriteAllBytes(legacyPath, [5]);
         Check(queue.Report(grant, WorkerUpdate.Finished), "Could not release the occupying Delete slot.");
         var mixed = await pending.Completion.WaitAsync(deadline.Token);
-        Check(mixed is { Stopped: false, Items: 3, Bytes: 3, Issues.Count: 3 } &&
-              pending.ReadProgress() is { Ended: true, Progress: { Items: 3, Bytes: 3, EstimatedItems: 6 } } &&
+        Check(mixed is { Stopped: false, Items: 4, Bytes: 4, Issues.Count: 2 } &&
+              pending.ReadProgress() is { Ended: true, Progress: { Items: 4, Bytes: 4, EstimatedItems: 6 } } &&
               mixed.Issues.Any(issue => issue.Path == Path.Join(root.FullName, missing.Name) &&
                   issue.Outcome is DeleteOutcome.Failed { WindowsError: 2 }) &&
               mixed.Issues.Any(issue => issue.Path == path && issue.Outcome is DeleteOutcome.Changed) &&
-              mixed.Issues.Any(issue => issue.Path == legacyPath && issue.Outcome is DeleteOutcome.Changed) &&
               siblings.All(sibling => !File.Exists(Path.Combine(root.FullName, sibling.Name))) &&
               File.ReadAllBytes(path).SequenceEqual(new byte[] { 2 }) && File.Exists(original) &&
-              File.ReadAllBytes(legacyPath).SequenceEqual(new byte[] { 5 }),
-            "A missing or replaced mark interrupted the remaining Delete work or changed the replacement.");
+              !File.Exists(legacyPath) && File.Exists(renamed),
+            "A missing or replaced mark interrupted the remaining Delete work, or a file without an identity was not deleted by its name.");
+
+        var taken = root.CreateSubdirectory("taken.bin");
+        Check(await operations.StartDelete(root.FullName, [legacy with { Name = taken.Name }], abandon.Token)
+              .Completion.WaitAsync(deadline.Token) is { Items: 0, Issues: [{ Outcome: DeleteOutcome.Changed }] } && Directory.Exists(taken.FullName),
+            "Delete removed a folder that took the name of the selected file.");
 
         Check(await operations.StartDelete(root.FullName, [row with { Identity = null }], abandon.Token)
               .Completion.WaitAsync(deadline.Token)
@@ -3413,6 +3418,17 @@ static async Task CheckDeleteRecoveryAsync()
         Check(changedEntry is { Items: 0, Failure: null, Issues: [{ Outcome: DeleteOutcome.Changed }] } &&
               File.ReadAllBytes(selected).SequenceEqual(new byte[] { 3 }),
             "Continue changed a replacement entry or counted an already absent entry.");
+
+        var listed = rows.Single(row => row.Name == "completed.bin");
+        File.WriteAllBytes(completed, [5, 6]);
+        var changedFile = await restarted.ContinueDelete(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+        Check(changedFile is { Items: 0, Issues.Count: 2 } && File.Exists(completed),
+            "Continue deleted a new file that has the name of a file selected without an identity.");
+        File.WriteAllBytes(completed, [1]);
+        File.SetLastWriteTimeUtc(completed, listed.Modified!.Value.UtcDateTime);
+        var sameFile = await restarted.ContinueDelete(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+        Check(sameFile is { Items: 1, Issues: [{ Outcome: DeleteOutcome.Changed }] } && !File.Exists(completed),
+            "Continue refused a file with the name, size and date of a file selected without an identity.");
         File.Delete(selected);
         File.Move(original, selected);
 

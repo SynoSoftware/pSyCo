@@ -145,7 +145,15 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                     var count = roots.Count;
                     var path = Path.Join(parentPath, row.Name);
                     if (row.Identity is not { } listed)
-                        Capture(parent, row, path, roots, issues);
+                    {
+                        // A folder's identity protects everything inside it. A file goes by its name, without a look at it first.
+                        if (row.IsDirectory)
+                            Capture(parent, row, path, roots, issues);
+                        else if (WindowsPath.IsLeaf(row.Name))
+                            roots.Add(new DeleteRoot(row));
+                        else
+                            issues.Add(new DeleteIssue(path, new DeleteOutcome.Failed(InvalidName)));
+                    }
                     else if (recovery is null && review is null)
                         roots.Add(new DeleteRoot(row));
                     else if (!WindowsPath.IsLeaf(row.Name))
