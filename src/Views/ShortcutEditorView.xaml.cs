@@ -76,6 +76,7 @@ public sealed partial class ShortcutEditorView : UserControl
                 ShortcutRefusal.WindowsKey => Strings.Get("shortcuts", "refused_windows"),
                 ShortcutRefusal.Escape => Strings.Get("shortcuts", "refused_escape"),
                 ShortcutRefusal.PanelKey => Strings.Get("shortcuts", "refused_panel"),
+                ShortcutRefusal.PageKey => Strings.Get("shortcuts", "refused_page"),
                 _ => Strings.Get("shortcuts", "refused_alt_letter"),
             },
             ShortcutEdit.Taken taken => Strings.Format("shortcuts", "used_by", taken.Owners

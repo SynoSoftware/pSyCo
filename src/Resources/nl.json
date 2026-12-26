@@ -2149,6 +2149,7 @@
     "refused_windows": "Windows reserveert de sneltoetsen met de Windows-toets.",
     "refused_escape": "Esc sluit menu's en dialoogvensters.",
     "refused_panel": "Panelen en tekstvakken gebruiken deze toets.",
+    "refused_page": "Een pagina gebruikt deze toets voor een eigen opdracht.",
     "refused_alt_letter": "Alt met een letter opent de menu's."
   },
   "problems": {

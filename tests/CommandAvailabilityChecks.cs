@@ -17,9 +17,14 @@ static class CommandAvailabilityChecks
         var root = Directory.CreateTempSubdirectory("pSyCo-CommandAvailability-");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var commander = new Commander(new ViewState(), new Engine(new Folders(index: null)));
+        string?[] viewed = [];
         var window = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null),
             _ => Task.CompletedTask, (_, _) => Task.CompletedTask,
-            actions: new CommandActions { RequestFilterMask = _ => Task.FromResult<NameMask?>(null) });
+            actions: new CommandActions
+            {
+                RequestFilterMask = _ => Task.FromResult<NameMask?>(null),
+                View = (files, index) => viewed = [.. files.Select(static file => Path.GetFileName(file)), index.ToString()],
+            });
         var commands = window.Commands.All;
         var announced = commands.ToDictionary(command => command, _ => 0);
         foreach (var command in commands)
@@ -59,6 +64,12 @@ static class CommandAvailabilityChecks
             file = tab.Rows.Single(row => row.Name == "a.txt");
             tab.SetMarksAndFocus([], file);
             Settled("moving the cursor to the file again");
+            tab.SetMarksAndFocus([.. tab.Rows.Where(static row => row.Name is "a.txt" or "pack.zip" or "sub").Reverse()], file);
+            Named(CommandId.View).Execute(null);
+            Check(viewed is ["pack.zip", "a.txt", "1"],
+                "View did not get the marked files in the order the panel shows them, without the folder.");
+            tab.SetMarksAndFocus([], file);
+            Settled("viewing the marked files");
             var shown = tab.Rows.Count;
             Named(CommandId.ToggleHiddenFiles).Execute(null);
             Check(tab.Rows.Count != shown, "Hidden files did not change the rows the panel shows.");

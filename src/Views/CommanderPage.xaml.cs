@@ -621,6 +621,13 @@ public sealed partial class CommanderPage : UserControl
     /// <summary>In Quick View or the tree, Tab returns to the active panel; Esc closes the cover and the panel returns.</summary>
     private void OnCoverKey(object sender, KeyRoutedEventArgs args)
     {
+        // The tree takes the arrows with Ctrl or Alt too. In Quick View they belong to the page it shows.
+        if (ReferenceEquals(sender, _treeView) && ModifiedKey.Read(args.Key) is { } shortcut &&
+            RunShortcut?.Invoke(shortcut) == true)
+        {
+            args.Handled = true;
+            return;
+        }
         if (HasModifiers() || args.Key is not (VirtualKey.Tab or VirtualKey.Escape))
             return;
         if (args.Key == VirtualKey.Escape)

@@ -60,6 +60,10 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     private readonly Func<string, Task<bool>> _putOnClipboard;
     private readonly Dictionary<ViewerEncoding, OperationCommand> _encodingCommands = [];
     private ViewerFile? _file;
+    // The places in _files of the file that is open and of the file whose page shows. While the next file opens, the
+    // page of the file before still shows, and _fileIndex already names the next one.
+    private int _openIndex;
+    private int _shownIndex;
     // The open or page read whose result shows next, and the Find or Copy that runs.
     private ReadCancellation? _read;
     private ReadCancellation? _task;
@@ -446,6 +450,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 return;
             var old = _file;
             var file = _file = opened;
+            _openIndex = index;
             opened = null;
             // The file before is closed first, because its copy cannot be removed while it is open. The PDF that
             // shows reads its own file, so it closes now; its page stays on screen until the new content replaces it.
@@ -467,6 +472,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
                 await ReadPictureAsync(() => LoadPictureAsync(path, mode, encoding, top, request));
                 return;
             }
+            var rows = _rows;
             var page = !hadShown ? await ReadPageAsync(file, mode, encoding, new(StartOf(file, mode, encoding), 0), request.Token)
                 : showedEnd ? await EndPageAsync(file, mode, encoding, request.Token)
                 : await ReadPageAsync(file, mode, encoding, at with { Top = Math.Min(at.Top, file.Length) }, request.Token);
@@ -475,6 +481,9 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             SetPicture(null);
             SetState(ViewerState.Shown);
             Apply(page);
+            // The window grew during the read, so the page is too short for it.
+            if (_rows > rows)
+                ShowPage((shown, token) => ReadPageAsync(shown, page.Mode, page.Encoding, page.At, token));
         }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
         {
@@ -707,6 +716,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             _read = null;
             _pendingRows = 0;
             SetReading(false);
+            if (!_hasPage)
+                ReturnToShownFile();
         }
         if (_task is { } task)
         {
@@ -715,6 +726,28 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             SetActivity(null);
         }
         return true;
+    }
+
+    /// <summary>Names the file whose page still shows again, after the open of the next file was stopped.</summary>
+    private void ReturnToShownFile()
+    {
+        NameFile(_shownIndex);
+        _hasPage = true;
+        RefreshCommands();
+        // The next file was open already and only its first page was missing, so the shown file has to open again.
+        if (_openIndex != _shownIndex)
+            _ = Work.ObserveAsync(OpenAsync());
+    }
+
+    private void NameFile(int index)
+    {
+        _fileIndex = index;
+        _path = _files[index];
+        Name = FileNameOf(_path);
+        Raise(nameof(Name));
+        Raise(nameof(Title));
+        NextFile.Refresh();
+        PreviousFile.Refresh();
     }
 
     /// <summary>Cancels every read and closes the file; nothing shows afterwards.</summary>
@@ -795,7 +828,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
 
     /// <summary>
     /// Shows another of the files from its start, in the mode and encoding its first bytes suggest, as a new Viewer
-    /// would. The page of the file before stays until the other file has opened.
+    /// would. The page of the file before stays until the other file has opened; Escape returns to it.
     /// </summary>
     private void ShowFile(int index)
     {
@@ -805,9 +838,6 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _task = null;
         SetActivity(null);
         SetNotice(null, ViewerNoticeKind.None);
-        _fileIndex = index;
-        _path = _files[index];
-        Name = FileNameOf(_path);
         _hasPage = false;
         _selection = null;
         _anchor = null;
@@ -816,10 +846,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             Render();
         else
             RefreshCommands();
-        Raise(nameof(Name));
-        Raise(nameof(Title));
-        NextFile.Refresh();
-        PreviousFile.Refresh();
+        NameFile(index);
         _ = Work.ObserveAsync(OpenAsync());
     }
 
@@ -894,7 +921,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
             (picture as ViewerPicture.Pages)?.Document.Dispose();
             return false;
         }
-        (_mode, _encoding, _top, _hasPage) = (mode, encoding, top, true);
+        (_mode, _encoding, _top, _hasPage, _shownIndex) = (mode, encoding, top, true, _fileIndex);
         SetPicture(picture);
         SetState(ViewerState.Shown);
         return true;
@@ -981,7 +1008,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <summary>The file that the title names shows, in any mode, so it can show in another.</summary>
     private bool IsOpen() => !_isClosed && _file is not null && IsPageShown && _hasPage;
 
-    private bool CanFind() => IsShown() && _findText.Length > 0;
+    private bool CanFind() => IsShown() && _hasPage && _findText.Length > 0;
 
     private static long StartOf(ViewerFile file, ViewerMode mode, ViewerEncoding encoding) =>
         mode == ViewerMode.Text ? file.GetTextStart(encoding) : 0;
@@ -1026,7 +1053,8 @@ public sealed class ViewerDocument : INotifyPropertyChanged
     /// <returns>True when this read's page shows.</returns>
     private async Task<bool> ShowAsync(Func<ViewerFile, CancellationToken, Task<Page>> read)
     {
-        if (_isClosed || !IsPageShown || _file is not { } file)
+        // While the next file opens, a move on the page of the file before must not stop that open.
+        if (_isClosed || !IsPageShown || !_hasPage || _file is not { } file)
             return false;
         var previous = _read;
         await using var request = new ReadCancellation();
@@ -1206,6 +1234,7 @@ public sealed class ViewerDocument : INotifyPropertyChanged
         _hexRows = page.HexRows;
         _reachesEnd = page.ReachesEnd;
         _hasPage = true;
+        _shownIndex = _fileIndex;
         Relayout(page.At.TopRow);
     }
 

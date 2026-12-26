@@ -126,6 +126,10 @@ static class ViewerWindowChecks
             Check(marked.Title == "b.txt (2 of 2) – View", "Next file moved past the last marked file.");
             marked.PreviousFile.Execute(null);
             await WaitUntilAsync(() => marked.PageText.StartsWith("first file", StringComparison.Ordinal), token);
+            marked.NextFile.Execute(null);
+            marked.GoToEnd();
+            await WaitUntilAsync(() => marked.PageText.StartsWith("second file", StringComparison.Ordinal), token);
+            Check(marked.Title == "b.txt (2 of 2) – View", "A move on the page stopped the open of the next file.");
             await marked.CloseAsync().WaitAsync(token);
 
             await CheckArchiveFilesAsync(folder.FullName, token);

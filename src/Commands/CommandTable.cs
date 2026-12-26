@@ -421,6 +421,16 @@ public sealed class CommandTable
         var showOnlyMarked = new Command(CommandId.ShowOnlyMarked, () => commander.ActiveTab.ToggleOnlyMarked(),
             () => IsCommander() && commander.ActiveTab.Search is null &&
                 (commander.ActiveTab.HasMarks || commander.ActiveTab.Filter is RowFilter.Marked));
+        var showInLeftPanel = new Command(CommandId.ShowInLeftPanel,
+            () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Left)), HasFolder)
+        {
+            DefaultShortcuts = [new(VirtualKey.Left, VirtualKeyModifiers.Control)],
+        };
+        var showInRightPanel = new Command(CommandId.ShowInRightPanel,
+            () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Right)), HasFolder)
+        {
+            DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Control)],
+        };
         var hideEqual = new Command(CommandId.HideEqualEntries, () => _ = Work.ObserveAsync(commander.HideEqualEntriesAsync()),
             () => IsCommander() && commander.Left.CanCompare && commander.Right.CanCompare);
         var showAll = new Command(CommandId.ShowAllEntries, () => commander.ActiveTab.ShowAll(),
@@ -503,14 +513,8 @@ public sealed class CommandTable
             .. (filterByMask is null ? Array.Empty<Command>() : [filterByMask]),
             showOnlyPrograms,
             showAll,
-            new(CommandId.ShowInLeftPanel, () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Left)), HasFolder)
-            {
-                DefaultShortcuts = [new(VirtualKey.Left, VirtualKeyModifiers.Control)],
-            },
-            new(CommandId.ShowInRightPanel, () => _ = Work.ObserveAsync(commander.ShowInPanelAsync(Side.Right)), HasFolder)
-            {
-                DefaultShortcuts = [new(VirtualKey.Right, VirtualKeyModifiers.Control)],
-            },
+            showInLeftPanel,
+            showInRightPanel,
             // Total Commander's Target = Source; it has no default key there either.
             new(CommandId.ShowFolderInOtherPanel, () =>
             {
@@ -788,12 +792,10 @@ public sealed class CommandTable
             if (tab.Current is not { Entry.IsDirectory: false } row)
                 return;
             var cursor = Path.Join(row.Folder, row.Name);
-            var marked = tab.HasMarks && tab.CaptureSelection() is { } snapshot
-                ? snapshot.Marks.OfType<EntryRow>().ToHashSet() : null;
-            ImmutableArray<string> files = marked is null ? [] : tab.Rows
-                .Where(shown => !shown.Entry.IsDirectory && marked.Contains(shown))
-                .Select(shown => Path.Join(shown.Folder, shown.Name))
-                .ToImmutableArray();
+            ImmutableArray<string> files = tab.HasMarks && tab.CaptureSelection() is { } snapshot
+                ? [.. snapshot.SelectedRows(CancellationToken.None).Where(static marked => !marked.Entry.IsDirectory)
+                    .Select(static marked => Path.Join(marked.Folder, marked.Name))]
+                : [];
             if (files.IsEmpty)
                 files = [cursor];
             var index = Math.Max(0, files.IndexOf(cursor));
@@ -1020,7 +1022,9 @@ public sealed class CommandTable
             .. help,
         ]);
         Command?[] onSelection = [delete, rename, view, edit, openWith, viewExternally, openAsArchive, selectSameExtension,
-            unselectSameExtension, calculateSizes, nameToCommandLine, pathToCommandLine, openInOtherPanel, .. onMarks];
+            unselectSameExtension, calculateSizes, nameToCommandLine, pathToCommandLine, openInOtherPanel, showInLeftPanel,
+            showInRightPanel, showOnlyMarked, Array.Find(shell, static command => command.Id == CommandId.ShowInExplorer),
+            .. onMarks];
         foreach (var reader in onTargets.Concat(onSelection.OfType<Command>()))
             reader.ActsOnSelection = true;
         _defaults = All.SelectMany(command => command.DefaultShortcuts.Select(shortcut => (shortcut, command)))
@@ -1121,7 +1125,7 @@ public sealed class CommandTable
     private static IReadOnlyList<Shortcut> KeysOf(IReadOnlyDictionary<CommandId, ImmutableArray<Shortcut>> changes,
         Command command) => changes.TryGetValue(command.Id, out var keys) ? keys : command.DefaultShortcuts;
 
-    /// <returns>Why a command cannot have <paramref name="shortcut"/>, because Windows, a panel or a text box owns it; null when it can.</returns>
+    /// <returns>Why a command cannot have <paramref name="shortcut"/>, because Windows, a panel, a text box or a page owns it; null when it can.</returns>
     private ShortcutRefusal? Refusal(Shortcut shortcut)
     {
         if (shortcut.Modifiers.HasFlag(VirtualKeyModifiers.Windows))
@@ -1135,8 +1139,21 @@ public sealed class CommandTable
             return ShortcutRefusal.PanelKey;
         if (modifiers == VirtualKeyModifiers.Menu && shortcut.Key is >= VirtualKey.A and <= VirtualKey.Z)
             return ShortcutRefusal.AltLetter;
-        return null;
+        return PageKeys.Contains(shortcut) ? ShortcutRefusal.PageKey : null;
     }
+
+    // Keys that a page takes before the commands see them, so a command with one would not run there. A page's other
+    // keys, such as Ctrl+R on Search, are a command's default keys.
+    private static readonly HashSet<Shortcut> PageKeys =
+    [
+        // Search and Multi-Rename show and hide their filters and rules.
+        new(VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        // Multi-Rename opens its names menu.
+        new(VirtualKey.F10),
+        // File operations clears the list and moves an operation up.
+        new(VirtualKey.Delete, VirtualKeyModifiers.Control),
+        new(VirtualKey.Up, VirtualKeyModifiers.Menu),
+    ];
 
     /// <param name="target">The folder of the folder tree that has the keyboard; null for the active panel.</param>
     internal Command? Resolve(Shortcut shortcut, bool editingText, CommandTarget? target = null)
