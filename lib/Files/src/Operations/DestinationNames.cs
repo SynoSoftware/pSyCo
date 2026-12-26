@@ -24,8 +24,8 @@ internal readonly record struct TransferEntry(string Name, TransferKind Kind, lo
 {
     internal EntryIdentity? Identity { get; init; }
     internal EntryTag? Tag { get; init; }
-    /// <summary>When the file was made; read only where a transfer goes on after a lost drive.</summary>
-    internal DateTimeOffset? Created { get; init; }
+    /// <summary>When the file came to the folder; read only where a transfer goes on after a lost drive.</summary>
+    internal DateTimeOffset? Arrived { get; init; }
 
     /// <summary>Where a link leads; null for another entry, and for a link that a folder listing gives.</summary>
     internal LinkTarget? Link { get; init; }
@@ -60,6 +60,9 @@ internal abstract record Placement
     internal sealed record Current(TransferEntry? Existing = null) : Placement
     {
         internal string? Name => Existing?.Name;
+
+        /// <summary>The file is the copy that this transfer made before its drive went away.</summary>
+        internal bool IsOwn { get; init; }
     }
     /// <param name="Kept">The file that "replace older files" kept; null where the person chose to skip every existing file.</param>
     /// <param name="IsSameDate">The kept file is as old as the source and has another size; otherwise it is newer.</param>
@@ -71,6 +74,7 @@ internal abstract record Placement
 internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitive = false, bool reservesNames = true)
 {
     private static readonly Placement Current = new Placement.Current();
+    private static readonly Placement OwnCopy = new Placement.Current { IsOwn = true };
     private static readonly Placement Skip = new Placement.Skip();
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Reservation> _names = new(
@@ -91,8 +95,9 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     /// <summary>Whether the run replaces files that an earlier try left, which it knows only by their identity.</summary>
     internal bool ReplacesLeftovers { get; init; }
 
-    /// <summary>For a run that goes on after a lost drive: a copy made after this time can lack data. Null for another run.</summary>
-    internal DateTimeOffset? WholeBefore { get; init; }
+    /// <summary>For a run that goes on after a lost drive: when the transfer began, so a copy that came later is its own. Null for
+    /// another run.</summary>
+    internal DateTimeOffset? OwnSince { get; init; }
     internal bool CanReplace => ReplacesLeftovers || policy is ExistingFiles.UpdateChanged or ExistingFiles.UpdateNewer or ExistingFiles.Ask;
 
     internal long WriteVersion => Volatile.Read(ref _writeVersion);
@@ -161,10 +166,11 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     /// At placement it must claim a new name exclusively or recheck an existing entry without following links.</remarks>
     /// <param name="takesNumber">The entry is copied beside itself, or another selected entry has the name.</param>
     /// <param name="leftover">The <see cref="TransferItem.Leftover"/> of an earlier try, which this one replaces.</param>
-    /// <remarks>After a lost drive (<see cref="WholeBefore"/>), a file with the source's size and date is the copy that this
-    /// transfer made, so it counts as done without a read, unless Windows may not have written all of it.</remarks>
+    /// <param name="earlier">What this transfer did with the source before its drive went away. A copy of its own counts as done
+    /// without a read, unless it can lack data; then it is made again.</param>
     internal Placement Reserve(TransferEntry source, string name, bool takesNumber = false,
-        Func<string, TransferEntry?>? read = null, bool continues = false, EntryIdentity? leftover = null)
+        Func<string, TransferEntry?>? read = null, bool continues = false, EntryIdentity? leftover = null,
+        EarlierCopy earlier = EarlierCopy.Settled)
     {
         var observed = ReadUnreserved(name, read);
         lock (_gate)
@@ -193,11 +199,13 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
                         return new Placement.Replace(existing) { IsLeftover = true };
                     }
-                    if (WholeBefore is { } whole && Sync is null && Match.MetadataMatches(source, existing))
+                    // Keep both gives a copy another name than the source's, so there only the date tells whose file this is.
+                    if (OwnSince is not null && Sync is null && Match.MetadataMatches(source, existing) &&
+                        (IsOwn(existing) || earlier == EarlierCopy.Unproven && policy != ExistingFiles.KeepBoth))
                     {
                         if (ReservesNames)
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
-                        return existing.Created >= whole ? new Placement.Replace(existing) { IsLeftover = true } : Current;
+                        return earlier == EarlierCopy.Settled ? OwnCopy : new Placement.Replace(existing) { IsLeftover = true };
                     }
                     if (policy == ExistingFiles.Skip)
                         return Skip;
@@ -209,7 +217,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                         return new Placement.Current(existing);
                     }
                     if (policy != ExistingFiles.KeepBoth)
-                        return Update(source, existing);
+                        return Update(source, existing, earlier);
                 }
             }
             else if (!takesNumber)
@@ -219,8 +227,11 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 return Create(name, source.Kind);
             }
         }
-        return FindNumber(source with { Name = name }, read, continues && (takesNumber || policy == ExistingFiles.KeepBoth), leftover: leftover);
+        return FindNumber(source with { Name = name }, read, continues && (takesNumber || policy == ExistingFiles.KeepBoth), leftover: leftover,
+            earlier: earlier);
     }
+
+    private bool IsOwn(TransferEntry existing) => existing.Arrived >= OwnSince;
 
     private TransferEntry? ReadUnreserved(string name, Func<string, TransferEntry?>? read)
     {
@@ -234,7 +245,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         return read(name);
     }
 
-    private Placement Update(TransferEntry source, TransferEntry existing)
+    private Placement Update(TransferEntry source, TransferEntry existing, EarlierCopy earlier)
     {
         if (ReservesNames)
             _names[existing.Name] = new Reservation(++_nextClaim, existing.Kind);
@@ -246,7 +257,8 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         if (Sync is { } sync)
             return sync.Decide(source, existing, ignoreCase: !IsCaseSensitive) switch
             {
-                SyncVerdict.Current => Current,
+                not SyncVerdict.Replace when earlier != EarlierCopy.Settled => new Placement.Replace(existing) { IsLeftover = true },
+                SyncVerdict.Current => IsOwn(existing) ? OwnCopy : Current,
                 SyncVerdict.Replace => new Placement.Replace(existing) { IsLeftover = UnfinishedFile.IsUnfinished(source, existing) },
                 _ => new Placement.Compare(existing)
             };
@@ -319,7 +331,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     }
 
     private Placement FindNumber(TransferEntry source, Func<string, TransferEntry?>? read, bool verifyExisting, int firstNumber = 2,
-        EntryIdentity? leftover = null)
+        EntryIdentity? leftover = null, EarlierCopy earlier = EarlierCopy.Settled)
     {
         var (name, kind, _, _) = source;
         var split = WindowsPath.ExtensionStart(name, kind is TransferKind.Folder or TransferKind.FolderLink);
@@ -343,7 +355,8 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                     lock (_gate)
                     {
                         if (_names.TryAdd(candidate, new Reservation(++_nextClaim, kind)))
-                            return new Placement.Current(observed);
+                            return !IsOwn(observed) ? new Placement.Current(observed)
+                                : earlier == EarlierCopy.Settled ? OwnCopy : new Placement.Replace(observed) { IsLeftover = true };
                     }
                 }
                 continue;

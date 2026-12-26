@@ -90,20 +90,25 @@ internal static class RetryChecks
         var from = Directory.CreateDirectory(Path.Join(root, "from", "folder")).FullName;
         var to = Directory.CreateDirectory(Path.Join(root, "to", "folder")).FullName;
         var date = new DateTime(2025, 3, 1, 12, 0, 0, DateTimeKind.Utc);
-        foreach (var (name, days) in new[] { ("newer.txt", 1), ("older.txt", -1), ("same.txt", 0), ("both.txt", 1) })
+        foreach (var (name, days) in new[] { ("newer.txt", 1), ("older.txt", -1), ("same.txt", 0), ("both.txt", 1), ("saved.txt", 1) })
         {
             File.WriteAllText(Path.Join(from, name), "source");
             File.SetLastWriteTimeUtc(Path.Join(from, name), date);
             File.WriteAllText(Path.Join(to, name), "destination");
             File.SetLastWriteTimeUtc(Path.Join(to, name), date.AddDays(days));
         }
+        foreach (var folder in new[] { from, to })
+        {
+            File.WriteAllText(Path.Join(folder, "equal.txt"), "equal");
+            File.SetLastWriteTimeUtc(Path.Join(folder, "equal.txt"), date);
+        }
         var operations = new FileOperations();
         var copy = operations.StartCopy(new(Path.GetDirectoryName(from)!, Path.GetDirectoryName(to)!,
             [new("folder", FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer), token);
         var report = await copy.Completion.WaitAsync(token);
         var kept = copy.ReadProgress().Progress.Failures;
-        Check(report.Counts is { Completed: 1, Skipped: 3 } && File.ReadAllText(Path.Join(to, "older.txt")) == "source" &&
-              File.ReadAllText(Path.Join(to, "newer.txt")) == "destination" && kept.Count == 3 && kept.All(static item => item.Kept is not null && !item.CanRetry) &&
+        Check(report.Counts is { Completed: 1, AlreadyCurrent: 1, Skipped: 4 } && File.ReadAllText(Path.Join(to, "older.txt")) == "source" &&
+              File.ReadAllText(Path.Join(to, "newer.txt")) == "destination" && kept.Count == 4 && kept.All(static item => item.Kept is not null && !item.CanRetry) &&
               Find("newer.txt") is { Reason: TransferFailureReason.KeptNewer } newer && newer.Kept!.Path == Path.Join(to, "newer.txt") &&
               Find("same.txt").Reason == TransferFailureReason.KeptSameDate,
             "A Copy did not list exactly the files that it kept because they are not older.");
@@ -114,8 +119,15 @@ internal static class RetryChecks
         await beside.Completion.WaitAsync(token);
         Check(File.ReadAllText(Path.Join(to, "newer.txt")) == "source" && File.ReadAllText(Path.Join(to, "same.txt")) == "source" &&
               File.ReadAllText(Path.Join(to, "both.txt")) == "destination" && File.ReadAllText(Path.Join(to, "both (2).txt")) == "source" &&
-              Directory.GetFiles(to).Length == 5 && replaced.ReadProgress().Progress.Handled.Count == 2,
+              Directory.GetFiles(to).Length == 7 && replaced.ReadProgress().Progress.Handled.Count == 2,
             "Replace or Keep both did not finish exactly the kept files that the person chose.");
+
+        File.WriteAllText(Path.Join(to, "saved.txt"), "saved since");
+        var late = operations.Retry(copy, [Find("saved.txt").Item], token, ExistingFiles.UpdateChanged);
+        await late.Completion.WaitAsync(token);
+        Check(File.ReadAllText(Path.Join(to, "saved.txt")) == "saved since" &&
+              late.ReadProgress().Progress.Failures is [{ Item: TransferItem.Edit { Outcome: EntryEditOutcome.DestinationChanged } }],
+            "Replace overwrote a kept file that was saved after the list showed it.");
 
         TransferFailure Find(string name) => kept.Single(item => Path.GetFileName(item.Item.Source) == name);
     }

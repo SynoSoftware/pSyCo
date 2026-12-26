@@ -18,6 +18,7 @@ internal static class FullDestinationChecks
             foreach (var name in names)
                 File.WriteAllBytes(Path.Join(from, name), [1, 2, 3]);
             await CheckFullAsync(from, names, root.CreateSubdirectory("full").FullName, deadline.Token);
+            await CheckFullFolderAsync(from, root.CreateSubdirectory("folder").FullName, deadline.Token);
             await CheckTooLargeAsync(from, names, root.CreateSubdirectory("large").FullName, deadline.Token);
         }
         finally
@@ -41,6 +42,26 @@ internal static class FullDestinationChecks
                       DestinationFailure: { Needed: null, Free: null } failure } && failure.Path == to &&
                   report.Details.Length is > 0 and < FileCount && Directory.GetFiles(to).Length == 0,
                 "A Copy tried every file on a full disk, or did not say why it ended.");
+        }
+        finally
+        {
+            FileCopy.ChunkFinished = null;
+        }
+    }
+
+    // Most files of the folder were never tried, so only the folder itself can name them all.
+    private static async Task CheckFullFolderAsync(string from, string to, CancellationToken token)
+    {
+        FileCopy.ChunkFinished = static _ => DiskFull;
+        try
+        {
+            var run = new FileOperations().StartCopy(new(Path.GetDirectoryName(from)!, to,
+                [new FolderEntry(Path.GetFileName(from), FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer), token);
+            var report = await run.Completion.WaitAsync(token);
+            Check(report.DestinationFailure is not null &&
+                  run.ReadProgress().Progress.Failures.Any(failure => failure.Item.Source == from && failure.CanRetry) &&
+                  report.IsCoveredBy(new EntryPaths((string[])[from])) && !report.IsCoveredBy(new EntryPaths((string[])[Path.Join(from, "000.bin")])),
+                "A Copy that ended on a full disk did not list the folder that it was copying, or a retry of the folder does not end its record.");
         }
         finally
         {

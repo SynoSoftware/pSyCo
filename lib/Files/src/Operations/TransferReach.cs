@@ -4,6 +4,17 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
+/// <summary>What the run before a drive went away did with a file that this run meets again.</summary>
+internal enum EarlierCopy
+{
+    /// <summary>Nothing, or it made a whole copy.</summary>
+    Settled,
+    /// <summary>The file failed, so a copy can be there.</summary>
+    Tried,
+    /// <summary>A copy is there, and it can lack data: it was made just before, was cut or was not read back.</summary>
+    Unproven
+}
+
 /// <summary>The drives and shares that a transfer reads and writes, and whether one of them went away.</summary>
 internal sealed class TransferReach
 {
@@ -12,11 +23,44 @@ internal sealed class TransferReach
     // A drive that is back before that needs no words.
     private static readonly TimeSpan Quiet = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan Unwritten = TimeSpan.FromMinutes(1);
+    // A file that is on the way each time the drive resets can be what makes it reset, so the transfer leaves it in the end.
+    private const int MostResets = 3;
+    private readonly Lock _gate = new();
     private readonly ImmutableArray<Location> _locations;
+    // The copies of the last minute, oldest first. Windows may not have written them when the drive goes.
+    private readonly Queue<(long Ended, string? Folder, string Name)> _recent = new();
+    private readonly Dictionary<string, EarlierCopy> _earlier = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TransferItem> _failed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Resets, TransferItem Item)> _resets = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _isLost;
+    private bool _isReset;
 
-    private TransferReach(ImmutableArray<Location> locations, Dictionary<string, TransferItem.Copied> copies) =>
-        (_locations, Copies) = (locations, copies);
+    private TransferReach(ImmutableArray<Location> locations, TransferReach? lost)
+    {
+        _locations = locations;
+        Copies = lost?.Copies ?? new(StringComparer.OrdinalIgnoreCase);
+        // The clock that dates a file is a little behind.
+        Since = lost?.Since ?? DateTimeOffset.UtcNow.AddMilliseconds(-100);
+        if (lost is null)
+            return;
+        foreach (var (source, earlier) in lost._earlier)
+            _earlier.Add(source, earlier);
+        foreach (var (source, item) in lost._failed)
+        {
+            if (item.Leftover is not null)
+                _earlier[source] = EarlierCopy.Unproven;
+            else
+                _earlier.TryAdd(source, EarlierCopy.Tried);
+        }
+        foreach (var (_, folder, name) in lost._recent)
+            _earlier[Path.Join(folder, name)] = EarlierCopy.Unproven;
+        foreach (var (source, count) in lost._resets)
+            _resets.Add(source, count);
+        if (!lost._isReset)
+            return;
+        foreach (var (source, item) in lost._failed)
+            _resets[source] = (_resets.GetValueOrDefault(source).Resets + 1, item);
+    }
 
     /// <param name="folders">The folders of the transfer, held open, with the identity that each had when it was opened.</param>
     /// <param name="lost">The run that this one goes on for.</param>
@@ -25,22 +69,22 @@ internal sealed class TransferReach
     {
         ImmutableArray<Location> locations = [.. folders.Select(static folder => Location.Of(folder.Folder, folder.Identity.Volume))
             .OfType<Location>().DistinctBy(static location => (location.Root, location.Volume))];
-        return locations.IsEmpty ? null : new(locations, lost?.Copies ?? new(StringComparer.OrdinalIgnoreCase));
+        return locations.IsEmpty ? null : new(locations, lost);
     }
 
-    /// <summary>A copy that was made after this time can lack data that Windows had not written when the drive went away.</summary>
-    internal DateTimeOffset WholeBefore { get; private set; }
+    /// <summary>When the transfer began, before the first drive went away.</summary>
+    internal DateTimeOffset Since { get; }
 
     /// <summary>The files of a Move that are copied and whose source could not be removed, by source path.</summary>
     internal Dictionary<string, TransferItem.Copied> Copies { get; }
 
-    /// <summary>How many files the lost run found already current at the destination.</summary>
-    internal long AlreadyCurrent { get; set; }
-
     /// <summary>For the checks: says in the place of Windows whether a drive or share is there.</summary>
     internal static Func<string, bool>? IsReached { private get; set; }
 
-    /// <summary>For the checks: replaces the minute in which Windows can still have data to write when the drive goes.</summary>
+    /// <summary>For the checks: says in the place of Windows whether the folders that the transfer holds open still answer.</summary>
+    internal static Func<bool>? KeepsFolders { private get; set; }
+
+    /// <summary>For the checks: replaces the minute in which Windows can still have data of a copy to write.</summary>
     internal static TimeSpan? UnwrittenFor { private get; set; }
 
     /// <summary>A drive or share went away, so the transfer hands out no more work.</summary>
@@ -51,15 +95,54 @@ internal sealed class TransferReach
     /// file.</summary>
     internal bool Loses(TransferItem item)
     {
-        if (_isLost)
-            return item.HasFailed;
-        // A drive that is back already still took the folders that the transfer held open.
-        if (!CanMeanAway(item) || _locations.All(static location => location.IsThere() && location.IsHeld()))
+        if (!_isLost)
+        {
+            if (!CanMeanAway(item) || GivenUp(item.Source) is not null)
+                return false;
+            // A drive that is back already still took the folders that the transfer held open.
+            var isThere = IsThere();
+            if (isThere && _locations.All(static location => location.IsHeld()))
+                return false;
+            lock (_gate)
+            {
+                _isReset |= isThere;
+                _isLost = true;
+            }
+        }
+        if (!item.HasFailed && item is not TransferItem.InterruptedOutput)
             return false;
-        WholeBefore = DateTimeOffset.UtcNow - (UnwrittenFor ?? Unwritten);
-        _isLost = true;
+        // A question is asked again, and nothing was written for it.
+        if (item is TransferItem.Conflict)
+            return true;
+        lock (_gate)
+            _failed[item.Source] = item is TransferItem.InterruptedOutput { Failure: { } failure } cut
+                ? new TransferItem.Edit(cut.Source, failure) { Leftover = cut.Identity } : item;
         return true;
     }
+
+    /// <summary>Notes a finished copy, by its folder and name so that no path is built for each file.</summary>
+    internal void NoteCopied(string? folder, string name)
+    {
+        var now = Stopwatch.GetTimestamp();
+        lock (_gate)
+        {
+            if (_earlier.Count != 0)
+                _earlier.Remove(Path.Join(folder, name));
+            _recent.Enqueue((now, folder, name));
+            while (_recent.TryPeek(out var oldest) && Stopwatch.GetElapsedTime(oldest.Ended, now) > (UnwrittenFor ?? Unwritten))
+                _recent.Dequeue();
+        }
+    }
+
+    internal EarlierCopy EarlierCopyOf(string source)
+    {
+        lock (_gate)
+            return _earlier.GetValueOrDefault(source);
+    }
+
+    /// <summary>Why the transfer does not try the source any more; null when it does.</summary>
+    internal TransferItem? GivenUp(string source) => _resets.Count != 0 && _resets.TryGetValue(source, out var count) &&
+        count.Resets >= MostResets ? count.Item : null;
 
     /// <summary>Whether every drive and share is there.</summary>
     internal bool IsThere() => _locations.All(static location => location.IsThere());
@@ -138,7 +221,7 @@ internal sealed class TransferReach
         }
 
         /// <summary>Whether the folder that the transfer opened still answers.</summary>
-        internal bool IsHeld() => Folder.ReadIdentity(out _) == 0;
+        internal bool IsHeld() => KeepsFolders is { } known ? known() : Folder.ReadIdentity(out _) == 0;
 
         /// <summary>Whether the root opens and is the same volume, because another stick can have the letter.</summary>
         internal bool IsThere()

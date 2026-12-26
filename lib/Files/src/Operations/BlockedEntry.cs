@@ -102,6 +102,7 @@ internal sealed class UnfinishedTransfer
     // Two files of a case-sensitive folder can differ only in the case of their names.
     private readonly Dictionary<string, TransferItem.Copied> _copies = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EntryIdentity> _leftovers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, KeptFile> _kept = new(StringComparer.Ordinal);
 
     /// <param name="items">What the earlier run reported for the entries.</param>
     internal UnfinishedTransfer(EntryPaths entries, IEnumerable<TransferItem> items, string? name)
@@ -114,6 +115,8 @@ internal sealed class UnfinishedTransfer
                 _copies[item.Source] = copied;
             if (item.Leftover is { } leftover)
                 _leftovers[item.Source] = leftover;
+            if (item is TransferItem.Kept { Existing: { } existing })
+                _kept[item.Source] = existing;
         }
     }
 
@@ -125,6 +128,9 @@ internal sealed class UnfinishedTransfer
 
     /// <summary>The <see cref="TransferItem.Leftover"/> of each source that has one.</summary>
     internal IReadOnlyDictionary<string, EntryIdentity> Leftovers => _leftovers;
+
+    /// <summary>The existing files that a rule kept and that the person decided about, by source path.</summary>
+    internal IReadOnlyDictionary<string, KeptFile> Kept => _kept;
 
     /// <summary>Runs once this run has a recovery record of its own or needs none, because until then the earlier run's
     /// record still says what is left.</summary>

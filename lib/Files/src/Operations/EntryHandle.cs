@@ -244,9 +244,11 @@ internal sealed partial class EntryHandle : IDisposable
     internal DateTimeOffset? ReadLastWriteTime() => Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info) == 0 &&
         info.LastWriteTime != 0 ? LastWriteTime(info.LastWriteTime) : null;
 
-    /// <returns>Null when the drive does not say when the file was made.</returns>
-    internal DateTimeOffset? ReadCreationTime() => Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info) == 0 &&
-        info.CreationTime != 0 ? LastWriteTime(info.CreationTime) : null;
+    /// <summary>When the file was made or last changed, whichever is later. A file that replaces another one of its name can get
+    /// the creation date of that one from Windows.</summary>
+    /// <returns>Null when the drive does not say it.</returns>
+    internal DateTimeOffset? ReadArrivalTime() => Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info) == 0 &&
+        Math.Max(info.CreationTime, info.ChangeTime) is > 0 and var time ? LastWriteTime(time) : null;
 
     internal bool HasSingleLink() =>
         Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;

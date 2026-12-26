@@ -212,7 +212,6 @@ internal sealed class Problems
                     .Select(static problem => problem.Key).ToArray())
                     _left.Remove(key);
                 run.FailuresRead = 0;
-                run.HandledRead = 0;
                 hasChanged = true;
             }
             run.Failures = failures;
@@ -270,7 +269,7 @@ internal sealed class Problems
             }
         }
         run.First.HasProblems = true;
-        problem.HasFailedAgain = problem.Failure is not null && Known(problem.Key) is { Failure: not null } before &&
+        problem.HasFailedAgain = problem.Failure is { Kept: null } && Known(problem.Key) is { Failure: not null } before &&
             !ReferenceEquals(before.Owner, problem.Owner);
         _settled.Remove(problem.Key);
         _left[problem.Key] = problem;

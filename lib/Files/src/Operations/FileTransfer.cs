@@ -99,7 +99,7 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
         error = entry.ReadTransferEntry(destination.Name, out var current, out var tag);
         if (error != 0)
             return new EntryEditOutcome.Refused(path, error);
-        return (current with { Identity = identity, Tag = tag, Created = Observed.Created }) != Observed ? new EntryEditOutcome.DestinationChanged(path) : null;
+        return (current with { Identity = identity, Tag = tag, Arrived = Observed.Arrived }) != Observed ? new EntryEditOutcome.DestinationChanged(path) : null;
     }
 }
 

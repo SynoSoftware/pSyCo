@@ -119,6 +119,9 @@ public abstract record TransferItem(string Source)
         /// <summary>The file at the destination that "replace older files" kept because the source is not newer; null for
         /// another reason to keep one.</summary>
         public KeptFile? Existing { get; internal init; }
+
+        /// <summary>The destination has the copy that this transfer made before its drive went away.</summary>
+        internal bool IsOwn { get; init; }
     }
     public sealed record Conflict(string Source, string Destination, TransferConflict Reason) : TransferItem(Source);
     public sealed record Folder(string Source, string Destination, bool Completed, bool SourceRemoved) : TransferItem(Source);
@@ -195,11 +198,17 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     public MirrorCleanupProgress? MirrorCleanup { get; internal init; }
 
     /// <summary>The start of a run that goes on after a lost drive. It meets every entry again that is still at the source,
-    /// so only what a Move took from there stays counted.</summary>
-    internal TransferProgress GoOn(bool isMove) => new(isMove ? new(Counts.Completed) : default, BytesTransferred, Estimate)
+    /// so only what a Move took from there stays counted. The person's answers that were carried out stay so.</summary>
+    internal TransferProgress GoOn(bool isMove)
     {
-        BytesSettled = isMove ? Math.Min(BytesSettled, BytesTransferred) : 0
-    };
+        var settled = isMove ? Math.Min(BytesSettled, BytesTransferred) : 0;
+        return new(isMove ? new(Counts.Completed) : default, BytesTransferred, Estimate)
+        {
+            BytesSettled = settled,
+            BytesVerified = Verifies ? settled : 0,
+            HandledEntries = HandledEntries
+        };
+    }
 }
 
 /// <remarks>Details include selected roots and descendants that need attention.</remarks>
@@ -244,8 +253,11 @@ public sealed record TransferReport(ImmutableArray<TransferItem> Details, bool S
         }).OfType<BlockedEntry>()]
     };
 
+    /// <summary>The selected entries that a full disk kept the transfer from, in whole or in part.</summary>
+    internal ImmutableArray<string> Unreached { get; init; } = [];
+
     /// <summary>Whether a run for these entries takes over everything that this one left.</summary>
-    internal bool IsCoveredBy(EntryPaths entries) => !Stopped && PreparationFailure is null && DestinationFailure is null &&
+    internal bool IsCoveredBy(EntryPaths entries) => !Stopped && PreparationFailure is null && Unreached.All(entries.Covers) &&
         Details.All(item => item is TransferItem.Edit { Outcome: EntryEditOutcome.Applied or EntryEditOutcome.Unchanged } or
             TransferItem.Folder or TransferItem.Kept || entries.Covers(item.Source));
 
@@ -1187,8 +1199,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var error = child.ReadTransferEntry(name, out var entry, out var tag);
             if (error != 0)
                 throw new Win32Exception(error);
-            if (Names?.WholeBefore is not null)
-                entry = entry with { Created = child.ReadCreationTime() };
+            if (Names?.OwnSince is not null)
+                entry = entry with { Arrived = child.ReadArrivalTime() };
             if (Names?.CanReplace != true && !UnfinishedFile.HasMark(entry) || !FileTransfer.IsFileOrLink(tag))
                 return entry;
             error = child.ReadIdentity(out var identity);
@@ -1227,6 +1239,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private volatile EntryEditOutcome.DestinationFull? _full;
         private volatile Shortage? _shortage;
         private bool _metExisting;
+        private readonly ImmutableArray<string>.Builder _unreached = ImmutableArray.CreateBuilder<string>();
         internal required string Destination { get; init; }
         internal FileHints? Hints { get; init; }
         internal NameMask? Filter { get; init; }
@@ -1337,22 +1350,25 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal TransferReport Report(bool stopped)
         {
             if (Reach is { IsLost: true } lost && !stopped)
-            {
-                var counts = dispatch.Progress.ReadProgress().Progress.Counts;
-                lost.AlreadyCurrent = counts.AlreadyCurrent;
-                return new([], false, Counts: counts) { Lost = lost };
-            }
+                return new([], false, Counts: dispatch.Progress.ReadProgress().Progress.Counts) { Lost = lost };
             if (_full is { } full && !stopped)
                 NoteUnplaced(full);
             foreach (var file in _deferred.Values)
                 _details.Add(file.Conflict);
             foreach (var file in _held)
-                _details.Add(KeepLeftover(file.Refusal));
+            {
+                var refusal = KeepLeftover(file.Refusal);
+                _details.Add(refusal);
+                // A file that was held is listed after its last try, and the full disk left it none.
+                if (_full is not null && !stopped)
+                    NoteLeft(refusal, size: null);
+            }
             foreach (var folder in _deferredFolders)
                 _details.Add(folder.Report(completed: false));
             return new(_details.ToImmutable(), stopped, Counts: dispatch.Progress.ReadProgress().Progress.Counts)
             {
                 DestinationFailure = _full,
+                Unreached = _unreached.ToImmutable(),
                 Replacements = _replacements,
                 ChangedAfterComparison = Sync?.Changed ?? 0,
                 LeftSourceAfterComparison = Sync?.LeftSource ?? 0
@@ -1408,6 +1424,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         if (unplaced is not null)
                         {
                             Record(new TransferItem.Edit(Path.Join(folders.Source.Path, entry.Name), unplaced), folder: null);
+                            _selection.Unplaced = sources[part].FirstIndex + index + 1;
                             continue;
                         }
 
@@ -1434,6 +1451,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     if (folder.Deferred is null)
                         _details.Add(folder.Report(completed: false));
+                    if (folder.Parent is null && _full is { } full && dispatch.ReportSelectedRoots && !token.IsCancellationRequested)
+                        NoteUnreached(folder.Source.Path, full, size: null);
                     folder.Dispose();
                 }
                 foreach (var kept in _keptFolders)
@@ -2236,6 +2255,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var retained = false;
             try
             {
+                if (Reach?.GivenUp(source) is { } broken)
+                {
+                    Record(broken, parent);
+                    return;
+                }
                 if (capture.Identity.Volume != folders.SourceParent.Volume)
                 {
                     Record(new TransferItem.Edit(source, new EntryEditOutcome.DifferentVolume(source)), parent);
@@ -2541,7 +2565,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     Sync = folders.Sync,
                     Match = new() { AllowsHourApart = AllowsHourApart },
                     ReplacesLeftovers = Lost is not null || Unfinished is { Leftovers.Count: > 0 },
-                    WholeBefore = Lost?.WholeBefore
+                    OwnSince = Lost is null ? null : Reach?.Since
                 };
                 if (tables is not null)
                     names = tables.GetOrAdd(folders.Target.Identity, names);
@@ -2571,10 +2595,19 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             // The file that was being copied when the drive went away.
             if (Lost is not null && FragmentOf(folders, capture) is { } cut)
                 leftover = cut.Identity;
-            var placement = names.Reserve(entry, destinationName, takesNumber, read ?? folders.Read, continues, leftover);
+            var placement = names.Reserve(entry, destinationName, takesNumber, read ?? folders.Read, continues, leftover,
+                Lost is null || Reach is null ? EarlierCopy.Settled : Reach.EarlierCopyOf(source));
             if (parent is null && dispatch.ReportSelectedRoots)
                 NoteName(folders, source, destinationName, placement);
             _metExisting |= placement is not Placement.Create;
+            // The person chose to replace the file that the list showed.
+            if (placement is Placement.Replace { IsLeftover: false, Existing: var found } &&
+                Unfinished?.Kept.GetValueOrDefault(source)?.Version is { } shown && shown != new FileVersion(found.Size, found.Modified))
+            {
+                Record(new TransferItem.Edit(source, new EntryEditOutcome.DestinationChanged(Path.Join(folders.Target.Parent.Path, found.Name))),
+                    parent);
+                return false;
+            }
             if (placement is Placement.Compare compare)
             {
                 var target = new TransferFileDestination(folders.Target.Parent, compare.Existing.Name);
@@ -2652,7 +2685,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
                         new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, names.Match,
                         ActivityFor(BeginCopy(name))),
-                Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
+                Placement.Current current => new TransferItem.Kept(source, AlreadyCurrent: true) { IsOwn = current.IsOwn },
                 Placement.Skip skip => new TransferItem.Kept(source, AlreadyCurrent: false)
                 {
                     Existing = skip.Kept is { } kept ? new(Path.Join(destination, kept.Name), new(entry.Size, entry.Modified),
@@ -2709,6 +2742,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return false;
 
             var source = Path.Join(folders.Source.Path, entry.Name);
+            if (Reach?.GivenUp(source) is not null)
+                return false;
             var targetName = selected is { } root ? SelectedNames.NumberedFolder(source) ?? root.DestinationName ?? entry.Name : entry.Name;
             if (Lost?.Copies.ContainsKey(source) == true || selected is not null && IsTakenByAnother(folders, source, targetName))
                 return false;
@@ -2931,6 +2966,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             Count(new(Completed: 1), file.Entry.Size, file.Progress);
             if (dispatch.Action == TransferAction.Move)
                 file.Parent?.RecordRemoval();
+            else
+                Reach?.NoteCopied(file.Folders.Source.Path, file.Name);
             file.Capture!.Close();
             return true;
         }
@@ -3468,10 +3505,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     Count(new(Completed: 1), bytes, copied);
                     if (moving)
                         folder?.RecordRemoval();
+                    else
+                        Reach?.NoteCopied(folder: null, item.Source);
                     return;
-                case TransferItem.Kept { AlreadyCurrent: true }:
-                    // Of the files that are found done after a lost drive, the lost run found some, and copied the others.
-                    Count(!moving && Lost is { } earlier && --earlier.AlreadyCurrent < 0 ? new(Completed: 1) : new(AlreadyCurrent: 1), bytes, copied);
+                case TransferItem.Kept { AlreadyCurrent: true, IsOwn: var isOwn }:
+                    Count(isOwn && !moving ? new(Completed: 1) : new(AlreadyCurrent: 1), bytes, copied);
                     if (moving)
                         folder?.Retain(item.Source, skipOnRestart: true);
                     return;
@@ -3504,7 +3542,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 dispatch.Progress.Update(failure, static (progress, found) => progress with { FoundFailures = progress.Failures.Add(found) });
         }
 
-        /// <summary>Lists the selected entries that the full disk kept the walk from. A folder that was begun lists itself.</summary>
+        private void NoteUnreached(string source, EntryEditOutcome full, long? size)
+        {
+            _unreached.Add(source);
+            NoteLeft(new TransferItem.Edit(source, full), size);
+        }
+
+        /// <summary>Lists the selected entries that the full disk kept the walk from.</summary>
         private void NoteUnplaced(EntryEditOutcome full)
         {
             if (_selection is not { } selection)
@@ -3515,8 +3559,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 for (var index = Math.Max(0, selection.Unplaced - source.FirstIndex); index < entries.Length; index++)
                 {
                     var entry = entries[index];
-                    if (entry.IsDirectory || Filter?.Includes(entry.Name, isFolder: false) != false)
-                        NoteLeft(new TransferItem.Edit(Path.Join(source.Parent.Path, entry.Name), full), entry.Size);
+                    if (Filter?.Includes(entry.Name, entry.IsDirectory) != false)
+                        NoteUnreached(Path.Join(source.Parent.Path, entry.Name), full, entry.Size);
                 }
             }
         }

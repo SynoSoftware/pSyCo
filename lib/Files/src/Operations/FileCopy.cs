@@ -146,7 +146,7 @@ internal static partial class FileCopy
         var piece = TakesPiece ? plan.Piece : 0;
         var parameters = new COPYFILE2_EXTENDED_PARAMETERS
         {
-            dwSize = (uint)(piece == 0 ? COPYFILE2_EXTENDED_PARAMETERS.FirstVersionSize : sizeof(COPYFILE2_EXTENDED_PARAMETERS)),
+            dwSize = piece == 0 ? COPYFILE2_EXTENDED_PARAMETERS.FirstVersionSize : (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
             dwCopyFlags = flags,
             pfCancel = null,
             ioDesiredSize = piece
