@@ -3182,8 +3182,8 @@ static async Task CheckSelectionRecoveryAsync()
         var continuedMove = await continuingMove.Completion.WaitAsync(deadline.Token);
         Check(continuedMove.Counts.AlreadyCurrent == 1 && File.Exists(selected) &&
               File.Exists(Path.Join(moveTarget.FullName, "ready.bin")) &&
-              await restarted.DismissOperationAsync(savedMove.Id, deadline.Token) == InterruptedDismissal.Dismissed,
-            "Continued Move removed a source based on an existing output or lost the finished move.");
+              (await restarted.ReadInterruptedOperationsAsync(deadline.Token)).Operations.IsEmpty,
+            "Continued Move removed a source based on an existing output, lost the finished move or kept its record.");
     }
     finally
     {
