@@ -29,6 +29,11 @@ internal sealed partial class OperationVolume
     private const int DeviceProperty = 0;
     private const int SeekPenaltyProperty = 7;
     private const int UsbBus = 7;
+    // BusTypeVirtual and BusTypeFileBackedVirtual.
+    private const int VirtualBus = 14;
+    private const int VirtualFileBus = 15;
+    // A virtual disk can lie on another one.
+    private const int MostHosts = 8;
     private const int MoreData = 234;
     private const int ExtentsOffset = 8;
     private const int ExtentSize = 24;
@@ -62,7 +67,8 @@ internal sealed partial class OperationVolume
         {
             var root = location.Path[..location.RootLength].ToUpperInvariant();
             using var volume = EntryHandle.OpenVolume(root);
-            return new OperationVolume(new(root), QueryDisks(volume), location.Volume, QueryStorage(volume))
+            var (disks, storage) = ReadStorage(volume, MostHosts);
+            return new OperationVolume(new(root), disks, location.Volume, storage)
             {
                 KeepsLocalTime = entry.IsOnFat()
             };
@@ -90,6 +96,54 @@ internal sealed partial class OperationVolume
         var separator = ntPath.IndexOf('\\', devices.Length);
         var device = separator < 0 ? ntPath : ntPath[..separator];
         return new OperationVolume(new(device.ToUpperInvariant()), []);
+    }
+
+    /// <summary>The devices that a copy holds while it runs. An SSD beside a slower drive is not one of them: the slower drive sets
+    /// the speed, so the SSD has room for other copies.</summary>
+    internal static IEnumerable<DeviceId> HeldBy(IEnumerable<OperationVolume> sources, OperationVolume destination)
+    {
+        foreach (var source in sources)
+        {
+            var slower = source.Storage > destination.Storage ? source.Storage : destination.Storage;
+            foreach (var volume in new[] { source, destination })
+            {
+                if (volume.Storage == StorageClass.Ssd && slower != StorageClass.Ssd)
+                    continue;
+                foreach (var device in volume.Devices)
+                    yield return device;
+            }
+        }
+    }
+
+    /// <summary>Reads the disks of a volume and what they are. A virtual disk that is a file counts as the disks that hold the
+    /// file, or as a disk of its own when Windows does not name them, as for a file on a share.</summary>
+    private static (ImmutableArray<DeviceId> Devices, StorageClass Storage) ReadStorage(SafeFileHandle volume, int hosts)
+    {
+        var storage = QueryStorage(volume, out var isVirtual);
+        if (isVirtual && hosts > 0 && ReadHostVolume(volume) is { } host)
+        {
+            using var holder = EntryHandle.OpenVolume(host);
+            if (ReadStorage(holder, hosts - 1) is { Devices.IsEmpty: false } held)
+                return held;
+        }
+        return (QueryDisks(volume), storage);
+    }
+
+    /// <returns>The volume that holds the file of a virtual disk; the first one when its files lie on several.</returns>
+    private static unsafe string? ReadHostVolume(SafeFileHandle volume)
+    {
+        const int hostVolumes = 1;
+        const int answerSize = 4096;
+        // Numbers of 64 bits align the buffer for the pointers in the answer.
+        var answer = stackalloc ulong[answerSize / sizeof(ulong)];
+        new Span<byte>(answer, answerSize).Clear();
+        var info = (STORAGE_DEPENDENCY_INFO*)answer;
+        info->Version = 2;
+        if (GetStorageDependencyInformation(volume, hostVolumes, answerSize, info, null) != 0 || info->NumberEntries == 0 ||
+            info->First.HostVolumeName is null)
+            return null;
+        var name = new string(info->First.HostVolumeName);
+        return name.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) ? name.TrimEnd('\\') : null;
     }
 
     /// <returns>The bytes this person can still write on the volume that holds <paramref name="folder"/>; null when
@@ -150,24 +204,26 @@ internal sealed partial class OperationVolume
         return null;
     }
 
-    private static unsafe StorageClass QueryStorage(SafeFileHandle volume)
+    private static unsafe StorageClass QueryStorage(SafeFileHandle volume, out bool isVirtual)
     {
+        isVirtual = false;
         if (volume.IsInvalid)
             return StorageClass.Unknown;
 
         // STORAGE_PROPERTY_QUERY, DEVICE_SEEK_PENALTY_DESCRIPTOR and the fixed part of STORAGE_DEVICE_DESCRIPTOR.
         Span<int> query = [SeekPenaltyProperty, 0, 0];
         Span<byte> penalty = stackalloc byte[12];
-        if (!Query(query, penalty))
-            return StorageClass.Unknown;
-        if (penalty[8] != 0)
-            return StorageClass.HardDisk;
+        var knowsSeek = Query(query, penalty);
 
         query[0] = DeviceProperty;
         Span<byte> device = stackalloc byte[40];
-        var usbBulkOnly = Query(query, device) && BinaryPrimitives.ReadInt32LittleEndian(device[28..]) == UsbBus &&
-            device[11] == 0;
-        return usbBulkOnly ? StorageClass.Usb : StorageClass.Ssd;
+        int? bus = Query(query, device) ? BinaryPrimitives.ReadInt32LittleEndian(device[28..]) : null;
+        isVirtual = bus is VirtualBus or VirtualFileBus;
+        if (!knowsSeek)
+            return StorageClass.Unknown;
+        if (penalty[8] != 0)
+            return StorageClass.HardDisk;
+        return bus == UsbBus && device[11] == 0 ? StorageClass.Usb : StorageClass.Ssd;
 
         bool Query(Span<int> property, Span<byte> output)
         {
@@ -228,6 +284,32 @@ internal sealed partial class OperationVolume
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int GetDiskFreeSpaceExW(string lpDirectoryName, out ulong lpFreeBytesAvailableToCaller,
         out ulong lpTotalNumberOfBytes, out ulong lpTotalNumberOfFreeBytes);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct STORAGE_DEPENDENCY_INFO
+    {
+        internal uint Version;
+        internal uint NumberEntries;
+        internal STORAGE_DEPENDENCY_INFO_TYPE_2 First;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct STORAGE_DEPENDENCY_INFO_TYPE_2
+    {
+        internal uint DependencyTypeFlags;
+        internal uint ProviderSpecificFlags;
+        internal uint VirtualStorageDeviceId;
+        internal Guid VirtualStorageVendorId;
+        internal uint AncestorLevel;
+        internal char* DependencyDeviceName;
+        internal char* HostVolumeName;
+        internal char* DependentVolumeName;
+        internal char* DependentVolumeRelativePath;
+    }
+
+    [LibraryImport("virtdisk.dll")]
+    private static unsafe partial uint GetStorageDependencyInformation(SafeFileHandle ObjectHandle, int Flags,
+        uint StorageDependencyInfoSize, STORAGE_DEPENDENCY_INFO* StorageDependencyInfo, uint* SizeUsed);
 
     [LibraryImport("mpr.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static unsafe partial uint WNetGetConnectionW(string lpLocalName, char* lpRemoteName, uint* lpnLength);

@@ -11,6 +11,9 @@ public readonly record struct OperationTurn(OperationId Id, OperationLane Lane, 
     public bool CanOrder => Mode.CanOrder();
     public OperationId? BlockingTransfer { get; init; }
     public Guid? BlockingRecovery { get; init; }
+
+    /// <summary>The operation that this one waits for: it holds a drive that this one needs, or uses the same files.</summary>
+    public OperationId? WaitsFor { get; init; }
 }
 
 public sealed record OperationQueueSnapshot(long Sequence, ImmutableArray<OperationTurn> Turns);
@@ -466,7 +469,8 @@ public sealed class FileOperations
             new OperationTurn(turn.Turn, turn.Lane, turn.Mode, turn.IsPaused, turn.StalledTransfer)
             {
                 BlockingTransfer = turn.BlockingTransfer,
-                BlockingRecovery = turn.Blocker?.Interrupted
+                BlockingRecovery = turn.Blocker?.Interrupted,
+                WaitsFor = turn.WaitsFor
             }).ToImmutableArray());
     }
 
@@ -485,12 +489,6 @@ public sealed class FileOperations
         lock (_submissions)
             return _shutdown is null && _queue.MoveBefore(operation, before);
     }
-
-    /// <summary>The most operations of one lane that run at the same time on one device.</summary>
-    public const int MaximumPerDevice = OperationQueue.MaximumLimit;
-
-    /// <summary>Sets how many operations of the lane run at the same time on one device, from 1 to <see cref="MaximumPerDevice"/>.</summary>
-    public void SetPerDevice(OperationLane lane, int limit) => _queue.SetLimit(lane, limit);
 
     /// <remarks>Signals operations already accepted in this lane, including preparation. Their handles report completion.</remarks>
     public Task StopLaneAsync(OperationLane lane)

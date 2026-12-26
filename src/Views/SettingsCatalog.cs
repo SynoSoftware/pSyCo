@@ -45,8 +45,6 @@ internal sealed class SettingsCatalog
 
         static string? ProgramPath(string path) =>
             path.Length == 0 || Path.IsPathFullyQualified(path) ? null : Strings.Get("settings", "program_path");
-        static string? PerDevice(int count) => count is >= 1 and <= FileOperations.MaximumPerDevice
-            ? null : Strings.Format("settings", "per_device", FileOperations.MaximumPerDevice);
 
         Theme = Bind("theme", static current => current.Theme, static (current, choice) => current with { Theme = choice });
         // The choice that applies, so a saved tag the window does not ship shows as Windows default.
@@ -63,10 +61,6 @@ internal sealed class SettingsCatalog
             static (current, policy) => current with { ExistingFiles = policy });
         var verifyCopies = Bind("verifyCopies", static current => current.VerifyCopies,
             static (current, verify) => current with { VerifyCopies = verify });
-        var transfers = Bind("transfersPerDevice", static current => current.TransfersPerDevice,
-            static (current, count) => current with { TransfersPerDevice = count }, PerDevice);
-        var deletes = Bind("deletesPerDevice", static current => current.DeletesPerDevice,
-            static (current, count) => current with { DeletesPerDevice = count }, PerDevice);
         var keepRunning = Bind("keepRunning", static current => current.KeepRunning,
             static (current, keep) => current with { KeepRunning = keep });
         var checkForUpdates = Bind("checkForUpdates", static current => current.CheckForUpdates,
@@ -251,11 +245,6 @@ internal sealed class SettingsCatalog
                     {
                         Description = Strings.Get("settings", "verify_copies_description"),
                     }),
-                new Group("fileOperations.perDevice", Strings.Get("settings", "at_the_same_time"),
-                [
-                    new Number(transfers, Strings.Get("settings", "transfers_per_device")),
-                    new Number(deletes, Strings.Get("settings", "deletes_per_device")),
-                ]),
             ]),
             new Category("drivesAndService", Strings.Get("settings", "drives_and_service"), Segoe.HardDrive,
                 "ms-appx:///Assets/Settings/general.png", [],

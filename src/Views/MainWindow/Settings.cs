@@ -32,7 +32,6 @@ public sealed partial class MainWindow
         };
         if (!ReferenceEquals(_model.Commands.Changes, preferences.Shortcuts))
             _model.Commands.SetShortcuts(preferences.Shortcuts);
-        _ = Work.ObserveAsync(ApplyLimitsAsync(preferences));
         ApplyPresence(preferences);
         ApplyListFormats(preferences);
         ApplyKeyBar();
@@ -134,13 +133,6 @@ public sealed partial class MainWindow
         FitKeyBar();
         if (_keyBarItem is { } item)
             item.IsChecked = shown;
-    }
-
-    private async Task ApplyLimitsAsync(Preferences preferences)
-    {
-        var engine = (await _opening).Operations;
-        engine.SetPerDevice(OperationLane.Transfers, preferences.TransfersPerDevice);
-        engine.SetPerDevice(OperationLane.Deletes, preferences.DeletesPerDevice);
     }
 
     /// <summary>The language of the Settings page's labels; null before the page first shows.</summary>

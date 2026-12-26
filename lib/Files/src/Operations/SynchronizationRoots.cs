@@ -22,8 +22,20 @@ internal sealed class SynchronizationRoots : IDisposable
     internal EditParent Destination { get; }
     internal EntryIdentity DestinationId { get; }
 
-    /// <summary>The devices both roots occupy, for the transfer lane's admission.</summary>
+    /// <summary>The devices that a comparison of the roots holds in the transfer lane.</summary>
     internal IEnumerable<DeviceId> Devices { get; }
+
+    /// <summary>What a comparison of the roots reads.</summary>
+    internal UsedFiles Files
+    {
+        get
+        {
+            var files = new UsedFiles();
+            foreach (var root in new[] { Source, Destination })
+                files.Read(UsedFiles.PathOf(root.Handle, root.Path));
+            return files;
+        }
+    }
 
     /// <summary>One root keeps local time and the other does not.</summary>
     internal bool AreHourApart { get; private init; }
@@ -55,7 +67,7 @@ internal sealed class SynchronizationRoots : IDisposable
             to.Handle.Dispose();
             return refusal;
         }
-        roots = new SynchronizationRoots(from, fromId, to, toId, volumes.From!.Devices.Concat(volumes.To!.Devices))
+        roots = new SynchronizationRoots(from, fromId, to, toId, OperationVolume.HeldBy([volumes.From!], volumes.To!))
         {
             AreHourApart = volumes.From.KeepsLocalTime != volumes.To.KeepsLocalTime,
             ShareSeekingDisk = volumes.From.Storage is StorageClass.HardDisk or StorageClass.Unknown &&

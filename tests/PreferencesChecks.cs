@@ -84,7 +84,8 @@ static class PreferencesChecks
         await File.WriteAllTextAsync(path, """
             {
               "theme": "Dark",
-              "transfersPerDevice": "two",
+              "transfersPerDevice": 2,
+              "verifyCopies": "two",
               "later": { "kept": true },
               "shortcuts": { "LaterCommand": ["Ctrl+F9"], "Rename": ["F9", "Nonsense+F2"] }
             }
@@ -93,17 +94,17 @@ static class PreferencesChecks
         var defaults = new Preferences();
         var loaded = file.Current;
         Check(file.LoadError is null && loaded.Theme == Theme.Dark &&
-            loaded.TransfersPerDevice == defaults.TransfersPerDevice && loaded.Editor == defaults.Editor &&
+            loaded.VerifyCopies == defaults.VerifyCopies && loaded.Editor == defaults.Editor &&
             loaded.ExistingFiles == defaults.ExistingFiles &&
             loaded.Shortcuts.TryGetValue(CommandId.Rename, out var rename) && rename is [var only] &&
             only == new Shortcut(VirtualKey.F9),
             "A settings file from an earlier version lost a value it holds or a default for a value it lacks.");
 
-        await file.UpdateAsync(current => current with { DeletesPerDevice = 2 });
+        await file.UpdateAsync(current => current with { VerifyCopies = true });
         var saved = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
         Check(saved["later"]?["kept"]?.GetValue<bool>() == true &&
             saved["shortcuts"]?["LaterCommand"]?[0]?.GetValue<string>() == "Ctrl+F9" &&
-            saved["theme"]?.GetValue<string>() == "Dark" && saved["deletesPerDevice"]?.GetValue<int>() == 2,
+            saved["theme"]?.GetValue<string>() == "Dark" && saved["verifyCopies"]?.GetValue<bool>() == true && saved["transfersPerDevice"] is null,
             "Saving a setting dropped what a later version wrote or another setting.");
     }
 

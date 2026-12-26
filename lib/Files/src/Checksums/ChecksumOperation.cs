@@ -150,6 +150,7 @@ internal sealed class ChecksumOperation(OperationQueue queue)
         if (token.IsCancellationRequested)
             return stopped();
         List<DeviceId> devices = [];
+        var files = new UsedFiles();
         (string Folder, ChecksumOutcome Outcome)? refused = null;
         foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -161,7 +162,10 @@ internal sealed class ChecksumOperation(OperationQueue queue)
                 continue;
             }
             using (var handle = ((EntryOpen.Opened)opened).Entry)
+            {
                 volume = OperationVolume.Read(handle);
+                files.Read(UsedFiles.PathOf(handle, folder));
+            }
             if (volume is null)
                 refused ??= (folder, new ChecksumOutcome.ReadFailed(unchecked((int)0x80070002)));
             else
@@ -170,7 +174,7 @@ internal sealed class ChecksumOperation(OperationQueue queue)
         if (devices.Count == 0)
             return unavailable(refused!.Value.Folder, refused.Value.Outcome);
 
-        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
+        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id, files);
         void Publish(int files, long bytes) => operation.Update((files, bytes),
             static (progress, change) => progress with { Files = progress.Files + change.files, Bytes = progress.Bytes + change.bytes });
         // Each run returns its own report on a stop, keeping what it already checked.

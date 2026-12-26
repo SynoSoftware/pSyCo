@@ -248,6 +248,7 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
             return;
 
         Dictionary<string, Lane> lanes = new(StringComparer.Ordinal);
+        var used = new UsedFiles();
         var rootLanes = new (Lane? Lane, int Failure)?[roots.Length];
         foreach (var files in buckets)
         {
@@ -257,7 +258,7 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
             bucket.Pending = bucket.Members.Count;
             foreach (var candidate in bucket.Members)
             {
-                var (lane, failure) = rootLanes[candidate.File.Root] ??= LaneOf(candidate.File.Root, lanes);
+                var (lane, failure) = rootLanes[candidate.File.Root] ??= LaneOf(candidate.File.Root, lanes, used);
                 if (lane is null)
                 {
                     candidate.Failure = failure;
@@ -271,19 +272,22 @@ internal sealed class DuplicateRun(ImmutableArray<string> roots, DuplicateSearch
         if (lanes.Count == 0)
             return;
 
-        var id = queue.Enqueue(OperationLane.Transfers, lanes.Values.SelectMany(static lane => lane.Devices), operation.Id);
+        var id = queue.Enqueue(OperationLane.Transfers, lanes.Values.SelectMany(static lane => lane.Devices), operation.Id, used);
         await queue.RunAsync(id, (work, turnStop) => ReadAsync(work, [.. lanes.Values], turnStop), stop).ConfigureAwait(false);
     }
 
     /// <summary>The reader of the devices that hold <paramref name="root"/>; a folder on the same disks shares it.</summary>
-    private (Lane? Lane, int Failure) LaneOf(int root, Dictionary<string, Lane> lanes)
+    private (Lane? Lane, int Failure) LaneOf(int root, Dictionary<string, Lane> lanes, UsedFiles used)
     {
         var opened = EntryHandle.OpenParent(roots[root]);
         if (opened is EntryOpen.Failed failed)
             return (null, unchecked((int)0x80070000 | failed.WindowsError));
         OperationVolume? volume;
         using (var handle = ((EntryOpen.Opened)opened).Entry)
+        {
             volume = OperationVolume.Read(handle);
+            used.Read(UsedFiles.PathOf(handle, roots[root]));
+        }
         if (volume is null)
             return (null, unchecked((int)0x80070002));
         var key = string.Join('|', volume.Devices.Select(static device => device.Value).Order(StringComparer.Ordinal));

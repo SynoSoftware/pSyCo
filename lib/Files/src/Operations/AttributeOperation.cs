@@ -77,7 +77,10 @@ internal sealed class AttributeOperation(OperationQueue queue, IndexClient? inde
                 return new(0, [.. refused], Stopped: false);
 
             Estimate(opened, change.IncludeContents, operation, token);
-            var id = queue.Enqueue(OperationLane.Transfers, opened.SelectMany(static folder => folder.Volume.Devices), operation.Id);
+            var files = new UsedFiles();
+            foreach (var (source, parent, _) in opened)
+                files.Change(UsedFiles.PathOf(parent, source.Folder.Path), source.Entries.Select(static entry => entry.Name));
+            var id = queue.Enqueue(OperationLane.Transfers, opened.SelectMany(static folder => folder.Volume.Devices), operation.Id, files);
             return await queue.RunAsync(id, (work, stop) =>
                 Task.FromResult(new Walk(work, change, operation, refused).Run(opened, stop)), token).ConfigureAwait(false);
         }

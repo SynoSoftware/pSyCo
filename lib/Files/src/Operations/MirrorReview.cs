@@ -157,7 +157,7 @@ internal sealed class MirrorReview : IDisposable
                 return new MirrorReviewOutcome.Unavailable(refusal);
             using var roots = opened!;
             token.ThrowIfCancellationRequested();
-            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices);
+            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices, files: roots.Files);
             var outcome = await queue.RunAsync(turn, (work, stop) => RetainAsync(new(roots.Source, roots.SourceId),
                     new(roots.Destination, roots.DestinationId), work, stop), token)
                 .ConfigureAwait(false);

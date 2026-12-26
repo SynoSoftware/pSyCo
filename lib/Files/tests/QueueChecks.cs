@@ -11,7 +11,8 @@ internal static class QueueChecks
         CheckLanes();
         CheckPriority();
         CheckNestedMoves();
-        CheckLimits();
+        CheckHeldDevices();
+        CheckUsedFiles();
         await CheckDispatchAsync();
         await CheckDeleteWaitingForTransferAsync();
         await CheckStalledTransferAsync();
@@ -20,7 +21,7 @@ internal static class QueueChecks
         CheckVolumeDevices();
         if (OperatingSystem.IsWindows())
             CheckLocalVolume();
-        Console.WriteLine("PASS: separate device lanes, atomic grants, priority yields, pause between and inside files, and Stop.");
+        Console.WriteLine("PASS: separate device lanes, atomic grants, copies that share files one after the other, priority yields, pause between and inside files, and Stop.");
     }
 
     private static async Task CheckStalledTransferAsync()
@@ -368,20 +369,77 @@ internal static class QueueChecks
         Finish(queue, other);
     }
 
-    private static void CheckLimits()
+    // An SSD beside a slower drive has room for another copy, so only the files that both use keep two copies apart.
+    private static void CheckHeldDevices()
     {
+        var ssd = Volume(StorageClass.Ssd, "ssd");
+        var stick = Volume(StorageClass.Usb, "stick");
+        var disk = Volume(StorageClass.HardDisk, "disk");
+        Check(Held([ssd], stick) is "stick" && Held([stick], ssd) is "stick" && Held([ssd], Volume(StorageClass.Ssd, "other")) is "other,ssd" &&
+              Held([disk], stick) is "disk,stick" && Held([ssd, disk], ssd) is "disk,ssd" && Held([ssd, disk], stick) is "disk,stick" &&
+              Held([ssd], ssd) is "ssd",
+            "A copy holds an SSD that the slower drive leaves idle, or does not hold a drive that sets its speed.");
+
+        static OperationVolume Volume(StorageClass storage, string device) => new(new(device), [new DeviceId(device)], storage: storage);
+        static string Held(OperationVolume[] sources, OperationVolume destination) =>
+            string.Join(',', OperationVolume.HeldBy(sources, destination).Select(static device => device.Value).Distinct().Order());
+    }
+
+    private static void CheckUsedFiles()
+    {
+        Check(Read(@"C:\a", "x").Meets(Change(@"C:\A", "X")) && !Read(@"C:\a", "x").Meets(Change(@"C:\a", "y")) &&
+              Change(@"C:\a", "x").Meets(Read(@"C:\a\x\deep")) && Read(@"C:\a\x\deep", "file").Meets(Change(@"C:\a", "x")) &&
+              !Read(@"C:\a\xy", "file").Meets(Change(@"C:\a", "x")) && !Read(@"C:\ab").Meets(Change(@"C:\a")) &&
+              Change("C:").Meets(Read(@"C:\a")) && !Read(@"C:\a").Meets(Read(@"C:\a")),
+            "Two operations that share files were not recognised, or two that do not were.");
+
+        // The first copy fills the folder that the others read.
         var queue = new OperationQueue();
-        queue.SetLimit(OperationLane.Deletes, 2);
-        var first = queue.Enqueue(OperationLane.Deletes, [A]);
-        var second = queue.Enqueue(OperationLane.Deletes, [A]);
-        var waiting = queue.Enqueue(OperationLane.Deletes, [A]);
-        queue.SetLimit(OperationLane.Deletes, 1);
-        Check(State(queue, first).Mode == TurnMode.Running && State(queue, second).Mode == TurnMode.Running,
-            "Lowering the limit prematurely revoked a running grant.");
-        Finish(queue, first);
-        Check(State(queue, waiting).Mode == TurnMode.Waiting, "The queue admitted a turn while a lowered limit was full.");
-        queue.SetLimit(OperationLane.Deletes, 2);
-        Check(State(queue, waiting).Mode == TurnMode.Running, "Increasing the limit did not admit ready work.");
+        var fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        var read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        var other = queue.Enqueue(OperationLane.Transfers, [new("c")], files: Read(@"C:\b"));
+        Check(State(queue, read) is { Mode: TurnMode.Waiting, WaitsFor: var waitsFor } && waitsFor == fill &&
+              State(queue, other) is { Mode: TurnMode.Running, WaitsFor: null },
+            "A copy started from a folder that another copy still fills, or one without shared files waited.");
+        Check(queue.SetPaused(fill, true) && State(queue, read).Mode == TurnMode.Running, "A paused copy held up one that needs its files.");
+
+        queue = new();
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        Check(queue.MoveBefore(read, fill) && State(queue, read).Mode == TurnMode.Running && State(queue, fill).Mode == TurnMode.Running,
+            "A copy that the person put first waited for the files of one behind it.");
+
+        queue = new();
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        Finish(queue, fill);
+        Check(State(queue, read) is { Mode: TurnMode.Running, WaitsFor: null }, "A copy went on waiting for one that ended.");
+
+        // One that is put first takes the drives of a copy that uses the same files, and that copy goes on after it.
+        queue = new();
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        var between = queue.Enqueue(OperationLane.Transfers, [B]);
+        read = queue.Enqueue(OperationLane.Transfers, [A, B], files: Read(@"C:\a\x"));
+        Check(queue.MoveBefore(read, fill) && queue.Report(Grant(queue, fill), WorkerUpdate.Quiet) &&
+              queue.Report(Grant(queue, between), WorkerUpdate.Quiet) && State(queue, read).Mode == TurnMode.Running &&
+              State(queue, fill) is { Mode: TurnMode.Yielded, WaitsFor: var first } && first == read,
+            "A copy that was put first did not get the drives of the ones that made room for it.");
+        Finish(queue, read);
+        Check(State(queue, fill).Mode == TurnMode.Running && State(queue, between).Mode == TurnMode.Running, "The copies that made room did not go on.");
+
+        static UsedFiles Read(string folder, params string[] names)
+        {
+            var files = new UsedFiles();
+            files.Read(folder, names.Length == 0 ? null : names);
+            return files;
+        }
+
+        static UsedFiles Change(string folder, params string[] names)
+        {
+            var files = new UsedFiles();
+            files.Change(folder, names.Length == 0 ? null : names);
+            return files;
+        }
     }
 
     private static void CheckNestedMoves()

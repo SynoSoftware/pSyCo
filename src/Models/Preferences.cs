@@ -30,9 +30,6 @@ public sealed record Preferences
     /// </summary>
     public bool VerifyCopies { get; init; }
 
-    public int TransfersPerDevice { get; init; } = 1;
-    public int DeletesPerDevice { get; init; } = 1;
-
     /// <summary>The keys of each command whose keys differ from its default keys. An empty list removes every key.</summary>
     public ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> Shortcuts { get; init; } =
         ImmutableDictionary<CommandId, ImmutableArray<Shortcut>>.Empty;

@@ -102,13 +102,14 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         if (token.IsCancellationRequested)
             return Reports();
         var devices = new List<DeviceId>();
+        var files = new UsedFiles();
         var folders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < requests.Length; index++)
         {
             var folder = requests[index].Folder.Path;
             if (!folders.TryGetValue(folder, out var error))
             {
-                if (ReadDevices(folder, out error) is { } read)
+                if (ReadDevices(folder, names: null, files, out error) is { } read)
                     devices.AddRange(read);
                 folders.Add(folder, error);
             }
@@ -117,8 +118,16 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
         if (devices.Count == 0)
             return Reports();
+        foreach (var target in requests.Select(static request => request.Target))
+        {
+            if (Path.GetDirectoryName(target) is { } parent && EntryHandle.OpenParent(parent) is EntryOpen.Opened { Entry: var folder })
+            {
+                using (folder)
+                    files.Change(UsedFiles.PathOf(folder, parent), [Path.GetFileName(target)]);
+            }
+        }
 
-        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
+        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id, files);
         return await queue.RunAsync(id, (work, stop) =>
         {
             var publish = Publisher(operation);
@@ -141,11 +150,13 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     {
         if (token.IsCancellationRequested)
             return new(0, 0, 0, [], Stopped: true, Failure: null);
-        var devices = ReadDevices(Path.GetDirectoryName(archive.FilePath) ?? archive.FilePath, out var error);
+        var files = new UsedFiles();
+        var devices = ReadDevices(Path.GetDirectoryName(archive.FilePath) ?? archive.FilePath, [Path.GetFileName(archive.FilePath)], files,
+            out var error);
         if (devices is null)
             return new(0, 0, 0, [], Stopped: false, Marshal.GetExceptionForHR(error));
 
-        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id);
+        var id = queue.Enqueue(OperationLane.Transfers, devices, operation.Id, files);
         return await queue.RunAsync(id, (work, stop) => Task.FromResult(Test(archive, work, Publisher(operation), stop)), token)
             .ConfigureAwait(false);
 
@@ -261,9 +272,15 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
     private async Task<ExtractReport[]> RunAsync(IReadOnlyList<Part> parts, bool continues, TransferAnswers answers,
         Operation<ExtractProgress, ImmutableArray<ExtractedArchive>> operation, CancellationToken token)
     {
+        var files = new UsedFiles();
+        foreach (var (_, job, places, _, _) in parts)
+        {
+            files.Read(places.ArchiveFolder, [Path.GetFileName(job.Source.Path)]);
+            files.Change(UsedFiles.PathOf(places.Destination, job.Destination.Path));
+        }
         var id = queue.Enqueue(OperationLane.Transfers,
             parts.SelectMany(static part => part.Places.ArchiveVolume.Devices.Concat(part.Places.DestinationVolume.Devices)),
-            operation.Id);
+            operation.Id, files);
         try
         {
             return await queue.RunAsync(id, async (work, stop) =>
@@ -357,6 +374,8 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
 
         internal EntryHandle Destination { get; }
+        /// <summary>The archive's folder, as <see cref="UsedFiles.PathOf"/> names it.</summary>
+        internal required string ArchiveFolder { get; init; }
         internal EntryIdentity ArchiveIdentity { get; }
         internal OperationVolume ArchiveVolume { get; }
         internal EntryIdentity DestinationIdentity { get; }
@@ -374,8 +393,10 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             }
             EntryIdentity archiveIdentity;
             OperationVolume? archiveVolume;
+            string archiveFolder;
             using (folder)
             {
+                archiveFolder = UsedFiles.PathOf(folder, Path.GetDirectoryName(archive) ?? archive);
                 archiveVolume = OperationVolume.Read(folder);
                 if (folder.OpenChild(Path.GetFileName(archive), EntryAccess.Inspect) is not EntryOpen.Opened { Entry: var file })
                 {
@@ -406,7 +427,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
                 failure = new DirectoryNotFoundException("The volume of the archive or of the destination cannot be read.");
                 return null;
             }
-            return new(held, archiveIdentity, archiveVolume, destinationIdentity, destinationVolume);
+            return new(held, archiveIdentity, archiveVolume, destinationIdentity, destinationVolume) { ArchiveFolder = archiveFolder };
         }
     }
 
@@ -441,8 +462,9 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
     }
 
+    /// <summary>Notes in <paramref name="files"/> that the operation reads <paramref name="names"/> in the folder.</summary>
     /// <returns>The devices that hold <paramref name="folder"/>; null with the HRESULT when it cannot be opened.</returns>
-    private static IEnumerable<DeviceId>? ReadDevices(string folder, out int error)
+    private static IEnumerable<DeviceId>? ReadDevices(string folder, IEnumerable<string>? names, UsedFiles files, out int error)
     {
         error = 0;
         var opened = EntryHandle.OpenParent(folder);
@@ -453,7 +475,10 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
         }
         using var handle = ((EntryOpen.Opened)opened).Entry;
         if (OperationVolume.Read(handle) is { } volume)
+        {
+            files.Read(UsedFiles.PathOf(handle, folder), names);
             return volume.Devices;
+        }
         error = unchecked((int)0x80070002);
         return null;
     }

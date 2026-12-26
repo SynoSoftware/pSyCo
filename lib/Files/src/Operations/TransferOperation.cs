@@ -555,7 +555,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (anchorVolume is null)
                 return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
-            var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id);
+            var used = ReadFiles();
+            used.Change(UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]);
+            var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id, used);
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -673,7 +675,24 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
 
             IEnumerable<DeviceId> Devices(OperationVolume destination) =>
-                sources.SelectMany(static part => part.Volume!.Devices).Concat(destination.Devices);
+                OperationVolume.HeldBy(sources.Select(static part => part.Volume!), destination);
+
+            UsedFiles ReadFiles()
+            {
+                var files = new UsedFiles();
+                foreach (var part in sources)
+                {
+                    var folder = UsedFiles.PathOf(part.Parent.Handle, part.Parent.Path);
+                    if (action == TransferAction.Move)
+                        files.Change(folder, NamesOf(part));
+                    else
+                        files.Read(folder, NamesOf(part));
+                }
+                return files;
+            }
+
+            static IEnumerable<string>? NamesOf(SourcePart part) =>
+                (part.Request as TransferSource.Selection)?.Entries.Select(static entry => entry.Name);
 
             TransferScope Identify(TransferScope scope, Guid? destinationVolume, EntryIdentity destinationId)
             {
@@ -810,7 +829,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     report = await RunPreparedAsync(prepared, null, stop).ConfigureAwait(false);
                 else
                 {
-                    var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id);
+                    var used = ReadFiles();
+                    // The name of an entry that gets a number, or that keeps its folders, is not known yet.
+                    var writesAnywhere = sync || request.Source.KeptFoldersBase is not null || request.Policy == ExistingFiles.KeepBoth ||
+                        sources.Exists(part => part.Identity == destinationId);
+                    used.Change(UsedFiles.PathOf(destinationHandle, destination.Path), writesAnywhere ? null
+                        : destinationName is { } single ? [single] : sources.SelectMany(static part => NamesOf(part)!));
+                    var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id, used);
                     report = await queue.RunAsync(id, ExecuteAsync, stop).ConfigureAwait(false);
                 }
                 return At(destination, newRecord?.Finish(report) ?? report);

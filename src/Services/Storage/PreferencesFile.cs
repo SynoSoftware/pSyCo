@@ -120,12 +120,6 @@ internal sealed class PreferencesFile
                 case "verifyCopies" when value is JsonValue verify && verify.TryGetValue(out bool verifyCopies):
                     preferences = preferences with { VerifyCopies = verifyCopies };
                     break;
-                case "transfersPerDevice":
-                    preferences = preferences with { TransfersPerDevice = ReadPerDevice(value) ?? preferences.TransfersPerDevice };
-                    break;
-                case "deletesPerDevice":
-                    preferences = preferences with { DeletesPerDevice = ReadPerDevice(value) ?? preferences.DeletesPerDevice };
-                    break;
                 case "shortcuts" when value is JsonObject commands:
                     preferences = preferences with { Shortcuts = ReadShortcuts(commands, unknownShortcuts) };
                     break;
@@ -190,14 +184,15 @@ internal sealed class PreferencesFile
                     break;
                 case "searchAsYouType" or "showEverythingWhenEmpty" or "selectQueryOnClick" or "selectQueryOnActivation"
                     or "maskSelectsFolders":
+                // Settings that a version before 2026-12-26 had.
+                case "transfersPerDevice" or "deletesPerDevice":
                     break;
                 case "searchMenu" when value is JsonObject items:
                     preferences = preferences with { SearchMenu = ReadSearchMenu(items, unknownSearchMenu) };
                     break;
                 case "searchMenu":
                     break;
-                case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "verifyCopies" or "transfersPerDevice"
-                    or "deletesPerDevice" or "shortcuts" or "keepRunning":
+                case "theme" or "editor" or "viewer" or "comparisonTool" or "existingFiles" or "verifyCopies" or "shortcuts" or "keepRunning":
                     break;
                 default:
                     unknown[name] = value?.DeepClone();
@@ -272,10 +267,6 @@ internal sealed class PreferencesFile
 
     private static Shortcut? ReadGlobalShortcut(JsonNode? value) =>
         ReadText(value) is { } text && ParseShortcut(text) is { } key && GlobalShortcuts.Accepts(key) ? key : null;
-
-    private static int? ReadPerDevice(JsonNode? value) =>
-        value is JsonValue number && number.TryGetValue(out int count) && count is >= 1 and <= FileOperations.MaximumPerDevice
-            ? count : null;
 
     /// <summary>A command this version does not know keeps its keys in the file; a key that cannot be read is left out.</summary>
     private static ImmutableDictionary<CommandId, ImmutableArray<Shortcut>> ReadShortcuts(JsonObject commands,
@@ -352,8 +343,6 @@ internal sealed class PreferencesFile
             writer.WriteEndObject();
             writer.WriteString("existingFiles", preferences.ExistingFiles.ToString());
             writer.WriteBoolean("verifyCopies", preferences.VerifyCopies);
-            writer.WriteNumber("transfersPerDevice", preferences.TransfersPerDevice);
-            writer.WriteNumber("deletesPerDevice", preferences.DeletesPerDevice);
             writer.WriteStartObject("shortcuts");
             foreach (var (id, keys) in preferences.Shortcuts.OrderBy(static pair => pair.Key.ToString(), StringComparer.Ordinal))
             {

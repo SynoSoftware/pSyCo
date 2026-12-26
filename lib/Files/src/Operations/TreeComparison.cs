@@ -160,7 +160,7 @@ internal sealed class TreeComparison : IDisposable
                 return new TreeComparisonStep.Failed(refusal);
             using var roots = opened!;
             token.ThrowIfCancellationRequested();
-            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices);
+            var turn = queue.Enqueue(OperationLane.Transfers, roots.Devices, files: roots.Files);
             return await queue.RunAsync(turn, (work, stop) => CompareAsync(roots, listSame, match, work, pages, stop), token)
                 .ConfigureAwait(false);
         }

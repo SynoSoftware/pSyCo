@@ -34,6 +34,9 @@ internal readonly record struct TurnStatus(OperationId Turn, OperationLane Lane,
     TransferLocations? StalledTransfer, TransferBlocker? Blocker)
 {
     internal OperationId? BlockingTransfer => Blocker?.Active;
+
+    /// <summary>The operation that this one waits for: it holds a drive that this one needs, or uses the same files.</summary>
+    internal OperationId? WaitsFor { get; init; }
 }
 internal sealed record QueueSnapshot(long Sequence, ImmutableArray<TurnStatus> Turns);
 internal readonly record struct TurnObservation(TurnStatus Status, Task Changed);
@@ -55,8 +58,10 @@ internal sealed class OperationQueue
     private long _sequence;
     private TaskCompletionSource? _changed;
 
-    /// <remarks>The preparer supplies canonical device IDs. Each volume pair receives one turn.</remarks>
-    internal OperationId Enqueue(OperationLane lane, IEnumerable<DeviceId> devices, OperationId? operation = null)
+    /// <param name="devices">The devices that the turn holds while it runs, which <see cref="OperationVolume.HeldBy"/> chooses.</param>
+    /// <param name="files">The files that the operation uses. It waits for an earlier one that changes them, or uses what this one
+    /// changes; null waits for none.</param>
+    internal OperationId Enqueue(OperationLane lane, IEnumerable<DeviceId> devices, OperationId? operation = null, UsedFiles? files = null)
     {
         var distinct = devices.Distinct().ToImmutableArray();
         if (distinct.IsEmpty)
@@ -65,7 +70,18 @@ internal sealed class OperationQueue
         lock (_gate)
         {
             var queue = GetLane(lane);
-            var turn = new Turn(operation ?? OperationId.Create(), lane, distinct);
+            var turn = new Turn(operation ?? OperationId.Create(), lane, distinct) { Files = files };
+            if (files is not null)
+            {
+                foreach (var other in queue.Order)
+                {
+                    if (other.Files?.Meets(files) != true)
+                        continue;
+                    // Either of the two can stand first once the person moves one.
+                    other.SharesFiles.Add(turn);
+                    turn.SharesFiles.Add(other);
+                }
+            }
             _turns.Add(turn.Id, turn);
             queue.Order.Add(turn);
             Commit(lane);
@@ -322,24 +338,9 @@ internal sealed class OperationQueue
         turn.SetMode(TurnMode.Ended);
         GetLane(turn.Lane).Order.Remove(turn);
         _turns.Remove(turn.Id);
+        foreach (var other in turn.SharesFiles)
+            other.SharesFiles.Remove(turn);
         Commit(turn.Lane);
-    }
-
-    internal const int MaximumLimit = 3;
-
-    internal void SetLimit(OperationLane lane, int limit)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaximumLimit);
-        lock (_gate)
-        {
-            var queue = GetLane(lane);
-            if (queue.Limit == limit)
-                return;
-            var increasing = limit > queue.Limit;
-            queue.Limit = limit;
-            Commit(lane, allowYield: increasing);
-        }
     }
 
     internal bool SetPaused(OperationId id, bool paused)
@@ -475,96 +476,99 @@ internal sealed class OperationQueue
         _ => throw new ArgumentOutOfRangeException(nameof(lane))
     };
 
-    private void Commit(OperationLane lane, bool allowYield = true)
+    private void Commit(OperationLane lane)
     {
-        Admit(GetLane(lane), allowYield);
+        Admit(GetLane(lane).Order);
         _sequence++;
         _changed?.SetResult();
         _changed = null;
     }
 
-    private static void Admit(Lane lane, bool allowYield)
+    /// <summary>Starts every turn that can start. One turn at a time holds a device, because two on one drive only share its
+    /// speed.</summary>
+    private static void Admit(List<Turn> order)
     {
-        var occupancy = new Dictionary<DeviceId, int>();
-        foreach (var turn in lane.Order)
+        var holders = new Dictionary<DeviceId, Turn>();
+        foreach (var turn in order)
         {
             if (turn.Grant is not null)
-                Count(turn);
+                Hold(turn);
         }
 
-        for (var index = 0; index < lane.Order.Count; index++)
+        for (var index = 0; index < order.Count; index++)
         {
-            var turn = lane.Order[index];
+            var turn = order[index];
+            turn.WaitsFor = null;
             if (!turn.CanStart)
+            {
+                turn.WaitsFor = turn.ReturnAfter;
                 continue;
-            if (turn.Devices.All(device => occupancy.GetValueOrDefault(device) < lane.Limit))
+            }
+            if (FindUserOfFiles(order, index) is { } user)
+            {
+                turn.WaitsFor = user;
+                continue;
+            }
+            foreach (var device in turn.Devices)
+            {
+                if (holders.TryGetValue(device, out var holder))
+                {
+                    turn.WaitsFor = holder;
+                    break;
+                }
+            }
+            if (turn.WaitsFor is null)
             {
                 turn.Priority = false;
                 turn.ReturnAfter = null;
                 turn.SetMode(TurnMode.Running);
-                Count(turn);
+                Hold(turn);
             }
-            else if (allowYield && turn.Priority)
-            {
-                RequestYield(lane, index, occupancy);
-            }
+            else if (turn.Priority)
+                RequestYield(order, index, holders);
         }
 
-        void Count(Turn turn)
+        void Hold(Turn turn)
         {
             foreach (var device in turn.Devices)
-                occupancy[device] = occupancy.GetValueOrDefault(device) + 1;
+                holders[device] = turn;
         }
     }
 
-    private static void RequestYield(Lane lane, int index, Dictionary<DeviceId, int> occupancy)
+    /// <returns>The turn that uses the same files and goes first: one that stands before this one, or that started, unless the
+    /// person put this one before it.</returns>
+    private static Turn? FindUserOfFiles(List<Turn> order, int index)
     {
-        var turn = lane.Order[index];
-        var needed = new Dictionary<DeviceId, int>();
-        foreach (var device in turn.Devices)
+        var turn = order[index];
+        if (turn.HasStarted || turn.SharesFiles.Count == 0)
+            return null;
+        for (var place = 0; place < order.Count; place++)
         {
-            var shortfall = occupancy.GetValueOrDefault(device) - lane.Limit + 1;
-            if (shortfall > 0)
-                needed.Add(device, shortfall);
+            var other = order[place];
+            if (other != turn && other.GoesOn && turn.SharesFiles.Contains(other) &&
+                (place < index || other.HasStarted && !turn.Priority && other.ReturnAfter != turn))
+                return other;
         }
+        return null;
+    }
 
-        var victims = new List<Turn>();
-        for (var later = lane.Order.Count - 1; later > index && needed.Count != 0; later--)
-        {
-            var holder = lane.Order[later];
-            if (holder.Mode is not (TurnMode.Running or TurnMode.Yielding))
-                continue;
-
-            var contributes = false;
-            foreach (var device in holder.Devices)
-            {
-                if (!needed.TryGetValue(device, out var count))
-                    continue;
-                contributes = true;
-                if (count == 1)
-                    needed.Remove(device);
-                else
-                    needed[device] = count - 1;
-            }
-            if (contributes && holder.Mode == TurnMode.Running)
-                victims.Add(holder);
-        }
-
+    private static void RequestYield(List<Turn> order, int index, Dictionary<DeviceId, Turn> holders)
+    {
+        var turn = order[index];
+        HashSet<Turn> needed = [.. turn.Devices.Where(holders.ContainsKey).Select(device => holders[device])];
         // A priority move can interrupt holders only if it can obtain every device once they are quiet.
-        if (needed.Count == 0)
+        if (needed.Any(holder => holder.Mode is not (TurnMode.Running or TurnMode.Yielding) || order.IndexOf(holder) < index))
+            return;
+        foreach (var victim in needed.Where(static holder => holder.Mode == TurnMode.Running))
         {
-            foreach (var victim in victims)
-            {
-                victim.ReturnAfter = turn;
-                victim.SetMode(TurnMode.Yielding);
-            }
+            victim.ReturnAfter = turn;
+            victim.SetMode(TurnMode.Yielding);
         }
     }
 
     private sealed class Lane
     {
         internal List<Turn> Order { get; } = [];
-        internal int Limit { get; set; } = 1;
     }
 
     private sealed class Turn(OperationId id, OperationLane lane, ImmutableArray<DeviceId> devices)
@@ -581,13 +585,21 @@ internal sealed class OperationQueue
         internal Turn? ReturnAfter { get; set; }
         internal bool CanOrder => Mode.CanOrder();
         internal bool IsAwaitingAnswer => Mode == TurnMode.SetAside && StalledTransfer is null;
+        internal UsedFiles? Files { get; init; }
+        /// <summary>The other turns of the lane that change files which this one uses, or the other way round.</summary>
+        internal HashSet<Turn> SharesFiles { get; } = [];
+        internal bool HasStarted => _generation != 0;
+        /// <summary>Whether a turn that needs the same files waits for this one. A paused one, or one whose drive or person does not
+        /// answer, holds up nobody.</summary>
+        internal bool GoesOn => !IsPaused && (Grant is not null || Mode is TurnMode.Waiting or TurnMode.Yielded);
+        internal Turn? WaitsFor { get; set; }
         internal bool CanStart => !IsPaused && (ReturnAfter is null or { Mode: TurnMode.Ended or TurnMode.WaitingForTransfer }
             or { IsPaused: true }) &&
             Mode is TurnMode.Waiting or TurnMode.Yielded;
         internal TurnGrant? Grant { get; private set; }
         private TransferLocations? StalledTransfer { get; set; }
         private TransferBlocker? Blocker { get; set; }
-        internal TurnStatus Status => new(Id, Lane, Mode, IsPaused, Grant, StalledTransfer, Blocker);
+        internal TurnStatus Status => new(Id, Lane, Mode, IsPaused, Grant, StalledTransfer, Blocker) { WaitsFor = WaitsFor?.Id };
 
         internal void WaitForTransfer(TransferBlocker blocker)
         {
