@@ -688,6 +688,7 @@
     "state_issues": "Issues",
     "state_failed": "Failed",
     "summary_running": "{0:N0} running",
+    "summary_stopping": "{0:N0} stopping",
     "summary_waiting": "{0:N0} waiting",
     "summary_paused": "{0:N0} paused",
     "summary_questions_one": "{0:N0} question",

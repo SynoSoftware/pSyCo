@@ -13,6 +13,10 @@ static class ProblemsChecks
 {
     internal static void Check()
     {
+        Check(Problem.PlaceBelow(@"D:\Photos", @"D:\Photos 2025\May") == @"D:\Photos 2025\May" &&
+              Problem.PlaceBelow(@"D:\Photos", @"D:\Photos\May") == "May" && Problem.PlaceBelow(@"D:\", @"D:\May") == "May" &&
+              Problem.PlaceBelow(@"D:\Photos", @"D:\photos") == "photos",
+            "The Folder column cut a folder that only starts with the source's name, or did not shorten one below it.");
         // The app calls Problems on the UI thread only, so the checks run on one thread too.
         var previous = SynchronizationContext.Current;
         var thread = new OneThread();

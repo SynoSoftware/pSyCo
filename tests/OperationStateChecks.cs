@@ -10,6 +10,7 @@ static class OperationStateChecks
     {
         CheckPrecedence();
         CheckEndedStates();
+        CheckSummary();
     }
 
     private static void CheckPrecedence()
@@ -65,6 +66,19 @@ static class OperationStateChecks
         Require(PackActivity.ReadEndedState(ImmutableArray.Create(Archive(new ArchiveWrite.NameInUse()), notWritten)) ==
                 OperationState.Failed,
             "A Pack that wrote no archive did not show Failed.");
+
+        var noRecord = new RenameReport([], Stopped: false) { RecoveryFailure = new EntryEditOutcome.RecoveryFailed(@"D:\record", 5) };
+        Require(RenameActivity.ReadEndedState(noRecord) == OperationState.Failed,
+            "A Rename that could not write its recovery record showed Finished.");
+        Require(RenameActivity.ReadEndedState(noRecord with { Outcomes = [new RenameOutcome.Renamed("a.txt")] }) ==
+                OperationState.Finished,
+            "A Rename that renamed its entries showed Failed because its record stayed.");
+    }
+
+    private static void CheckSummary()
+    {
+        Require(OperationText.Summary(new(0, Stopping: 1, 0, 0, 0, 0)).Contains('1'),
+            "A lane whose only operation stops showed an empty line.");
     }
 
     private static OperationTurn Turn(TurnMode mode, bool paused = false, bool stalled = false) =>

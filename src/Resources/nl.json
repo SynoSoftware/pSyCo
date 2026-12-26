@@ -688,6 +688,7 @@
     "state_issues": "Problemen",
     "state_failed": "Mislukt",
     "summary_running": "{0:N0} actief",
+    "summary_stopping": "{0:N0} stoppend",
     "summary_waiting": "{0:N0} wachtend",
     "summary_paused": "{0:N0} gepauzeerd",
     "summary_questions_one": "{0:N0} vraag",

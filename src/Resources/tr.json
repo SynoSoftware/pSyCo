@@ -688,6 +688,7 @@
     "state_issues": "Sorunlar",
     "state_failed": "Başarısız",
     "summary_running": "{0:N0} çalışıyor",
+    "summary_stopping": "{0:N0} durduruluyor",
     "summary_waiting": "{0:N0} bekliyor",
     "summary_paused": "{0:N0} duraklatıldı",
     "summary_questions_one": "{0:N0} soru",

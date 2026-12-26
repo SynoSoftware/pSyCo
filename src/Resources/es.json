@@ -688,6 +688,7 @@
     "state_issues": "Con problemas",
     "state_failed": "Error",
     "summary_running": "{0:N0} en curso",
+    "summary_stopping": "Deteniendo: {0:N0}",
     "summary_waiting": "{0:N0} en espera",
     "summary_paused": "{0:N0} en pausa",
     "summary_questions_one": "{0:N0} pregunta",
