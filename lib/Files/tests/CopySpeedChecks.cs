@@ -1,0 +1,234 @@
+using System.Diagnostics;
+using Syno.Files;
+
+/// <summary>How many files a copy moves at once on each kind of drive, and that no file is lost while many are on the way.</summary>
+internal static class CopySpeedChecks
+{
+    private const long MiB = 1L << 20;
+
+    internal static async Task RunAsync()
+    {
+        CheckNumbers();
+        CheckSearch();
+        await CheckCrewAsync();
+        await CheckMoveBetweenVolumesAsync();
+    }
+
+    private static OperationVolume Drive(StorageClass storage, string? device = null) =>
+        new(new(storage.ToString()), [new DeviceId(device ?? storage.ToString())], storage: storage);
+
+    private static CopyNumbers Between(StorageClass from, StorageClass to) => CopyNumbers.Between([Drive(from)], Drive(to, "to"));
+
+    private static void CheckNumbers()
+    {
+        var hardDisk = Between(StorageClass.HardDisk, StorageClass.HardDisk);
+        var ssd = Between(StorageClass.Ssd, StorageClass.Ssd);
+        var toShare = Between(StorageClass.Ssd, StorageClass.Share);
+        Check(hardDisk is { Small: 4, Large: 1, LargeFrom: 4 * MiB, LargeAlone: true, IsSearched: false, FlushesLargeAlone: true } &&
+              Between(StorageClass.Unknown, StorageClass.Ssd) is { Small: 16, Large: 1, LargeAlone: true, IsSearched: true } &&
+              Between(StorageClass.Ssd, StorageClass.Usb) is { Small: 2, Large: 1, LargeAlone: false } &&
+              ssd is { Large: 2, LargeFrom: 32 * MiB, LargeAlone: false, IsSearched: false, Flushes: 4 } &&
+              toShare is { Small: 16, Large: 2, LargeFrom: 4 * MiB, LargeAlone: false, IsSearched: true, HasShare: true, Flushes: 16 },
+            "A kind of drive gets another number of files at once than was measured as the fastest.");
+        Check(Between(StorageClass.HardDisk, StorageClass.Share) is { Small: 16, Large: 1, LargeAlone: true } &&
+              Between(StorageClass.Share, StorageClass.Usb) is { Small: 2, Large: 2, LargeAlone: false } &&
+              Between(StorageClass.Share, StorageClass.Ssd).Flushes == 4,
+            "The faster end of a copy did not limit it.");
+        Check(toShare.PlanFor(1L << 40).Mode == CopyMode.Buffered && ssd.PlanFor(32 * MiB - 1).Mode == CopyMode.Buffered &&
+              ssd.PlanFor(32 * MiB) is { Mode: CopyMode.Unbuffered, Piece: 0 } && hardDisk.PlanFor(64 * MiB).Piece == 0 &&
+              CopyNumbers.Between([Drive(StorageClass.HardDisk, "to")], Drive(StorageClass.HardDisk, "to")).PlanFor(64 * MiB + 1)
+                  is { Mode: CopyMode.Unbuffered, Piece: 22 << 20 } &&
+              CopyNumbers.EvenPiece(33 * MiB) == 17 << 20,
+            "A large file is not copied past the cache, or not in equal pieces within one hard disk.");
+        Console.WriteLine("PASS: each kind of drive gets its own number of files at once, and the slower end of a copy decides.");
+    }
+
+    /// <summary>Copies files with a drive that finishes <paramref name="rate"/> files a second at a number of files at once.</summary>
+    /// <returns>The number at the end.</returns>
+    private static int Copied(CopyPace pace, CopyLane lane, long bytes, Func<int, double> rate)
+    {
+        var now = 0L;
+        var number = pace.First(lane);
+        for (var file = 0; file < 5000; file++)
+        {
+            now += (long)(Stopwatch.Frequency / rate(number));
+            number = pace.Ended(lane, bytes, now);
+        }
+        return number;
+    }
+
+    private static void CheckSearch()
+    {
+        CopyPace Pace(StorageClass from, StorageClass to, DriveNumbers? drives = null) =>
+            new(Between(from, to), drives ?? new(), [Drive(from)], Drive(to, "to"));
+        int Unknown(Func<int, double> rate) => Copied(Pace(StorageClass.Ssd, StorageClass.Unknown), CopyLane.Small, MiB, rate);
+        int Share(Func<int, double> rate) => Copied(Pace(StorageClass.Ssd, StorageClass.Share), CopyLane.Small, MiB, rate);
+        double OneIsBest(int number) => number == 1 ? 100 : 60;
+
+        Check(Unknown(OneIsBest) == 1 && Unknown(static number => 50.0 * Math.Min(number, 4)) == 16 &&
+              Unknown(static number => 400.0 / Math.Max(number, 4)) == 4 && Unknown(static _ => 100) == 16,
+            "The search did not find the fastest number, or changed a number that does not matter.");
+        Check(Share(static number => 20.0 * number) == 64 && Share(static number => 400.0 / number) == 1 &&
+              Share(static number => 20.0 * Math.Min(number, 32)) == 32,
+            "The search did not find that a share is faster with more files, or with one.");
+
+        var drives = new DriveNumbers();
+        _ = Copied(Pace(StorageClass.Ssd, StorageClass.Share, drives), CopyLane.Small, MiB, OneIsBest);
+        Check(Pace(StorageClass.Ssd, StorageClass.Share, drives).First(CopyLane.Small) == 1 &&
+              Pace(StorageClass.HardDisk, StorageClass.Share, drives).First(CopyLane.Small) == 1,
+            "The next copy did not start with the number of the drive.");
+        drives = new();
+        _ = Copied(Pace(StorageClass.Share, StorageClass.Usb, drives), CopyLane.Small, MiB, OneIsBest);
+        Check(drives.Find(new("Share"), CopyLane.Small) is null && drives.Find(new("to"), CopyLane.Small) is null,
+            "A copy between two slow drives kept a number for one of them.");
+
+        // Small files are slower beside a large one, which made a higher number look faster.
+        drives = new();
+        var pace = Pace(StorageClass.Ssd, StorageClass.Share, drives);
+        var now = 0L;
+        for (var file = 0; file < 8000; file++)
+        {
+            var isBeside = file is < 150 or >= 1200 and < 1400;
+            now += Stopwatch.Frequency / (isBeside ? 100 : 500);
+            pace.RunsBesideLarge(isBeside);
+            pace.Ended(CopyLane.Small, MiB, now);
+        }
+        Check(drives.Find(new("to"), CopyLane.Small) == 16, "A large file beside the small ones decided their number.");
+
+        pace = Pace(StorageClass.Ssd, StorageClass.Share);
+        now = 0;
+        for (var file = 0; file < 200; file++)
+        {
+            now += Stopwatch.Frequency / 25;
+            pace.Ended(CopyLane.Small, 1, now);
+            Check(pace.Ended(CopyLane.Large, 8 * MiB, now) == 2, "Large files were measured while the small ones had no number yet.");
+        }
+        Console.WriteLine("PASS: a copy finds the fastest number of files at once for a share and for a drive that does not say what it is.");
+    }
+
+    private sealed class Work(Action<CopyTurn> run) : CopyWork
+    {
+        protected override void Run(CopyTurn turn) => run(turn);
+    }
+
+    private static async Task CheckCrewAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using (var crew = new CopyCrew(Between(StorageClass.HardDisk, StorageClass.HardDisk)))
+        {
+            var gate = new Lock();
+            var (small, large, most) = (0, 0, 0);
+            var (wasMixed, order) = (false, new List<long>());
+            CopyWork File(CopyLane lane, long bytes) => new Work(_ =>
+            {
+                lock (gate)
+                {
+                    Count(1);
+                    most = Math.Max(most, small);
+                    wasMixed |= large > 1 || large == 1 && small != 0;
+                    if (lane == CopyLane.Large)
+                        order.Add(bytes);
+                }
+                Thread.Yield();
+                lock (gate)
+                    Count(-1);
+
+                void Count(int change)
+                {
+                    if (lane == CopyLane.Large)
+                        large += change;
+                    else
+                        small += change;
+                }
+            }) { Lane = lane, Bytes = bytes };
+
+            var files = Enumerable.Range(0, 300).Select(index => index % 30 == 7 ? File(CopyLane.Large, index) : File(CopyLane.Small, 1)).ToArray();
+            foreach (var file in files)
+                crew.Add(file);
+            await Task.WhenAll(files.Select(static file => file.Done)).WaitAsync(deadline.Token);
+            await crew.WaitForRoomAsync().WaitAsync(deadline.Token);
+            Check(!wasMixed && most is > 0 and <= 4 && order.Count == 10,
+                "On a hard disk, a large file was not alone, or more small files ran at once than the disk takes.");
+        }
+
+        // The next large file is copied while the disk writes the one before it.
+        using (var crew = new CopyCrew(Between(StorageClass.HardDisk, StorageClass.HardDisk)))
+        {
+            using var written = new ManualResetEventSlim();
+            var first = new Work(turn => turn.Flush(8 * MiB, () =>
+            {
+                written.Wait(deadline.Token);
+                return 0;
+            })) { Lane = CopyLane.Large, Bytes = 8 * MiB };
+            var second = new Work(static _ => { }) { Lane = CopyLane.Large, Bytes = 4 * MiB };
+            crew.Add(first);
+            crew.Add(second);
+            await second.Done.WaitAsync(deadline.Token);
+            Check(!first.Done.IsCompleted, "The first file did not wait for the disk.");
+            written.Set();
+            await first.Done.WaitAsync(deadline.Token);
+
+            var broken = new Work(static _ => throw new InvalidOperationException("broken")) { Lane = CopyLane.Small };
+            var after = new Work(static _ => { }) { Lane = CopyLane.Small };
+            crew.Add(broken);
+            crew.Add(after);
+            await after.Done.WaitAsync(deadline.Token);
+            await ((Task)broken.Done).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            Check(broken.Done.IsFaulted, "A defect in a copy was not reported.");
+        }
+        Console.WriteLine("PASS: a large file is alone on a disk that seeks, and the next one starts while the disk writes the one before.");
+    }
+
+    // A listing can skip files when others are removed meanwhile, and a Move of this many files removes while it lists.
+    private static async Task CheckMoveBetweenVolumesAsync()
+    {
+        const int count = 4600;
+        var here = Environment.CurrentDirectory;
+        if (Path.GetPathRoot(here) == Path.GetPathRoot(Path.GetTempPath()))
+        {
+            Console.WriteLine("NOT RUN: a Move of many files between two volumes, because the project is on the volume of the temporary folder.");
+            return;
+        }
+        var from = Directory.CreateTempSubdirectory("pSyCo-MoveFrom-");
+        var to = Directory.CreateDirectory(Path.Join(here, "pSyCo-MoveTo-" + Guid.NewGuid().ToString("N")));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        try
+        {
+            var tree = from.CreateSubdirectory("tree");
+            var old = to.CreateSubdirectory("tree");
+            for (var index = 0; index < count; index++)
+                File.WriteAllBytes(Path.Join(tree.FullName, $"file{index:D4}.bin"), BitConverter.GetBytes(index));
+            tree.CreateSubdirectory("deep");
+            File.WriteAllText(Path.Join(tree.FullName, "deep", "inner.txt"), "inner");
+            // One file in ten replaces an older one.
+            for (var index = 0; index < count; index += 10)
+            {
+                var path = Path.Join(old.FullName, $"file{index:D4}.bin");
+                File.WriteAllText(path, "older");
+                File.SetLastWriteTimeUtc(path, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var report = await new FileOperations().StartMove(new(from.FullName, to.FullName, [new FolderEntry("tree", FileAttributes.Directory,
+                Size: null, Modified: null)], ExistingFiles.UpdateNewer), deadline.Token).Completion.WaitAsync(deadline.Token);
+            var moved = Directory.GetFiles(old.FullName);
+            Check(report is { Stopped: false } && report.Counts.Completed == count + 3 && !Directory.Exists(tree.FullName) &&
+                  moved.Length == count && moved.All(static path =>
+                      BitConverter.ToInt32(File.ReadAllBytes(path)) == int.Parse(Path.GetFileNameWithoutExtension(path)[4..])) &&
+                  File.ReadAllText(Path.Join(old.FullName, "deep", "inner.txt")) == "inner",
+                $"A Move of many files to another volume left files behind or lost one: {report.Counts}, {moved.Length} files.");
+            Console.WriteLine($"PASS: a Move of {count} files to another volume moves each once, in {Stopwatch.GetElapsedTime(started).TotalSeconds:F1} s.");
+        }
+        finally
+        {
+            from.Delete(recursive: true);
+            to.Delete(recursive: true);
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+}

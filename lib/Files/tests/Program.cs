@@ -30,6 +30,7 @@ if (OperatingSystem.IsWindows())
     await HolderChecks.RunAsync();
     await RetryChecks.RunAsync();
     await CheckParallelCopyAsync();
+    await CopySpeedChecks.RunAsync();
     await CheckMissingDestinationAsync();
     await CheckNamedTransferAsync();
     await CheckQueuedCopySelectionAsync();

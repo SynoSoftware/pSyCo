@@ -70,7 +70,7 @@ internal sealed class DirectoryScan(EntryHandle directory, Guid? volume = null, 
 
     internal void ReadAhead()
     {
-        if (readAhead is not null && !_finished && !_restart && (_readPage || !_volume.HasValue))
+        if (readAhead is not null && _buffer is not null && !_finished && !_restart && (_readPage || !_volume.HasValue))
             readAhead.Start(this, _volume.HasValue);
     }
 

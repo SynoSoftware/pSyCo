@@ -9,14 +9,16 @@ namespace Syno.Files;
 internal readonly record struct VolumeId(string Value);
 
 /// <summary>What decides how many files a copy moves at once, ordered from fastest to slowest,
-/// so the slower end of a volume pair decides (goz DESIGN, D8).</summary>
+/// so the slower end of a volume pair decides (<see cref="CopyNumbers"/>).</summary>
 internal enum StorageClass
 {
     Ssd,
     /// <summary>A USB bulk-only device without a seek penalty, which serves one file at a time.</summary>
     Usb,
-    /// <summary>A seek penalty, or storage that does not say.</summary>
+    /// <summary>A seek penalty.</summary>
     HardDisk,
+    /// <summary>Storage that does not say whether it seeks.</summary>
+    Unknown,
     Share
 }
 
@@ -32,8 +34,8 @@ internal sealed partial class OperationVolume
     private const int ExtentSize = 24;
     private const int MaxExtents = 1024;
 
-    private OperationVolume(VolumeId id, ImmutableArray<DeviceId> devices, Guid? volumeGuid = null,
-        StorageClass storage = StorageClass.HardDisk)
+    internal OperationVolume(VolumeId id, ImmutableArray<DeviceId> devices, Guid? volumeGuid = null,
+        StorageClass storage = StorageClass.Unknown)
     {
         Id = id;
         VolumeGuid = volumeGuid;
@@ -48,16 +50,6 @@ internal sealed partial class OperationVolume
 
     /// <summary>The volume is a FAT drive of this PC, which keeps local time. A server that shares one translates the times.</summary>
     internal bool KeepsLocalTime { get; private init; }
-
-    /// <summary>How many files a copy between the two volumes moves at once: goz's Automatic values, except
-    /// that a share copies one file at a time, so the transfer's stall watch can set a hung share aside.</summary>
-    internal static int CopyWorkers(OperationVolume from, OperationVolume to) =>
-        (StorageClass)Math.Max((int)from.Storage, (int)to.Storage) switch
-        {
-            StorageClass.Ssd => 16,
-            StorageClass.Usb => 2,
-            _ => 1
-        };
 
     /// <summary>Identifies the held location on an operation's preparation worker.</summary>
     internal static OperationVolume? Read(EntryHandle entry) => Read(entry, resolve: false, out _);
@@ -89,7 +81,7 @@ internal sealed partial class OperationVolume
         }
 
         // A volume without a GUID path, such as a drive that a WinFsp program makes, is known by its device. Windows
-        // does not say what stores it, so it copies one file at a time.
+        // does not say what stores it.
         const string devices = @"\Device\";
         var ntPath = entry.ReadFinalPath(VolumePath.Nt);
         if (ntPath is null || ntPath.Length == devices.Length || !ntPath.StartsWith(devices, StringComparison.OrdinalIgnoreCase))
@@ -161,12 +153,14 @@ internal sealed partial class OperationVolume
     private static unsafe StorageClass QueryStorage(SafeFileHandle volume)
     {
         if (volume.IsInvalid)
-            return StorageClass.HardDisk;
+            return StorageClass.Unknown;
 
         // STORAGE_PROPERTY_QUERY, DEVICE_SEEK_PENALTY_DESCRIPTOR and the fixed part of STORAGE_DEVICE_DESCRIPTOR.
         Span<int> query = [SeekPenaltyProperty, 0, 0];
         Span<byte> penalty = stackalloc byte[12];
-        if (!Query(query, penalty) || penalty[8] != 0)
+        if (!Query(query, penalty))
+            return StorageClass.Unknown;
+        if (penalty[8] != 0)
             return StorageClass.HardDisk;
 
         query[0] = DeviceProperty;

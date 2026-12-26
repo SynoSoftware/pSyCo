@@ -121,6 +121,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     /// <summary>Reads each new copy back from the disk and compares it with the source before the copy counts as done.</summary>
     internal bool Verifies { private get; init; }
 
+    /// <summary>How Windows copies the file. Whether it is flushed is decided here.</summary>
+    internal CopyPlan Plan { private get; init; }
+
     /// <summary>For the checks: runs with the copy's path after the copy is written and before it is read back.</summary>
     internal static Action<string>? ReadBackStarting { private get; set; }
 
@@ -754,7 +757,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
     private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path, bool flush = false) =>
         FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
-            new(CopyMode.Buffered, FlushWrites: flush || action == TransferAction.Move || Verifies), activity);
+            Plan with { FlushWrites = flush || action == TransferAction.Move || Verifies }, activity);
 
     private TransferItem Unverified(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,
         EntryEditOutcome reason)

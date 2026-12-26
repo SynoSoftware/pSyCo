@@ -614,7 +614,7 @@ internal static class TreeComparisonChecks
             Write(from, "size.txt", [1, 2, 3], Time);
             Write(to, "size.txt", [1, 2], Time);
             Write(from, "time.txt", [1], Time);
-            Write(to, "time.txt", [1], Time.AddSeconds(1));
+            Write(to, "time.txt", [1], Time.AddSeconds(2));
             Write(from, "new.txt", [1, 2, 3, 4], Time);
             var added = from.CreateSubdirectory("added");
             Write(added, "a.bin", [1], Time);

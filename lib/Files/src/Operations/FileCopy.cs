@@ -50,7 +50,14 @@ internal readonly record struct CopyBytes(ulong Written, ulong Total, ulong Reus
 /// <param name="Verified">Receives the bytes of the file read back and compared so far, from 0 when the read-back starts.</param>
 internal readonly record struct CopyActivity(CancellationToken Token, Action<CopyBytes>? Transferred = null, Action? Progressed = null,
     CancellationToken Closing = default, Action<ulong>? Verified = null, Action? Rest = null);
-internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false);
+internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false)
+{
+    /// <summary>The bytes that Windows reads and writes at once; 0 leaves it to Windows.</summary>
+    internal uint Piece { get; init; }
+
+    /// <summary>Runs the flush of <see cref="FlushWrites"/> when it is this file's turn; null runs it at once.</summary>
+    internal Func<Func<int>, int>? Flush { get; init; }
+}
 
 internal static partial class FileCopy
 {
@@ -64,6 +71,9 @@ internal static partial class FileCopy
     /// <summary>ERROR_FILE_TOO_LARGE.</summary>
     internal const int FileTooLarge = unchecked((int)0x800700DF);
     private const int RequestAborted = unchecked((int)0x800704D3);
+    // Windows 11 22H2, the first with COPYFILE2_EXTENDED_PARAMETERS_V2.
+    private const int TakesPieceFrom = 22621;
+    private static readonly bool TakesPiece = OperatingSystem.IsWindowsVersionAtLeast(10, 0, TakesPieceFrom);
     private const int ContinueCopy = 0;
     private const int CancelCopy = 1;
     // COPYFILE2_PROGRESS_PAUSE. COPYFILE2_PROGRESS_STOP deletes the partial output of a copy that is not restartable.
@@ -75,7 +85,7 @@ internal static partial class FileCopy
     /// source and the destination parent stable. Windows claims the destination leaf exclusively.</remarks>
     internal static FileCopyOutcome Create(
         string source, string destination, CopyMode mode, CancellationToken cancellationToken = default) =>
-        Create(source, destination, mode, new Progress(new CopyActivity(cancellationToken)));
+        Create(source, destination, new CopyPlan(mode), new Progress(new CopyActivity(cancellationToken)));
 
     /// <remarks>The parent and captured source must remain open until the call returns.
     /// Dispose a verified result when the caller no longer needs its pinned destination identity.</remarks>
@@ -87,8 +97,8 @@ internal static partial class FileCopy
             return new FileCopyOutcome.InvalidPath(destination.Name);
         if (destination.Parent.ReadResolvedPath() is not { } parent)
             return new FileCopyOutcome.Unverified();
-        using var verification = new Verification(source.Identity, destination, plan.FlushWrites);
-        return Create(source.Path, Path.Join(parent, destination.Name), plan.Mode, new Progress(activity, verification));
+        using var verification = new Verification(source.Identity, destination, plan);
+        return Create(source.Path, Path.Join(parent, destination.Name), plan, new Progress(activity, verification));
     }
 
     /// <summary>Copies a link itself. A symbolic link needs its own flag: with the flag of the other links and without
@@ -101,7 +111,7 @@ internal static partial class FileCopy
             return new FileCopyOutcome.InvalidPath(destination);
         var parameters = new COPYFILE2_EXTENDED_PARAMETERS
         {
-            dwSize = (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+            dwSize = COPYFILE2_EXTENDED_PARAMETERS.FirstVersionSize,
             dwCopyFlags = FailIfExists | (isSymbolicLink ? CopySymlink : OpenAndCopyReparsePoint) | (isFolder ? CopyDirectory : 0)
         };
         return LinkResult(CopyFile2(from, to, &parameters));
@@ -116,7 +126,7 @@ internal static partial class FileCopy
 
     internal readonly record struct CapturedCopy(string Path, EntryIdentity Identity);
 
-    private static unsafe FileCopyOutcome Create(string source, string destination, CopyMode mode, Progress progress)
+    private static unsafe FileCopyOutcome Create(string source, string destination, CopyPlan plan, Progress progress)
     {
         var cancellationToken = progress.Activity.Token;
         cancellationToken.ThrowIfCancellationRequested();
@@ -127,17 +137,19 @@ internal static partial class FileCopy
         if (to is null)
             return new FileCopyOutcome.InvalidPath(destination);
 
-        var flags = mode switch
+        var flags = plan.Mode switch
         {
             CopyMode.Buffered => FailIfExists | CopySymlink,
             CopyMode.Unbuffered => FailIfExists | CopySymlink | NoBuffering,
-            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+            _ => throw new ArgumentOutOfRangeException(nameof(plan))
         };
+        var piece = TakesPiece ? plan.Piece : 0;
         var parameters = new COPYFILE2_EXTENDED_PARAMETERS
         {
-            dwSize = (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+            dwSize = (uint)(piece == 0 ? COPYFILE2_EXTENDED_PARAMETERS.FirstVersionSize : sizeof(COPYFILE2_EXTENDED_PARAMETERS)),
             dwCopyFlags = flags,
-            pfCancel = null
+            pfCancel = null,
+            ioDesiredSize = piece
         };
 
         GCHandle context = default;
@@ -201,7 +213,7 @@ internal static partial class FileCopy
 
     private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
 
-    private sealed class Verification(EntryIdentity source, CopyDestination destination, bool flushWrites) : IDisposable
+    private sealed class Verification(EntryIdentity source, CopyDestination destination, CopyPlan plan) : IDisposable
     {
         private readonly long _started = Stopwatch.GetTimestamp();
         private FileCopyOutcome.Verified? _output;
@@ -306,12 +318,13 @@ internal static partial class FileCopy
         {
             if (_openStreams == 0)
                 return new FileCopyOutcome.Unverified();
-            if (flushWrites)
+            if (plan.FlushWrites)
             {
                 // A Move deletes the source next, so the disk must not hold the only copy under the date of an unfinished one.
                 if (_sourceDate is { } date)
                     EntryHandle.WriteBorrowedLastWriteTime(destinationHandle, date);
-                var error = EntryHandle.FlushBorrowed(destinationHandle);
+                var error = plan.Flush is { } flush ? flush(() => EntryHandle.FlushBorrowed(destinationHandle))
+                    : EntryHandle.FlushBorrowed(destinationHandle);
                 if (error != 0)
                     return WindowsFailure(error);
             }
@@ -357,6 +370,14 @@ internal static partial class FileCopy
         internal int* pfCancel;
         internal delegate* unmanaged[Stdcall]<CopyMessage*, nint, int> pProgressRoutine;
         internal nint pvCallbackContext;
+        // From here on COPYFILE2_EXTENDED_PARAMETERS_V2, which dwSize tells.
+        internal uint dwCopyFlagsV2;
+        internal uint ioDesiredSize;
+        internal uint ioDesiredRate;
+        private fixed ulong reserved[8];
+
+        /// <summary>The size without the fields of the second version, on a 64-bit Windows.</summary>
+        internal const uint FirstVersionSize = 32;
     }
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
