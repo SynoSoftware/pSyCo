@@ -43,8 +43,9 @@ public sealed class ProblemFolder : INotifyPropertyChanged
 
     internal int Count { get; }
 
-    /// <summary>A folder that failed is a problem and can hold others, so its path alone does not name a line.</summary>
-    internal (string, OperationId?) Key => (Path, File?.Key.Origin);
+    /// <summary>A folder that failed is a problem and can hold others, and a report can name one path twice, so the path alone does
+    /// not name a line.</summary>
+    internal (string Path, ProblemKey? File) Key => (Path, File?.Key);
 
     /// <summary>The problems below the folder, or the line's own.</summary>
     internal ReadOnlySpan<Problem> Problems => _all.AsSpan(_start, Count);

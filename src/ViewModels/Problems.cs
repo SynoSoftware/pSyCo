@@ -17,6 +17,9 @@ internal sealed class Problems
     // What each Skip gave up and Undo can bring back, the last Skip at the end.
     private readonly List<Problem[]> _skips = [];
     private readonly Dictionary<OperationActivity, Run> _runs = [];
+    // How many problems of _left each operation has, and how many of them Retry takes. A copy publishes problems ten times a
+    // second, and a page that counted them all then would keep the UI thread busy.
+    private readonly Dictionary<OperationActivity, (int All, int Retryable)> _counts = [];
     private long _order;
 
     internal Problems(Operations operations)
@@ -52,7 +55,7 @@ internal sealed class Problems
             return;
         foreach (var problem in taken)
         {
-            problem.Pressed = answer;
+            Press(problem, answer);
             if (answer == ProblemAnswer.Skip)
                 Settle(problem, isSkipped: true);
         }
@@ -66,9 +69,13 @@ internal sealed class Problems
     internal IEnumerable<Problem> Of(IReadOnlySet<OperationActivity> operations) =>
         _left.Values.Where(problem => operations.Contains(problem.Owner) || operations.Contains(problem.Origin));
 
+    /// <summary>Whether the operation, or a retry of it, has problems left, and whether Retry takes one of them.</summary>
+    internal (bool Any, bool CanRetry) Has(OperationActivity operation) =>
+        _counts.TryGetValue(operation, out var count) ? (count.All != 0, count.Retryable != 0) : default;
+
     /// <summary>Whether a skip of the problem can be taken back.</summary>
     internal static bool CanUndo(Problem problem) => problem.Owner is TransferActivity { CanRetry: true } ||
-        problem.Question is null && problem.Takes(ProblemAnswer.Skip);
+        problem.Question is null && problem.CanSkip;
 
     /// <summary>Brings skipped problems back. A new run asks a skipped question again, because the first run has already left
     /// the file out.</summary>
@@ -79,8 +86,8 @@ internal sealed class Problems
         foreach (var problem in back)
         {
             _settled.Remove(problem.Key);
-            _left.Add(problem.Key, problem);
-            problem.Pressed = problem.Question is null ? null : ProblemAnswer.Retry;
+            Put(problem);
+            Press(problem, problem.Question is null ? null : ProblemAnswer.Retry);
         }
         ForgetSkips(back.ToHashSet().Contains);
         Changed?.Invoke();
@@ -140,7 +147,7 @@ internal sealed class Problems
         {
             if (problem.Question is not null)
                 Settle(problem, isSkipped: true);
-            problem.Pressed = null;
+            Press(problem, null);
         }
         Changed?.Invoke();
     }
@@ -165,7 +172,8 @@ internal sealed class Problems
             if (!_left.TryGetValue(new(entry, run.First.Activity.Id), out var problem))
                 continue;
             // Unlock starts such a run too, and then nobody has pressed Retry.
-            problem.Pressed ??= ProblemAnswer.Retry;
+            if (problem.Pressed is null)
+                Press(problem, ProblemAnswer.Retry);
             run.TakenOver.Add(problem);
         }
         Read(run);
@@ -182,7 +190,7 @@ internal sealed class Problems
         else
             _runs.Remove(activity);
         foreach (var problem in _left.Values.Where(problem => ReferenceEquals(problem.Owner, activity) && problem.Pressed is null).ToArray())
-            _left.Remove(problem.Key);
+            Take(problem.Key);
         foreach (var key in _settled.Keys.Where(key => key.Origin == activity.Id).ToArray())
             _settled.Remove(key);
         ForgetSkips(problem => !_settled.ContainsKey(problem.Key));
@@ -206,6 +214,12 @@ internal sealed class Problems
             case nameof(OperationActivity.Turn):
                 AnnounceRemaining(run);
                 break;
+            case nameof(TransferActivity.CanRetry):
+                _counts.Clear();
+                foreach (var problem in _left.Values)
+                    Count(problem, 1);
+                Changed?.Invoke();
+                break;
             // The programs that use what is left were found, so Unlock can free it.
             case nameof(OperationActivity.InUse):
                 Changed?.Invoke();
@@ -228,7 +242,7 @@ internal sealed class Problems
                 // What failed before, the copy meets once more, and lists it again only when it still fails.
                 foreach (var key in _left.Values.Where(problem => ReferenceEquals(problem.Owner, transfer) && problem is { Failure: not null, Pressed: null })
                     .Select(static problem => problem.Key).ToArray())
-                    _left.Remove(key);
+                    Take(key);
                 run.FailuresRead = 0;
                 hasChanged = true;
             }
@@ -286,12 +300,11 @@ internal sealed class Problems
             var key = new ProblemKey(line.FullPath, run.First.Activity.Id, Problem.KeyLine(activity, line, index + 1));
             Add(run, new(activity, run.First.Activity, line, index + 1) { Order = OrderOf(key) });
         }
-        // The report of a Delete names all that it left, so it did the other entries that it took over.
-        if (activity is DeleteActivity { Report: { Stopped: false, Failure: null } })
-        {
-            foreach (var done in run.TakenOver.Where(IsLeft).ToArray())
-                Settle(done, isSkipped: false);
-        }
+        if (activity is not DeleteActivity { Report: { } report })
+            return;
+        var finished = report.Finished.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var done in run.TakenOver.Where(problem => IsLeft(problem) && finished.Contains(problem.Key.Source)).ToArray())
+            Settle(done, isSkipped: false);
     }
 
     private void Add(Run run, Problem problem)
@@ -312,7 +325,47 @@ internal sealed class Problems
         problem.HasFailedAgain = problem is { Question: null, Failure: null or { Kept: null } } &&
             Known(problem.Key) is { Question: null } before && !ReferenceEquals(before.Owner, problem.Owner);
         _settled.Remove(problem.Key);
-        _left[problem.Key] = problem;
+        Put(problem);
+    }
+
+    private void Put(Problem problem)
+    {
+        Take(problem.Key);
+        _left.Add(problem.Key, problem);
+        Count(problem, 1);
+    }
+
+    private void Take(ProblemKey key)
+    {
+        if (_left.Remove(key, out var problem))
+            Count(problem, -1);
+    }
+
+    private void Press(Problem problem, ProblemAnswer? answer)
+    {
+        var isLeft = IsLeft(problem);
+        if (isLeft)
+            Count(problem, -1);
+        problem.Pressed = answer;
+        if (isLeft)
+            Count(problem, 1);
+    }
+
+    private void Count(Problem problem, int step)
+    {
+        Add(problem.Owner);
+        if (!ReferenceEquals(problem.Owner, problem.Origin))
+            Add(problem.Origin);
+
+        void Add(OperationActivity operation)
+        {
+            var count = _counts.GetValueOrDefault(operation);
+            count = (count.All + step, problem.Takes(ProblemAnswer.Retry) ? count.Retryable + step : count.Retryable);
+            if (count.All == 0)
+                _counts.Remove(operation);
+            else
+                _counts[operation] = count;
+        }
     }
 
     private long OrderOf(ProblemKey key) => Known(key)?.Order ?? ++_order;
@@ -322,7 +375,7 @@ internal sealed class Problems
 
     private void Settle(Problem problem, bool isSkipped)
     {
-        _left.Remove(problem.Key);
+        Take(problem.Key);
         _settled[problem.Key] = new(problem, isSkipped);
     }
 
@@ -361,7 +414,7 @@ internal sealed class Problems
                 Settle(problem, isSkipped: true);
             else
                 problem.HasFailedAgain |= run.Activity.State != OperationState.Stopped;
-            problem.Pressed = null;
+            Press(problem, null);
         }
         run.TakenOver.Clear();
         run.Asked.Clear();

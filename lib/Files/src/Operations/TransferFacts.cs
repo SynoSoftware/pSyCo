@@ -90,6 +90,15 @@ public sealed class EntryCost
     /// <summary>The files at the destination that the rule leaves as they are.</summary>
     public ExistingCounts Keeps(ExistingFiles rule) => Count(rule, replaced: false);
 
+    /// <summary>The files that a Move leaves at the source, because something has their name.</summary>
+    public KnownAmount LeavesBehind(ExistingFiles rule)
+    {
+        var kept = Keeps(rule).All + KnownAmount.Exactly(Files.Blocked.Files);
+        // Under Skip the first entry of the name wins, and nothing says which files two folders of one name share.
+        return !IsNumbered || IsInOwnFolder || rule != ExistingFiles.Skip ? kept
+            : kept + (Entry.IsDirectory ? new KnownAmount(0, null) : KnownAmount.Exactly(1));
+    }
+
     /// <summary>What the drive loses: the bytes written less those of the files that they replace.</summary>
     public KnownAmount Uses(ExistingFiles rule)
     {
@@ -118,14 +127,18 @@ public sealed class EntryCost
 
     private ExistingCounts Count(ExistingFiles rule, bool replaced)
     {
-        var counts = ByClass(rule).Select(item =>
+        // A selection can hold a hundred thousand entries, and each change in the dialog counts them all.
+        var isChanged = rule == ExistingFiles.UpdateChanged;
+        return new(Known(Files.Older, rule == ExistingFiles.UpdateNewer || isChanged), Known(Files.Newer, isChanged), Known(Files.Same, false),
+            Known(Files.Resized, isChanged));
+
+        KnownAmount Known(ComparedFiles compared, bool isReplaced)
         {
-            if (item.IsReplaced != replaced)
+            if (isReplaced != replaced)
                 return KnownAmount.Exactly(0);
-            var files = KnownAmount.Signed(item.Files.Files);
-            return new KnownAmount(files, Files.IsComplete ? KnownAmount.Add(files, KnownAmount.Signed(Files.Unknown.Files)) : null);
-        }).ToArray();
-        return new(counts[0], counts[1], counts[2], counts[3]);
+            var files = KnownAmount.Signed(compared.Files);
+            return new(files, Files.IsComplete ? KnownAmount.Add(files, KnownAmount.Signed(Files.Unknown.Files)) : null);
+        }
     }
 
     private (bool IsReplaced, ComparedFiles Files)[] ByClass(ExistingFiles rule) =>

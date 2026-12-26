@@ -67,6 +67,9 @@ internal sealed class EntryPaths
             folder = Path.GetDirectoryName(folder);
     }
 
+    /// <summary>Every path that was given.</summary>
+    internal IEnumerable<string> All => _paths.Concat(_emptied);
+
     /// <returns>The path that names the entry itself, as it was given; null when none does.</returns>
     internal string? Named(string entry) => _paths.TryGetValue(entry, out var path) ? path : null;
 

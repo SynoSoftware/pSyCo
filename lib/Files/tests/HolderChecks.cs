@@ -13,6 +13,7 @@ internal static class HolderChecks
         {
             await CheckFolderOfProgramAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
             await CheckPartOfFolderAsync(root.CreateSubdirectory("part").FullName, deadline.Token);
+            await CheckSettledOneByOneAsync(root.CreateSubdirectory("single").FullName, deadline.Token);
             await CheckMoveAsync(root.CreateSubdirectory("move").FullName, deadline.Token);
             await CheckSavedOrdersAsync(root.FullName, deadline.Token);
         }
@@ -63,6 +64,38 @@ internal static class HolderChecks
 
             report = await operations.FinishDelete(report, report.Blocked, token).Completion.WaitAsync(token);
             Check(report is { Issues.Count: 0, Items: 1 } && !Directory.Exists(folder), "The Delete did not finish with the freed folder.");
+            await CheckFreedFileInHeldFolderAsync(root, token);
+        }
+        finally
+        {
+            program.Kill();
+            await program.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    // The folder above the freed file is still held, so its own failure must not say that the file is left.
+    private static async Task CheckFreedFileInHeldFolderAsync(string root, CancellationToken token)
+    {
+        var folder = Directory.CreateDirectory(Path.Join(root, "Held")).FullName;
+        var file = Path.Join(folder, "freed.txt");
+        File.WriteAllText(file, "freed");
+        var operations = new FileOperations();
+        using var program = Process.Start(new ProcessStartInfo("cmd.exe", "/d /q /k")
+        {
+            WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true
+        })!;
+        try
+        {
+            program.StandardInput.WriteLine("echo ready");
+            await program.StandardOutput.ReadLineAsync(token);
+            DeleteReport report;
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                report = await operations.StartDelete(root, [Entry("Held", FileAttributes.Directory)], token).Completion.WaitAsync(token);
+            Check(report.Blocked is [{ } blocked] && blocked.Path == file, "The Delete did not name only the file in use.");
+            report = await operations.FinishDelete(report, report.Blocked, token).Completion.WaitAsync(token);
+            Check(!File.Exists(file) && report is { Issues: [{ } left] } && left.Path == folder && report.Finished.SequenceEqual([file]),
+                "A freed file that is gone was listed as left, because its folder stayed.");
         }
         finally
         {
@@ -101,6 +134,48 @@ internal static class HolderChecks
         var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
         Check(reopened.Interrupted.Operations.IsEmpty, "The next session offered to delete the folder again after the Delete was finished.");
         await reopened.Operations.ShutdownAsync().WaitAsync(token);
+    }
+
+    /// <summary>A Delete that is finished file by file, or given up in part, is not offered again by the next session.</summary>
+    private static async Task CheckSettledOneByOneAsync(string root, CancellationToken token)
+    {
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        var folder = Directory.CreateDirectory(Path.Join(root, "Work")).FullName;
+        string[] files = [.. new[] { "a.txt", "b.txt", "c.txt" }.Select(name => Path.Join(folder, name))];
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        var held = files.Select(file =>
+        {
+            File.WriteAllText(file, "held");
+            return new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }).ToArray();
+        DeleteReport report, again;
+        try
+        {
+            report = await operations.StartDelete(root, [Entry("Work", FileAttributes.Directory)], token).Completion.WaitAsync(token);
+            again = await operations.FinishDelete(report, Only(files[0]), token).Completion.WaitAsync(token);
+        }
+        finally
+        {
+            foreach (var file in held)
+                file.Dispose();
+        }
+        Check(report.Blocked.Length == 3 && again is { Issues.Count: 1, Finished.Count: 0 }, "The Delete did not list the three files, or lost one that failed again.");
+
+        again = await operations.FinishDelete(again, again.Blocked, token).Completion.WaitAsync(token);
+        Check(again.Finished.SequenceEqual([files[0]], StringComparer.OrdinalIgnoreCase) && File.Exists(files[1]),
+            "The run for one file did not say that it is gone, or took another one.");
+        // The person deleted this one meanwhile.
+        File.Delete(files[1]);
+        again = await operations.FinishDelete(report, Only(files[1]), token).Completion.WaitAsync(token);
+        Check(again is { Issues.Count: 0, Finished.Count: 1 }, "A file that is gone already failed, or did not count as finished.");
+        operations.Release(report, [files[2]]);
+
+        await operations.ShutdownAsync().WaitAsync(token);
+        var reopened = await FileOperations.OpenAsync(records, cancellationToken: token);
+        Check(reopened.Interrupted.Operations.IsEmpty && File.Exists(files[2]), "The next session offered a Delete of which nothing is left, or a skipped file is gone.");
+        await reopened.Operations.ShutdownAsync().WaitAsync(token);
+
+        BlockedEntry[] Only(string file) => [report.Blocked.Single(blocked => blocked.Path.Equals(file, StringComparison.OrdinalIgnoreCase))];
     }
 
     private static async Task CheckMoveAsync(string root, CancellationToken token)

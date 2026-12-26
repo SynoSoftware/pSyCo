@@ -28,7 +28,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
     private readonly HashSet<ProblemReason> _openReasons = [];
     // Null until the person opens or closes a folder; until then the page opens what fits.
     private HashSet<string>? _openFolders;
-    private HashSet<(string, OperationId?)> _chosenFolders = [];
+    private HashSet<(string Path, ProblemKey? File)> _chosenFolders = [];
     private ProblemReason? _chosenReason;
     private HashSet<ProblemKey>? _narrowed;
     private ImmutableArray<Problem> _chosen = [];
@@ -222,15 +222,15 @@ public sealed class ProblemReview : INotifyPropertyChanged
 
         if (part.Problems.IsEmpty)
             return;
-        var rows = SelectRows(part.Problems, opensAll: false);
+        var rows = SelectRows(part.Problems, asFiles: false);
         ReadChosen();
         ReasonsChanged?.Invoke(rows);
     }
 
     /// <summary>Selects files on the reason tab. A reason whose files are all among them is selected as one row; of another
     /// reason, the files themselves.</summary>
-    /// <param name="opensAll">Opens also the reasons that are selected as one row.</param>
-    private List<ProblemRow> SelectRows(IEnumerable<Problem> chosen, bool opensAll)
+    /// <param name="asFiles">Selects the files of every reason, so a file that comes to the reason later is not chosen with them.</param>
+    private List<ProblemRow> SelectRows(IEnumerable<Problem> chosen, bool asFiles)
     {
         List<ProblemRow> rows = [];
         List<Problem> files = [];
@@ -239,15 +239,13 @@ public sealed class ProblemReview : INotifyPropertyChanged
         {
             var line = Lines[(int)group.Key];
             var own = group.ToArray();
-            var isWhole = own.Length == line.Files.Length;
-            if (opensAll || !isWhole)
-                SetExpanded(line, isExpanded: true);
-            if (isWhole)
+            if (!asFiles && own.Length == line.Files.Length)
             {
                 reasons.Add(line.Reason);
                 rows.Add(line);
                 continue;
             }
+            SetExpanded(line, isExpanded: true);
             files.AddRange(own);
             rows.AddRange(own);
         }
@@ -340,8 +338,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
     {
         if (ShowsFolders)
         {
-            // A folder's key has no operation; a file's has.
-            if (_chosenFolders.All(static key => key.Item2 is not null))
+            if (_chosenFolders.All(static key => key.File is not null))
                 return;
             _chosenFolders = [];
             _chosenReason = null;
@@ -468,7 +465,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
         if (_wanted is { } operation && !ShowsFolders)
         {
             wanted = SelectRows(snapshot.Found.Where(file => ReferenceEquals(file.Owner, operation) || ReferenceEquals(file.Origin, operation)),
-                opensAll: true);
+                asFiles: true);
             changed = true;
         }
         _wanted = null;
@@ -760,6 +757,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
     private readonly ProblemAnswer? _answer;
     private int _count;
     private bool _isChosen;
+    private bool _isInProgress;
 
     /// <param name="answer">Null for Undo.</param>
     internal ProblemCommand(ProblemAnswer? answer, Action run)
@@ -776,7 +774,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         not null when !_isChosen => Strings.Get("problems", "none_chosen_tip"),
         ProblemAnswer.Retry when _count == 0 => Strings.Get("problems", "retry_off_tip"),
         ProblemAnswer.KeepBoth or ProblemAnswer.Replace when _count == 0 => Strings.Get("problems", "existing_off_tip"),
-        ProblemAnswer.Skip when _count == 0 => Strings.Get("problems", "skip_off_tip"),
+        ProblemAnswer.Skip when _count == 0 => Strings.Get("problems", _isInProgress ? "skip_off_tip" : "skip_none_tip"),
         ProblemAnswer.Retry => Strings.FormatCount("problems", "retry_tip", _count),
         ProblemAnswer.KeepBoth => Strings.FormatCount("problems", "keep_both_tip", _count),
         ProblemAnswer.Replace => Strings.FormatCount("problems", "replace_tip", _count),
@@ -792,6 +790,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         var couldRun = _count != 0;
         _count = count;
         _isChosen = chosen.Count != 0;
+        _isInProgress = count == 0 && chosen.Any(static problem => problem.Pressed is not null);
         PropertyChanged?.Invoke(this, new(nameof(ToolTip)));
         if (couldRun != (count != 0))
             Command.Refresh();

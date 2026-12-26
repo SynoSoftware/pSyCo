@@ -101,18 +101,27 @@ static class TransferPlanChecks
             var third = await questions.Reader.ReadAsync(deadline.Token);
             plan.SetDestination(empty + Path.DirectorySeparatorChar);
             var fourth = await questions.Reader.ReadAsync(deadline.Token);
-            var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            plan.Changed += () =>
-            {
-                if (plan.WaitsFor == "Copy Fourth")
-                    answered.TrySetResult();
-            };
-            third.Answer.SetResult(new(await ReadAsync(third.Selection), "Copy Third"));
-            second.Answer.SetResult(new(await ReadAsync(second.Selection), "Copy Second"));
+            var shown = Channel.CreateUnbounded<string>();
+            plan.Changed += () => shown.Writer.TryWrite(plan.WaitsFor);
+            var (lateThird, lateSecond) = (await ReadAsync(third.Selection), await ReadAsync(second.Selection));
             fourth.Answer.SetResult(new(await ReadAsync(fourth.Selection), "Copy Fourth"));
-            await answered.Task.WaitAsync(deadline.Token);
+            Check(await shown.Reader.ReadAsync(deadline.Token) == "Copy Fourth", "The answer for the present destination was not shown.");
+            // An answer for an older destination must change nothing, also when it is the last one that comes.
+            third.Answer.SetResult(new(lateThird, "Copy Third"));
+            second.Answer.SetResult(new(lateSecond, "Copy Second"));
+            using (var late = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            {
+                try
+                {
+                    await shown.Reader.ReadAsync(late.Token);
+                    throw new InvalidOperationException("An answer for an older destination was shown.");
+                }
+                catch (OperationCanceledException) when (late.IsCancellationRequested)
+                {
+                }
+            }
             Check(plan.Rows[1].CanGo && plan.Rows[1].IsWanted && !plan.Rows[2].IsWanted && plan.Title == "Copy 2 of 3 items" &&
-                  plan.WaitsFor == "Copy Fourth", "An answer for an older destination was shown, or an entry that fits again stayed out.");
+                  plan.WaitsFor == "Copy Fourth", "An entry that fits again stayed out.");
 
             plan.SetRule(ExistingFiles.Skip);
             var chosen = (TransferOptions.Items)plan.ToOptions();

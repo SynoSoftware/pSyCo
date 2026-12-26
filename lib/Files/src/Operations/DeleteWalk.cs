@@ -20,6 +20,12 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
     /// <summary>The recovery record that this run left for what it did not finish.</summary>
     internal Guid? RecoveryId { get; init; }
 
+    /// <summary>What still needs the record; null when there is none, and after a run that ended early, which Continue finishes.</summary>
+    internal DeleteLeftovers? Leftovers { get; init; }
+
+    /// <summary>The entries of an earlier Delete that are gone after this run; empty for the first run of a Delete.</summary>
+    public IReadOnlyList<string> Finished { get; internal init; } = [];
+
     /// <summary>The entries that a program using them can have kept, for <see cref="FileOperations.FinishDelete"/>.</summary>
     public ImmutableArray<BlockedEntry> Blocked { get; private init; } = [];
 
@@ -33,6 +39,8 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
         return this with
         {
             Sources = sources,
+            Leftovers = Leftovers ?? (RecoveryId is { } record && !Stopped && Failure is null
+                ? new(record, Issues.Where(static issue => issue.Outcome is not DeleteOutcome.KeptForTransfer).Select(static issue => issue.Path)) : null),
             Blocked = [.. Issues.Select(issue => issue.Outcome is DeleteOutcome.Failed failed && IsBelowSource(issue.Path) &&
                 BlockedEntry.From(issue.Path, issue.Path, failed.WindowsError) is { } blocked
                     ? blocked with { IsEmptied = issue.IsEmptied } : (BlockedEntry?)null).OfType<BlockedEntry>()]
@@ -292,6 +300,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
     {
         private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(walk._workers);
         private readonly ConcurrentQueue<DeleteIssue> _issues = new();
+        private readonly ConcurrentQueue<string> _finished = new();
         private readonly ConcurrentQueue<HeldFile> _held = new();
         private long _heldAt;
         private int _outstanding;
@@ -340,7 +349,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
         {
             _fault?.Throw();
             var counts = progress.ReadProgress().Progress;
-            return new DeleteReport(counts.Items, counts.Bytes, stop.IsCancellationRequested, _issues.ToArray());
+            return new DeleteReport(counts.Items, counts.Bytes, stop.IsCancellationRequested, _issues.ToArray()) { Finished = _finished.ToArray() };
         }
 
         private async ValueTask ProcessAsync(Job first, Stack<IEnumerator<Job>> frames)
@@ -542,7 +551,10 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                     if (busy is not null)
                         SetAside(folder, busy, file);
                     else if (outcome is DeleteOutcome.Accepted)
+                    {
                         deleted = deleted.Add(file);
+                        Finish(folder, file);
+                    }
                     else
                         Record(outcome, folder, file);
                 }
@@ -640,7 +652,8 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
             if (opened is EntryOpen.Failed failure)
             {
                 tree.Root?.Dispose();
-                if (failure.WindowsError != FileNotFound || tree.Root is not { } root || !walk._continues && !root.AcceptAbsent)
+                if (failure.WindowsError != FileNotFound || tree.Root is not { } root ||
+                    !walk._continues && walk.Unfinished is null && !root.AcceptAbsent)
                     Record(new DeleteOutcome.Failed(failure.WindowsError), tree.Parent, row);
                 return null;
             }
@@ -819,16 +832,33 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
             if (result is DeleteOutcome.Accepted)
             {
                 Publish(default(DeleteProgress).Add(row));
+                Finish(parent, row);
                 return;
             }
 
             if (parent is not null)
                 parent.Keep = true;
+            _issues.Enqueue(new DeleteIssue(PathOf(parent, row), result) { IsEmptied = isEmptied });
+        }
+
+        // Only a run that finishes an earlier Delete says which of its entries are gone, because that run has few of them.
+        private void Finish(Folder? parent, FolderEntry row)
+        {
+            if (walk.Unfinished is not { } unfinished)
+                return;
+            var entry = PathOf(parent, row);
+            var path = Path.Join(unfinished.Folder, entry);
+            if (unfinished.Entries.Named(path) is not null || unfinished.Entries.IsEmptied(path))
+                _finished.Enqueue(entry);
+        }
+
+        private static string PathOf(Folder? parent, FolderEntry row)
+        {
             var names = new Stack<string>();
             names.Push(row.Name);
             for (var folder = parent; folder is not null; folder = folder.Parent)
                 names.Push(folder.Row.Name);
-            _issues.Enqueue(new DeleteIssue(string.Join(Path.DirectorySeparatorChar, names), result) { IsEmptied = isEmptied });
+            return string.Join(Path.DirectorySeparatorChar, names);
         }
 
         private void Publish(DeleteProgress deleted)

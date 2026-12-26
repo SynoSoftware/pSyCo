@@ -10,8 +10,32 @@ internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, Rev
     /// <summary>The only entries to delete below the selected ones, when this run finishes an earlier Delete.</summary>
     internal EntryPaths? Unfinished { get; init; }
 
-    /// <summary>The recovery record of an earlier run, when this one takes over everything it left.</summary>
-    internal Guid? EarlierRecord { get; init; }
+    /// <summary>What the first run of the Delete left, when it has a recovery record.</summary>
+    internal DeleteLeftovers? Leftovers { get; init; }
+}
+
+/// <summary>What a Delete with a recovery record left. The later runs of the Delete and the skips of the person share it, and the
+/// record is needed until nothing is left.</summary>
+internal sealed class DeleteLeftovers(Guid record, IEnumerable<string> entries)
+{
+    private readonly Lock _gate = new();
+    private readonly HashSet<string> _entries = new(entries, StringComparer.OrdinalIgnoreCase);
+
+    internal Guid Record => record;
+
+    /// <param name="settled">Entries that are deleted now, or that the person gave up.</param>
+    /// <param name="left">What a later run could not do. A folder above entries that are still left adds nothing to them.</param>
+    /// <returns>Whether nothing is left, so the record is not needed any more.</returns>
+    internal bool Settle(IEnumerable<string> settled, IEnumerable<string> left)
+    {
+        lock (_gate)
+        {
+            _entries.ExceptWith(settled);
+            var still = new EntryPaths(_entries);
+            _entries.UnionWith(left.Where(path => !still.IsAbove(path)));
+            return _entries.Count == 0;
+        }
+    }
 }
 
 /// <summary>Schedules a captured selection of one or more folders for permanent Delete.</summary>
@@ -56,7 +80,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 opened.Add(folder);
             }
             if (cancellationToken.IsCancellationRequested || prepared.Count == 0)
-                return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly());
+                return Settle(new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly()));
 
             // A finishing run has no record of its own, because a record names whole selected entries. The earlier run's
             // record says what is left until this run has finished it.
@@ -69,20 +93,13 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 HeldChildren = review?.SaveChildren(prepared[0].Roots, cancellationToken)
             }, cancellationToken);
             record?.ObserveRecord(operation.SetRecoveryRecord);
-            if (selection.EarlierRecord.HasValue)
+            if (selection.Leftovers is not null)
                 operation.SetRecoveryRecord(true);
             var report = await RunAsync(prepared, review, restored: null, selection.Unfinished, continues: false, operation, record,
                 cancellationToken).ConfigureAwait(false);
             report = WithIssues(report, issues);
             report = record?.Finish(report) ?? report;
-            if (selection.EarlierRecord is { } earlier)
-            {
-                if (report is { Stopped: false, Failure: null, Issues.Count: 0 })
-                    recovery?.Supersede(earlier);
-                else
-                    report = report with { RecoveryId = earlier };
-            }
-            return report.From(opened.ToImmutable());
+            return Settle(report).From(opened.ToImmutable());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -92,6 +109,31 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         {
             foreach (var folder in prepared)
                 folder.Dispose();
+        }
+
+        // Says which entries of the earlier Delete are gone, and retires its record once nothing is left.
+        DeleteReport Settle(DeleteReport report)
+        {
+            if (selection.Unfinished is not { } wanted)
+                return report;
+            string[] left = [.. report.Issues.Select(static issue => issue.Path)];
+            var settled = report.Finished;
+            // The walk names what it deleted. One that reached the end has also met every entry that was gone already.
+            if (report is { Stopped: false, Failure: null })
+            {
+                var paths = new EntryPaths(left);
+                var deleted = settled.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                settled = [.. wanted.All.Where(entry => deleted.Contains(entry) || !paths.Covers(entry))];
+                // What is left in a folder takes the folder's place in the list, but the folder is not gone.
+                report = report with { Finished = [.. settled.Where(entry => deleted.Contains(entry) || !paths.IsAbove(entry))] };
+            }
+            if (selection.Leftovers is not { } leftovers)
+                return report;
+            // A stopped run can have left an emptied folder that no list names.
+            if (!leftovers.Settle(settled, left) || report.Stopped)
+                return report with { RecoveryId = leftovers.Record, Leftovers = leftovers };
+            recovery?.Supersede(leftovers.Record);
+            return report;
         }
 
         PreparedFolder? Prepare(SourceFolder source)
@@ -148,7 +190,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                     {
                         // A folder's identity protects everything inside it. A file goes by its name, without a look at it first.
                         if (row.IsDirectory)
-                            Capture(parent, row, path, roots, issues);
+                            Capture(parent, row, path, roots, issues, acceptsAbsent: selection.Unfinished is not null);
                         else if (WindowsPath.IsLeaf(row.Name))
                             roots.Add(new DeleteRoot(row));
                         else
@@ -384,25 +426,33 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 {
                     var removed = await Walk(only).RemoveAsync(only.Parent.Handle,
                         restored ?? review?.Bind(only.Roots, stop) ?? new DeleteWork(only.Roots), operation, stop).ConfigureAwait(false);
-                    return removed with { Issues = [.. IssuesOf(only, removed)] };
+                    return removed with { Issues = [.. IssuesOf(only, removed)], Finished = [.. FinishedBy(only, removed)] };
                 }
 
                 List<DeleteIssue> issues = [];
+                List<string> finished = [];
                 var stopped = false;
                 foreach (var folder in folders)
                 {
                     var report = await Walk(folder).RemoveAsync(folder.Parent.Handle, new DeleteWork(folder.Roots), operation, stop)
                         .ConfigureAwait(false);
                     issues.AddRange(IssuesOf(folder, report));
+                    finished.AddRange(FinishedBy(folder, report));
                     stopped = report.Stopped;
                     if (stopped)
                         break;
                 }
                 var counts = operation.ReadProgress().Progress;
-                return new DeleteReport(counts.Items, counts.Bytes, stopped || stop.IsCancellationRequested, issues.AsReadOnly());
+                return new DeleteReport(counts.Items, counts.Bytes, stopped || stop.IsCancellationRequested, issues.AsReadOnly())
+                {
+                    Finished = finished
+                };
 
                 static IEnumerable<DeleteIssue> IssuesOf(PreparedFolder folder, DeleteReport report) =>
                     report.Issues.Select(issue => issue with { Path = Path.Join(folder.Parent.Path, issue.Path) });
+
+                static IEnumerable<string> FinishedBy(PreparedFolder folder, DeleteReport report) =>
+                    report.Finished.Select(entry => Path.Join(folder.Parent.Path, entry));
 
                 DeleteWalk Walk(PreparedFolder folder) => new(workers, work, folder.Volume.VolumeGuid, continues)
                 {
@@ -440,11 +490,15 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         }
     }
 
-    private static void Capture(EntryHandle parent, FolderEntry row, string path, List<DeleteRoot> roots, List<DeleteIssue> issues)
+    /// <param name="acceptsAbsent">A folder that is gone is done.</param>
+    private static void Capture(EntryHandle parent, FolderEntry row, string path, List<DeleteRoot> roots, List<DeleteIssue> issues, bool acceptsAbsent)
     {
+        const int fileNotFound = 2;
         var child = parent.OpenChild(row.Name, EntryAccess.Inspect);
         if (child is EntryOpen.Failed unavailable)
         {
+            if (acceptsAbsent && unavailable.WindowsError == fileNotFound)
+                return;
             issues.Add(new DeleteIssue(path, new DeleteOutcome.Failed(unavailable.WindowsError)));
             return;
         }

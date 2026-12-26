@@ -12,6 +12,9 @@ internal sealed record TransferCost(ExistingFiles Rule, ExistingCounts Replaced,
     /// <summary>Null when it is not known.</summary>
     internal TransferDrive? Drive { get; init; }
 
+    /// <summary>The files that a Move leaves at the source.</summary>
+    internal KnownAmount LeftBehind { get; init; }
+
     /// <summary>A copy gets a number also where the destination does not have its name yet.</summary>
     internal bool GivesNumbers { get; init; }
 
@@ -19,7 +22,8 @@ internal sealed record TransferCost(ExistingFiles Rule, ExistingCounts Replaced,
         new(rule, ExistingCounts.Sum(entries.Select(entry => entry.Replaces(rule))), ExistingCounts.Sum(entries.Select(entry => entry.Keeps(rule))),
             entries.Aggregate(new KnownAmount(0, 0), (sum, entry) => sum + entry.Uses(rule)))
         {
-            Drive = drive, GivesNumbers = rule != ExistingFiles.Skip && entries.Any(static entry => entry.IsNumbered)
+            Drive = drive, LeftBehind = entries.Aggregate(new KnownAmount(0, 0), (sum, entry) => sum + entry.LeavesBehind(rule)),
+            GivesNumbers = rule != ExistingFiles.Skip && entries.Any(static entry => entry.IsNumbered)
         };
 }
 
@@ -76,8 +80,8 @@ internal static class TransferText
     {
         if (cost is null)
             return OperationText.None;
-        var kept = cost.Kept.All;
-        if (cost.Rule == ExistingFiles.KeepBoth || kept.Exact == 0)
+        var kept = cost.LeftBehind;
+        if (kept.Exact == 0)
             return Strings.Get("transfer", "nothing");
         if (cost.Rule == ExistingFiles.Ask)
             return Strings.Get("transfer", "depends");
@@ -144,7 +148,11 @@ internal static class TransferText
                     parts.Add(Strings.FormatCount("transfer", "resized_files", files.Resized.Least));
                 if (parts.Count == 0 && files.Same.Least != 0)
                     parts.Add(Strings.FormatCount("transfer", "same_files", files.Same.Least));
-                return parts.Aggregate(Strings.Get("transfer", "folder_there"), And);
+                var isKnown = files.All.Exact is not null;
+                return parts.Count == 0
+                    ? isKnown ? Strings.Get("transfer", "folder_there") : Strings.Get("transfer", "folder_unknown")
+                    : isKnown ? And(Strings.Get("transfer", "folder_there"), parts.Aggregate(And))
+                    : Strings.Format("transfer", "folder_at_least", parts.Aggregate(And));
             default:
                 return Strings.Get("transfer", "unknown");
         }

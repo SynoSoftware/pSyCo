@@ -16,6 +16,7 @@ internal static class TransferFactsChecks
             await CheckSelectedFilesAsync(root, deadline.Token);
             await CheckDestinationsAsync(root, deadline.Token);
             await CheckClaimedRoomAsync(root, deadline.Token);
+            await CheckReplacedMoveAsync(root, deadline.Token);
         }
         finally
         {
@@ -160,6 +161,49 @@ internal static class TransferFactsChecks
         await asking.StopAsync();
         Check(facts.Drive is { Free: { } now, Room: { } left } && now - left == 1000 && replacing.Drive is { } whole && whole.Room == whole.Free,
             "The room is not less by exactly what a copy still has to write, or the copy that is replaced still holds its own.");
+    }
+
+    // The changed Move stays on one drive, so it ends without a place in the queue. The old one must not run after it.
+    private static async Task CheckReplacedMoveAsync(DirectoryInfo root, CancellationToken token)
+    {
+        var from = root.CreateSubdirectory("edited").FullName;
+        var first = root.CreateSubdirectory("first choice").FullName;
+        var second = root.CreateSubdirectory("second choice").FullName;
+        Write(from, "a.bin", 1000, DateTime.UtcNow);
+        using var handle = EntryHandle.OpenParent(from) is EntryOpen.Opened opened ? opened.Entry : throw new InvalidOperationException("Missing fixture folder.");
+        var volume = OperationVolume.Read(handle) ?? throw new InvalidOperationException("Missing fixture volume.");
+        var queue = new OperationQueue();
+        var occupying = queue.Enqueue(OperationLane.Transfers, volume.Devices);
+        var operations = new FileOperations(queue, deleteWorkers: 1);
+        var selection = new TransferSelection(from, first, Rows(from), ExistingFiles.UpdateNewer);
+        var copy = operations.StartCopy(selection, token);
+        while (queue.Snapshot() is var snapshot && !snapshot.Turns.Any(turn => turn.Turn == copy.Id))
+            await queue.WaitForChangeAsync(snapshot.Sequence, token);
+
+        var refused = operations.Replace(copy.Id, selection with { Destination = new TransferDestination.Folder(Path.Join(from, "a.bin")) },
+            FileOperationKind.Copy, token) ?? throw new InvalidOperationException("A waiting copy could not be replaced.");
+        Check((await refused.Completion.WaitAsync(token)).PreparationFailure is not null, "A copy into a file was not refused.");
+        TransferRun? changed;
+        while ((changed = operations.Replace(copy.Id, selection with { Destination = new TransferDestination.Folder(second) }, FileOperationKind.Move, token)) is null)
+            await Task.Delay(10, token);
+        Check((await changed.Completion.WaitAsync(token)).Counts.Completed == 1 && (await copy.Completion.WaitAsync(token)).Stopped &&
+              System.IO.File.Exists(Path.Join(second, "a.bin")) && !Directory.EnumerateFileSystemEntries(first).Any(),
+            "The Move that replaced a waiting copy did not run alone.");
+        Check(operations.Replace(copy.Id, selection, FileOperationKind.Copy, token) is null, "A copy that ended was replaced.");
+
+        // The Move needs no place in the queue, but it stays paused as the copy was.
+        selection = new(second, first, Rows(second), ExistingFiles.UpdateNewer);
+        copy = operations.StartCopy(selection, token);
+        while (queue.Snapshot() is var waiting && !waiting.Turns.Any(turn => turn.Turn == copy.Id))
+            await queue.WaitForChangeAsync(waiting.Sequence, token);
+        Check(queue.SetPaused(copy.Id, true), "Could not pause a waiting copy.");
+        changed = operations.Replace(copy.Id, selection with { Destination = new TransferDestination.Folder(from) }, FileOperationKind.Move, token)
+            ?? throw new InvalidOperationException("A paused copy could not be replaced.");
+        await copy.Completion.WaitAsync(token);
+        Check(queue.Snapshot().Turns.Any(turn => turn.Turn == changed.Id && turn.IsPaused) && System.IO.File.Exists(Path.Join(second, "a.bin")),
+            "A paused copy that became a Move started by itself.");
+        await changed.StopAsync();
+        queue.CompleteWork(occupying);
     }
 
     private static Task<TransferFacts> ReadAsync(string from, TransferDestination to, CancellationToken token, ImmutableArray<FolderEntry> rows) =>

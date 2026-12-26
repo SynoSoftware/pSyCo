@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using Syno.Files;
@@ -229,6 +230,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Notify(nameof(TransfersLabel));
         Notify(nameof(DeletesLabel));
         ReadSelected();
+        RefreshCommands();
     }
 
     /// <summary>
@@ -618,11 +620,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private void RefreshCommands()
     {
         _hasProblems = _canRetry = false;
-        foreach (var problem in SelectedProblems())
+        foreach (var row in Selected())
         {
-            _hasProblems = true;
-            if (_canRetry = problem.Takes(ProblemAnswer.Retry))
-                break;
+            var (any, canRetry) = _problems.Has(row.Activity);
+            _hasProblems |= any;
+            _canRetry |= canRetry;
         }
         var act = Pause.CanExecute(null) ? PauseAct.Pause
             : Selected().Any(static row => row.Activity.Turn is { IsPaused: true }) ? PauseAct.Resume
@@ -639,8 +641,26 @@ public sealed class OperationLanes : INotifyPropertyChanged
             StopDismisses = dismisses;
             Notify(nameof(StopDismisses));
         }
+        RunNowTip = Strings.Get("operations", RunNow.CanExecute(null) ? "run_now_tip" : "run_now_off_tip");
+        EditTip = Strings.Get("operations", Edit.CanExecute(null) ? "edit_tip" : "edit_off_tip");
+        RetryTip = Strings.Get("operations", Retry.CanExecute(null) ? "retry_tip" : "retry_off_tip");
+        ClearTip = Strings.Get("operations", Clear.CanExecute(null) ? "clear_tip" : "clear_off_tip");
         foreach (var command in _commands)
             command.Refresh();
+    }
+
+    /// <summary>What a button of the title line does, or while it is off, why.</summary>
+    public string RunNowTip { get; private set => SetTip(ref field, value); } = string.Empty;
+    public string EditTip { get; private set => SetTip(ref field, value); } = string.Empty;
+    public string RetryTip { get; private set => SetTip(ref field, value); } = string.Empty;
+    public string ClearTip { get; private set => SetTip(ref field, value); } = string.Empty;
+
+    private void SetTip(ref string field, string value, [CallerMemberName] string property = "")
+    {
+        if (field == value)
+            return;
+        field = value;
+        Notify(property);
     }
 
     // The selected operations of this run; an interrupted row has no activity.
@@ -699,9 +719,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // so the page asks first when there is one.
     private async Task ClearAsync(IReadOnlyList<OperationRow> ended)
     {
-        var files = 0;
-        foreach (var row in ended)
-            files += row.Activity.ReportLines.Count;
+        var cleared = ended.Select(static row => row.Activity).ToHashSet();
+        var files = _problems.Left.Count(problem => cleared.Contains(problem.Owner));
         if (files != 0 && !await _ask(new LaneQuestion.Clear(files)))
             return;
         // An operation that another Clear took while the question stood is not in the list any more.
@@ -1625,7 +1644,10 @@ internal static class OperationText
         if (activity.Earlier is not null && activity.State is OperationState.Finished or OperationState.Issues)
         {
             var text = Strings.Format("operations", "count_done", done);
-            return failed == 0 ? text : Join(text, Strings.Format("problems", "failed_again_count", failed));
+            if (failed != 0)
+                text = Join(text, Strings.Format("problems", "failed_again_count", failed));
+            return activity is TransferActivity { Report.Counts.Skipped: var skipped and not 0 }
+                ? Join(text, Strings.Format("operations", "count_kept", skipped)) : text;
         }
         if (failed != 0)
             counts = Strings.Format("operations", "count_failed", failed);
@@ -1848,8 +1870,7 @@ internal static class OperationText
                 {
                     if (NeedsAttention(item))
                     {
-                        lines.Add(new(item.Source, Problem.ReasonOf(TransferFailure.ReasonOf(item)),
-                            () => Reason(item)));
+                        lines.Add(new(item.Source, CauseOf(item), () => Reason(item)));
                     }
                 }
                 if (report.Mirror is { } mirror)
@@ -1869,6 +1890,9 @@ internal static class OperationText
 
     /// <param name="code">A Windows error code or an HRESULT.</param>
     private static ProblemReason CauseOf(int code) => Problem.ReasonOf(TransferFailure.ReasonOf(code));
+
+    private static ProblemReason CauseOf(TransferItem item) => item is TransferItem.Conflict or TransferItem.Edit { Outcome: EntryEditOutcome.NameInUse }
+        ? ProblemReason.Exists : Problem.ReasonOf(TransferFailure.ReasonOf(item));
 
     private static ProblemReason CauseOf(EntryEditOutcome outcome) => outcome is EntryEditOutcome.NameInUse
         ? ProblemReason.Exists : Problem.ReasonOf(TransferFailure.ReasonOf(outcome));

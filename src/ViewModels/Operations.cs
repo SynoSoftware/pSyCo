@@ -1036,7 +1036,13 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
 
     /// <param name="sources">The folders of the entries; Sync and Mirror use the prompt's one folder.</param>
     private static TransferActivity StartTransfer(FileOperations session, TransferPrompt prompt,
-        ImmutableArray<SourceFolder> sources, TransferChoice choice, CancellationToken token)
+        ImmutableArray<SourceFolder> sources, TransferChoice choice, CancellationToken token) =>
+        StartTransfer(session, prompt, sources, choice, replaces: null, token)!;
+
+    /// <param name="replaces">The Copy or Move that has not started and whose place the new one takes.</param>
+    /// <returns>Null when the one to replace has started or ended.</returns>
+    private static TransferActivity? StartTransfer(FileOperations session, TransferPrompt prompt,
+        ImmutableArray<SourceFolder> sources, TransferChoice choice, OperationId? replaces, CancellationToken token)
     {
         var destination = choice.Destination;
         if (choice.Options is TransferOptions.Items items)
@@ -1048,9 +1054,10 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 Verify = items.Verify,
                 Claim = items.Claim
             };
-            var operation = prompt.Kind == FileOperationKind.Copy
-                ? session.StartCopy(transfer, token)
-                : session.StartMove(transfer, token);
+            var operation = replaces is { } earlier ? session.Replace(earlier, transfer, prompt.Kind, token)
+                : prompt.Kind == FileOperationKind.Copy ? session.StartCopy(transfer, token) : session.StartMove(transfer, token);
+            if (operation is null)
+                return null;
             return new TransferActivity(operation, prompt.Kind, destination)
             {
                 Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),

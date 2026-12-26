@@ -17,9 +17,8 @@ internal sealed partial class Operations
             activity.Terms?.Asked is not var (question, answer))
             return;
 
-        TransferActivity changed;
-        FileOperations session;
-        bool wasPaused, runsNow;
+        TransferActivity? changed;
+        bool runsNow;
         _confirming = true;
         try
         {
@@ -32,18 +31,16 @@ internal sealed partial class Operations
                 return;
             }
 
-            session = (await RestoreSessionAsync()).Operations;
-            wasPaused = activity.Turn is { IsPaused: true };
+            var session = (await RestoreSessionAsync()).Operations;
             runsNow = options.RunNow;
-            // Paused, the old operation cannot start while the engine prepares the new one.
-            if (!await Task.Run(() => Hold(session, activity.Id), token))
+            var choice = new TransferChoice(options, accepted.Destination);
+            var sources = choice.SourcesOf(prompt);
+            changed = await Task.Run(() => StartTransfer(session, prompt, sources, choice, activity.Id, token), token);
+            if (changed is null)
             {
                 await showFailure(Strings.Get("transfer", "edit_started"));
                 return;
             }
-            var choice = new TransferChoice(options, accepted.Destination);
-            var sources = choice.SourcesOf(prompt);
-            changed = await Task.Run(() => StartTransfer(session, prompt, sources, choice, token), token);
             _ = Work.ObserveAsync(ObserveAsync(changed, session, [.. sources.Select(static source => source.Folder)], token));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -52,7 +49,7 @@ internal sealed partial class Operations
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            // The recovery folder is read before the old operation is paused, so that one goes on as it was.
+            // The recovery folder is read before the old operation is held, so that one goes on as it was.
             if (!token.IsCancellationRequested)
                 await showFailure(Strings.Get("operations", "recovery_folder_failed"));
             return;
@@ -64,76 +61,28 @@ internal sealed partial class Operations
 
         try
         {
-            await ReplaceAsync(session, activity, changed, wasPaused, token);
+            // The engine ends the old operation once the new one has its place, or has done its work without one. It lets the
+            // old one go on when the new one ended before that; the row of the new one then says why.
+            await WaitAsync(() => activity.HasEnded || changed is { HasEnded: true } and not { CanRetry: true, Report.PreparationFailure: null },
+                token, activity, changed);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return;
         }
+        if (activity.HasEnded)
+            Clear(activity);
         if (runsNow)
             await RunFirstAsync(changed);
     }
 
-    /// <summary>Gives the changed operation the place of the old one, which is paused and never ran, and removes the old one.</summary>
-    private async Task ReplaceAsync(FileOperations session, TransferActivity old, TransferActivity changed, bool wasPaused, CancellationToken token)
-    {
-        await WaitAsync(changed, () => changed.Turn is not null || changed.HasEnded, token);
-        // One that ended without a turn was refused; its row says why, and the old operation goes on.
-        if (changed.Turn is null)
-        {
-            if (!wasPaused)
-                await SetPausedAsync(old.Id, paused: false);
-            return;
-        }
-        if (!await Task.Run(() => TakePlace(session, changed.Id, old.Id), token))
-        {
-            await RemoveAsync(changed, token);
-            await showFailure(Strings.Get("transfer", "edit_started"));
-            return;
-        }
-        await RemoveAsync(old, token);
-        if (!wasPaused)
-            await SetPausedAsync(changed.Id, paused: false);
-    }
-
-    /// <summary>Pauses an operation that has not started.</summary>
-    /// <returns>False when it has started or ended; it then goes on as it was.</returns>
-    private static bool Hold(FileOperations session, OperationId operation)
-    {
-        var isPausedHere = session.SetPaused(operation, paused: true);
-        if (session.ReadQueue().Turns.Any(turn => turn.Id == operation && turn is { Mode: TurnMode.Waiting, IsPaused: true }))
-            return true;
-        if (isPausedHere)
-            session.SetPaused(operation, paused: false);
-        return false;
-    }
-
-    /// <summary>Puts the changed operation before the old one and pauses it, so the two never work at the same time.</summary>
-    /// <returns>False when the person resumed the old one meanwhile and it has started.</returns>
-    private static bool TakePlace(FileOperations session, OperationId changed, OperationId old)
-    {
-        if (!Hold(session, old) && session.ReadQueue().Turns.Any(turn => turn.Id == old && turn.CanOrder))
-            return false;
-        // Paused first: an operation that moves ahead would otherwise make a running one behind it yield.
-        session.SetPaused(changed, paused: true);
-        session.MoveBefore(changed, old);
-        return true;
-    }
-
-    private async Task RemoveAsync(TransferActivity activity, CancellationToken token)
-    {
-        await activity.StopAsync();
-        await WaitAsync(activity, () => activity.HasEnded, token);
-        Clear(activity);
-    }
-
-    /// <summary>Puts a new operation before the others in its queue as soon as it has a place there.</summary>
+    /// <summary>Puts an operation before the others in its queue as soon as it has a place there, and resumes it.</summary>
     private async Task RunFirstAsync(OperationActivity activity)
     {
         var token = _closing.Token;
         try
         {
-            await WaitAsync(activity, () => activity.Turn is not null || activity.HasEnded, token);
+            await WaitAsync(() => activity.Turn is not null || activity.HasEnded, token, activity);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -144,14 +93,16 @@ internal sealed partial class Operations
         await RequestQueueAsync(session =>
         {
             var first = session.ReadQueue().Turns.FirstOrDefault(turn => turn.Lane == own.Lane && turn.CanOrder);
-            return Task.FromResult(session.MoveBefore(own.Id, first.Id));
+            var isResumed = session.SetPaused(own.Id, paused: false);
+            return Task.FromResult(session.MoveBefore(own.Id, first.Id) || isResumed);
         });
     }
 
-    private static async Task WaitAsync(OperationActivity activity, Func<bool> isReached, CancellationToken token)
+    private static async Task WaitAsync(Func<bool> isReached, CancellationToken token, params OperationActivity[] activities)
     {
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        activity.PropertyChanged += OnChanged;
+        foreach (var activity in activities)
+            activity.PropertyChanged += OnChanged;
         try
         {
             Look();
@@ -159,7 +110,8 @@ internal sealed partial class Operations
         }
         finally
         {
-            activity.PropertyChanged -= OnChanged;
+            foreach (var activity in activities)
+                activity.PropertyChanged -= OnChanged;
         }
 
         void OnChanged(object? sender, PropertyChangedEventArgs change) => Look();
@@ -185,6 +137,7 @@ internal sealed partial class Operations
     {
         var session = (await RestoreSessionAsync().WaitAsync(token)).Operations;
         var facts = await Task.Run(() => session.ReadTransferFactsAsync(selection, kind, token, edited?.Id), token);
-        return new(facts, facts.WaitsFor is { } id && _active.TryGetValue(id, out var other) ? OperationText.Title(other) : null);
+        return new(facts, facts.WaitsFor is not { } id ? null
+            : _active.TryGetValue(id, out var other) ? OperationText.Title(other) : Strings.Get("transfer", "another_operation"));
     }
 }

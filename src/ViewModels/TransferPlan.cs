@@ -246,8 +246,12 @@ internal sealed class TransferPlan
 
     internal void SetRule(ExistingFiles rule)
     {
+        // Under Keep both the files get names that are not known yet, so the transfer can wait for another operation.
+        var asks = (Rule == ExistingFiles.KeepBoth) != (rule == ExistingFiles.KeepBoth);
         Rule = rule;
         Price();
+        if (asks)
+            Ask();
     }
 
     internal void SetMethod(TransferMethod method)
@@ -327,6 +331,12 @@ internal sealed class TransferPlan
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // The operation itself meets the same failure and reports it.
+        }
+        catch
+        {
+            if (_question == question)
+                _question = null;
+            throw;
         }
         if (_question != question)
             return;

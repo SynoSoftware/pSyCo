@@ -701,7 +701,7 @@ static async Task CheckOperationQueuePresentationAsync()
         await WaitForQueueAsync(queue => queue.Turns is [{ Mode: TurnMode.SetAside, CanOrder: true }]);
         var firstId = operations.Queue.Turns[0].Id;
         var firstActivity = operations.Items.Single(item => item.Id == firstId);
-        Check(firstActivity.Message.StartsWith("Waiting for your answer", StringComparison.Ordinal),
+        Check(firstActivity.Message.StartsWith("Waits for your answer", StringComparison.Ordinal),
             "A transfer waiting for an answer did not say what would let it proceed.");
 
         Focus(names[1]);

@@ -236,6 +236,9 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal abstract Task ObserveAsync(CancellationToken token);
     internal abstract Task<TakenEntries?> DetachTakenAsync();
 
+    /// <summary>Gives up items that a Copy, Move or Delete left, so the next session does not offer to continue them.</summary>
+    internal virtual void Release(FileOperations session, IEnumerable<string> sources) { }
+
     internal async Task StopAsync()
     {
         if (CanAct && !HasEnded)
@@ -251,9 +254,12 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         {
             Turn = turn;
             PublishMessage();
+            OnTurnChanged();
             Notify(nameof(Turn));
         }
     }
+
+    protected virtual void OnTurnChanged() { }
 
     protected async Task ObserveAsync<TProgress, TReport>(Operation<TProgress, TReport> operation,
         Action<TProgress> publish, Action<TReport> complete, CancellationToken token) where TProgress : struct
@@ -459,6 +465,12 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
     protected override ImmutableArray<BlockedEntry> Blocked => Report?.Blocked ?? [];
     protected override IEnumerable<string> FailedEntries => Report?.Issues.Select(static issue => issue.Path) ?? [];
     protected override bool HasDetails => Report is { } report && (report.Failure is not null || report.Issues.Count != 0);
+
+    internal override void Release(FileOperations session, IEnumerable<string> sources)
+    {
+        if (Report is { } report)
+            session.Release(report, sources);
+    }
 
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
@@ -769,8 +781,19 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     /// <summary>The operation has not started yet, so <see cref="Operations.EditAsync"/> can change it.</summary>
     internal bool CanEdit => Terms is { Asked: not null } && CanAct && Turn is { Mode: TurnMode.Waiting };
 
-    /// <summary>Whether <see cref="Retry"/> can do items of this run again.</summary>
-    internal bool CanRetry => operation.CanRetry;
+    /// <summary>Whether <see cref="Retry"/> can do items of this run again. The engine knows it once the run has reached its
+    /// destination; the value changes only on the UI thread, where <see cref="Problems"/> counts with it.</summary>
+    internal bool CanRetry { get; private set; }
+
+    protected override void OnTurnChanged() => ReadCanRetry();
+
+    private void ReadCanRetry()
+    {
+        if (CanRetry == operation.CanRetry)
+            return;
+        CanRetry = true;
+        Notify(nameof(CanRetry));
+    }
 
     /// <summary>Starts a run that does items of this one again.</summary>
     internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing, CancellationToken token) =>
@@ -781,8 +804,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             Terms = Terms is { } terms ? new(existing ?? terms.Rule, terms.Filter, Cost: null) : null
         };
 
-    /// <summary>Gives up items, so the next session does not offer to continue them.</summary>
-    internal void Release(FileOperations session, IEnumerable<string> sources) => session.Release(operation, sources);
+    internal override void Release(FileOperations session, IEnumerable<string> sources) => session.Release(operation, sources);
 
     protected override string Running => Kind switch
     {
@@ -860,7 +882,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
             if (Report is not { } report)
                 return default;
             var failed = report.Details.Count(static item => item.HasFailed);
-            return (Finishes is { } items ? Math.Max(items - failed, 0) : report.Counts.Completed, failed);
+            return (Finishes is { } items ? Math.Max(items - failed - report.Counts.Skipped, 0) : report.Counts.Completed, failed);
         }
     }
     protected override ImmutableArray<BlockedEntry> Blocked => Report?.Blocked ?? [];
@@ -920,6 +942,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         if (Progress == progress)
             return;
 
+        ReadCanRetry();
         var amount = Overall;
         var previous = Progress;
         Progress = progress;
@@ -994,6 +1017,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
 
     private void Complete(TransferReport report)
     {
+        ReadCanRetry();
         Report = report;
         End();
     }

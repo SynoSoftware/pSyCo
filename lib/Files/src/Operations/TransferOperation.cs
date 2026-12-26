@@ -310,11 +310,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
     /// <remarks>Stop interrupts a copy or prevents the next edit. A name conflict preserves the source and other entries continue.</remarks>
     /// <param name="source">The selection of one folder, or of several folders that go to one destination.</param>
+    /// <param name="replaces">The held transfer whose place in the queue this one takes; null for a new one.</param>
     internal TransferRun Start(TransferSource source, TransferDestination destination, ExistingFiles policy, TransferAction action,
-        CancellationToken token, CancellationToken laneToken)
+        CancellationToken token, CancellationToken laneToken, OperationId? replaces = null)
     {
         var answers = new TransferAnswers();
-        var request = new TransferRequest(source, destination, policy, action);
+        var request = new TransferRequest(source, destination, policy, action) { Replaces = replaces };
         var kind = action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy;
         return new TransferRun(answers, async (operation, stop) => End(operation, await GoOnWhenBackAsync(kind, operation, answers,
             () => RunAsync(request, operation, answers, stop, waitsForDrives: true), stop).ConfigureAwait(false)), token, laneToken)
@@ -568,7 +569,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
             var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id,
-                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]), Drives(anchorVolume));
+                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]), Drives(anchorVolume),
+                request.Replaces);
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -741,7 +743,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (!sync)
                     ((TransferRun)progress).Accepted = Accepted(destination);
                 var sameVolumeMove = action == TransferAction.Move && sources.All(part => part.Identity.Volume == destinationId.Volume);
-                if (sameVolumeMove && recovery is null && scheduled is null)
+                // It needs no place in the queue, but one that replaces a paused operation stays paused.
+                var movesAtOnce = sameVolumeMove && scheduled is null &&
+                    !(request.Replaces is { } replaced && queue.Observe(replaced) is { Status.IsPaused: true });
+                if (movesAtOnce && recovery is null)
                 {
                     foreach (var part in sources.ToArray())
                     {
@@ -828,7 +833,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 TransferReport report;
                 if (scheduled is { } active)
                     report = await ExecuteAsync(active, stop).ConfigureAwait(false);
-                else if (sameVolumeMove)
+                else if (movesAtOnce)
                     report = await RunPreparedAsync(prepared, null, stop).ConfigureAwait(false);
                 else
                 {
@@ -837,7 +842,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         sources.Exists(part => part.Identity == destinationId);
                     var written = writesAnywhere ? null : destinationName is { } single ? [single] : sources.SelectMany(static part => NamesOf(part)!);
                     var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id,
-                        UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written), Drives(to));
+                        UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written), Drives(to), request.Replaces);
                     report = await queue.RunAsync(id, ExecuteAsync, stop).ConfigureAwait(false);
                 }
                 return At(destination, newRecord?.Finish(report) ?? report);
@@ -1071,6 +1076,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     private sealed record TransferRequest(TransferSource Source, TransferDestination Destination, ExistingFiles Policy, TransferAction Action)
     {
         internal UnfinishedTransfer? Unfinished { get; init; }
+        internal OperationId? Replaces { get; init; }
         internal SelectedNames SelectedNames { get; init; } = new(Source);
     }
 

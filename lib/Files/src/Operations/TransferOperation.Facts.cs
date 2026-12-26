@@ -13,7 +13,7 @@ internal sealed partial class TransferOperation
     /// index for the selected folders.</summary>
     /// <param name="replaced">The waiting transfer that this one would replace; null for a new one.</param>
     /// <param name="ahead">The bytes that the other transfers will still write to a volume.</param>
-    internal async Task<TransferFacts> ReadFactsAsync(TransferSource from, TransferDestination target, TransferAction action,
+    internal async Task<TransferFacts> ReadFactsAsync(TransferSource from, TransferDestination target, ExistingFiles policy, TransferAction action,
         OperationId? replaced, Func<OperationVolume, ulong> ahead, CancellationToken token)
     {
         TransferSource.Selection[] selections = [.. from.Parts.Cast<TransferSource.Selection>()];
@@ -61,8 +61,8 @@ internal sealed partial class TransferOperation
                 : keepsFolders ? null : ListExisting(into, token);
             var taken = new Dictionary<string, TransferKind>(existing?.Comparer ?? StringComparer.OrdinalIgnoreCase);
             var intoPath = UsedFiles.PathOf(into.Handle, into.Path);
-            // The transfer itself can give each of its files a number then, whatever its name.
-            var staysInFolder = missing.Count == 0 && sources.Exists(source => source.Identity == intoId);
+            // The transfer can then write under other names than those of its entries.
+            var takesNumbers = policy == ExistingFiles.KeepBoth || missing.Count == 0 && sources.Exists(source => source.Identity == intoId);
             var entries = ImmutableArray.CreateBuilder<EntryCost>();
             List<(EntryCost Cost, string Name, bool Merges)> folders = [];
             foreach (var selection in selections)
@@ -134,7 +134,7 @@ internal sealed partial class TransferOperation
                 Volume = to.Id,
                 // A Move within one volume only waits in the queue when it creates its destination.
                 WaitsFor = action == TransferAction.Move && missing.Count == 0 && sources.TrueForAll(source => source.Identity.Volume == intoId.Volume)
-                    ? null : queue.FindBlocker(OperationVolume.HeldBy(sources.Select(static source => source.Volume), to), Use(into, missing, newName, staysInFolder), replaced)
+                    ? null : queue.FindBlocker(OperationVolume.HeldBy(sources.Select(static source => source.Volume), to), Use(into, missing, newName, takesNumbers), replaced)
             };
         }
         finally

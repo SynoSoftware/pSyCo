@@ -6,7 +6,7 @@ namespace Syno.SyCo.ViewModels;
 
 internal sealed partial class Operations
 {
-    private readonly Dictionary<TransferActivity, HashSet<string>> _givenUp = [];
+    private readonly Dictionary<OperationActivity, HashSet<string>> _givenUp = [];
 
     /// <summary>Starts a run that does items of a Copy or Move again, also while that run still works or waits for answers.</summary>
     /// <param name="earlier">A run whose <see cref="TransferActivity.CanRetry"/> is true.</param>
@@ -40,12 +40,9 @@ internal sealed partial class Operations
     /// closes, because until then the person can take them back, and the next session still has to offer them.</summary>
     internal void GiveUp(OperationActivity earlier, IReadOnlySet<string> entries)
     {
-        if (earlier is TransferActivity transfer)
-        {
-            if (!_givenUp.TryGetValue(transfer, out var given))
-                _givenUp.Add(transfer, given = new(StringComparer.OrdinalIgnoreCase));
-            given.UnionWith(entries);
-        }
+        if (!_givenUp.TryGetValue(earlier, out var given))
+            _givenUp.Add(earlier, given = new(StringComparer.OrdinalIgnoreCase));
+        given.UnionWith(entries);
         earlier.LetGo(entries);
         _ = Work.ObserveAsync(FindHoldersAsync(earlier));
     }
@@ -53,7 +50,7 @@ internal sealed partial class Operations
     /// <summary>Takes back items after <see cref="GiveUp"/>, or after a <see cref="RetryAsync"/> that did not reach them.</summary>
     internal void TakeBack(OperationActivity earlier, IReadOnlyList<string> entries)
     {
-        if (earlier is TransferActivity transfer && _givenUp.TryGetValue(transfer, out var given))
+        if (_givenUp.TryGetValue(earlier, out var given))
             given.ExceptWith(entries);
         earlier.TakeBack(entries);
         _ = Work.ObserveAsync(FindHoldersAsync(earlier));

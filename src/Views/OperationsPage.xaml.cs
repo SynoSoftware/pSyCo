@@ -296,10 +296,10 @@ public sealed partial class OperationsPage : UserControl
 
     public static string KindGlyph(FileOperationKind kind) => CommandIcons.For(kind);
 
-    // The button is off once the finishing run starts, and a button that is off can't keep the focus.
-    private void OnUnlock(object sender, RoutedEventArgs args)
+    // Unlock and Retry are off once their run starts, and a button that is off can't keep the focus.
+    private void OnTurnsOff(object sender, RoutedEventArgs args)
     {
-        if (UnlockButton.FocusState is not FocusState.Unfocused and var state)
+        if (((Control)sender).FocusState is not FocusState.Unfocused and var state)
             OpenTable.FocusRows(state);
     }
 

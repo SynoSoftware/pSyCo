@@ -167,7 +167,7 @@ public sealed class FileOperations
         CancellationToken cancellationToken = default, OperationId? replaced = null)
     {
         var source = selection.DescribeSource();
-        return RequestAsync(stop => Task.Run(() => _transfers.ReadFactsAsync(source, selection.Destination,
+        return RequestAsync(stop => Task.Run(() => _transfers.ReadFactsAsync(source, selection.Destination, selection.Policy,
             kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy, replaced, volume => ReadAhead(volume, replaced), stop), stop), cancellationToken);
     }
 
@@ -186,13 +186,42 @@ public sealed class FileOperations
     public TransferRun StartCopy(TransferSelection selection, CancellationToken cancellationToken = default) =>
         StartTransfer(selection, TransferAction.Copy, cancellationToken);
 
+    /// <summary>Starts a Copy or Move in the place of one that has not started: it takes the place in the queue and the pause, and the
+    /// earlier one ends. When the new one ends before it reached its destination, because Windows refused it or the person stopped
+    /// it, the earlier one goes on.</summary>
+    /// <returns>Null when the earlier one has started or ended; then nothing changes.</returns>
+    public TransferRun? Replace(OperationId earlier, TransferSelection selection, FileOperationKind kind, CancellationToken cancellationToken = default)
+    {
+        if (!_queue.Hold(earlier))
+            return null;
+        TransferRun run;
+        try
+        {
+            run = StartTransfer(selection, kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy, cancellationToken, earlier);
+        }
+        catch
+        {
+            _queue.Release(earlier);
+            throw;
+        }
+        // A Move within one volume does its work without a place.
+        _ = run.Completion.ContinueWith(completed =>
+        {
+            if (completed.IsCompletedSuccessfully && run.CanRetry && completed.Result.PreparationFailure is null)
+                _queue.Stop(earlier);
+            else
+                _queue.Release(earlier);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return run;
+    }
+
     /// <remarks>Entries from several folders run as one operation: one turn that holds every source volume and the
     /// destination, one report and one recovery record. A source folder that cannot be read is reported and the others
     /// run. Two selected entries with one name each keep their content: the second gets a number, or the Skip policy skips it.</remarks>
-    private TransferRun StartTransfer(TransferSelection selection, TransferAction action, CancellationToken token)
+    private TransferRun StartTransfer(TransferSelection selection, TransferAction action, CancellationToken token, OperationId? replaces = null)
     {
         var source = selection.DescribeSource();
-        return Submit(() => _transfers.Start(source, selection.Destination, selection.Policy, action, token, _transferStop.Token),
+        return Submit(() => _transfers.Start(source, selection.Destination, selection.Policy, action, token, _transferStop.Token, replaces),
             static operation => operation.Completion,
             operation => DescribeTransfer(operation, action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
                 source, selection.Destination.Path, selection.Claim));
@@ -428,12 +457,19 @@ public sealed class FileOperations
         var selection = new DeleteSelection(rest)
         {
             Unfinished = paths,
-            EarlierRecord = !earlier.Stopped && earlier.Failure is null &&
-                earlier.Issues.Count == entries.Count ? earlier.RecoveryId : null
+            Leftovers = earlier.Leftovers
         };
         var source = SourceFolder.CommonFolder(rest.Select(static folder => folder.Folder.Path));
         return Submit(() => _deletes.Start(selection, cancellationToken, _deleteStop.Token),
             static operation => operation.Completion, operation => Describe(operation, FileOperationKind.Delete, source, null));
+    }
+
+    /// <summary>Gives up entries that a Delete could not remove. Once nothing else is left of it, the next session does not offer to
+    /// continue it.</summary>
+    public void Release(DeleteReport earlier, IEnumerable<string> entries)
+    {
+        if (earlier.Leftovers is { } leftovers && leftovers.Settle(entries, []))
+            Supersede(leftovers.Record);
     }
 
     /// <remarks>Call after confirming Queue. A review can be accepted once in the session that provided it.</remarks>

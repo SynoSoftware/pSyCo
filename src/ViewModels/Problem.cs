@@ -260,9 +260,11 @@ public sealed class Problem : ProblemRow
             : Owner is DeleteActivity && Blocked is not null,
         ProblemAnswer.KeepBoth => Question is not null || IsKept,
         ProblemAnswer.Replace => Question is { CanReplace: true } || IsKept,
-        // The other kinds of operation have nothing that a skip gives up; Clear takes their lists away.
-        _ => Question is not null || Owner.Kind is FileOperationKind.Copy or FileOperationKind.Move or FileOperationKind.Delete
+        _ => CanSkip
     };
+
+    /// <summary>The other kinds of operation have nothing that a skip gives up; Clear takes their lists away.</summary>
+    internal bool CanSkip => Question is not null || Owner.Kind is FileOperationKind.Copy or FileOperationKind.Move or FileOperationKind.Delete;
 
     private bool IsKept => Failure is { Kept: not null } && Owner is TransferActivity { CanRetry: true };
 

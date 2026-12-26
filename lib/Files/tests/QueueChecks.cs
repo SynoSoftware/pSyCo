@@ -10,6 +10,7 @@ internal static class QueueChecks
     {
         CheckLanes();
         CheckPriority();
+        CheckReplacedTurn();
         CheckNestedMoves();
         CheckHeldDevices();
         CheckUsedFiles();
@@ -337,6 +338,28 @@ internal static class QueueChecks
         Check(State(queue, pair).Mode == TurnMode.Running, "The pair did not acquire both free devices.");
     }
 
+    // Edit changes a copy that waits. The changed one must not start before its turn, or while the person paused the old one.
+    private static void CheckReplacedTurn()
+    {
+        var queue = new OperationQueue();
+        var running = queue.Enqueue(OperationLane.Transfers, [A]);
+        var waiting = queue.Enqueue(OperationLane.Transfers, [A]);
+        var last = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(!queue.Hold(running) && queue.SetPaused(waiting, true) && queue.Hold(waiting) && !queue.Hold(waiting),
+            "A turn that has started could be replaced, or one that waits could not.");
+        var changed = queue.Enqueue(OperationLane.Transfers, [B], replaces: waiting);
+        Check(State(queue, changed) is { Mode: TurnMode.Waiting, IsPaused: true } && State(queue, waiting).Mode == TurnMode.Ended &&
+              queue.Snapshot().Turns.Select(static turn => turn.Turn).Where(turn => turn != waiting).SequenceEqual([running, changed, last]),
+            "The turn that replaces another one did not take its place and its pause.");
+        Check(queue.SetPaused(changed, false) && State(queue, changed).Mode == TurnMode.Running, "The turn that replaced a paused one could not be resumed.");
+
+        Check(queue.Hold(last), "A waiting turn could not be held.");
+        Finish(queue, running);
+        Check(State(queue, last).Mode == TurnMode.Waiting, "A turn started while another one was about to replace it.");
+        queue.Release(last);
+        Check(State(queue, last).Mode == TurnMode.Running, "A turn that nothing replaced did not go on.");
+    }
+
     private static void CheckPriority()
     {
         var queue = new OperationQueue();
@@ -401,13 +424,18 @@ internal static class QueueChecks
         Check(State(queue, read) is { Mode: TurnMode.Waiting, WaitsFor: var waitsFor } && waitsFor == fill &&
               State(queue, other) is { Mode: TurnMode.Running, WaitsFor: null },
             "A copy started from a folder that another copy still fills, or one without shared files waited.");
-        Check(queue.SetPaused(fill, true) && State(queue, read).Mode == TurnMode.Running, "A paused copy held up one that needs its files.");
+        Check(queue.SetPaused(fill, true) && State(queue, read).Mode == TurnMode.Waiting, "A copy read files that a paused one still wrote.");
+        Check(queue.Report(Grant(queue, fill), WorkerUpdate.Quiet) && State(queue, read).Mode == TurnMode.Running, "A paused copy held up one that needs its files.");
 
         queue = new();
         fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
         read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
-        Check(queue.MoveBefore(read, fill) && State(queue, read).Mode == TurnMode.Running && State(queue, fill).Mode == TurnMode.Running,
+        Check(queue.MoveBefore(read, fill) && State(queue, read).Mode == TurnMode.Waiting && State(queue, fill).Mode == TurnMode.Yielding,
+            "A copy that the person put first read files that another one still wrote, or did not ask it to make room.");
+        Check(queue.Report(Grant(queue, fill), WorkerUpdate.Quiet) && State(queue, read).Mode == TurnMode.Running && State(queue, fill).Mode == TurnMode.Yielded,
             "A copy that the person put first waited for the files of one behind it.");
+        Finish(queue, read);
+        Check(State(queue, fill).Mode == TurnMode.Running, "The copy that made room for its files did not go on.");
 
         queue = new();
         fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));

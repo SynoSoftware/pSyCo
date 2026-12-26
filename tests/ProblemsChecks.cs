@@ -112,6 +112,11 @@ static class ProblemsChecks
                 "The row of a Delete that left a file did not offer Retry and Show files.");
             lanes.ShowFiles.Execute(null);
             Check(shown == held.Origin, "Show files asked for the files of another operation.");
+            await problems.AnswerAsync(ProblemAnswer.Skip, [held]);
+            Check(problems.Left.Count == 0 && !lanes.Retry.CanExecute(null) && problems.NextUndo is [{ Name: "busy.txt" }],
+                "A skipped file of a Delete stayed in the list, or no Undo was offered for it.");
+            await problems.UndoAsync(problems.NextUndo);
+            Check(Find("busy.txt").Takes(ProblemAnswer.Retry) && lanes.Retry.CanExecute(null), "Undo did not bring back a skipped file of a Delete.");
             await problems.AnswerAsync(ProblemAnswer.Retry, [held]);
             await WaitAsync(() => Find("busy.txt") is { HasFailedAgain: true, Pressed: null });
 

@@ -191,10 +191,15 @@ internal sealed partial class Dialogs
             keepFolders.Click += (_, _) => plan.SetKeepFolders(keepFolders.IsChecked == true);
         if (runNow is not null)
             runNow.Click += (_, _) => plan.SetRunNow(runNow.IsChecked == true);
+        // What the dialog said when the person pressed the button; an answer that comes while it closes changes nothing.
+        TransferOptions? options = null;
         dialog.PrimaryButtonClick += (_, args) =>
         {
             if (plan.IsDestinationValid)
+            {
+                options = plan.ToOptions();
                 return;
+            }
             args.Cancel = true;
             invalidPath = Strings.Get("dialogs", "invalid_path");
             Show();
@@ -221,7 +226,6 @@ internal sealed partial class Dialogs
         {
             if (await ShowAsync(dialog) != ContentDialogResult.Primary)
                 return null;
-            var options = plan.ToOptions();
             if (options is TransferOptions.Items { Filter: { } mask })
                 _transferFilter = mask.Text.Trim();
             return options;
