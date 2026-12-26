@@ -1,0 +1,66 @@
+name: Build
+
+# Compiles the solution and runs its checks on GitHub, so a build does not load the owner's PC.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The job only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    # A program that waits for an answer nobody can give ends here, not after GitHub's six hours.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # The runner also has newer SDKs, and dotnet takes the newest one unless this file names another.
+      - name: Use the .NET 10 SDK
+        run: dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
+
+      - name: Build
+        id: build
+        run: dotnet build pSyCo.sln -p:Platform=x64 -c Debug --nologo -v minimal
+
+      # Each set of checks runs when the build passed, also after another set failed, so one run shows every result.
+      - name: Files checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet run --project lib\Files\tests\FilesChecks.csproj -p:Platform=x64 -c Debug --no-build --no-restore
+
+      - name: Index checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet run --project lib\Index\tests\IndexChecks.csproj -p:Platform=x64 -c Debug --no-build --no-restore
+
+      - name: Settings checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: dotnet run --project lib\Settings\tests\SettingsChecks.csproj -p:Platform=x64 -c Debug --no-build --no-restore
+
+      # The app loads the Windows App Runtime, which the runner does not have; without it the app shows a message
+      # box and waits. The build restored the package that holds the runtime's installers in the app's version. Its
+      # inventory lists them in the order in which they depend on each other.
+      - name: Install the Windows App Runtime
+        id: runtime
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
+          $package = Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.windowsappsdk.runtime" -Directory |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          $installers = Join-Path $package.FullName 'tools\MSIX\win10-x64'
+          foreach ($line in Get-Content (Join-Path $installers 'MSIX.inventory')) {
+            Add-AppxPackage -Path (Join-Path $installers $line.Split('=')[0]) -ErrorAction Stop
+          }
+
+      - name: Presentation checks
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: dotnet run --project tests\PresentationChecks.csproj -p:Platform=x64 -c Debug --no-build --no-restore
