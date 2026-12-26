@@ -44,6 +44,7 @@ public sealed class FileOperations
     private readonly DuplicateOperation _duplicates;
     private readonly HolderSearch _holders;
     private readonly OperationRecovery? _recovery;
+    private readonly DriveMemory _drives;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
     private readonly CancellationTokenSource _closing = new();
@@ -54,10 +55,11 @@ public sealed class FileOperations
     public FileOperations(IndexClient? index = null) : this(new OperationQueue(), Environment.ProcessorCount, index) { }
 
     internal FileOperations(OperationQueue queue, int deleteWorkers, IndexClient? index = null,
-        OperationRecovery? recovery = null)
+        OperationRecovery? recovery = null, DriveMemory? drives = null)
     {
         _queue = queue;
-        _transfers = new TransferOperation(queue, index, recovery, recovery is null ? default : _closing.Token);
+        _drives = drives ?? new();
+        _transfers = new TransferOperation(queue, index, recovery, recovery is null ? default : _closing.Token) { Drives = _drives };
         _transfers.ScopeCaptured += PublishScope;
         _deletes = new DeleteOperation(queue, deleteWorkers, recovery, index);
         _renames = new RenameOperation(recovery, _closing.Token);
@@ -68,6 +70,11 @@ public sealed class FileOperations
         _holders = new HolderSearch(index);
         _recovery = recovery;
     }
+
+    /// <summary>Measures how busy a drive is.</summary>
+    /// <param name="description">What <see cref="Devices.Describe"/> says of it.</param>
+    public DriveMeter Meter(DeviceId device, DeviceDescription description) =>
+        new(device, description.Kind == DeviceKind.HardDisk, Devices.NameOf(device, description.Model, description.Serial), _drives);
 
     /// <summary>Finds the programs that use the files and folders or what lies below them, in one search for all of them.</summary>
     /// <param name="paths">Full paths. One that is gone has no users.</param>
@@ -82,7 +89,8 @@ public sealed class FileOperations
         var recovery = new OperationRecovery(Path.GetFullPath(directory));
         var interrupted = recovery.Read(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var operations = new FileOperations(new OperationQueue(), Environment.ProcessorCount, index, recovery);
+        var operations = new FileOperations(new OperationQueue(), Environment.ProcessorCount, index, recovery,
+            DriveMemory.Load(Path.Join(Path.GetFullPath(directory), "drives.json")));
         return new OpenedFileOperations(operations, interrupted);
     }, cancellationToken);
 
@@ -600,7 +608,8 @@ public sealed class FileOperations
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         try
         {
-            await settled.WaitAsync(ExitLimit).ConfigureAwait(false);
+            await settled.ContinueWith(_ => _drives.Save(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
+                .WaitAsync(ExitLimit).ConfigureAwait(false);
             return true;
         }
         catch (TimeoutException)

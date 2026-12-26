@@ -143,10 +143,11 @@ internal static class CopySpeedChecks
 
     private static void CheckSearch()
     {
-        CopyPace Pace(StorageClass from, StorageClass to, DriveNumbers? drives = null) =>
+        CopyPace Pace(StorageClass from, StorageClass to, DriveMemory? drives = null) =>
             new(Between(from, to), drives ?? new(), [Drive(from)], Drive(to, "to"));
         int Unknown(Func<int, double> rate) => Copied(Pace(StorageClass.Ssd, StorageClass.Unknown), CopyLane.Small, MiB, rate);
         int Share(Func<int, double> rate) => Copied(Pace(StorageClass.Ssd, StorageClass.Share), CopyLane.Small, MiB, rate);
+        static DriveName Name(string device) => Devices.NameOf(new DeviceId(device));
         double OneIsBest(int number) => number == 1 ? 100 : 60;
 
         Check(Unknown(OneIsBest) == 1 && Unknown(static number => 50.0 * Math.Min(number, 4)) == 16 &&
@@ -156,14 +157,14 @@ internal static class CopySpeedChecks
               Share(static number => 20.0 * Math.Min(number, 32)) == 32,
             "The search did not find that a share is faster with more files, or with one.");
 
-        var drives = new DriveNumbers();
+        var drives = new DriveMemory();
         _ = Copied(Pace(StorageClass.Ssd, StorageClass.Share, drives), CopyLane.Small, MiB, OneIsBest);
         Check(Pace(StorageClass.Ssd, StorageClass.Share, drives).First(CopyLane.Small) == 1 &&
               Pace(StorageClass.HardDisk, StorageClass.Share, drives).First(CopyLane.Small) == 1,
             "The next copy did not start with the number of the drive.");
         drives = new();
         _ = Copied(Pace(StorageClass.Share, StorageClass.Usb, drives), CopyLane.Small, MiB, OneIsBest);
-        Check(drives.Find(new("Share"), CopyLane.Small) is null && drives.Find(new("to"), CopyLane.Small) is null,
+        Check(drives.Find(Name("Share"), CopyLane.Small) is null && drives.Find(Name("to"), CopyLane.Small) is null,
             "A copy between two slow drives kept a number for one of them.");
 
         // Small files are slower beside a large one, which made a higher number look faster.
@@ -177,7 +178,7 @@ internal static class CopySpeedChecks
             pace.RunsBesideLarge(isBeside);
             pace.Ended(CopyLane.Small, MiB, now);
         }
-        Check(drives.Find(new("to"), CopyLane.Small) == 16, "A large file beside the small ones decided their number.");
+        Check(drives.Find(Name("to"), CopyLane.Small) == 16, "A large file beside the small ones decided their number.");
 
         pace = Pace(StorageClass.Ssd, StorageClass.Share);
         now = 0;

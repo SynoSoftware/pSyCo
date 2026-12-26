@@ -949,6 +949,27 @@
     "continue_title": "Doorgaan met verwijderen?",
     "continue_tip": "Verwijderen wat over is. Er gaat niets naar de Prullenbak."
   },
+  "drive_cards": {
+    "speed_unit": "MiB/s",
+    "request_unit": "IOPS",
+    "tenths": "{0:N1}",
+    "whole": "{0:N0}",
+    "disk": "Schijf {0}",
+    "idle": "Inactief",
+    "silent": "Geen antwoord",
+    "silent_tip": "Geeft geen antwoord",
+    "reading": "Lezen",
+    "writing": "Schrijven",
+    "reading_writing": "Lezen en schrijven",
+    "in_use": "In gebruik",
+    "at_speed": "{0} op {1} van de pieksnelheid",
+    "at_requests": "{0} op {1} van de piek-IOPS",
+    "limited": "{0}, beperkt door IOPS: {1} van de piek-IOPS, {2} van de pieksnelheid",
+    "of_peak": "{0} van {1} {2}",
+    "peak": "Piek {0} {1}",
+    "more": "+{0} meer",
+    "name": "Stations"
+  },
   "transfer": {
     "copy_named": "“{0}” kopiëren",
     "copy_many": "{0:N0} items kopiëren",

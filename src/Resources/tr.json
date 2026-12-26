@@ -949,6 +949,27 @@
     "continue_title": "Silmeye devam edilsin mi?",
     "continue_tip": "Kalanları sil. Hiçbir şey Geri Dönüşüm Kutusu’na gitmez."
   },
+  "drive_cards": {
+    "speed_unit": "MiB/sn",
+    "request_unit": "IOPS",
+    "tenths": "{0:N1}",
+    "whole": "{0:N0}",
+    "disk": "Disk {0}",
+    "idle": "Boşta",
+    "silent": "Yanıt yok",
+    "silent_tip": "Yanıt vermiyor",
+    "reading": "Okuyor",
+    "writing": "Yazıyor",
+    "reading_writing": "Okuyor ve yazıyor",
+    "in_use": "Kullanımda",
+    "at_speed": "{0}, en yüksek hızının {1} kadarı",
+    "at_requests": "{0}, en yüksek IOPS değerinin {1} kadarı",
+    "limited": "{0}, IOPS ile sınırlı: en yüksek IOPS değerinin {1} kadarı, en yüksek hızının {2} kadarı",
+    "of_peak": "{0} / {1} {2}",
+    "peak": "En yüksek {0} {1}",
+    "more": "+{0} tane daha",
+    "name": "Sürücüler"
+  },
   "transfer": {
     "copy_named": "“{0}” öğesini kopyala",
     "copy_many": "{0:N0} öğeyi kopyala",

@@ -774,7 +774,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         not null when !_isChosen => Strings.Get("problems", "none_chosen_tip"),
         ProblemAnswer.Retry when _count == 0 => Strings.Get("problems", "retry_off_tip"),
         ProblemAnswer.KeepBoth or ProblemAnswer.Replace when _count == 0 => Strings.Get("problems", "existing_off_tip"),
-        ProblemAnswer.Skip when _count == 0 => Strings.Get("problems", _isInProgress ? "skip_off_tip" : "skip_none_tip"),
+        ProblemAnswer.Skip when _count == 0 => _isInProgress ? Strings.Get("problems", "skip_off_tip") : Strings.Get("problems", "skip_none_tip"),
         ProblemAnswer.Retry => Strings.FormatCount("problems", "retry_tip", _count),
         ProblemAnswer.KeepBoth => Strings.FormatCount("problems", "keep_both_tip", _count),
         ProblemAnswer.Replace => Strings.FormatCount("problems", "replace_tip", _count),

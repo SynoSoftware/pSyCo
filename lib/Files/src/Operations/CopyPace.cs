@@ -1,22 +1,10 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Syno.Files;
 
-/// <summary>The numbers of files at once that copies have found for shares and for disks that do not say what they are. Each is
-/// kept for the drive, so the next copy starts with it.</summary>
-internal sealed class DriveNumbers
-{
-    private readonly ConcurrentDictionary<(DeviceId Drive, CopyLane Lane), int> _found = new();
-
-    internal int? Find(DeviceId drive, CopyLane lane) => _found.TryGetValue((drive, lane), out var number) ? number : null;
-
-    internal void Keep(DeviceId drive, CopyLane lane, int number) => _found[(drive, lane)] = number;
-}
-
 /// <summary>Finds how many files at once are fastest on a drive that does not say what it is. The copy itself is the
 /// measurement: a lane copies for a second with its first number, then with twice as many on a share, and with fewer when
-/// more are not faster.</summary>
+/// more are not faster. The number is kept for the drive, so the next copy starts with it.</summary>
 /// <remarks>From goz, at_once.rs. Every lower number is tried, because a hard disk is as slow with 2 large files as with 16 and
 /// fast only with one.</remarks>
 internal sealed class CopyPace
@@ -34,21 +22,21 @@ internal sealed class CopyPace
     private const double MuchFaster = 1.5;
     private readonly Lock _gate = new();
     private readonly CopyNumbers _numbers;
-    private readonly DriveNumbers _drives;
-    private readonly DeviceId[] _all;
+    private readonly DriveMemory _drives;
+    private readonly DriveName[] _all;
     // The drives that the numbers belong to. Empty when either end can be the slow one: then they hold for this copy alone.
-    private readonly DeviceId[] _judged;
+    private readonly DriveName[] _judged;
     private Search? _small;
     private Search? _large;
     private long? _smallEnded;
     private bool _besideLarge;
 
-    internal CopyPace(CopyNumbers numbers, DriveNumbers drives, IReadOnlyCollection<OperationVolume> sources, OperationVolume destination)
+    internal CopyPace(CopyNumbers numbers, DriveMemory drives, IReadOnlyCollection<OperationVolume> sources, OperationVolume destination)
     {
         _numbers = numbers;
         _drives = drives;
-        DeviceId[] from = [.. sources.SelectMany(static source => source.Devices).Distinct()];
-        DeviceId[] to = [.. destination.Devices];
+        DriveName[] from = [.. sources.SelectMany(static source => source.Devices).Distinct().Select(Devices.NameOf)];
+        DriveName[] to = [.. destination.Devices.Select(Devices.NameOf)];
         _all = [.. from, .. to];
         _judged = from.Intersect(to).Any() || sources.All(static source => source.Storage == StorageClass.Ssd) ? to
             : destination.Storage == StorageClass.Ssd ? from : [];

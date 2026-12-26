@@ -93,6 +93,8 @@ public sealed class EntryCost
     /// <summary>The files that a Move leaves at the source, because something has their name.</summary>
     public KnownAmount LeavesBehind(ExistingFiles rule)
     {
+        if (rule == ExistingFiles.KeepBoth)
+            return KnownAmount.Exactly(0);
         var kept = Keeps(rule).All + KnownAmount.Exactly(Files.Blocked.Files);
         // Under Skip the first entry of the name wins, and nothing says which files two folders of one name share.
         return !IsNumbered || IsInOwnFolder || rule != ExistingFiles.Skip ? kept

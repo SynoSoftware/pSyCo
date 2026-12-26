@@ -30,9 +30,11 @@ public readonly record struct DriveUse(DeviceId Device, bool Reads, bool Writes)
 public enum DeviceKind { Unknown, Ssd, HardDisk, Usb, Server }
 
 /// <summary>What a drive is, for a person.</summary>
+/// <param name="Number">Its place among the drives of its kind, from 1; for a disk that does not say what it is, the number that
+/// Windows gives it; null for a server and for a volume whose disk Windows does not name.</param>
 /// <param name="Letters">Its drive letters in order, such as "C" and "G".</param>
 /// <param name="Serial">Null when the drive tells none.</param>
-public sealed record DeviceDescription(DeviceKind Kind, ImmutableArray<char> Letters, string? Model, string? Serial);
+public sealed record DeviceDescription(DeviceKind Kind, int? Number, ImmutableArray<char> Letters, string? Model, string? Serial);
 
 /// <summary>What a disk did since Windows started to count, for every program.</summary>
 /// <param name="Idle">How long it had no work.</param>
@@ -75,38 +77,64 @@ public static partial class Devices
         return new(unchecked(read + written), unchecked(reads + writes), new(idle), new(at));
     }
 
-    /// <summary>Describes devices. A letter whose drive does not answer is left out by Windows, not asked here.</summary>
-    public static ImmutableArray<DeviceDescription> Describe(IReadOnlyList<DeviceId> devices)
+    /// <summary>Describes the devices and every drive that has a letter. It asks no server.</summary>
+    public static IReadOnlyDictionary<DeviceId, DeviceDescription> Describe(IEnumerable<DeviceId> devices)
     {
         var letters = devices.Distinct().ToDictionary(static device => device, static _ => new List<char>());
         foreach (var root in Environment.GetLogicalDrives())
         {
             foreach (var device in OperationVolume.DevicesOf(root[..2]))
             {
-                if (letters.TryGetValue(device, out var known))
-                    known.Add(root[0]);
+                if (!letters.TryGetValue(device, out var known))
+                    letters.Add(device, known = []);
+                known.Add(root[0]);
             }
         }
-        return [.. devices.Select(device => Describe(device, [.. letters[device]]))];
+
+        var described = new Dictionary<DeviceId, DeviceDescription>();
+        var counts = new Dictionary<DeviceKind, int>();
+        foreach (var (device, own) in letters.OrderBy(static drive => drive.Key.DiskNumber ?? uint.MaxValue))
+        {
+            var kind = device.Server is null ? DeviceKind.Unknown : DeviceKind.Server;
+            var (model, serial) = ((string?)null, (string?)null);
+            using (var disk = Open(device))
+            {
+                if (disk is { IsInvalid: false })
+                {
+                    kind = KindOf(disk);
+                    (model, serial) = ReadDescriptor(disk);
+                }
+            }
+            int? number = device.DiskNumber is not { } windows ? null
+                : kind == DeviceKind.Unknown ? (int)windows
+                : counts[kind] = counts.GetValueOrDefault(kind) + 1;
+            described.Add(device, new(kind, number, [.. own.Order()], model, serial));
+        }
+        return described;
     }
 
-    private static DeviceDescription Describe(DeviceId device, ImmutableArray<char> letters)
+    private static DeviceKind KindOf(SafeFileHandle disk) => OperationVolume.ReadStorageClass(disk) switch
     {
-        if (device.Server is not null)
-            return new(DeviceKind.Server, letters, Model: null, Serial: null);
+        (_, true) => DeviceKind.Usb,
+        (StorageClass.Ssd, _) => DeviceKind.Ssd,
+        (StorageClass.HardDisk, _) => DeviceKind.HardDisk,
+        _ => DeviceKind.Unknown
+    };
+
+    /// <summary>Names a drive for <see cref="DriveMemory"/>. It opens the disk.</summary>
+    internal static DriveName NameOf(DeviceId device)
+    {
         using var disk = Open(device);
-        if (disk is null or { IsInvalid: true })
-            return new(DeviceKind.Unknown, letters, Model: null, Serial: null);
-        var (storage, isUsb) = OperationVolume.ReadStorageClass(disk);
-        var kind = isUsb ? DeviceKind.Usb : storage switch
-        {
-            StorageClass.Ssd => DeviceKind.Ssd,
-            StorageClass.HardDisk => DeviceKind.HardDisk,
-            _ => DeviceKind.Unknown
-        };
-        var (model, serial) = ReadDescriptor(disk);
-        return new(kind, letters, model, serial);
+        var (model, serial) = disk is { IsInvalid: false } ? ReadDescriptor(disk) : default;
+        return NameOf(device, model, serial);
     }
+
+    // Some drives of one maker have the same serial number, so the model stands with it. A disk without one can get another number
+    // from Windows at the next start.
+    internal static DriveName NameOf(DeviceId device, string? model, string? serial) =>
+        device.Server is { } server ? new(@"\\" + server.ToUpperInvariant(), IsLasting: true)
+        : serial is not null ? new($"{model} {serial}".Trim(), IsLasting: true)
+        : new($"{device.Value} {model}", IsLasting: false);
 
     private static unsafe (string? Model, string? Serial) ReadDescriptor(SafeFileHandle disk)
     {

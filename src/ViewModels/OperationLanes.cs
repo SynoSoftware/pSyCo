@@ -49,6 +49,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _confirmDelete = confirmDelete;
         _ask = ask;
         Unlock = new(operations);
+        Drives = new(operations);
         Pause = new(() => SetPaused(true), () => Selected().Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
         Resume = new(ResumeSelected, () => _selection.Any(static row =>
             row is InterruptedRow or OperationRow { Activity.Turn.IsPaused: true }));
@@ -107,6 +108,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationFacts Facts { get; } = new();
     /// <summary>The offer to finish the one selected Delete when programs kept it from its items.</summary>
     public UnlockOffer Unlock { get; }
+    /// <summary>How busy the drives are that the operations need.</summary>
+    internal DriveCards Drives { get; }
 
     public OperationCommand Pause { get; }
     /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>
@@ -186,6 +189,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _operations.PropertyChanged += OnOperationsChanged;
         _operations.Items.CollectionChanged += OnItemsChanged;
         _problems.Changed += RefreshCommands;
+        Drives.Attach();
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged += OnActivityChanged;
         // Nobody saw whether a queue came to rest while the page was away. So its lines go, and what its ended
@@ -211,6 +215,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _operations.PropertyChanged -= OnOperationsChanged;
         _operations.Items.CollectionChanged -= OnItemsChanged;
         _problems.Changed -= RefreshCommands;
+        Drives.Detach();
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged -= OnActivityChanged;
         Notify(nameof(IsAttached));
@@ -231,6 +236,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Notify(nameof(DeletesLabel));
         ReadSelected();
         RefreshCommands();
+        Drives.RefreshText();
     }
 
     /// <summary>
@@ -641,10 +647,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
             StopDismisses = dismisses;
             Notify(nameof(StopDismisses));
         }
-        RunNowTip = Strings.Get("operations", RunNow.CanExecute(null) ? "run_now_tip" : "run_now_off_tip");
-        EditTip = Strings.Get("operations", Edit.CanExecute(null) ? "edit_tip" : "edit_off_tip");
-        RetryTip = Strings.Get("operations", Retry.CanExecute(null) ? "retry_tip" : "retry_off_tip");
-        ClearTip = Strings.Get("operations", Clear.CanExecute(null) ? "clear_tip" : "clear_off_tip");
+        RunNowTip = RunNow.CanExecute(null) ? Strings.Get("operations", "run_now_tip") : Strings.Get("operations", "run_now_off_tip");
+        EditTip = Edit.CanExecute(null) ? Strings.Get("operations", "edit_tip") : Strings.Get("operations", "edit_off_tip");
+        RetryTip = Retry.CanExecute(null) ? Strings.Get("operations", "retry_tip") : Strings.Get("operations", "retry_off_tip");
+        ClearTip = Clear.CanExecute(null) ? Strings.Get("operations", "clear_tip") : Strings.Get("operations", "clear_off_tip");
         foreach (var command in _commands)
             command.Refresh();
     }

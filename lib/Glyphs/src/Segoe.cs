@@ -32,6 +32,7 @@ public static class Segoe
     public const string ArrowLeftRight = "\uE8AB";
     public const string ArrowRight = "\uE72A";
     public const string ArrowUp = "\uE74A";
+    public const string ArrowUpDown = "\uE8CB";
     public const string ArrowUpToLine = "\uE898";
     public static readonly string Ban = Windows11 ? "\uE733" : "\uF140";
     public const string CalendarClock = "\uEC92";
@@ -112,5 +113,6 @@ public static class Segoe
     public const string TriangleAlert = "\uE7BA";
     public const string Undo2 = "\uE7A7";
     public const string Upload = "\uE898";
+    public const string Usb = "\uE88E";
     public const string X = "\uE711";
 }

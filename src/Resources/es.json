@@ -949,6 +949,27 @@
     "continue_title": "¿Continuar eliminando?",
     "continue_tip": "Eliminar lo que queda. Nada va a la Papelera de reciclaje."
   },
+  "drive_cards": {
+    "speed_unit": "MiB/s",
+    "request_unit": "IOPS",
+    "tenths": "{0:N1}",
+    "whole": "{0:N0}",
+    "disk": "Disco {0}",
+    "idle": "Sin actividad",
+    "silent": "No responde",
+    "silent_tip": "No responde",
+    "reading": "Leyendo",
+    "writing": "Escribiendo",
+    "reading_writing": "Leyendo y escribiendo",
+    "in_use": "En uso",
+    "at_speed": "{0} al {1} de su velocidad máxima",
+    "at_requests": "{0} al {1} de su máximo de IOPS",
+    "limited": "{0}, limitado por IOPS: {1} de su máximo de IOPS, {2} de su velocidad máxima",
+    "of_peak": "{0} de {1} {2}",
+    "peak": "Máximo {0} {1}",
+    "more": "+{0} más",
+    "name": "Unidades"
+  },
   "transfer": {
     "copy_named": "Copiar «{0}»",
     "copy_many": "Copiar {0:N0} elementos",

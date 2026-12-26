@@ -144,8 +144,8 @@ static class TransferPlanChecks
     }
 
     private static TransferCost Cost(ExistingFiles rule, KnownAmount older, KnownAmount newer) => rule == ExistingFiles.UpdateNewer
-        ? new(rule, new(older, None, None, None), new(None, newer, None, None), None)
-        : new(rule, new(None, None, None, None), new(None, newer, None, None), None);
+        ? new(rule, new(older, None, None, None), new(None, newer, None, None), None) { LeftBehind = newer }
+        : new(rule, new(None, None, None, None), new(None, newer, None, None), None) { LeftBehind = rule == ExistingFiles.KeepBoth ? None : newer };
 
     private static void Check(bool condition, string message)
     {

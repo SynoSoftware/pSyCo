@@ -32,6 +32,8 @@ public sealed partial class OperationsPage : UserControl
     private const double RoomyHeight = 440;
     // From this height on the facts have room also beside a Mirror question.
     private const double TallHeight = 640;
+    // Below this height a drive card shows one line.
+    private const double WholeCardsHeight = 600;
     private readonly MenuFlyout _rowMenu = new();
     // Below this width the Not done tabs have their short names, and the line of the tabs leaves out what is settled.
     private const double NotDoneNamesWidth = 852;
@@ -188,9 +190,12 @@ public sealed partial class OperationsPage : UserControl
         // The question's height changes with its text and the lines' height with what works, and the table's room with both.
         MirrorPanel.SizeChanged += (_, _) => ShowTables();
         NowLines.SizeChanged += (_, _) => ShowTables();
+        Drives.Cards = Model.Drives;
+        Model.Drives.PropertyChanged += (_, _) => ShowDrives();
         SizeChanged += (_, _) =>
         {
             FitHeight();
+            ShowDrives();
             ShowFacts();
         };
         Model.PropertyChanged += (_, change) =>
@@ -404,6 +409,13 @@ public sealed partial class OperationsPage : UserControl
     private void ShowFacts() => FactsArea.Visibility = Model.ShowsTransfers && _linesAreWide &&
         ActualHeight >= (Model.ShowsMirror ? TallHeight : RoomyHeight) ? Visibility.Visible : Visibility.Collapsed;
 
+    // A low page gives the room of the drive cards to the rows.
+    private void ShowDrives()
+    {
+        Drives.IsLow = ActualHeight < WholeCardsHeight;
+        Drives.Visibility = ActualHeight >= RoomyHeight && !Model.Drives.Cards.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     // What the answers settled stands before Find where the line of the tabs has room: not in a narrow or a low page.
     private void ShowSettled() =>
         SettledText.Visibility = _notDoneIsWide && _isRoomy ? Visibility.Visible : Visibility.Collapsed;
@@ -579,6 +591,7 @@ public sealed partial class OperationsPage : UserControl
             column.DisplayName = Strings.Get("operations", "time_left");
 
         Model.RefreshText();
+        Drives.ApplyText();
         // The rows' names are worded again, so a table that is sorted by them reads its keys again.
         foreach (var table in new[] { TransfersTable, DeletesTable })
         {

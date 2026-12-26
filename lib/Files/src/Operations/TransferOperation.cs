@@ -300,7 +300,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
     private static readonly TimeSpan EstimateTimeout = TimeSpan.FromSeconds(3);
-    private readonly DriveNumbers _driveNumbers = new();
+    /// <summary>What the copies find of the drives.</summary>
+    internal DriveMemory Drives { get; init; } = new();
 
     /// <summary>The most files whose names are in use that the crew leaves open for the walk. A server limits how many one
     /// computer holds open.</summary>
@@ -987,7 +988,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     private CopyCrew CreateCrew(OperationVolume[] sources, OperationVolume destination)
     {
         var numbers = CopyNumbers.Between(sources, destination);
-        return new(numbers, numbers.IsSearched ? new CopyPace(numbers, _driveNumbers, sources, destination) : null);
+        return new(numbers, numbers.IsSearched ? new CopyPace(numbers, Drives, sources, destination) : null);
     }
 
     private async Task<TransferEstimate?> ReadFolderEstimateAsync(string folder, CancellationToken token)

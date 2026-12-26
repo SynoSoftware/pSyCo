@@ -949,6 +949,27 @@
     "continue_title": "Continue deleting?",
     "continue_tip": "Delete what is left. Nothing goes to the Recycle Bin."
   },
+  "drive_cards": {
+    "speed_unit": "MiB/s",
+    "request_unit": "IOPS",
+    "tenths": "{0:N1}",
+    "whole": "{0:N0}",
+    "disk": "Disk {0}",
+    "idle": "Idle",
+    "silent": "No answer",
+    "silent_tip": "It doesn’t answer",
+    "reading": "Reading",
+    "writing": "Writing",
+    "reading_writing": "Reading and writing",
+    "in_use": "In use",
+    "at_speed": "{0} at {1} of its peak speed",
+    "at_requests": "{0} at {1} of its peak IOPS",
+    "limited": "{0}, limited by IOPS: {1} of its peak IOPS, {2} of its peak speed",
+    "of_peak": "{0} of {1} {2}",
+    "peak": "Peak {0} {1}",
+    "more": "+{0} more",
+    "name": "Drives"
+  },
   "transfer": {
     "copy_named": "Copy “{0}”",
     "copy_many": "Copy {0:N0} items",
