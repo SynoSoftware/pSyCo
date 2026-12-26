@@ -75,8 +75,8 @@ static class ProblemsChecks
             Check(File.ReadAllText(Path.Join(target, "busy.txt")) == "busy", "A file counted as done, but the retry did not copy it.");
 
             await problems.AnswerAsync(ProblemAnswer.Skip, [Find("a.txt")]);
-            Check(problems.Left.Count == 1 && problems.LastSkipped is [{ Name: "a.txt" }], "Skip did not take only its own file away.");
-            await problems.UndoAsync(problems.LastSkipped);
+            Check(problems.Left.Count == 1 && problems.NextUndo is [{ Name: "a.txt" }], "Skip did not take only its own file away.");
+            await problems.UndoAsync(problems.NextUndo);
             await WaitAsync(() => problems.Left.Count == 2 && Find("a.txt") is { Question: not null, Pressed: null });
             Check(File.ReadAllText(Path.Join(target, "a.txt")) == "old", "Undo of a Skip replaced the file instead of asking again.");
 
@@ -130,10 +130,10 @@ static class ProblemsChecks
 
     private static void CheckGroups(Problem[] left, string source)
     {
-        var all = ProblemsSnapshot.Build(left, [], string.Empty);
+        var all = ProblemsSnapshot.Build(left, string.Empty);
         Check(all.Groups[(int)ProblemReason.InUse].Files is [{ Name: "busy.txt" }] && all.Groups[(int)ProblemReason.Exists].Files.Length == 2,
             "A problem stands under the wrong reason.");
-        var found = ProblemsSnapshot.Build(left, [], "A.TXT");
+        var found = ProblemsSnapshot.Build(left, "A.TXT");
         Check(found is { Found: [{ Name: "a.txt" }], Left: 3 }, "Find missed a file, kept another one, or hid how many problems there are.");
 
         Check(ProblemFolder.Build(all.Found) is [{ File: null, Count: 3 } folder] && folder.Path == source && folder.Name == "docs" &&

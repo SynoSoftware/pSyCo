@@ -44,7 +44,6 @@ public sealed partial class MainWindow : Window
     // The Search filter pane as the last run kept it, saved again unchanged when the Search page never opens.
     private readonly SearchFilterPane _searchFilterPane;
     private OperationsPage? _operationsPage;
-    private ProblemsPage? _problemsPage;
     private RenamePage? _renamePage;
     private readonly RenameRulesFile _renameRules;
     private SynchronizeWindow? _synchronize;
@@ -158,16 +157,19 @@ public sealed partial class MainWindow : Window
         Root.PreviewKeyDown += (_, _) => _leavesMenus = false;
         _problems = new Problems(_operations);
         _problems.Remained += ShowRemainingProblems;
+        // The page exists by then: the window creates it when it becomes the page.
+        _model.NotDoneRequested += firstQuestion => _operationsPage?.ShowNotDone(firstQuestion);
         _statusBar = new StatusBar(_operations, _problems);
         _dailyUpdates.Found += _statusBar.ShowRelease;
         _status = new WorkStatus(_statusBar, CommandFor(CommandId.ShowOperations), CommandFor(CommandId.ShowProblems),
-            CommandFor(CommandId.CheckForUpdates));
+            CommandFor(CommandId.CheckForUpdates), _model.ShowLane, () => _model.ShowNotDone(firstQuestion: true));
+        _model.LaneRequested += lane => _operationsPage?.ShowLane(lane);
         _status.RoomChanged += FitKeyBar;
-        _status.LosesFocus += () => FocusPage(_model.Page);
+        _status.LosesFocus += () => FocusPage(_model.Page, returns: true);
         StatusHost.Children.Add(_status);
         _warnings = new WriteWarnings(index, preferences, IsSeen);
         var warningBar = new WarningBar(_warnings, ShowWarning);
-        warningBar.LosesFocus += () => FocusPage(_model.Page);
+        warningBar.LosesFocus += () => FocusPage(_model.Page, returns: true);
         WarningHost.Children.Add(warningBar);
         _taskbar = new TaskbarButton(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
         _operations.PropertyChanged += OnOperationsChanged;
@@ -241,15 +243,16 @@ public sealed partial class MainWindow : Window
             _taskbar.Show(_operations.Taskbar is not null, _operations.Taskbar?.Fraction);
     }
 
-    /// <summary>Opens the Problems page when a copy leaves problems, unless the person is busy with something it would cover:
-    /// another page, a dialog, a menu, a text box or a quick search, which types into the panel itself.</summary>
+    /// <summary>Opens the File operations page on Not done by reason when a copy leaves problems, unless the person is busy
+    /// with something it would cover: another page, a dialog, a menu, a text box or a quick search, which types into the
+    /// panel itself.</summary>
     private void ShowRemainingProblems()
     {
         if (!_isClosing && _model.VisiblePage == PageId.Commander && !_dialogs.IsOpen &&
             VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).All(static popup => popup.Child is ToolTip) &&
             FocusManager.GetFocusedElement(Root.XamlRoot) is not (TextBox or RichEditBox or PasswordBox) &&
             _model.Commander.ActiveTab.QuickSearch.Mode == QuickSearchMode.Closed)
-            _model.Show(PageId.Problems);
+            _model.ShowNotDone();
     }
 
     private void CompareProblem(Problem problem)
@@ -686,12 +689,9 @@ public sealed partial class MainWindow : Window
             _search.ShowRepairs(_indexHealth);
         }
         if (page == PageId.Operations && _operationsPage is null)
-            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _model, _dialogs.ConfirmContinueDeleteAsync,
-                _dialogs.ConfirmAsync, CommandFor(CommandId.ShowProblems)));
-        if (page == PageId.Problems && _problemsPage is null)
-            PageHost.Children.Add(_problemsPage = new ProblemsPage(_problems, _operations, _model, _dialogs.ConfirmReplaceAsync,
-                CompareProblem, problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath)),
-                () => CommandFor(CommandId.Back).Execute(null)));
+            PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _problems, _model,
+                _dialogs.ConfirmContinueDeleteAsync, _dialogs.ConfirmAsync, _dialogs.ConfirmReplaceAsync, CompareProblem,
+                problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath)), CommandFor(CommandId.ShowProblems)));
 
         var onCommander = Shown(page == PageId.Commander);
         _commander.Visibility = onCommander;
@@ -705,10 +705,11 @@ public sealed partial class MainWindow : Window
             _search.Visibility = Shown(page == PageId.Search);
         if (_operationsPage is not null)
             _operationsPage.Visibility = Shown(page == PageId.Operations);
-        _problemsPage?.SetShown(page == PageId.Problems);
         if (_renamePage is not null)
             _renamePage.Visibility = Shown(page == PageId.MultiRename);
         ShowSettingsPage(page == PageId.Settings);
+        // The File operations page shows all of the operations, so the status bar says nothing of them there.
+        _statusBar.ShowsOperations = page != PageId.Operations;
 
         // A page shown for the first time takes focus only after its first layout.
         if (!FocusPage(page))
@@ -721,16 +722,16 @@ public sealed partial class MainWindow : Window
         static Visibility Shown(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private bool FocusPage(PageId page)
+    /// <param name="returns">The focus comes back to the page from a control that goes, so the page keeps what the
+    /// person selected.</param>
+    private bool FocusPage(PageId page, bool returns = false)
     {
         switch (page)
         {
             case PageId.Search:
                 return _search!.FocusQuery();
             case PageId.Operations:
-                return _operationsPage!.FocusContent();
-            case PageId.Problems:
-                return _problemsPage!.FocusContent();
+                return _operationsPage!.FocusContent(keepsSelection: returns);
             case PageId.MultiRename:
                 return _renamePage!.FocusContent();
             case PageId.Settings:

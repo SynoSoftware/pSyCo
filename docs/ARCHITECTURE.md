@@ -433,7 +433,7 @@ Implementation may refine planned type names under the
 **Owner rulings, 2026-11-01:** one main window shows one page at a time
 ([ADR 0002](adr/0002-one-window-of-pages.md)). The Commander page is home.
 The Search page (`Alt+F7`), the Multi-Rename page (`Ctrl+M`), the File
-operations page, the Problems page and Settings are secondary pages. Viewer and Compare by
+operations page and Settings are secondary pages. Viewer and Compare by
 content windows have their own document lifetime. F4 starts the external
 editor. The window always opens on the Commander page.
 
@@ -479,7 +479,7 @@ label and preserve its accessible name.
 | Command line | An editor with the working folder as its visible label (PRODUCT.md, Command line behavior). |
 | Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. A22 shows it on the Commander page and the Search page. |
 | Multi-Rename page | The left pane holds the rename rules: name and extension masks, search and replace, case and counter. The table of old and new names fills the rest of the page, and its command row is below it. |
-| Status bar | One item per operation and per `Services.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
+| Status bar | One item for the transfer that works and one for the delete that works, each with its name, a stock `ProgressBar`, its percent and its own Stop button; a press on an item opens its tab of File operations. After them stand the buttons for the files that were not done, the questions and the unfinished operations, such as "3 operations", which open File operations. On the File operations page the bar shows none of this. |
 | Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point. |
 | Viewer and comparison windows | One `Window` per viewer or comparison, with its own state, commands and placement (B17, B23). |
 
@@ -573,7 +573,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `App` | Startup, single-instance handoff, creation and closing of the engine session, and the main window. |
 | `Shell.MainWindow` | Chrome, the page views, dialogs, focus movement between regions, splitter mechanics and the order of the Close and Exit steps. |
 | `ViewModels.MainViewModel` | The shown page, its navigation history and the active list: the active panel's tab on the Commander page, or the results on the Search page. Also the context for command availability, the message bar and the model steps of Close and Exit. |
-| `ViewModels.StatusBar`, `Views.WorkStatus` | The status bar. The model reads the ordered operations and the problems, and chooses the one thing the bar says and what its button does. The view owns only how they look, the widths and the focus. |
+| `ViewModels.StatusBar`, `Views.WorkStatus` | The status bar. The model reads the ordered operations and the problems, and chooses the one thing the bar says: a refusal, the transfer and the delete that work, the interrupted operations, or the latest result. On the File operations page it says only a refusal. The view owns only how they look, the widths and the focus. |
 | `ViewModels.WriteWarnings`, `Views.WarningBar` | The warnings about writing. The index service watches the limits while the model waits for its answer. The model decides what warns, so that one thing warns once, and keeps that in the settings file. The view shows one warning over the end of the page. |
 | `ViewModels.DriveHealth` | The health that the physical drives report, read from the index service while the Drives and service page shows. |
 | `CommandTable` | The one command table: identity, which names the caption ([Language](#language)), the icon's identity (the view maps it to a Glyphs glyph, because Glyphs is a WinUI library), default keys, availability and the owner that runs each command. The menu bar, context menus, key bar and keyboard accelerators are built from it. Configured shortcuts replace the default keys. |
@@ -584,8 +584,8 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
 | `Operations.Page` | The File operations page: the transfer and Delete lists and selection in them. Reorder, Pause, Stop, Cancel all copies and Cancel all deletes are requests to the engine. |
-| `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Problems page show the same number. |
-| `ViewModels.ProblemReview` | The Problems page's Find, open reason, selection and folder grid. It works only while the page is the visible one, and builds the groups and folders on a worker. |
+| `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Not done tabs show the same number. |
+| `ViewModels.ProblemReview` | The Find, open reasons, selection and folder grid of the File operations page's Not done tabs. It builds the groups and folders on a worker, and only while a Not done tab shows. |
 | `Operations` drafts | The unfinished choices of one Copy, Move, Delete, New folder, Sync, Mirror or Multi-Rename request, until the engine accepts or refuses it. |
 | `Viewers.Viewer` | One viewer window's `Syno.Files` viewer reader, bounded reads and placement. |
 | `Settings` | Catalogue declarations for `Syno.Settings` and the typed preferences they bind. |
@@ -823,9 +823,10 @@ key is kept unless the table says otherwise.
 | Esc | Closes quick search or the quick filter; in the command line, clears it and returns to the panel | Clears the search box | Closes temporary UI only |
 
 The File operations page has no default key, as in Total Commander; the
-status bar's operations button and the menu open it. The Problems page has no
-default key either: it slides in when only problems are left, and the status
-bar's problems button and the menu open it. FTP is not planned, so
+status bar's operations button and the menu open it. Its Not done tabs have no
+default key either: the page opens on them when only files that were not done
+are left, and the status bar's problems button and the menu open them. FTP is
+not planned, so
 Total Commander's FTP keys, such as Ctrl+F, are free.
 
 ### Publication and activity

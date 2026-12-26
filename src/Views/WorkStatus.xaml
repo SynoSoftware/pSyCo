@@ -11,31 +11,38 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
+        <!-- The operations that work: one entry for the transfer and one for the delete, side by side. Each queue has
+             its own entry and column, so a button never changes its operation. The code places the entries, because
+             each is the same control. -->
+        <Grid x:Name="Entries" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="TransferColumn" Width="0" />
+                <ColumnDefinition x:Name="DeleteColumn" Width="0" />
+            </Grid.ColumnDefinitions>
+        </Grid>
+        <!-- One message: a refusal, the interrupted operations, or the latest result. -->
         <Grid x:Name="Summary" ColumnSpacing="8" Visibility="Collapsed">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <controls:StatusIcon x:Name="Icon" />
             <TextBlock x:Name="Message" Grid.Column="1" Style="{StaticResource BodyTextStyle}"
                        controls:Trimming.ShowsToolTip="True" />
-            <ProgressBar x:Name="Progress" Grid.Column="2" Width="120" VerticalAlignment="Center" Maximum="1" />
-            <!-- As wide as "100%", so the bar does not move while the figure grows. -->
-            <TextBlock x:Name="Percent" Grid.Column="3" Style="{StaticResource SecondaryTextStyle}"
-                       MinWidth="36" TextAlignment="Right" AutomationProperties.AccessibilityView="Raw" />
         </Grid>
-        <!-- One row of buttons of one width: all show their words, or all show their icons alone. -->
+        <!-- One row of buttons of one width: all show their words, or all show their icons, each with its number. -->
         <StackPanel x:Name="Buttons" Grid.Column="1" Orientation="Horizontal" Spacing="8">
             <controls:ActionButton x:Name="UnlockButton" Visibility="{x:Bind Model.Unlock.IsOffered, Mode=OneWay}"
                                    Text="{x:Bind Model.Unlock.Word, Mode=OneWay}"
-                                   Glyph="{x:Bind views:OperationsPage.KindGlyph(Model.Unlock.Kind), Mode=OneWay}"
+                                   Glyph="{x:Bind views:OperationsPage.UnlockGlyph, Mode=OneTime}"
                                    Command="{x:Bind Model.Unlock.Accept, Mode=OneTime}" Click="OnUnlock"
                                    ToolTipService.ToolTip="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
                                    AutomationProperties.HelpText="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
                                    AutomationProperties.AutomationId="StatusUnlock" />
-            <controls:ActionButton x:Name="Act" AutomationProperties.AutomationId="StatusAct" />
+            <controls:ActionButton x:Name="CloseButton" Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}"
+                                   Text="{x:Bind Catalogue.Text.Get('buttons', 'close'), Mode=OneWay}"
+                                   ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'close_tip'), Mode=OneWay}"
+                                   AutomationProperties.AutomationId="StatusAct" />
             <controls:ActionButton x:Name="ProblemsButton" Visibility="Collapsed"
                                    Glyph="{x:Bind icons:Segoe.TriangleAlert, Mode=OneTime}"
                                    AutomationProperties.AutomationId="ShowProblems" />

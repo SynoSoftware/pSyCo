@@ -83,7 +83,8 @@
                        Style="{StaticResource PageTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" />
             <!-- The first button pauses, resumes paused operations, or continues interrupted ones, and Stop dismisses
                  interrupted ones. ShowActs gives each the word, the icon and the tooltip for the selection. -->
-            <controls:ButtonRow Grid.Column="2" VerticalAlignment="Center">
+            <controls:ButtonRow Grid.Column="2" VerticalAlignment="Center"
+                                Visibility="{x:Bind views:OperationsPage.ShownOnLanes(x:True, Model.ShowsNotDone), Mode=OneWay}">
                 <controls:ActionButton x:Name="PauseButton" Command="{x:Bind Model.PauseOrResume, Mode=OneTime}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'run_now'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.ArrowUpToLine, Mode=OneTime}"
@@ -95,6 +96,42 @@
                                        Command="{x:Bind Model.Clear, Mode=OneTime}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'clear_tip'), Mode=OneWay}" />
             </controls:ButtonRow>
+            <!-- On a Not done tab the answers stand here. They take the chosen files and are off while none is chosen.
+                 The number of chosen files stands first, so a change of its width moves no button. -->
+            <Grid Grid.Column="1" Grid.ColumnSpan="2" ColumnSpacing="12" HorizontalAlignment="Right"
+                  Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{x:Bind NotDone.Model.ChosenText, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
+                           AutomationProperties.LiveSetting="Polite" />
+                <controls:ButtonRow Grid.Column="1" VerticalAlignment="Center">
+                    <controls:ActionButton x:Name="UndoButton" Text="{x:Bind Catalogue.Text.Get('buttons', 'undo'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}"
+                                           Command="{x:Bind NotDone.Model.TakeBack.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.TakeBack.ToolTip, Mode=OneWay}" />
+                    <controls:ActionButton x:Name="RetryButton" Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                           Command="{x:Bind NotDone.Model.Retry.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.Retry.ToolTip, Mode=OneWay}" />
+                    <controls:ActionButton x:Name="KeepBothButton" Text="{x:Bind Catalogue.Text.Get('operations', 'keep_both'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.FilePlus, Mode=OneTime}"
+                                           AccessKey="{x:Bind Catalogue.Text.Get('operations', 'keep_both_key'), Mode=OneWay}"
+                                           Command="{x:Bind NotDone.Model.KeepBoth.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.KeepBoth.ToolTip, Mode=OneWay}" />
+                    <controls:ActionButton x:Name="ReplaceButton" Text="{x:Bind Catalogue.Text.Get('operations', 'replace'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.ArrowLeftRight, Mode=OneTime}"
+                                           AccessKey="{x:Bind Catalogue.Text.Get('operations', 'replace_key'), Mode=OneWay}"
+                                           Destructive="True" Command="{x:Bind NotDone.Model.Replace.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.Replace.ToolTip, Mode=OneWay}" />
+                    <controls:ActionButton x:Name="SkipButton" Text="{x:Bind Catalogue.Text.Get('operations', 'skip'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.Ban, Mode=OneTime}"
+                                           AccessKey="{x:Bind Catalogue.Text.Get('operations', 'skip_key'), Mode=OneWay}"
+                                           Command="{x:Bind NotDone.Model.Skip.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.Skip.ToolTip, Mode=OneWay}" />
+                </controls:ButtonRow>
+            </Grid>
         </Grid>
 
         <!-- The open lane takes the free width. The details are 400 wide beside
@@ -129,7 +166,25 @@
                                  AutomationProperties.AutomationId="OperationsTabs">
                         <SelectorBarItem x:Name="TransfersTab" IsSelected="True" Text="{x:Bind Model.TransfersLabel, Mode=OneWay}" />
                         <SelectorBarItem x:Name="DeletesTab" Text="{x:Bind Model.DeletesLabel, Mode=OneWay}" />
+                        <!-- The files that were not done, by reason and by folder. ShowNotDoneTabs words both. -->
+                        <SelectorBarItem x:Name="ReasonsTab" />
+                        <SelectorBarItem x:Name="FoldersTab" />
                     </SelectorBar>
+                    <!-- On a Not done tab: what the answers settled, and Find. -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center"
+                                Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
+                        <TextBlock x:Name="SettledText" Text="{x:Bind NotDone.Model.SettledText, Mode=OneWay}"
+                                   VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
+                        <Grid x:Name="FindArea" Width="320">
+                            <TextBox x:Name="FindBox" IsSpellCheckEnabled="False" Padding="36,5,8,6"
+                                     PlaceholderText="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                     ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('problems', 'find_tip'), Mode=OneWay}"
+                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                     AutomationProperties.AutomationId="NotDoneFind" />
+                            <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
+                                      Margin="8,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
+                        </Grid>
+                    </StackPanel>
                     <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
                                            Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
                                            Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
@@ -149,7 +204,8 @@
                      under the pointer. The two grids have the same columns, so the bars stand under each other. A
                      name keeps its line's height while it is empty. In a narrow page FitLanes leaves the queue's
                      line alone, with the time left in the place of the amount and the speed. -->
-                <StackPanel x:Name="NowLines" Grid.Row="1" Spacing="4" Visibility="{x:Bind Model.Now.IsShown, Mode=OneWay}">
+                <StackPanel x:Name="NowLines" Grid.Row="1" Spacing="4"
+                            Visibility="{x:Bind views:OperationsPage.ShownOnLanes(Model.Now.IsShown, Model.ShowsNotDone), Mode=OneWay}">
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="QueueNameColumn" Width="35*" MinWidth="320" MaxWidth="350" />
@@ -274,6 +330,11 @@
                     </table:Table.Columns>
                 </table:Table>
 
+                <!-- A Not done tab takes the place of the lines, the table and the question. -->
+                <ContentPresenter Grid.Row="1" Grid.RowSpan="3" Content="{x:Bind NotDone, Mode=OneTime}"
+                                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                  Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}" />
+
                 <!-- The Mirror question that waits, in the app's settings row: the operation, what goes for good, and
                      the three answers. Keep them deletes nothing, so the focus goes to it. In a narrow page FitLanes
                      puts the answers under the text. ShowTables gives the question the table's place in a low page,
@@ -333,7 +394,7 @@
                     </StackPanel>
                 </controls:Section>
 
-                <!-- The Problems page takes the answers to the selected transfer's file questions. -->
+                <!-- The Not done tabs take the answers to the selected transfer's file questions. -->
                 <controls:ActionButton x:Name="ProblemsButton" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Top"
                                        Visibility="{x:Bind Model.Detail.HasQuestions, Mode=OneWay}"
                                        Text="{x:Bind Catalogue.Text.Get('commands', 'show_problems'), Mode=OneWay}"
@@ -357,7 +418,7 @@
                         <controls:ActionButton x:Name="UnlockButton" Grid.Column="1"
                                                Visibility="{x:Bind Model.Detail.Unlock.IsOffered, Mode=OneWay}"
                                                Text="{x:Bind Model.Detail.Unlock.Word, Mode=OneWay}"
-                                               Glyph="{x:Bind views:OperationsPage.KindGlyph(Model.Detail.Unlock.Kind), Mode=OneWay}"
+                                               Glyph="{x:Bind views:OperationsPage.UnlockGlyph, Mode=OneTime}"
                                                Command="{x:Bind Model.Detail.Unlock.Accept, Mode=OneTime}" Click="OnUnlock"
                                                ToolTipService.ToolTip="{x:Bind Model.Detail.Unlock.ToolTip, Mode=OneWay}"
                                                AutomationProperties.HelpText="{x:Bind Model.Detail.Unlock.ToolTip, Mode=OneWay}"

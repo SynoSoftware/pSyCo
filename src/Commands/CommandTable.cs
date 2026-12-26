@@ -896,7 +896,7 @@ public sealed class CommandTable
                 RunsInEditor = true,
             },
             new(CommandId.ShowOperations, () => window.Show(PageId.Operations), () => window.Page != PageId.Operations),
-            new(CommandId.ShowProblems, () => window.Show(PageId.Problems), () => window.Page != PageId.Problems),
+            new(CommandId.ShowProblems, () => window.ShowNotDone()),
             new(CommandId.ShowSettings, () => window.Show(PageId.Settings), () => window.Page != PageId.Settings)
             {
                 // Ctrl+comma opens the settings of most Windows programs: VK_OEM_COMMA.

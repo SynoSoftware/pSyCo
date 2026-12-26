@@ -26,12 +26,11 @@ public enum PageId
     Commander,
     Search,
     Operations,
-    Problems,
     MultiRename,
     Settings
 }
 
-/// <summary>Why a Copy, Move or Unpack did not do a file, in the order the Problems page lists the reasons.</summary>
+/// <summary>Why a Copy, Move or Unpack did not do a file, in the order the Not done tabs list the reasons.</summary>
 public enum ProblemReason
 {
     InUse,
@@ -520,9 +519,6 @@ internal enum CompareState
 
 /// <summary>The one thing the status bar says, in the order of need.</summary>
 internal enum StatusSubject { None, Notice, Work, Interrupted, Result }
-
-/// <summary>What the button beside the status bar's message does.</summary>
-internal enum StatusAction { Stop, Close }
 
 /// <summary>The answer to "Save changes?" when a window with unsaved text closes.</summary>
 internal enum SaveChoice { Cancel, Save, DontSave }

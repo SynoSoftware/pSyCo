@@ -43,18 +43,20 @@ Total Commander lacks stay at least as fast and direct: instant search, fast
 copy, fast delete, Mirror and Sync (owner rulings, 2026-11-01).
 
 - **One main window of pages.** The Commander page is home. Search, the
-  Multi-Rename page, the File operations page, the Problems page and Settings
+  Multi-Rename page, the File operations page and Settings
   are secondary pages with a Back arrow. Viewers, Compare by content and editors use their
   own windows.
 - **Operations never move the person.** Starting Copy, Move, Sync, Mirror or
-  Delete keeps the current page. Each operation shows as its own status bar
-  item with progress and Stop. The File operations page is where operations
-  are inspected, reordered and scheduled; it never opens by itself.
-- **What an operation could not do is settled in one place.** When only the
-  problems of a Copy, Move or Unpack are left, the Problems page slides in over
-  the Commander page, and it leaves after the last one is settled. It does not
-  open while the person types, has a menu or dialog open, or is on another page;
-  the status bar then shows the number of problems.
+  Delete keeps the current page. The transfer that works and the delete that
+  works each show as a status bar item with progress and Stop, on every page
+  but File operations. The File operations page is where operations
+  are inspected, reordered and scheduled; a start never opens it.
+- **What an operation could not do is settled in one place.** The File
+  operations page lists the files that were not done on two tabs, by reason
+  and by folder. When only such files of a Copy, Move or Unpack are left, the
+  page opens once on Not done by reason, and it stays open after the last file
+  is settled. It does not open while the person types, has a menu or dialog
+  open, or is on another page; the status bar then shows the number of files.
 - **The index is the first read source.** Folder browsing and name search
   prefer gozlerd. The same folder can open through the filesystem when the
   index cannot answer it. Search can use the filesystem for a chosen scope

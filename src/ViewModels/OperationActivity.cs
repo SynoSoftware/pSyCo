@@ -159,6 +159,9 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     protected abstract string Running { get; }
     protected abstract string? ProgressText { get; }
+    /// <summary>What the operation did so far and how fast, the part of <see cref="Message"/> after its state, such as
+    /// "1,240 removed · 300 items/s"; null before it did anything.</summary>
+    internal string? ProgressWords => ProgressText;
     /// <summary>The ended operation's result, from its report; an operation without a report could not finish.</summary>
     protected abstract string Outcome { get; }
     /// <summary>

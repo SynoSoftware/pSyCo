@@ -31,11 +31,18 @@ public sealed partial class OperationsPage : UserControl
     private const double SideBySideWidth = PathsWidth + 424;
     // A table's heading and one row. With less room above an open Mirror question, the question takes the table's place.
     private const double LeastTableHeight = 80;
-    // Below this height the page gives the space around its parts to the parts, as the Problems page does.
+    // Below this height the page gives the space around its parts to the parts.
     private const double RoomyHeight = 440;
     private readonly MenuFlyout _rowMenu = new();
+    // Below this width the Not done tabs have their short names, and the line of the tabs leaves out what is settled.
+    private const double NotDoneNamesWidth = 852;
     // The Transfers tab's icon while a Mirror question waits, so the question shows from the Deletes tab too.
     private readonly FontIcon _questionIcon;
+    // The icon of the Not done by reason tab while files were not done.
+    private readonly FontIcon _notDoneIcon;
+    private bool _notDoneIsWide = true;
+    // The tab that was open when the page last left the view; null before that.
+    private object? _tabWhenLeft;
     private readonly UISettings _system = new();
     // When the Mirror question that shows took its place, in milliseconds of Environment.TickCount64.
     private long? _mirrorShownAt;
@@ -53,15 +60,24 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _runNowItem;
     private readonly MenuFlyoutItem _clearItem;
 
-    internal OperationsPage(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete,
-        Func<LaneQuestion, Task<bool>> ask, ICommand showProblems)
+    /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
+    /// <param name="compare">Compares both files of one name.</param>
+    /// <param name="show">Shows the file in Commander.</param>
+    internal OperationsPage(Operations operations, Problems problems, MainViewModel shell,
+        Func<InterruptedOperation, Task<bool>> confirmDelete, Func<LaneQuestion, Task<bool>> ask,
+        Func<int, string?, Task<bool>> confirmReplace, Action<Problem> compare, Action<Problem> show, ICommand showProblems)
     {
         Model = new OperationLanes(operations, shell, confirmDelete, ask);
+        NotDone = new NotDonePane(problems, operations, Model, confirmReplace, compare, show);
         InitializeComponent();
         ProblemsButton.Command = showProblems;
         _questionIcon = new FontIcon
         {
             FontFamily = Segoe.Font, Glyph = Segoe.CircleQuestionMark, Style = (Style)Resources["QuestionTabIconStyle"]
+        };
+        _notDoneIcon = new FontIcon
+        {
+            FontFamily = Segoe.Font, Glyph = Segoe.TriangleAlert, Style = (Style)Resources["QuestionTabIconStyle"]
         };
 
         foreach (var (table, lane, position, operation, from, status, left, speed, timeLeft) in new[]
@@ -102,8 +118,31 @@ public sealed partial class OperationsPage : UserControl
             .SortKey(TransfersToColumn, static row => row.To, StringComparer.CurrentCultureIgnoreCase);
         DeletesTable.Schema<LaneRow>().SortKey(DeletesItemsColumn, static row => row.ItemsDone, emptyLast: true);
         ReportTable.Schema<ReportLine>();
-        Tabs.SelectionChanged += (_, _) =>
-            Model.Open(ReferenceEquals(Tabs.SelectedItem, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
+        Tabs.SelectionChanged += (_, _) => OpenSelectedTab();
+        FindBox.TextChanged += (_, _) => NotDone.Model.Find = FindBox.Text;
+        NotDone.Model.PropertyChanged += (_, change) =>
+        {
+            switch (change.PropertyName)
+            {
+                case nameof(ProblemReview.Find) when FindBox.Text.Trim() != NotDone.Model.Find:
+                    FindBox.Text = NotDone.Model.Find;
+                    break;
+                case nameof(ProblemReview.CountText):
+                    ShowNotDoneTabs();
+                    break;
+            }
+        };
+        foreach (var answer in new[] { UndoButton, RetryButton, KeepBothButton, ReplaceButton, SkipButton })
+        {
+            // A pressed answer is off while its files are copied, and a button that is off can't keep the focus. The
+            // list takes it, and the tabs when the answer took the last file.
+            answer.IsEnabledChanged += (_, _) =>
+            {
+                if (!answer.IsEnabled && answer.FocusState != FocusState.Unfocused && !NotDone.FocusList(FocusState.Programmatic))
+                    Tabs.Focus(FocusState.Programmatic);
+            };
+        }
+        PreviewKeyDown += OnPageKey;
         Model.Clearing += rows =>
         {
             TransfersTable.Release(rows);
@@ -146,9 +185,20 @@ public sealed partial class OperationsPage : UserControl
             {
                 case nameof(OperationLanes.IsAttached) when !Model.IsAttached:
                     _rowMenu.Hide();
+                    _tabWhenLeft = Tabs.SelectedItem;
+                    break;
+                case nameof(OperationLanes.IsAttached):
+                    // The page came into view and the model opened another tab than the one the person left. The
+                    // window asks for the focus only when it changes the page, not when it comes back from the
+                    // notification area, so the page gives the focus to what the new tab shows first.
+                    if (!ReferenceEquals(_tabWhenLeft, Tabs.SelectedItem))
+                        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FocusNewTab);
                     break;
                 case nameof(OperationLanes.OpenLane):
                     ShowOpenLane();
+                    break;
+                case nameof(OperationLanes.ShowsNotDone):
+                    PlaceDetails();
                     break;
                 case nameof(OperationLanes.PauseAct) or nameof(OperationLanes.StopDismisses):
                     ShowActs();
@@ -196,10 +246,37 @@ public sealed partial class OperationsPage : UserControl
 
     public OperationLanes Model { get; }
 
+    /// <summary>The two Not done tabs: the files that were not done, and the answers' model.</summary>
+    public NotDonePane NotDone { get; }
+
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
 
+    public static Visibility ShownOnLanes(bool isShown, bool showsNotDone) =>
+        isShown && !showsNotDone ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Opens Not done by reason, with the focus on its first row.</summary>
+    /// <param name="firstQuestion">Selects the first file that waits for an answer, and the focus goes to it.</param>
+    internal void ShowNotDone(bool firstQuestion = false)
+    {
+        NotDone.ShowsFolders = false;
+        Model.OpenNotDone();
+        ShowOpenLane();
+        if (firstQuestion)
+            NotDone.Model.ChooseFirstQuestion();
+        FocusContent();
+    }
+
+    /// <summary>Opens the tab of one queue, with the focus on what it shows first.</summary>
+    internal void ShowLane(OperationLane lane)
+    {
+        Model.Open(lane);
+        FocusContent();
+    }
+
     public static string StopGlyph => CommandIcons.Stop;
+
+    public static string UnlockGlyph => CommandIcons.Unlock;
 
     public static string KindGlyph(FileOperationKind kind) => CommandIcons.For(kind);
 
@@ -216,9 +293,61 @@ public sealed partial class OperationsPage : UserControl
     // shows it, and the commands and the details follow the selection of that lane's table.
     private void ShowOpenLane()
     {
-        Tabs.SelectedItem = Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
+        Tabs.SelectedItem = Model.ShowsNotDone ? NotDone.ShowsFolders ? FoldersTab : ReasonsTab
+            : Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
         ShowTables();
         Model.Select(Model.OpenLane, OpenTable.Selection.Items);
+    }
+
+    // The person opens a tab. A Not done tab takes the place of the lanes, and the pane shows which of the two it is.
+    private void OpenSelectedTab()
+    {
+        var tab = Tabs.SelectedItem;
+        if (ReferenceEquals(tab, ReasonsTab) || ReferenceEquals(tab, FoldersTab))
+        {
+            NotDone.ShowsFolders = ReferenceEquals(tab, FoldersTab);
+            Model.OpenNotDone();
+        }
+        else
+            Model.Open(ReferenceEquals(tab, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
+    }
+
+    // The Not done by reason tab says how many files were not done, with the warning icon while there are some. In a
+    // narrow page the two tabs have their short names.
+    private void ShowNotDoneTabs()
+    {
+        var name = _notDoneIsWide ? Strings.Get("problems", "not_done_by_reason") : Strings.Get("problems", "reasons");
+        var count = NotDone.Model.CountText;
+        ReasonsTab.Text = count.Length == 0 ? name : OperationText.Join(name, count);
+        ReasonsTab.Icon = count.Length == 0 ? null : _notDoneIcon;
+        FoldersTab.Text = _notDoneIsWide ? Strings.Get("problems", "not_done_by_folder") : Strings.Get("problems", "folders");
+    }
+
+    // Ctrl+F goes to Find on a Not done tab, Enter or Down in Find goes to the list, and Esc empties Find first.
+    private void OnPageKey(object sender, KeyRoutedEventArgs args)
+    {
+        if (!Model.ShowsNotDone)
+            return;
+        if (IsDown(VirtualKey.Shift) || IsDown(VirtualKey.Menu))
+            return;
+        var control = IsDown(VirtualKey.Control);
+        var isFinding = FindBox.FocusState != FocusState.Unfocused;
+        switch (args.Key)
+        {
+            case VirtualKey.F when control:
+                FindBox.Focus(FocusState.Keyboard);
+                FindBox.SelectAll();
+                break;
+            case VirtualKey.Escape when !control && FindBox.Text.Length != 0:
+                FindBox.Text = string.Empty;
+                break;
+            case VirtualKey.Enter or VirtualKey.Down when isFinding && !control:
+                NotDone.FocusList(FocusState.Keyboard);
+                break;
+            default:
+                return;
+        }
+        args.Handled = true;
     }
 
     // The Transfers table shows with its tab. In a low window an open Mirror question takes its place until it is
@@ -251,8 +380,13 @@ public sealed partial class OperationsPage : UserControl
         _isRoomy = isRoomy;
         Body.Padding = new Thickness(isRoomy ? 24 : 16);
         Body.RowSpacing = isRoomy ? 24 : 8;
+        ShowSettled();
         PlaceDetails();
     }
+
+    // What the answers settled stands before Find where the line of the tabs has room: not in a narrow or a low page.
+    private void ShowSettled() =>
+        SettledText.Visibility = _notDoneIsWide && _isRoomy ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>
     /// Focuses what the person acts on first: Keep them of a Mirror question, so Enter keeps the files; otherwise the
@@ -260,19 +394,37 @@ public sealed partial class OperationsPage : UserControl
     /// whose files wait for an answer; otherwise the open tab's rows. Returns false while that control is not laid
     /// out yet, so the caller can try again after layout.
     /// </summary>
-    internal bool FocusContent()
+    /// <param name="keepsSelection">The focus comes back to a page that is open already, so the rows that the person
+    /// selected stay selected.</param>
+    internal bool FocusContent(bool keepsSelection = false)
     {
-        if (Model.HasMirrorQuestions)
-        {
-            Model.Open(OperationLane.Transfers);
+        // The model chooses the tab when the page comes into view, and the window asks for the focus just before
+        // that. The window asks again after it.
+        if (!Model.IsAttached)
+            return false;
+        // A Not done tab opens on its first row. Without a row the tabs take the focus, so the keys still act here.
+        if (Model.ShowsNotDone)
+            return NotDone.FocusContent() || Tabs.Focus(FocusState.Programmatic);
+        // The model opens Transfers for a Mirror question when the page comes into view. A tab that the person asked
+        // for stays, so only the open question takes the focus.
+        if (Model.ShowsMirror)
             return KeepButton.Focus(FocusState.Keyboard);
-        }
         // The tab that the model opened stays: file questions are of transfers, so only the Transfers tab looks for them.
+        if (keepsSelection)
+            return OpenTable.FocusRows(FocusState.Keyboard);
         if (Model.FirstInterrupted(Model.OpenLane) is { } interrupted)
             OpenTable.Selection = new Selection([interrupted], interrupted);
         else if (Model.OpenLane == OperationLane.Transfers && Model.FirstAsking is { } asking)
             TransfersTable.Selection = new Selection([asking], asking);
         return OpenTable.FocusRows(FocusState.Keyboard);
+    }
+
+    // Focuses the page's content, unless a dialog or a menu is open over the page.
+    private void FocusNewTab()
+    {
+        if (Model.IsAttached && XamlRoot is { } root &&
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(root).All(static popup => popup.Child is ToolTip))
+            FocusContent();
     }
 
     // The first button and Stop say what they do for the selected rows: a paused operation resumes, and an
@@ -414,6 +566,7 @@ public sealed partial class OperationsPage : UserControl
         }
         HoldTabWidth(TransfersTab, OperationLane.Transfers);
         HoldTabWidth(DeletesTab, OperationLane.Deletes);
+        ShowNotDoneTabs();
     }
 
     // A tab is as wide as its widest words, its name with "100%". So the percent has its place while nothing runs, and
@@ -458,6 +611,15 @@ public sealed partial class OperationsPage : UserControl
             _showsSpeed = speed;
             ShowColumns(TransfersTable, speed, TransfersSpeedColumn, TransfersTimeLeftColumn);
             ShowColumns(DeletesTable, speed, DeletesSpeedColumn, DeletesTimeLeftColumn);
+        }
+
+        var notDoneIsWide = width >= NotDoneNamesWidth;
+        if (notDoneIsWide != _notDoneIsWide)
+        {
+            _notDoneIsWide = notDoneIsWide;
+            ShowNotDoneTabs();
+            ShowSettled();
+            FindArea.Width = notDoneIsWide ? 320 : 140;
         }
 
         var wide = width >= LinesWidth;
@@ -546,9 +708,10 @@ public sealed partial class OperationsPage : UserControl
     // half of the height. They give it up while a Mirror question shows, because the question and the rows come first.
     private void PlaceDetails()
     {
-        var beside = _detailsBeside;
-        var isHidden = !beside && Model.ShowsMirror;
-        if (isHidden && FocusIn(DetailPane) is { } state)
+        // A Not done tab has no selected operation, so the details go and the tab takes the whole width.
+        var beside = _detailsBeside && !Model.ShowsNotDone;
+        var isHidden = Model.ShowsNotDone || (!beside && Model.ShowsMirror);
+        if (isHidden && !Model.ShowsNotDone && FocusIn(DetailPane) is { } state)
             OpenTable.FocusRows(state);
         DetailColumn.Width = beside ? new GridLength(400) : new GridLength(0);
         DetailRow.Height = beside || isHidden ? new GridLength(0) : new GridLength(1, GridUnitType.Star);

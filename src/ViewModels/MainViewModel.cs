@@ -84,6 +84,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PublishPage(couldGoBack);
     }
 
+    /// <summary>Shows the File operations page on its Not done by reason tab, which lists the files that were not done.</summary>
+    /// <param name="firstQuestion">Selects the first file that waits for an answer.</param>
+    internal void ShowNotDone(bool firstQuestion = false)
+    {
+        Show(PageId.Operations);
+        NotDoneRequested?.Invoke(firstQuestion);
+    }
+
+    /// <summary>Raised after the File operations page became the page, when it is to open Not done by reason. The
+    /// argument tells whether the first file that waits for an answer is to be selected.</summary>
+    internal event Action<bool>? NotDoneRequested;
+
+    /// <summary>Shows the File operations page on the tab of one queue, Transfers or Deletes.</summary>
+    internal void ShowLane(OperationLane lane)
+    {
+        Show(PageId.Operations);
+        LaneRequested?.Invoke(lane);
+    }
+
+    /// <summary>Raised after the File operations page became the page, when it is to open a queue's tab.</summary>
+    internal event Action<OperationLane>? LaneRequested;
+
     internal void Back()
     {
         if (!CanGoBack)

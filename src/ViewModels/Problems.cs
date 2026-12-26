@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using Syno.Files;
@@ -7,13 +6,15 @@ namespace Syno.SyCo.ViewModels;
 
 /// <summary>
 /// Every file that the window's Copies, Moves and Unpacks did not do, and the person's answers to them. It follows the
-/// operations as long as the window lives, so the status bar and the Problems page agree. The UI thread owns it.
+/// operations as long as the window lives, so the status bar and the Not done tabs agree. The UI thread owns it.
 /// </summary>
 internal sealed class Problems
 {
     private readonly Operations _operations;
     private readonly Dictionary<ProblemKey, Problem> _left = [];
     private readonly Dictionary<ProblemKey, Settled> _settled = [];
+    // What each Skip gave up and Undo can bring back, the last Skip at the end.
+    private readonly List<Problem[]> _skips = [];
     private readonly Dictionary<OperationActivity, Run> _runs = [];
     private long _order;
 
@@ -29,49 +30,18 @@ internal sealed class Problems
     /// <summary>The problems that went away since the first of them came. A file that fails again leaves it.</summary>
     internal IReadOnlyCollection<Settled> Settled => _settled.Values;
 
-    /// <summary>A Copy, Move or Unpack that failed before it reached every file, such as one that filled its destination. The
-    /// files it did not reach are no problems here, because nobody knows them. While problems are counted, only their own
-    /// operations matter.</summary>
-    internal OperationActivity? Unfinished => _runs.Values.FirstOrDefault(run => !run.IsCleared &&
-        (run.HasProblems || _left.Count == 0 && _settled.Count == 0) && run.Activity is TransferActivity
-            { Kind: FileOperationKind.Copy or FileOperationKind.Move } or ExtractActivity &&
-        run.Activity is { HasEnded: true, State: OperationState.Failed })?.Activity;
-
-    /// <summary>Whether a file was left out that the person did not skip, because its operation ended before the answer.</summary>
-    internal bool HasUnanswered => _settled.Values.Any(static settled => settled is { IsSkipped: true, Problem.Pressed: not ProblemAnswer.Skip });
-
-    /// <summary>What the last Skip gave up and <see cref="UndoAsync"/> can bring back.</summary>
-    internal IReadOnlyList<Problem> LastSkipped { get; private set; } = [];
+    /// <summary>What the next <see cref="UndoAsync"/> brings back: what the last Skip gave up, then what the Skip before it
+    /// gave up, back to the first Skip; and after that, the files that were left out because their operation ended before
+    /// the answer.</summary>
+    internal IReadOnlyList<Problem> NextUndo => _skips.Count != 0 ? _skips[^1]
+        : [.. _settled.Values.Where(static settled => settled.IsSkipped && CanUndo(settled.Problem)).Select(static settled => settled.Problem)];
 
     /// <summary>Raised when problems came, went or changed their state.</summary>
     internal event Action? Changed;
 
-    /// <summary>Raised when an operation with problems did more items.</summary>
-    internal event Action? Progressed;
-
     /// <summary>Raised once for an operation that the person started, when only its problems are left: it ended, or it did all
     /// it can without an answer.</summary>
     internal event Action? Remained;
-
-    /// <summary>What the operations with problems did: how many items, of how many, and where they put them.</summary>
-    internal ProblemTotals ReadTotals()
-    {
-        // A retry also counts the folders above its files, so its files are counted here, from what it settled.
-        long done = _settled.Values.Count(static settled => !settled.IsSkipped &&
-            (settled.Problem.Failure is not null || settled.Problem.Owner.Id != settled.Problem.Key.Origin));
-        ulong? total = 0;
-        var isMove = false;
-        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var run in _runs.Values.Where(static run => run is { HasProblems: true, IsCleared: false }))
-        {
-            done += run.Activity.ItemsDone;
-            total += (run.Activity as TransferActivity)?.Progress.Estimate?.Items;
-            isMove |= run.Activity.Kind == FileOperationKind.Move;
-            if (run.Activity.Destination is { } destination)
-                destinations.Add(destination);
-        }
-        return new(done, total >= (ulong)done ? total : null, isMove, [.. destinations]);
-    }
 
     /// <summary>Carries out one answer for the problems it fits; the others stay as they are.</summary>
     internal async Task AnswerAsync(ProblemAnswer answer, IEnumerable<Problem> problems)
@@ -86,7 +56,7 @@ internal sealed class Problems
                 Settle(problem, isSkipped: true);
         }
         if (answer == ProblemAnswer.Skip)
-            LastSkipped = [.. taken.Where(CanUndo)];
+            Remember([.. taken.Where(CanUndo)]);
         Changed?.Invoke();
         await Task.WhenAll(taken.GroupBy(static problem => problem.Owner).Select(group => AnswerAsync(group.Key, answer, [.. group])));
     }
@@ -106,7 +76,7 @@ internal sealed class Problems
             _left.Add(problem.Key, problem);
             problem.Pressed = problem.Question is null ? null : ProblemAnswer.Retry;
         }
-        LastSkipped = [];
+        ForgetSkips(back.ToHashSet().Contains);
         Changed?.Invoke();
         foreach (var group in back.Where(static problem => problem.Failure is not null).GroupBy(static problem => problem.Owner))
             _operations.TakeBack((TransferActivity)group.Key, [.. group.Select(static problem => problem.Key.Source)]);
@@ -193,7 +163,7 @@ internal sealed class Problems
             _left.Remove(problem.Key);
         foreach (var key in _settled.Keys.Where(key => key.Origin == activity.Id).ToArray())
             _settled.Remove(key);
-        LastSkipped = [.. LastSkipped.Where(problem => _settled.ContainsKey(problem.Key))];
+        ForgetSkips(problem => !_settled.ContainsKey(problem.Key));
         Changed?.Invoke();
     }
 
@@ -213,10 +183,6 @@ internal sealed class Problems
                 break;
             case nameof(OperationActivity.Turn):
                 AnnounceRemaining(run);
-                break;
-            case nameof(TransferActivity.Progress):
-                if (run.HasProblems)
-                    Progressed?.Invoke();
                 break;
             // An operation announces its action when it ends.
             case nameof(OperationActivity.Action) when activity.HasEnded:
@@ -276,7 +242,7 @@ internal sealed class Problems
         if (_left.Count == 0 && !run.First.HasProblems)
         {
             _settled.Clear();
-            LastSkipped = [];
+            _skips.Clear();
             foreach (var other in _runs.Values.ToArray())
             {
                 other.HasProblems = false;
@@ -300,6 +266,25 @@ internal sealed class Problems
     {
         _left.Remove(problem.Key);
         _settled[problem.Key] = new(problem, isSkipped);
+    }
+
+    private void Remember(Problem[] skipped)
+    {
+        if (skipped.Length != 0)
+            _skips.Add(skipped);
+    }
+
+    // Takes out of the skips the problems that no Undo brings back any more, and the skips that then hold none.
+    private void ForgetSkips(Func<Problem, bool> isGone)
+    {
+        for (var index = _skips.Count - 1; index >= 0; index--)
+        {
+            var kept = _skips[index].Where(problem => !isGone(problem)).ToArray();
+            if (kept.Length == 0)
+                _skips.RemoveAt(index);
+            else
+                _skips[index] = kept;
+        }
     }
 
     private void End(Run run)
@@ -361,6 +346,3 @@ internal sealed class Problems
 
 /// <summary>A problem that went away: the person skipped the file, or it was done after all.</summary>
 internal readonly record struct Settled(Problem Problem, bool IsSkipped);
-
-/// <param name="Total">Null when an operation does not know how many items it has.</param>
-internal readonly record struct ProblemTotals(long Done, ulong? Total, bool IsMove, ImmutableArray<string> Destinations);

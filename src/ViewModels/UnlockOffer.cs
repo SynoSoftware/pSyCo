@@ -10,7 +10,6 @@ namespace Syno.SyCo.ViewModels;
 public sealed class UnlockOffer : INotifyPropertyChanged
 {
     private OperationActivity? _activity;
-    private FileOperationKind _kind;
     private string _word = string.Empty;
     private string _toolTip = string.Empty;
     private bool _isOffered;
@@ -23,10 +22,8 @@ public sealed class UnlockOffer : INotifyPropertyChanged
     /// <summary>Frees the items and finishes the operation, or first asks what happens to the programs.</summary>
     public OperationCommand Accept { get; }
 
-    /// <summary>What the offer finishes: a Delete or a Move.</summary>
-    public FileOperationKind Kind { get => _kind; private set => Set(ref _kind, value); }
-
-    /// <summary>The operation's word, with an ellipsis when a dialog asks first.</summary>
+    /// <summary>Unlock, with an ellipsis when a dialog asks first. The tooltip says what the operation then does to the
+    /// items, because the offers of a Delete and of a Move have one word and one icon.</summary>
     public string Word { get => _word; private set => Set(ref _word, value); }
     public string ToolTip { get => _toolTip; private set => Set(ref _toolTip, value); }
 
@@ -49,8 +46,7 @@ public sealed class UnlockOffer : INotifyPropertyChanged
         _activity = activity;
         if (activity?.InUse is { Holders: { } report } items)
         {
-            var word = OperationText.Name(activity.Kind);
-            Kind = activity.Kind;
+            var word = Strings.Get("commands", "unlock");
             Word = items.IsDirect ? word : word + "…";
             ToolTip = WordToolTip(activity.Kind == FileOperationKind.Move, items, report);
         }

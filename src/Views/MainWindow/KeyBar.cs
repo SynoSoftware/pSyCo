@@ -10,9 +10,6 @@ namespace Syno.SyCo.Views;
 // The window's last row: the key bar at the left and the status bar at the right.
 public sealed partial class MainWindow
 {
-    // The least room in which a message with its progress can be read.
-    private const double MessageWidth = 320;
-
     private bool _keysShowWords = true;
 
     // Measured when a text changes, so a change of the window's size only compares them.
@@ -50,7 +47,8 @@ public sealed partial class MainWindow
         // The setting hides the keys on the Commander page only; the other pages keep their page key.
         var isOn = _preferences.Current.ShowKeyBar || _model.Page != PageId.Commander;
         var room = Root.ActualWidth > 0 ? Root.ActualWidth - BottomRow.Padding.Left - BottomRow.Padding.Right : double.PositiveInfinity;
-        var message = _status.HasMessage ? MessageWidth : 0;
+        // The least room in which the status bar's message or its entries can be read.
+        var message = _status.MessageRoom;
         var words = _keyBarWidth + message + _status.ButtonsWidth <= room;
         var fits = _wordlessKeyBarWidth + message + _status.ButtonsWidth <= room;
         var yields = message > 0 && _wordlessKeyBarWidth + message + _status.WordlessButtonsWidth > room;

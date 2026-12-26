@@ -1,111 +1,123 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Syno.Files;
 using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
 
 /// <summary>
-/// The person's work on the problems: what Find leaves, which reason is open, what is chosen, and the answers. The buttons act
-/// only on problems that the page shows. It follows the problems only while its page is the visible one.
+/// The person's work on the files that were not done: what Find leaves, which reasons and folders are open, what is
+/// chosen, and the answers. The buttons act only on files that the person chose. It builds the lists only while a Not
+/// done tab of the File operations page shows.
 /// </summary>
 public sealed class ProblemReview : INotifyPropertyChanged
 {
     private readonly Problems _problems;
     private readonly Operations _operations;
-    private readonly MainViewModel _shell;
+    private readonly OperationLanes _lanes;
     private readonly Func<int, string?, Task<bool>> _confirmReplace;
     private ProblemsSnapshot _shown = ProblemsSnapshot.Empty;
     private string _shownFind = string.Empty;
-    private IReadOnlyList<Problem> _selection = [];
+    // The rows that the person selected on the reason tab: reasons, taken with all their files, and single files.
+    private HashSet<ProblemReason> _chosenReasons = [];
+    private IReadOnlyList<Problem> _chosenFiles = [];
+    // The reasons that the person opened. Find opens every reason that it shows, and these come back after it.
+    private readonly HashSet<ProblemReason> _openReasons = [];
     // Null until the person opens or closes a folder; until then the page opens what fits.
     private HashSet<string>? _openFolders;
     private HashSet<(string, OperationId?)> _chosenFolders = [];
     private ProblemReason? _chosenReason;
     private HashSet<ProblemKey>? _narrowed;
-    private ImmutableArray<Problem> _chosenInFolders = [];
+    private ImmutableArray<Problem> _chosen = [];
+    private bool _isWatching;
     private bool _isAttached;
     private bool _isBuilding;
     private bool _isStale;
     private bool _isSearching;
-    private bool _hasAnswered;
+    private bool _isRead;
+    private bool _wantsQuestion;
 
-    /// <param name="shell">The window's model, whose visible page decides whether the review follows the problems.</param>
+    /// <param name="lanes">The page's model: it tells whether the page is the visible one and a Not done tab is open.</param>
     /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
-    internal ProblemReview(Problems problems, Operations operations, MainViewModel shell, Func<int, string?, Task<bool>> confirmReplace)
+    internal ProblemReview(Problems problems, Operations operations, OperationLanes lanes, Func<int, string?, Task<bool>> confirmReplace)
     {
         _problems = problems;
         _operations = operations;
-        _shell = shell;
+        _lanes = lanes;
         _confirmReplace = confirmReplace;
-        Lines = [.. Enum.GetValues<ProblemReason>().Select(reason => new ReasonLine(this, reason))];
-        TakeBack = new(null, () => Undo(_problems.LastSkipped));
-        Retry = InFolders(ProblemAnswer.Retry);
-        KeepBoth = InFolders(ProblemAnswer.KeepBoth);
-        Replace = InFolders(ProblemAnswer.Replace);
-        Skip = InFolders(ProblemAnswer.Skip);
-        shell.PropertyChanged += (_, change) =>
+        Lines = [.. Enum.GetValues<ProblemReason>().Select(static reason => new ReasonLine(reason))];
+        TakeBack = new(null, () => Undo(_problems.NextUndo));
+        Retry = OfChosen(ProblemAnswer.Retry);
+        KeepBoth = OfChosen(ProblemAnswer.KeepBoth);
+        Replace = OfChosen(ProblemAnswer.Replace);
+        Skip = OfChosen(ProblemAnswer.Skip);
+        lanes.PropertyChanged += (_, change) =>
         {
-            if (change.PropertyName == nameof(MainViewModel.VisiblePage))
-                FollowVisiblePage();
+            if (change.PropertyName is nameof(OperationLanes.IsAttached) or nameof(OperationLanes.ShowsNotDone))
+                FollowPage();
         };
-        FollowVisiblePage();
+        FollowPage();
 
-        ProblemCommand InFolders(ProblemAnswer answer) => new(answer, () => Answer(answer, _chosenInFolders));
+        ProblemCommand OfChosen(ProblemAnswer answer) => new(answer, () => Answer(answer, _chosen));
     }
 
-    /// <summary>One line for each reason, in the order of <see cref="ProblemReason"/>. A line without problems is not shown.</summary>
+    /// <summary>One line for each reason, in the order of <see cref="ProblemReason"/>.</summary>
     internal ImmutableArray<ReasonLine> Lines { get; }
 
-    /// <summary>Undo of the last Skip.</summary>
+    /// <summary>The reasons that have files, which are the rows of the reason tab. A reason's files are its child rows.</summary>
+    internal IReadOnlyList<ReasonLine> Rows { get; private set; } = [];
+
+    /// <summary>Undo of the last Skip; pressed again, of the Skip before it.</summary>
     public ProblemCommand TakeBack { get; }
     public ProblemCommand Retry { get; }
     public ProblemCommand KeepBoth { get; }
     public ProblemCommand Replace { get; }
     public ProblemCommand Skip { get; }
 
-    /// <summary>How many problems are left. Without one, it says what else kept files from being done.</summary>
-    public string LeftText => HasProblems ? Strings.FormatCount("problems", "left", _problems.Left.Count)
-        : _problems.Unfinished is { } unfinished ? unfinished.Message
-        : _problems.HasUnanswered ? SkippedText : Strings.Get("problems", "none_left");
-    public string SettledText => Strings.Format("problems", "settled", _problems.Settled.Count, _problems.Settled.Count + _problems.Left.Count);
-    public string SkippedText => Strings.Format("operations", "skipped", _problems.Settled.Count(static settled => settled.IsSkipped));
-    public string DoneText => WordTotals(_problems.ReadTotals());
-
-    /// <summary>The one folder that <see cref="DoneText"/> names; null when it counts several or names none.</summary>
-    public string? DoneFolder => _problems.ReadTotals().Destinations is [var only] ? only : null;
-    public double Fraction => _problems.Settled.Count + _problems.Left.Count is var all and not 0 ? (double)_problems.Settled.Count / all : 0;
+    /// <summary>How many files were not done, for the tab's name; empty without one.</summary>
+    public string CountText => HasProblems ? _problems.Left.Count.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
     public bool HasProblems => _problems.Left.Count != 0;
 
-    /// <summary>Whether every file is done or was skipped by the person.</summary>
-    public bool IsDone => !HasProblems && _problems.Unfinished is null && !_problems.HasUnanswered;
+    /// <summary>How many files the answers settled and how many were skipped; empty before the first answer.</summary>
+    public string SettledText
+    {
+        get
+        {
+            var settled = _problems.Settled.Count;
+            if (settled == 0)
+                return string.Empty;
+            var text = Strings.Format("problems", "settled", settled, settled + _problems.Left.Count);
+            var skipped = _problems.Settled.Count(static one => one.IsSkipped);
+            return skipped == 0 ? text : OperationText.Join(text, Strings.Format("operations", "skipped", skipped));
+        }
+    }
 
-    /// <summary>Whether the page has something to show: a problem, or a reason whose files are all settled.</summary>
-    public bool HasLines => HasProblems || _problems.Settled.Count != 0;
+    /// <summary>What a table says while it has no row: that Find leaves nothing, or that no file is left.</summary>
+    public string EmptyText => HasProblems && _shownFind.Length != 0 && _shown.Found.IsEmpty
+        ? Strings.Format("problems", "nothing_found", _shownFind) : Strings.Get("problems", "no_files");
 
-    /// <summary>Says that Find leaves nothing; empty while it leaves something.</summary>
-    public string NothingFoundText => HasProblems && _shownFind.Length != 0 && _shown.Found.IsEmpty
-        ? Strings.Format("problems", "nothing_found", _shownFind) : string.Empty;
+    /// <summary>How many files the buttons would answer.</summary>
+    public string ChosenText => _chosen.IsEmpty ? Strings.Get("problems", "none_chosen")
+        : Strings.Format("problems", "chosen", _chosen.Length);
 
-    /// <summary>How many files the buttons of the folder grid would answer.</summary>
-    public string ChosenText => _chosenInFolders.IsEmpty ? Strings.Get("problems", "none_chosen")
-        : Strings.Format("problems", "chosen", _chosenInFolders.Length);
+    /// <summary>Whether the files come from more than one operation, so each row names its operation.</summary>
+    public bool ShowsOperations { get; private set; }
 
-    /// <summary>The line under the list, about the chosen problems.</summary>
+    /// <summary>The line under the list, about the chosen files, or about all of them while none is chosen.</summary>
     internal ProblemFacts Facts { get; private set; } = ProblemFacts.None;
-
-    /// <summary>The reason whose files the page lists; null while every line is closed.</summary>
-    internal ReasonLine? Open { get; private set; }
 
     internal ImmutableArray<ProblemFolder> Folders { get; private set; } = [];
 
-    /// <summary>Puts files of the open line in the order in which the page lists them.</summary>
+    /// <summary>Puts files of one reason in the order in which the page lists them.</summary>
     internal Func<IEnumerable<Problem>, IEnumerable<Problem>> InShownOrder { private get; set; } = static files => files;
 
     /// <summary>How many lines the folder grid has room for.</summary>
     internal int FolderRoom { get; set; } = 12;
 
+    /// <summary>Whether the folder tab is the open one of the two Not done tabs.</summary>
     internal bool ShowsFolders
     {
         get;
@@ -114,6 +126,8 @@ public sealed class ProblemReview : INotifyPropertyChanged
             if (field == value)
                 return;
             field = value;
+            // At once, so no button acts on what was chosen on the tab that is no longer shown.
+            ReadChosen();
             Rebuild();
         }
     }
@@ -134,42 +148,30 @@ public sealed class ProblemReview : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    /// <summary>Raised when the open line, its files or its selection changed other than by the person's selection.</summary>
-    internal event Action<IReadOnlyList<Problem>>? FilesChanged;
+    /// <summary>Raised when the rows of the reason tab changed: a reason came or went, files came or went, or a reason opened
+    /// or closed other than by the person. The argument is the rows to select, none for an empty list, or null when the
+    /// selection stays.</summary>
+    internal event Action<IReadOnlyList<ProblemRow>?>? ReasonsChanged;
 
     /// <summary>Raised when the folder grid's lines changed. The argument tells whether the choice changed too, other than by
     /// the person's selection.</summary>
     internal event Action<bool>? FoldersChanged;
 
-    /// <summary>Raised when the last file of a reason is settled, with the next reason that has problems.</summary>
-    internal event Action<ReasonLine, ReasonLine?>? LineSettled;
-
-    /// <summary>Raised when the person's answers settled the last problem.</summary>
-    internal event Action? Finished;
-
-    internal void Toggle(ReasonLine line)
-    {
-        Open = ReferenceEquals(Open, line) || line.Files.IsEmpty ? null : line;
-        _selection = [];
-        ShowOpen();
-    }
-
-    /// <summary>The files that the person selected in the open line. The line's buttons then act on them alone.</summary>
+    /// <summary>The rows that the person selected on the reason tab. A reason is taken with all its files.</summary>
     internal void Select(IReadOnlyList<object> items)
     {
-        if (Open is null)
-            return;
+        var reasons = items.OfType<ReasonLine>().Select(static line => line.Reason).ToHashSet();
         // A retry that failed again gives the file a new problem under the same key, and the table can still name the old one.
         var keys = items.OfType<Problem>().Select(static problem => problem.Key).ToHashSet();
-        var files = Open.Files.Where(problem => keys.Contains(problem.Key)).ToArray();
-        if (files.SequenceEqual(_selection))
+        Problem[] files = keys.Count == 0 ? [] : [.. _shown.Found.Where(problem => keys.Contains(problem.Key))];
+        if (reasons.SetEquals(_chosenReasons) && files.SequenceEqual(_chosenFiles))
             return;
-        _selection = files;
-        Open.Refresh();
-        ReadFacts();
+        _chosenReasons = reasons;
+        _chosenFiles = files;
+        ReadChosen();
     }
 
-    /// <summary>The lines that the person selected in the folder grid. Their problems are chosen.</summary>
+    /// <summary>The lines that the person selected in the folder grid. Their files are chosen.</summary>
     internal void Select(IReadOnlyList<ProblemFolder> rows)
     {
         var keys = rows.Select(static row => row.Key).ToHashSet();
@@ -183,7 +185,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
             _narrowed = null;
         }
         _chosenFolders = keys;
-        ReadChosenFolders();
+        ReadChosen();
     }
 
     /// <summary>Narrows the selected lines of the folder grid to one reason; null chooses them whole.</summary>
@@ -193,10 +195,10 @@ public sealed class ProblemReview : INotifyPropertyChanged
             return;
         _chosenReason = reason;
         _narrowed = null;
-        ReadChosenFolders();
+        ReadChosen();
     }
 
-    /// <summary>Chooses only the problems of one part of <see cref="Facts"/>.</summary>
+    /// <summary>Chooses only the files of one part of <see cref="Facts"/>.</summary>
     internal void Narrow(ProblemPart part)
     {
         if (ShowsFolders)
@@ -205,17 +207,48 @@ public sealed class ProblemReview : INotifyPropertyChanged
             if (choosesAll)
                 _chosenFolders = [.. Folders.Select(static folder => folder.Key)];
             _narrowed = [.. part.Problems.Select(static problem => problem.Key)];
-            ReadChosenFolders();
+            ReadChosen();
             // The person's own rows stay selected: the table can't tell a selection of only some of them from a new choice.
             if (choosesAll)
                 FoldersChanged?.Invoke(true);
             return;
         }
-        if (part.Problems is not [var first, ..])
+
+        // A reason whose files are all in the part is selected as one row; of another reason, the files themselves.
+        List<ProblemRow> rows = [];
+        List<Problem> files = [];
+        HashSet<ProblemReason> reasons = [];
+        foreach (var group in part.Problems.GroupBy(static problem => problem.Reason))
+        {
+            var line = Lines[(int)group.Key];
+            var own = group.ToArray();
+            if (own.Length == line.Files.Length)
+            {
+                reasons.Add(line.Reason);
+                rows.Add(line);
+                continue;
+            }
+            SetExpanded(line, isExpanded: true);
+            files.AddRange(own);
+            rows.AddRange(own);
+        }
+        if (rows.Count == 0)
             return;
-        Open = Lines[(int)first.Reason];
-        _selection = part.Problems.Length == Open.Files.Length ? [] : part.Problems;
-        ShowOpen();
+        _chosenReasons = reasons;
+        _chosenFiles = files;
+        ReadChosen();
+        ReasonsChanged?.Invoke(rows);
+    }
+
+    internal void SetExpanded(ReasonLine line, bool isExpanded)
+    {
+        line.IsExpanded = isExpanded;
+        if (Find.Length != 0)
+            return;
+        if (isExpanded)
+            _openReasons.Add(line.Reason);
+        else
+            _openReasons.Remove(line.Reason);
     }
 
     internal void SetExpanded(ProblemFolder folder, bool isExpanded)
@@ -233,16 +266,13 @@ public sealed class ProblemReview : INotifyPropertyChanged
 
     internal bool IsChosen(ProblemFolder folder) => _chosenFolders.Contains(folder.Key);
 
-    /// <summary>The problems that an answer on the line acts on: the selected ones, or all that the line shows.</summary>
-    internal IReadOnlyList<Problem> ChosenIn(ReasonLine line) =>
-        ReferenceEquals(line, Open) && _selection.Count != 0 ? _selection : line.Files;
-
-    internal void Answer(ProblemAnswer answer, IReadOnlyList<Problem> chosen) => _ = Work.ObserveAsync(AnswerAsync(answer, chosen));
-
-    internal void Undo(IReadOnlyList<Problem> skipped)
+    /// <summary>Selects the first file that waits for an answer, when the files are read. Find is emptied, so the file
+    /// is listed.</summary>
+    internal void ChooseFirstQuestion()
     {
+        _wantsQuestion = true;
         Find = string.Empty;
-        _ = Work.ObserveAsync(_problems.UndoAsync(skipped));
+        Rebuild();
     }
 
     /// <summary>Words everything again after the language changed.</summary>
@@ -252,8 +282,16 @@ public sealed class ProblemReview : INotifyPropertyChanged
             problem.RefreshText();
         foreach (var line in Lines)
             line.Refresh();
-        ReadChosenFolders();
+        ReadChosen();
         NotifyTotals();
+    }
+
+    private void Answer(ProblemAnswer answer, IReadOnlyList<Problem> chosen) => _ = Work.ObserveAsync(AnswerAsync(answer, chosen));
+
+    private void Undo(IReadOnlyList<Problem> skipped)
+    {
+        Find = string.Empty;
+        _ = Work.ObserveAsync(_problems.UndoAsync(skipped));
     }
 
     private async Task AnswerAsync(ProblemAnswer answer, IReadOnlyList<Problem> chosen)
@@ -265,28 +303,61 @@ public sealed class ProblemReview : INotifyPropertyChanged
             if (!await _confirmReplace(taken.Length, folders is [{ } only] ? only : null))
                 return;
         }
-        _hasAnswered |= taken.Length != 0;
+        if (taken.Length != 0)
+            ForgetGroups();
         await _problems.AnswerAsync(answer, taken);
     }
 
-    private void FollowVisiblePage()
+    // A reason or a folder was answered with all its files. Nothing stays selected then: a file that comes to the
+    // reason or the folder afterwards is one that the person did not see, and the next press must not take it.
+    private void ForgetGroups()
     {
-        var isVisible = _shell.VisiblePage == PageId.Problems;
-        if (isVisible == _isAttached)
+        if (ShowsFolders)
+        {
+            // A folder's key has no operation; a file's has.
+            if (_chosenFolders.All(static key => key.Item2 is not null))
+                return;
+            _chosenFolders = [];
+            _chosenReason = null;
+            _narrowed = null;
+            ReadChosen();
+            FoldersChanged?.Invoke(true);
             return;
-        _isAttached = isVisible;
-        if (isVisible)
+        }
+        if (_chosenReasons.Count == 0)
+            return;
+        _chosenReasons = [];
+        _chosenFiles = [];
+        ReadChosen();
+        ReasonsChanged?.Invoke([]);
+    }
+
+    // The tab's count follows the problems while the page shows. The lists follow them only while a Not done tab is open.
+    private void FollowPage()
+    {
+        if (_lanes.IsAttached != _isWatching)
         {
-            _hasAnswered = false;
-            _problems.Changed += Rebuild;
-            _problems.Progressed += NotifyDone;
+            _isWatching = _lanes.IsAttached;
+            if (_isWatching)
+                _problems.Changed += OnProblemsChanged;
+            else
+                _problems.Changed -= OnProblemsChanged;
+            NotifyTotals();
+        }
+        var isAttached = _isWatching && _lanes.ShowsNotDone;
+        if (isAttached == _isAttached)
+            return;
+        _isAttached = isAttached;
+        if (isAttached)
             Rebuild();
-        }
+    }
+
+    private void OnProblemsChanged()
+    {
+        if (_isAttached)
+            Rebuild();
         else
-        {
-            _problems.Changed -= Rebuild;
-            _problems.Progressed -= NotifyDone;
-        }
+            NotifyTotals();
     }
 
     private void Rebuild()
@@ -308,15 +379,15 @@ public sealed class ProblemReview : INotifyPropertyChanged
                 var find = Find;
                 var showsFolders = ShowsFolders;
                 Problem[] left = [.. _problems.Left];
-                Settled[] settled = [.. _problems.Settled];
-                var (snapshot, folders) = await Task.Run(() =>
+                var (snapshot, folders, severalOperations) = await Task.Run(() =>
                 {
-                    var built = ProblemsSnapshot.Build(left, settled, find);
-                    return (built, showsFolders ? ProblemFolder.Build(built.Found) : []);
+                    var built = ProblemsSnapshot.Build(left, find);
+                    return (built, showsFolders ? ProblemFolder.Build(built.Found) : [],
+                        built.Found.Select(static problem => problem.Key.Origin).Distinct().Skip(1).Any());
                 });
                 // The person has typed on, so these are not the files that Find asks for.
                 if (_isAttached && find == Find && showsFolders == ShowsFolders)
-                    Publish(snapshot, folders);
+                    Publish(snapshot, folders, severalOperations);
             }
         }
         finally
@@ -325,7 +396,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
         }
     }
 
-    private void Publish(ProblemsSnapshot snapshot, ImmutableArray<ProblemFolder> folders)
+    private void Publish(ProblemsSnapshot snapshot, ImmutableArray<ProblemFolder> folders, bool severalOperations)
     {
         var isNewFind = Find != _shownFind;
         // Everything that was found is settled, so the other problems come back.
@@ -335,57 +406,88 @@ public sealed class ProblemReview : INotifyPropertyChanged
             return;
         }
 
-        var wasOpen = Open;
-        var before = Open?.Files ?? [];
-        var hadSelection = _selection;
+        var before = _shown;
         _shown = snapshot;
         _shownFind = Find;
-        List<ReasonLine> settled = [];
+        var changed = false;
         foreach (var line in Lines)
         {
-            if (!line.Files.IsEmpty && snapshot.Groups[(int)line.Reason].Files.IsEmpty)
-                settled.Add(line);
-            line.Take(snapshot.Groups[(int)line.Reason]);
+            var files = snapshot.Groups[(int)line.Reason].Files;
+            changed |= !files.SequenceEqual(line.Files);
+            line.Take(files);
+            // Find opens the reasons of what it finds, and the person's own reasons come back after it.
+            if (isNewFind)
+            {
+                var isExpanded = Find.Length != 0 || _openReasons.Contains(line.Reason);
+                changed |= isExpanded != line.IsExpanded;
+                line.IsExpanded = isExpanded;
+            }
         }
-        if (Open is { Files.IsEmpty: true })
-            Open = null;
-        if (isNewFind && Find.Length != 0 && Lines.Where(static line => !line.Files.IsEmpty).ToArray() is [var only])
-            Open = only;
 
-        // Before the lines change, so the focus is still where the person left it.
-        foreach (var line in settled)
-            LineSettled?.Invoke(line, Lines.Skip((int)line.Reason + 1).Concat(Lines).FirstOrDefault(static next => !next.Files.IsEmpty));
+        // The person asked for the first question that has no answer yet: its reason opens, and the file is the one
+        // selected row.
+        var asked = _wantsQuestion
+            ? Lines.SelectMany(line => InShownOrder(line.Files)).FirstOrDefault(static file => file is { Question: not null, Pressed: null })
+            : null;
+        _wantsQuestion = false;
+        if (asked is not null)
+        {
+            SetExpanded(Lines[(int)asked.Reason], isExpanded: true);
+            _chosenReasons = [];
+            _chosenFiles = [asked];
+            changed = true;
+        }
 
-        _selection = Open is { } open && ReferenceEquals(open, wasOpen) ? Survivors(open.Files, before, isNewFind) : [];
-        if (!ReferenceEquals(Open, wasOpen) || !before.SequenceEqual(Open?.Files ?? []) || !hadSelection.SequenceEqual(_selection))
-            ShowOpen();
-        else
-            RefreshLines();
+        var hadFiles = _chosenFiles;
+        var hadReasons = _chosenReasons.Count != 0;
+        _chosenReasons.RemoveWhere(reason => Lines[(int)reason].Files.IsEmpty);
+        // The folder tab answers by folder, so there no file of this tab takes the place of one that left.
+        _chosenFiles = Survivors(before, isNewFind || hadReasons || ShowsFolders);
+        // The table keeps a row's selection by its key, and drops the rows that left. It only has to learn of the file
+        // that took the place of answered ones. A selection that only lost files is not announced, because the table
+        // scrolls to an announced selection, and that would move the list under a person who reads on while a copy works.
+        var hadKeys = hadFiles.Select(static file => file.Key).ToHashSet();
+        var replaced = _chosenFiles.Any(file => !hadKeys.Contains(file.Key));
+        // The first list is announced also when it is empty, so the table stops saying that it loads.
+        if (changed || replaced || !_isRead)
+        {
+            _isRead = true;
+            Rows = [.. Lines.Where(static line => !line.Files.IsEmpty)];
+            ReasonsChanged?.Invoke(replaced || asked is not null ? [.. _chosenFiles] : null);
+        }
+        foreach (var line in Lines)
+            line.Refresh();
+        TakeBack.Show(_problems.NextUndo);
 
         if (ShowsFolders)
             TakeFolders(folders, isNewFind);
-        ReadChosenFolders();
+        ReadChosen();
+        if (severalOperations != ShowsOperations)
+        {
+            ShowsOperations = severalOperations;
+            Notify(nameof(ShowsOperations));
+        }
         NotifyTotals();
         _ = Work.ObserveAsync(FindProgramsAsync());
-        if (snapshot.Left == 0 && _hasAnswered)
-        {
-            _hasAnswered = false;
-            if (IsDone)
-                Finished?.Invoke();
-        }
     }
 
-    /// <summary>The selected files that are still listed. When an answer took them all, the file that took their place is
-    /// selected, because without a selection the next press of the same button would take the whole reason.</summary>
-    private IReadOnlyList<Problem> Survivors(ImmutableArray<Problem> files, ImmutableArray<Problem> before, bool isNewFind)
+    /// <summary>The selected files that are still listed. When an answer took them all and no reason was selected, the file
+    /// that took their place is selected, so the person answers one file after the other. With a reason selected nothing takes
+    /// the place, because the next press of the same button would then take a file that the person did not select.</summary>
+    /// <param name="takesNoPlace">A new Find or a selected reason: no file takes the place of the ones that left.</param>
+    private IReadOnlyList<Problem> Survivors(ProblemsSnapshot before, bool takesNoPlace)
     {
-        if (_selection.Count == 0)
+        if (_chosenFiles.Count == 0)
             return [];
-        var keys = _selection.Select(static problem => problem.Key).ToHashSet();
-        var left = files.Where(problem => keys.Contains(problem.Key)).ToArray();
-        if (left.Length != 0 || isNewFind)
+        var keys = _chosenFiles.Select(static problem => problem.Key).ToHashSet();
+        Problem[] left = [.. _shown.Found.Where(problem => keys.Contains(problem.Key))];
+        if (left.Length != 0 || takesNoPlace)
             return left;
-        var place = InShownOrder(before).TakeWhile(problem => !keys.Contains(problem.Key)).Count();
+        var reason = (int)_chosenFiles[0].Reason;
+        var files = _shown.Groups[reason].Files;
+        if (files.IsEmpty)
+            return [];
+        var place = InShownOrder(before.Groups[reason].Files).TakeWhile(problem => !keys.Contains(problem.Key)).Count();
         return [InShownOrder(files).ElementAt(Math.Min(place, files.Length - 1))];
     }
 
@@ -431,14 +533,28 @@ public sealed class ProblemReview : INotifyPropertyChanged
         }
     }
 
-    private void ReadChosenFolders()
+    /// <summary>Reads the files that the open tab's selection chooses. The buttons and the facts follow them.</summary>
+    private void ReadChosen()
     {
         var chosen = new Dictionary<ProblemKey, Problem>();
-        if (ShowsFolders && _chosenFolders.Count != 0)
-            Read(Folders);
-        _chosenInFolders = [.. chosen.Values];
+        if (ShowsFolders)
+        {
+            if (_chosenFolders.Count != 0)
+                Read(Folders);
+        }
+        else
+        {
+            foreach (var reason in _chosenReasons)
+            {
+                foreach (var problem in Lines[(int)reason].Files)
+                    chosen.TryAdd(problem.Key, problem);
+            }
+            foreach (var problem in _chosenFiles)
+                chosen.TryAdd(problem.Key, problem);
+        }
+        _chosen = [.. chosen.Values];
         foreach (var command in new[] { Retry, KeepBoth, Replace, Skip })
-            command.Show(_chosenInFolders);
+            command.Show(_chosen);
         Notify(nameof(ChosenText));
         ReadFacts();
 
@@ -461,25 +577,9 @@ public sealed class ProblemReview : INotifyPropertyChanged
         }
     }
 
-    private void ShowOpen()
-    {
-        FilesChanged?.Invoke(_selection);
-        RefreshLines();
-        ReadFacts();
-    }
-
-    private void RefreshLines()
-    {
-        foreach (var line in Lines)
-            line.Refresh();
-        TakeBack.Show(_problems.LastSkipped);
-    }
-
     private void ReadFacts()
     {
-        IReadOnlyList<Problem> chosen = ShowsFolders ? _chosenInFolders.IsEmpty ? _shown.Found : _chosenInFolders
-            : Open is { } line ? ChosenIn(line) : _shown.Found;
-        Facts = ProblemFacts.Read(chosen);
+        Facts = ProblemFacts.Read(_chosen.IsEmpty ? _shown.Found : _chosen);
         Notify(nameof(Facts));
     }
 
@@ -509,82 +609,40 @@ public sealed class ProblemReview : INotifyPropertyChanged
         }
     }
 
-    private static string WordTotals(ProblemTotals totals)
-    {
-        if (totals.Destinations.IsEmpty)
-            return string.Empty;
-        var place = totals.Destinations is [var only] ? only : Strings.FormatCount("operations", "folders", totals.Destinations.Length);
-        return (totals.Total, totals.IsMove) switch
-        {
-            ({ } total, false) => Strings.Format("problems", "copied_of_total", totals.Done, total, place),
-            ({ } total, true) => Strings.Format("problems", "moved_of_total", totals.Done, total, place),
-            (null, false) => Strings.Format("problems", "copied_to", totals.Done, place),
-            (null, true) => Strings.Format("problems", "moved_to", totals.Done, place)
-        };
-    }
-
     private void NotifyTotals()
     {
-        Notify(nameof(LeftText));
-        Notify(nameof(SettledText));
-        Notify(nameof(SkippedText));
-        Notify(nameof(Fraction));
+        Notify(nameof(CountText));
         Notify(nameof(HasProblems));
-        Notify(nameof(IsDone));
-        Notify(nameof(HasLines));
-        Notify(nameof(NothingFoundText));
-        NotifyDone();
-    }
-
-    private void NotifyDone()
-    {
-        Notify(nameof(DoneFolder));
-        Notify(nameof(DoneText));
+        Notify(nameof(SettledText));
+        Notify(nameof(EmptyText));
     }
 
     private void Notify([CallerMemberName] string property = "") => PropertyChanged?.Invoke(this, new(property));
 }
 
-/// <summary>A reason on the page: how many files it has, what became of them, and its answers.</summary>
-public sealed class ReasonLine : INotifyPropertyChanged
+/// <summary>A reason on the reason tab: a row with how many files it has and what became of them. Its files are its child
+/// rows.</summary>
+public sealed class ReasonLine : ProblemRow
 {
-    private readonly ProblemReview _review;
-    private ReasonGroup _group;
+    private readonly object _key;
+    // The table's worker reads both, so the UI thread replaces each whole.
+    private volatile Problem[] _files = [];
+    private volatile bool _isExpanded;
 
-    internal ReasonLine(ProblemReview review, ProblemReason reason)
+    internal ReasonLine(ProblemReason reason)
     {
-        _review = review;
         Reason = reason;
-        _group = new(reason, [], 0, []);
-        Retry = With(ProblemAnswer.Retry);
-        KeepBoth = With(ProblemAnswer.KeepBoth);
-        Replace = With(ProblemAnswer.Replace);
-        Skip = With(ProblemAnswer.Skip);
-        TakeBack = new(null, () => review.Undo(_group.Skipped));
-
-        ProblemCommand With(ProblemAnswer answer) => new(answer, () => review.Answer(answer, review.ChosenIn(this)));
+        _key = reason;
     }
 
     public ProblemReason Reason { get; }
-    internal ImmutableArray<Problem> Files => _group.Files;
+    internal ImmutableArray<Problem> Files => ImmutableCollectionsMarshal.AsImmutableArray(_files);
 
-    public ProblemCommand Retry { get; }
-    public ProblemCommand KeepBoth { get; }
-    public ProblemCommand Replace { get; }
-    public ProblemCommand Skip { get; }
+    internal override object RowKey => _key;
+    internal override IEnumerable<ProblemRow> Children => _files;
+    internal override bool IsExpanded { get => _isExpanded; set => _isExpanded = value; }
 
-    /// <summary>Undo of every skip of this reason.</summary>
-    public ProblemCommand TakeBack { get; }
-
-    public bool IsShown => !Files.IsEmpty || _group.Done != 0 || !_group.Skipped.IsEmpty;
-    public bool IsSettled => Files.IsEmpty;
-    public bool IsOpen => ReferenceEquals(_review.Open, this);
-    public bool HasQuestions => Reason == ProblemReason.Exists;
-    public bool CanRetry => !IsSettled && Reason is not (ProblemReason.Exists or ProblemReason.TooLarge);
-    public bool CanAnswer => !IsSettled && HasQuestions;
-    public bool CanTakeBack => IsSettled && !_group.Skipped.IsEmpty;
-
-    public string Title => Reason switch
+    public override string Name => Reason switch
     {
         ProblemReason.InUse => Strings.Get("problems", "reason_in_use"),
         ProblemReason.AccessDenied => Strings.Get("problems", "reason_access_denied"),
@@ -595,48 +653,53 @@ public sealed class ReasonLine : INotifyPropertyChanged
         _ => Strings.Get("problems", "other_problems")
     };
 
-    /// <summary>The second text line: what became of the files, what is chosen, or how many there are.</summary>
-    public string Fact
+    /// <summary>How many files the reason has. It stands in the Folder column, which a reason has no use for.</summary>
+    public override string Place => Strings.FormatCount("operations", "files", _files.Length);
+
+    /// <summary>What became of the files: how many an answer is working on, or how many failed again.</summary>
+    public override string Detail
     {
         get
         {
-            string? text = null;
-            if (Files.IsEmpty)
-            {
-                if (_group.Done != 0)
-                    text = Strings.Format("problems", "done", _group.Done);
-                if (!_group.Skipped.IsEmpty)
-                    text = Append(text, Strings.Format("operations", "skipped", _group.Skipped.Length));
-                return text ?? string.Empty;
-            }
-            var chosen = _review.ChosenIn(this).Count;
-            text = chosen < Files.Length ? Strings.Format("problems", "selected_of", chosen, Files.Length)
-                : Strings.FormatCount("operations", "files", Files.Length);
-            var running = Files.Count(static problem => problem.Pressed is not null);
+            var files = _files;
+            var running = files.Count(static problem => problem.Pressed is not null);
             if (running != 0)
-                return Append(text, Strings.Format("problems", "running", running));
-            var again = Files.Count(static problem => problem.HasFailedAgain);
-            return again == 0 ? text : Append(text, Strings.Format("problems", "failed_again_count", again));
-
-            static string Append(string? text, string part) => text is null ? part : OperationText.Join(text, part);
+                return Strings.Format("problems", "running", running);
+            var again = files.Count(static problem => problem.HasFailedAgain);
+            return again == 0 ? string.Empty : Strings.Format("problems", "failed_again_count", again);
         }
     }
 
-    public event PropertyChangedEventHandler? PropertyChanged;
+    public override bool HasWarning => _files.Any(static problem => problem.HasFailedAgain) && !_files.Any(static problem => problem.Pressed is not null);
 
-    internal void Take(ReasonGroup group) => _group = group;
-
-    internal void Refresh()
+    /// <summary>The size of the files, with how many sizes are unknown.</summary>
+    public override string SizeText
     {
-        var chosen = _review.ChosenIn(this);
-        Retry.Show(chosen);
-        KeepBoth.Show(chosen);
-        Replace.Show(chosen);
-        Skip.Show(chosen);
-        TakeBack.Show(_group.Skipped);
-        // Every bound value of the line follows from the same few facts.
-        PropertyChanged?.Invoke(this, new(string.Empty));
+        get
+        {
+            var files = _files;
+            return ByteSize.Total(files.Length, files.Count(static problem => problem.Size is null),
+                (ulong)files.Sum(static problem => problem.Size ?? 0)) ?? string.Empty;
+        }
     }
+
+    internal override long? SizeValue => null;
+
+    public override string Glyph => Reason switch
+    {
+        ProblemReason.InUse => Segoe.Lock,
+        ProblemReason.AccessDenied => Segoe.Shield,
+        ProblemReason.Exists => Segoe.Files,
+        ProblemReason.Unreadable => Segoe.HardDrive,
+        ProblemReason.TooLarge => Segoe.Maximize,
+        ProblemReason.NotFound => Segoe.FileSearch,
+        _ => Segoe.CircleQuestionMark
+    };
+
+    internal void Take(ImmutableArray<Problem> files) => _files = ImmutableCollectionsMarshal.AsArray(files) ?? [];
+
+    /// <summary>Announces every value of the row: all of them follow from the files.</summary>
+    internal void Refresh() => Notify(string.Empty);
 }
 
 /// <summary>A button that answers problems, or that takes a skip back. Its tooltip says how many files it takes.</summary>

@@ -21,8 +21,7 @@ _Avoid_: Commander mode
 
 **Secondary page**:
 A page opened from another page, with a Back arrow that returns to it: the
-Search page, the Multi-Rename page, the File operations page, the Problems page
-and Settings.
+Search page, the Multi-Rename page, the File operations page and Settings.
 _Avoid_: Peer page, dialog
 
 **Search page**:
@@ -35,10 +34,11 @@ The secondary page that lists every operation for inspection, reordering and
 scheduling.
 _Avoid_: Transfer manager, operations window, File transfers pane
 
-**Problems page**:
-The secondary page where the person settles the problems of every Copy, Move
-and Unpack, by reason or by folder.
-_Avoid_: Error list, conflict window
+**Not done tabs**:
+The two tabs of the File operations page where the person settles the files
+that a Copy, Move or Unpack did not do: Not done by reason and Not done by
+folder.
+_Avoid_: Problems page, error list, conflict window
 
 **Problem**:
 A file or folder that a Copy or Move could not do, or whose name is taken at the

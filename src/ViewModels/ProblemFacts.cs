@@ -4,7 +4,7 @@ using Syno.SyCo.Models;
 
 namespace Syno.SyCo.ViewModels;
 
-/// <summary>What the line at the bottom of the Problems page says about the chosen problems: for one file its own facts, for
+/// <summary>What the line under a Not done table says about the chosen problems: for one file its own facts, for
 /// several what they have in common.</summary>
 /// <param name="Label">Stands before the parts, such as "Open in"; empty when the parts need none.</param>
 /// <param name="Parts">What the problems divide into. A press on one of several chooses its problems alone.</param>

@@ -67,10 +67,13 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// </summary>
     public IReadOnlyList<LaneRow> Transfers { get; private set; } = [];
     public IReadOnlyList<LaneRow> Deletes { get; private set; } = [];
-    /// <summary>The lane whose tab is open. The commands and the details follow the selection in it.</summary>
+    /// <summary>The lane whose tab is open, or was open last while a Not done tab shows. The commands and the details
+    /// follow the selection in it.</summary>
     public OperationLane OpenLane { get; private set; }
-    public bool ShowsTransfers => OpenLane == OperationLane.Transfers;
-    public bool ShowsDeletes => OpenLane == OperationLane.Deletes;
+    /// <summary>A Not done tab is open in the place of a lane. No lane shows then, and no command acts on a row.</summary>
+    public bool ShowsNotDone { get; private set; }
+    public bool ShowsTransfers => !ShowsNotDone && OpenLane == OperationLane.Transfers;
+    public bool ShowsDeletes => !ShowsNotDone && OpenLane == OperationLane.Deletes;
     /// <summary>A tab's words: the lane's name, and how far its queue is while it works, such as "Transfers · 10%".</summary>
     public string TransfersLabel => TabLabel(Strings.Get("operations", "transfers"), _transferLines.Working);
     public string DeletesLabel => TabLabel(Strings.Get("operations", "deletes"), _deleteLines.Working);
@@ -164,7 +167,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
         ReadItems();
         PublishInterrupted();
         Detail.Read(property: null);
-        Open(LaneToOpen());
+        // A Not done tab that was open stays while no queue has something to show first.
+        if (!ShowsNotDone || HasMirrorQuestions || Works(_transferOperations) || Works(_deleteOperations))
+            Open(LaneToOpen());
         Notify(nameof(IsAttached));
     }
 
@@ -202,13 +207,29 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// </summary>
     internal void Open(OperationLane lane)
     {
-        if (lane == OpenLane)
+        if (lane == OpenLane && !ShowsNotDone)
             return;
         OpenLane = lane;
+        ShowsNotDone = false;
+        ShowOpenTab();
+    }
+
+    /// <summary>Opens a Not done tab in the place of the lanes. The view shows which of the two.</summary>
+    internal void OpenNotDone()
+    {
+        if (ShowsNotDone)
+            return;
+        ShowsNotDone = true;
+        ShowOpenTab();
+    }
+
+    private void ShowOpenTab()
+    {
         _selection = [];
         Detail.Show(null);
         RefreshCommands();
         Notify(nameof(OpenLane));
+        Notify(nameof(ShowsNotDone));
         Notify(nameof(ShowsTransfers));
         Notify(nameof(ShowsDeletes));
         Notify(nameof(ShowsMirror));
@@ -221,7 +242,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// </summary>
     internal void Select(OperationLane lane, IReadOnlyList<object> items)
     {
-        if (lane != OpenLane)
+        if (lane != OpenLane || ShowsNotDone)
             return;
         var rows = items.OfType<LaneRow>().ToArray();
         if (rows.SequenceEqual(_selection))
@@ -1276,7 +1297,7 @@ public sealed class OperationDetail : INotifyPropertyChanged
     public string From { get => _from; private set => Set(ref _from, value); }
     public string To { get => _to; private set => Set(ref _to, value); }
 
-    /// <summary>Whether the operation asks about files. The Problems page takes the answers.</summary>
+    /// <summary>Whether the operation asks about files. The Not done tabs take the answers.</summary>
     public bool HasQuestions { get => _hasQuestions; private set => Set(ref _hasQuestions, value); }
     public IReadOnlyList<ReportLine> Report
     {
