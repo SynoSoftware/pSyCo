@@ -58,8 +58,8 @@ public abstract class ProblemRow : INotifyPropertyChanged
     protected void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
 }
 
-/// <summary>A file or folder that a Copy, Move or Unpack did not do: one that failed, or one whose name is taken at the
-/// destination and that waits for an answer.</summary>
+/// <summary>A file or folder that a Copy, Move or Unpack did not do: one that failed, one that a rule left because the file at
+/// the destination is not older, or one whose name is taken there and that waits for an answer.</summary>
 /// <remarks>The page's worker reads it. <see cref="Pressed"/>, <see cref="Programs"/> and <see cref="HasFailedAgain"/> change
 /// on the UI thread, and the worker reads none of them.</remarks>
 public sealed class Problem : ProblemRow
@@ -93,6 +93,8 @@ public sealed class Problem : ProblemRow
         {
             TransferFailureReason.InUse => ProblemReason.InUse,
             TransferFailureReason.AccessDenied => ProblemReason.AccessDenied,
+            TransferFailureReason.KeptNewer => ProblemReason.KeptNewer,
+            TransferFailureReason.KeptSameDate => ProblemReason.KeptSameDate,
             TransferFailureReason.Unreadable => ProblemReason.Unreadable,
             TransferFailureReason.TooLarge => ProblemReason.TooLarge,
             TransferFailureReason.NotFound => ProblemReason.NotFound,
@@ -203,21 +205,29 @@ public sealed class Problem : ProblemRow
     internal int? Age => Question is { Reason: TransferConflict.Replacement, SourceVersion.Modified: { } source, ExistingVersion.Modified: { } existing }
         ? source.CompareTo(existing) : null;
 
+    /// <summary>The path and the versions of the file that has the name at the destination; null when the problem is another one.</summary>
+    internal (string Path, FileVersion Source, FileVersion? Existing)? Existing => Question is { } question
+        ? (question.Destination, question.SourceVersion, question.ExistingVersion)
+        : Failure?.Kept is { } kept ? (kept.Path, kept.Source, kept.Version) : null;
+
     /// <summary>Where the person finds the file: the source, or for an Unpack the existing file, because its source lies inside
     /// an archive.</summary>
     internal string ShownPath => Owner is TransferActivity || Question is null ? Key.Source : Question.Destination;
 
     /// <summary>Whether both files lie on a disk, so they can be compared.</summary>
-    internal bool CanCompare => Owner is TransferActivity && Question is { Reason: not (TransferConflict.DifferentKind or TransferConflict.AmbiguousName) };
+    internal bool CanCompare => Owner is TransferActivity && (Failure?.Kept is not null ||
+        Question is { Reason: not (TransferConflict.DifferentKind or TransferConflict.AmbiguousName) });
 
     /// <summary>Whether the answer fits the problem, and no other answer is being carried out.</summary>
     internal bool Takes(ProblemAnswer answer) => Pressed is null && answer switch
     {
         ProblemAnswer.Retry => Failure is { CanRetry: true } && Owner is TransferActivity { CanRetry: true },
-        ProblemAnswer.KeepBoth => Question is not null,
-        ProblemAnswer.Replace => Question is { CanReplace: true },
+        ProblemAnswer.KeepBoth => Question is not null || IsKept,
+        ProblemAnswer.Replace => Question is { CanReplace: true } || IsKept,
         _ => true
     };
+
+    private bool IsKept => Failure is { Kept: not null } && Owner is TransferActivity { CanRetry: true };
 
     internal bool Contains(string text) => Name.Contains(text, StringComparison.CurrentCultureIgnoreCase) ||
         Path.Join(Place, Name).Contains(text, StringComparison.CurrentCultureIgnoreCase);

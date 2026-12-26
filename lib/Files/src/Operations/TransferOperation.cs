@@ -113,7 +113,12 @@ public abstract record TransferItem(string Source)
     internal sealed record InterruptedOutput(string Source, EntryIdentity Identity, EntryEditOutcome? Failure = null)
         : TransferItem(Source);
     public sealed record Edit(string Source, EntryEditOutcome Outcome) : TransferItem(Source);
-    public sealed record Kept(string Source, bool AlreadyCurrent) : TransferItem(Source);
+    public sealed record Kept(string Source, bool AlreadyCurrent) : TransferItem(Source)
+    {
+        /// <summary>The file at the destination that "replace older files" kept because the source is not newer; null for
+        /// another reason to keep one.</summary>
+        public KeptFile? Existing { get; internal init; }
+    }
     public sealed record Conflict(string Source, string Destination, TransferConflict Reason) : TransferItem(Source);
     public sealed record Folder(string Source, string Destination, bool Completed, bool SourceRemoved) : TransferItem(Source);
     public sealed record Copied(string Source, string Destination, EntryEditOutcome RemovalFailure) : TransferItem(Source)
@@ -122,6 +127,9 @@ public abstract record TransferItem(string Source)
         internal ConfirmedCopy? Output { get; init; }
     }
 }
+
+/// <param name="IsSameDate">Both files have one date and different sizes; otherwise the kept file is newer.</param>
+public sealed record KeptFile(string Path, FileVersion Source, FileVersion Version, bool IsSameDate);
 
 /// <param name="Source">The source file as it was when it was copied.</param>
 internal sealed record ConfirmedCopy(EntryIdentity Identity, TransferEntry Source);
@@ -169,8 +177,8 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     public ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions =>
         PendingQuestions ?? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty;
     internal ImmutableList<TransferFailure>? FoundFailures { get; init; }
-    /// <summary>The items that the transfer could not do so far, in the order it met them. A file that waits for an answer
-    /// is a question instead.</summary>
+    /// <summary>The items that the transfer could not do so far or left because the file at the destination is not older, in
+    /// the order it met them. A file that waits for an answer is a question instead.</summary>
     public ImmutableList<TransferFailure> Failures => FoundFailures ?? ImmutableList<TransferFailure>.Empty;
     internal ImmutableList<string>? HandledEntries { get; init; }
     /// <summary>The source paths that the person waits for and that the transfer is finished with: files whose question was
@@ -1290,6 +1298,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             if (Reach is { IsLost: true } lost && !stopped)
                 return new([], false, Counts: dispatch.Progress.ReadProgress().Progress.Counts) { Lost = lost };
+            if (_full is { } full && !stopped)
+                NoteUnplaced(full);
             foreach (var file in _deferred.Values)
                 _details.Add(file.Conflict);
             foreach (var file in _held)
@@ -2548,7 +2558,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
                         new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, ActivityFor(BeginCopy(name))),
                 Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
-                Placement.Skip => new TransferItem.Kept(source, AlreadyCurrent: false),
+                Placement.Skip skip => new TransferItem.Kept(source, AlreadyCurrent: false)
+                {
+                    Existing = skip.Kept is { } kept ? new(Path.Join(destination, kept.Name), new(entry.Size, entry.Modified),
+                        new(kept.Size, kept.Modified), skip.IsSameDate) : null
+                },
                 Placement.Replace when replacement is { } update && !needsAnswer =>
                     Replace(folders, new(folders.Source, capture, entry), tag, update),
                 Placement.Replace replace => new TransferItem.Conflict(source, Path.Join(destination, replace.Existing.Name),
@@ -2645,7 +2659,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (!stopping && !result.IsCompletedSuccessfully)
                     result.GetAwaiter().GetResult();
                 if (result is not { IsCompletedSuccessfully: true, Result: { } done })
+                {
+                    // The copy did not start. A file in a folder is part of the folder that is listed.
+                    if (!stopping && copy.Parent is null && dispatch.ReportSelectedRoots && _full is { } full)
+                        NoteLeft(new TransferItem.Edit(source.Path, full), source.Entry.Size);
                     return;
+                }
                 var item = CompleteCopy(copy.Folders, source, copy.Target, null, done);
                 if (MayBeCollision(item, copy.Folders.Target, copy.Target.Name))
                 {
@@ -3063,7 +3082,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 _details.Add(item);
 
             // A folder that ended with the run can hold files that nothing was recorded for.
-            if (!item.HasFailed && item is not TransferItem.InterruptedOutput &&
+            if (!item.HasFailed && item is not (TransferItem.InterruptedOutput or TransferItem.Kept { Existing: not null }) &&
                 (item is not TransferItem.Folder { Completed: false } || !EndsEarly && !token.IsCancellationRequested))
                 PublishAsked(item.Source);
             var moving = dispatch.Action == TransferAction.Move;
@@ -3087,19 +3106,47 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 case TransferItem.Kept:
                 case TransferItem.Edit { Outcome: EntryEditOutcome.Unchanged }:
                     Count(new(Skipped: 1), bytes, copied);
+                    NoteLeft(item, bytes);
                     break;
                 default:
                     NoteFull(item);
                     if (!reportRoot)
                         _details.Add(item);
-                    if (TransferFailure.From(item, bytes) is { } failure)
-                        dispatch.Progress.Update(failure, static (progress, found) => progress with { FoundFailures = progress.Failures.Add(found) });
+                    // Another try of the folder does what the full disk kept from it.
+                    if (reportRoot && _full is { } full && item is TransferItem.Folder { Completed: false })
+                        NoteLeft(new TransferItem.Edit(item.Source, full), size: null);
+                    else
+                        NoteLeft(item, bytes);
                     if (copied is not null)
                         Count(default, 0, copied);
                     break;
             }
 
             folder?.Retain(item.Source, skipOnRestart: moving);
+        }
+
+        /// <summary>Lists an item that the person can still do something about.</summary>
+        private void NoteLeft(TransferItem item, long? size)
+        {
+            if (TransferFailure.From(item, size) is { } failure)
+                dispatch.Progress.Update(failure, static (progress, found) => progress with { FoundFailures = progress.Failures.Add(found) });
+        }
+
+        /// <summary>Lists the selected entries that the full disk kept the walk from. A folder that was begun lists itself.</summary>
+        private void NoteUnplaced(EntryEditOutcome full)
+        {
+            if (_selection is not { } selection)
+                return;
+            foreach (var source in selection.Sources)
+            {
+                var entries = ((TransferSource.Selection)source.Request).Entries;
+                for (var index = Math.Max(0, selection.Unplaced - source.FirstIndex); index < entries.Length; index++)
+                {
+                    var entry = entries[index];
+                    if (entry.IsDirectory || Filter?.Includes(entry.Name, isFolder: false) != false)
+                        NoteLeft(new TransferItem.Edit(Path.Join(source.Parent.Path, entry.Name), full), entry.Size);
+                }
+            }
         }
 
         /// <summary>A retry can fail before it replaces the <see cref="TransferItem.Leftover"/> of the run before it, and the

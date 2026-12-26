@@ -18,6 +18,7 @@ internal static class RetryChecks
             await CheckContinuedNamesAsync(root.CreateSubdirectory("continued").FullName, retries: false, deadline.Token);
             await CheckContinuedNamesAsync(root.CreateSubdirectory("retried").FullName, retries: true, deadline.Token);
             await CheckContinuedFolderAsync(root.CreateSubdirectory("folders").FullName, deadline.Token);
+            await CheckKeptAsync(root.CreateSubdirectory("kept").FullName, deadline.Token);
             CheckCoverage();
             CheckFailures();
         }
@@ -81,6 +82,42 @@ internal static class RetryChecks
         }
         operations.Release(copy, [held]);
         await CheckNothingLeftAsync(operations, records, token);
+    }
+
+    // "Replace older files" keeps a file that is not older and lists it, and the person can still take the source.
+    private static async Task CheckKeptAsync(string root, CancellationToken token)
+    {
+        var from = Directory.CreateDirectory(Path.Join(root, "from", "folder")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to", "folder")).FullName;
+        var date = new DateTime(2025, 3, 1, 12, 0, 0, DateTimeKind.Utc);
+        foreach (var (name, days) in new[] { ("newer.txt", 1), ("older.txt", -1), ("same.txt", 0), ("both.txt", 1) })
+        {
+            File.WriteAllText(Path.Join(from, name), "source");
+            File.SetLastWriteTimeUtc(Path.Join(from, name), date);
+            File.WriteAllText(Path.Join(to, name), "destination");
+            File.SetLastWriteTimeUtc(Path.Join(to, name), date.AddDays(days));
+        }
+        var operations = new FileOperations();
+        var copy = operations.StartCopy(new(Path.GetDirectoryName(from)!, Path.GetDirectoryName(to)!,
+            [new("folder", FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer), token);
+        var report = await copy.Completion.WaitAsync(token);
+        var kept = copy.ReadProgress().Progress.Failures;
+        Check(report.Counts is { Completed: 2, Skipped: 3 } && File.ReadAllText(Path.Join(to, "older.txt")) == "source" &&
+              File.ReadAllText(Path.Join(to, "newer.txt")) == "destination" && kept.Count == 3 && kept.All(static item => item.Kept is not null && !item.CanRetry) &&
+              Find("newer.txt") is { Reason: TransferFailureReason.KeptNewer } newer && newer.Kept!.Path == Path.Join(to, "newer.txt") &&
+              Find("same.txt").Reason == TransferFailureReason.KeptSameDate,
+            "A Copy did not list exactly the files that it kept because they are not older.");
+
+        var replaced = operations.Retry(copy, [Find("newer.txt").Item, Find("same.txt").Item], token, ExistingFiles.UpdateChanged);
+        await replaced.Completion.WaitAsync(token);
+        var beside = operations.Retry(copy, [Find("both.txt").Item], token, ExistingFiles.KeepBoth);
+        await beside.Completion.WaitAsync(token);
+        Check(File.ReadAllText(Path.Join(to, "newer.txt")) == "source" && File.ReadAllText(Path.Join(to, "same.txt")) == "source" &&
+              File.ReadAllText(Path.Join(to, "both.txt")) == "destination" && File.ReadAllText(Path.Join(to, "both (2).txt")) == "source" &&
+              Directory.GetFiles(to).Length == 5 && replaced.ReadProgress().Progress.Handled.Count == 2,
+            "Replace or Keep both did not finish exactly the kept files that the person chose.");
+
+        TransferFailure Find(string name) => kept.Single(item => Path.GetFileName(item.Item.Source) == name);
     }
 
     // A retry holds only the entries that failed, and the file it finds under their name is the only copy of another one.

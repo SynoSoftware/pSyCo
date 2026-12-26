@@ -105,14 +105,21 @@ internal sealed class Problems
         if (answer == ProblemAnswer.Skip)
             _operations.GiveUp(transfer, failures.Select(static problem => problem.Key.Source).ToHashSet(StringComparer.OrdinalIgnoreCase));
         else
-            await RetryAsync(transfer, failures);
+        {
+            await RetryAsync(transfer, failures, answer switch
+            {
+                ProblemAnswer.Replace => ExistingFiles.UpdateChanged,
+                ProblemAnswer.KeepBoth => ExistingFiles.KeepBoth,
+                _ => null
+            });
+        }
     }
 
-    private async Task RetryAsync(TransferActivity owner, Problem[] problems)
+    private async Task RetryAsync(TransferActivity owner, Problem[] problems, ExistingFiles? existing = null)
     {
         TransferItem[] items = [.. problems.Select(static problem => problem.Failure?.Item ??
             new TransferItem.Conflict(problem.Question!.Source, problem.Question.Destination, problem.Question.Reason))];
-        if (await _operations.RetryAsync(owner, items))
+        if (await _operations.RetryAsync(owner, items, existing))
             return;
         foreach (var problem in problems.Where(IsLeft))
         {
@@ -198,6 +205,17 @@ internal sealed class Problems
         var hasChanged = false;
         if (run.Activity is TransferActivity { Failures: var failures } transfer)
         {
+            if (TransferActivity.HasRestarted(run.Failures, failures))
+            {
+                // What failed before, the copy meets once more, and lists it again only when it still fails.
+                foreach (var key in _left.Values.Where(problem => ReferenceEquals(problem.Owner, transfer) && problem is { Failure: not null, Pressed: null })
+                    .Select(static problem => problem.Key).ToArray())
+                    _left.Remove(key);
+                run.FailuresRead = 0;
+                run.HandledRead = 0;
+                hasChanged = true;
+            }
+            run.Failures = failures;
             for (; run.FailuresRead < failures.Count; run.FailuresRead++)
             {
                 var failure = failures[run.FailuresRead];
@@ -327,6 +345,7 @@ internal sealed class Problems
     {
         internal OperationActivity Activity { get; } = activity;
         internal Run First => first ?? this;
+        internal ImmutableList<TransferFailure> Failures { get; set; } = [];
         internal int FailuresRead { get; set; }
         internal int HandledRead { get; set; }
         internal ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions { get; set; } =

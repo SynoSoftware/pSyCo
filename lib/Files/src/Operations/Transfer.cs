@@ -23,17 +23,21 @@ public sealed record TransferQuestion(TransferQuestionId QuestionId, string Sour
 /// <param name="Modified">Null when it is not known.</param>
 public readonly record struct FileVersion(long? Size, DateTimeOffset? Modified);
 
-/// <summary>Why a transfer could not do an item, as far as it decides what a person can do about it.</summary>
-public enum TransferFailureReason { InUse, AccessDenied, Unreadable, TooLarge, NotFound, Other }
+/// <summary>Why a transfer did not do an item, as far as it decides what a person can do about it.</summary>
+public enum TransferFailureReason { InUse, AccessDenied, KeptNewer, KeptSameDate, Unreadable, TooLarge, NotFound, Other }
 
-/// <summary>An item that a transfer could not do.</summary>
+/// <summary>An item that a transfer could not do, or that it left because the file at the destination is not older.</summary>
 /// <param name="Size">The file's size; null for a folder and when it is not known.</param>
 public sealed record TransferFailure(TransferItem Item, long? Size)
 {
-    public TransferFailureReason Reason { get; } = ReasonOf(OutcomeOf(Item));
+    public TransferFailureReason Reason { get; } = KeptBy(Item) is { } kept
+        ? kept.IsSameDate ? TransferFailureReason.KeptSameDate : TransferFailureReason.KeptNewer : ReasonOf(OutcomeOf(Item));
+
+    /// <summary>The file at the destination that stayed because it is not older; null for an item that failed.</summary>
+    public KeptFile? Kept => KeptBy(Item);
 
     /// <summary>Whether another try can end differently without a change to the item's name, size or place.</summary>
-    public bool CanRetry { get; } = OutcomeOf(Item) is not (EntryEditOutcome.InvalidName or EntryEditOutcome.UnsupportedEntry or
+    public bool CanRetry { get; } = KeptBy(Item) is null && OutcomeOf(Item) is not (EntryEditOutcome.InvalidName or EntryEditOutcome.UnsupportedEntry or
         EntryEditOutcome.DestinationInsideSource or EntryEditOutcome.OutsideBase) && ReasonOf(OutcomeOf(Item)) != TransferFailureReason.TooLarge;
 
     /// <summary>What Windows refused, for <see cref="FileOperations.FindHoldersAsync"/>; null when no program can have caused
@@ -49,9 +53,11 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
         TransferItem.Edit { Outcome: EntryEditOutcome.Interrupted or
             EntryEditOutcome.ReplacementIncomplete { Failure: EntryEditOutcome.Interrupted } } => null,
         TransferItem.Copied { RemovalFailure: EntryEditOutcome.Interrupted } => null,
-        { HasFailed: true } => new(item, size),
+        { HasFailed: true } or TransferItem.Kept { Existing: not null } => new(item, size),
         _ => null
     };
+
+    private static KeptFile? KeptBy(TransferItem item) => (item as TransferItem.Kept)?.Existing;
 
     private static EntryEditOutcome? OutcomeOf(TransferItem item) => item switch
     {

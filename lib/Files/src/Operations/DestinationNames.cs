@@ -59,7 +59,9 @@ internal abstract record Placement
     {
         internal string? Name => Existing?.Name;
     }
-    internal sealed record Skip : Placement;
+    /// <param name="Kept">The file that "replace older files" kept; null where the person chose to skip every existing file.</param>
+    /// <param name="IsSameDate">The kept file is as old as the source and has another size; otherwise it is newer.</param>
+    internal sealed record Skip(TransferEntry? Kept = null, bool IsSameDate = false) : Placement;
     internal sealed record TypeMismatch(string Name) : Placement;
 }
 
@@ -238,9 +240,12 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         // A metadata match can complete a Copy. A Move still keeps its source.
         if (Match.MetadataMatches(source, existing))
             return Current;
-        if (policy == ExistingFiles.UpdateNewer &&
-            (source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified))
-            return Skip;
+        if (policy == ExistingFiles.UpdateNewer)
+        {
+            var isSameDate = Match.IsSameTime(source.Modified, existing.Modified);
+            if (isSameDate || source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified)
+                return new Placement.Skip(existing, isSameDate);
+        }
         return new Placement.Replace(existing);
     }
 

@@ -674,7 +674,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         token.ThrowIfCancellationRequested();
         try
         {
-            if (!WriteTail(original, output, offset, size, UnfinishedFile.CanMark(source.Entry.Modified)))
+            if (!WriteTail(original, output, offset, size))
                 return Incomplete(new EntryEditOutcome.SourceChanged(source.Path));
             token.ThrowIfCancellationRequested();
             if (existingSize > size)
@@ -723,12 +723,12 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         return file.ReadAttributes(out var attributes) == 0 && (attributes & ~ordinary) == 0 && file.HasPlainFileData() is true;
     }
 
-    private bool WriteTail(EntryHandle original, EntryHandle output, long offset, long size, bool canMark)
+    private bool WriteTail(EntryHandle original, EntryHandle output, long offset, long size)
     {
         if (offset == size)
             return true;
         // A write through this handle no longer changes a date that was set through it.
-        if (canMark)
+        if (original.ReadLastWriteTime() is not null)
             output.WriteLastWriteTime(UnfinishedFile.Mark);
         var start = offset;
         var rented = ArrayPool<byte>.Shared.Rent(RecoveryBlockSize);
@@ -755,7 +755,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
 
     // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
     private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path) =>
-        FileCopy.CreateVerified(new(path, source.Capture.Identity, source.Entry.Modified), new(destination.Name, destination.Parent.Handle),
+        FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
             new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move || Verifies), activity);
 
     private TransferItem Unverified(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,

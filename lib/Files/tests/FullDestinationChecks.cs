@@ -33,7 +33,10 @@ internal static class FullDestinationChecks
         FileCopy.ChunkFinished = static _ => DiskFull;
         try
         {
-            var report = await new FileOperations().StartCopy(Select(from, to, names, size: 3), token).Completion.WaitAsync(token);
+            var run = new FileOperations().StartCopy(Select(from, to, names, size: 3), token);
+            var report = await run.Completion.WaitAsync(token);
+            Check(run.ReadProgress().Progress.Failures.Select(static failure => Path.GetFileName(failure.Item.Source)).Order().SequenceEqual(names),
+                "A Copy that ended on a full disk did not list every file that it left.");
             Check(report is { Stopped: false, Counts.Completed: 0, CanRetireRecovery: false,
                       DestinationFailure: { Needed: null, Free: null } failure } && failure.Path == to &&
                   report.Details.Length is > 0 and < FileCount && Directory.GetFiles(to).Length == 0,

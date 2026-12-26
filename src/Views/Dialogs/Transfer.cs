@@ -24,8 +24,8 @@ internal sealed partial class Dialogs
     /// <summary>The choices for existing files, in the order the lists show them, with their words in the current language.</summary>
     internal static (ExistingFiles Policy, string Name, string Effect)[] Policies =>
     [
-        (ExistingFiles.UpdateChanged, Strings.Get("transfer", "update_changed"), Strings.Get("transfer", "update_changed_effect")),
         (ExistingFiles.UpdateNewer, Strings.Get("transfer", "update_newer"), Strings.Get("transfer", "update_newer_effect")),
+        (ExistingFiles.UpdateChanged, Strings.Get("transfer", "update_changed"), Strings.Get("transfer", "update_changed_effect")),
         (ExistingFiles.KeepBoth, Strings.Get("transfer", "keep_both"), Strings.Get("transfer", "keep_both_effect")),
         (ExistingFiles.Skip, Strings.Get("transfer", "skip"), Strings.Get("transfer", "skip_effect")),
         (ExistingFiles.Ask, Strings.Get("transfer", "ask"), Strings.Get("transfer", "ask_effect")),
