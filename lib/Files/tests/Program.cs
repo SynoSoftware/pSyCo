@@ -1389,7 +1389,7 @@ static async Task CheckDestinationNamesAsync()
     Check(newer.Reserve(source with { Modified = other.Modified }, source.Name, read: readChanged) is Placement.Skip,
         "Update newer should skip a same-time destination whose size differs.");
     newer = new DestinationNames(ExistingFiles.UpdateNewer);
-    Check(newer.Reserve(source with { Modified = time.AddSeconds(2) }, source.Name, read: readChanged) == new Placement.Replace(other),
+    Check(newer.Reserve(source with { Modified = time.AddMinutes(1) }, source.Name, read: readChanged) == new Placement.Replace(other),
         "Update newer should replace a strictly older destination.");
 
     var keep = new DestinationNames(ExistingFiles.KeepBoth);

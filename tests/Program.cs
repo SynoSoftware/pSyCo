@@ -191,6 +191,10 @@ Console.WriteLine("PASS: restore before submit, Continue and Dismiss, and close 
 await Task.Factory.StartNew(CheckOperationQueuePresentationAsync, CancellationToken.None,
     TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
 Console.WriteLine("PASS: queue order, pause and resume, and lane-specific cancellation.");
+TransferPlanChecks.CheckText();
+await Task.Factory.StartNew(TransferPlanChecks.CheckAsync, CancellationToken.None,
+    TaskCreationOptions.DenyChildAttach, tabScheduler.ExclusiveScheduler).Unwrap();
+Console.WriteLine("PASS: what a Copy costs is worded by what is known, and an older answer or an entry that cannot go changes nothing.");
 CheckOperationRate();
 Console.WriteLine("PASS: operation rate sampling and reset after a pause.");
 CheckTaskbarProgress();

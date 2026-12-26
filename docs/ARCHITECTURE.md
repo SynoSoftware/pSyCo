@@ -224,7 +224,8 @@ These rules keep what those changes established:
   - A file that cannot be read, such as one on a bad sector, fails once and
     is listed, not tried again.
   - When the root open returns, or a location that went away answers one of
-    its tries every 30 seconds, its entries resume as Continue does. An
+    its tries (after 1 second, then twice as long each time, up to 30
+    seconds), its entries resume as Continue does. An
     entry whose hung call has not returned waits for that call alone,
     because both would write the same file. One the person paused stays
     paused.
@@ -960,16 +961,24 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
 
 - **Two lanes, one scheduler.** Transfers (Copy, a Move to another volume, Sync, Mirror) and
   Deletes wait in separate lanes. A Delete never waits for a transfer's disk
-  and a transfer never waits for a Delete. Each lane counts its own users of each
-  disk, against Transfers per device or Deletes per device: the person's
-  settings, from 1 to 3, default 1. In goz a Delete takes no disk and never
-  waits (`prepare.rs`); here the Delete lane is part of the engine from the
-  start.
+  and a transfer never waits for a Delete. In each lane, one operation at a
+  time holds a disk, because two on one disk only share its speed. An SSD
+  that works with a slower drive is not held: the slower drive sets the
+  speed. A virtual disk counts as the disk that holds its file. In goz a
+  Delete takes no disk and never waits (`prepare.rs`); here the Delete lane
+  is part of the engine from the start.
+- **Files in use order two transfers also across disks.** A transfer that
+  reads what another one writes, or writes what another one reads or writes,
+  waits for it, so nobody copies a half-filled folder. The one that stands
+  first in the queue goes first; one that has started goes before one that
+  has not, unless the person puts that one before it. Of two that started
+  and stand still, the one that ran last goes first. A paused transfer, and
+  one that waits for a drive or an answer, holds up nobody.
 - **New folder, Rename and a same-volume Move take no disk and never wait.**
   F2, Shift+F6 and F6 with a new name in the same folder rename at once
   (A03). A Move within one volume renames its entries, so it also starts at
   once, with its own status item and Stop. goz admits a rename and a
-  same-volume move like a transfer, so at the default of 1 transfer per device
+  same-volume move like a transfer, so
   an F2 would wait behind a running copy (lead decision, 2026-11-01).
 - **A Delete waits for a transfer only for the entries the person queues**
   (owner ruling, 2026-11-01, which replaces the earlier ruling that
@@ -1033,16 +1042,32 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   request as moving the one below it ahead, and an operation that waits for
   another disk takes nothing. Work on other disks is not affected. goz
   `Queue::move_waiting` is the reference for waiting transfers; here Deletes
-  and a running operation move the same way. pSyCo always uses the
-  engine's automatic speed values and shows no speed presets.
+  and a running operation move the same way. pSyCo shows no speed presets.
+- **The engine decides how many files a copy has at once.** The kinds of the
+  two drives give the numbers, and the slower drive decides. Only for a share,
+  and for a disk that does not tell what it is, the engine measures: it starts
+  at 16 and keeps another number only when that one is 10 % faster twice.
+  A file of 32 MiB or more goes past Windows' file cache.
+- **What a copy costs comes from one listing and one question to the index.**
+  The Copy dialog reads the destination folder once and asks the index once
+  for the selected folders. It opens no file. An amount that is not known is
+  said as "at least" or "not known", and stops nothing.
 - **goz DESIGN "Device admission" gives the remaining queue rules, in both
-  lanes.** A lowered limit lets running operations drain. Ready work is
+  lanes.** Ready work is
   scanned in queue order, and blocked work reserves no disk. Pause releases an
   operation's disks only after it is quiet, and Resume asks for admission
   again. A yielded operation returns by itself when the work ahead ends; one
   the person paused stays paused. Nested moves keep their return order. A
-  cancelled waiting operation takes its disks again before it removes its
-  unfinished output.
+  cancelled waiting operation removes its unfinished output without its
+  disks, because that is a few calls.
+- **An unfinished file is known by its date.** After one second of copying,
+  the destination file gets the last-write time 1980-03-24 13:57:46 UTC, and
+  its true time when its data is complete. Every rule replaces such a file
+  without a question. The date is gozler's, so each program knows the
+  other's. A Replace of a file of 32 MiB or more writes
+  `name.psyco-part` beside the old file, and renames it over the old one when
+  the data is complete and on the disk. So a copy that fails or is cut leaves
+  the old file.
 - **Stop keeps finished work.** Each operation's status bar item has its own
   Stop. The report says how far the operation got, such as "Stopped: 37 of
   120 copied". Stop asks nothing.
@@ -1156,14 +1181,12 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   restart, until Continue or Dismiss). The person's pause, the entries that
   wait for a location and the existence of a recovery record are separate
   facts. One function changes the mode. `FilesChecks` runs sequences of the
-  events above (Stop, Cancel all, pause, resume, a move up or down, a limit
-  change, an answer from the question list, a location that stops and
+  events above (Stop, Cancel all, pause, resume, a move up or down, an answer from the question list, a location that stops and
   starts answering, the end of a transfer that a queued Delete part waits
   for, Exit, Continue,
   Dismiss, a new request while interrupted records wait) and checks after each step: no
-  lane runs more moving operations on a disk than its limit, except while a
-  lowered limit drains or while an operation that moved again finishes its
-  current file; a person's pause survives every event except Stop and Cancel
+  lane runs two moving operations on a disk, except while an operation that
+  makes room finishes its current file; a person's pause survives every event except Stop and Cancel
   all; an entry that waits for an answer or for its location never keeps
   another entry or operation from running; no location's part of an
   operation resumes by itself a second time after its root opened and

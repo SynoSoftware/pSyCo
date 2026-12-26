@@ -63,13 +63,13 @@ internal sealed record ProblemFacts(string Label, ImmutableArray<ProblemPart> Pa
                 Pairs =
                 [
                     (Strings.Get("problems", "source"), Describe(found.Source)),
-                    (Strings.Get("problems", "existing"), found.Existing is { } existing ? Describe(existing) : OperationText.Reason(problem.Question!.Reason))
+                    (Strings.Get("problems", "existing"), found.Existing is { } existing ? Describe(existing) : problem.Cause)
                 ]
             };
         }
         var cause = problem.Reason == ProblemReason.InUse
             ? (Strings.Get("problems", "open_in"), problem.Programs is { Count: > 0 } programs ? string.Join(", ", programs) : Strings.Get("problems", "unknown_program"))
-            : (Strings.Get("operations", "reason"), OperationText.Reason(problem.Failure!.Item));
+            : (Strings.Get("operations", "reason"), problem.Cause);
         return None with { Single = problem, Pairs = [cause, (Strings.Get("search", "size"), size)] };
     }
 
@@ -125,6 +125,7 @@ internal sealed record ProblemFacts(string Label, ImmutableArray<ProblemPart> Pa
         ProblemReason.Unreadable => Strings.Format("problems", "unreadable_count", count),
         ProblemReason.TooLarge => Strings.Format("problems", "too_large_count", count),
         ProblemReason.NotFound => Strings.Format("problems", "not_found_count", count),
+        ProblemReason.Damaged => Strings.Format("problems", "damaged_count", count),
         _ => Strings.Format("problems", "others", count)
     };
 }

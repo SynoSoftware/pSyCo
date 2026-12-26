@@ -1,9 +1,13 @@
 using Kit.Controls;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Syno.Files;
 using Syno.SyCo.Models;
+using Syno.SyCo.Services;
 using Syno.SyCo.ViewModels;
 using Windows.System;
 
@@ -11,8 +15,6 @@ namespace Syno.SyCo.Views;
 
 internal sealed partial class Dialogs
 {
-    private enum TransferMethod { Items, Sync, Mirror }
-
     private string _transferFilter = string.Empty;
 
     /// <summary>Reads the choice for existing files that the question first shows.</summary>
@@ -24,112 +26,137 @@ internal sealed partial class Dialogs
     /// <summary>The choices for existing files, in the order the lists show them, with their words in the current language.</summary>
     internal static (ExistingFiles Policy, string Name, string Effect)[] Policies =>
     [
-        (ExistingFiles.UpdateNewer, Strings.Get("transfer", "update_newer"), Strings.Get("transfer", "update_newer_effect")),
-        (ExistingFiles.UpdateChanged, Strings.Get("transfer", "update_changed"), Strings.Get("transfer", "update_changed_effect")),
-        (ExistingFiles.KeepBoth, Strings.Get("transfer", "keep_both"), Strings.Get("transfer", "keep_both_effect")),
-        (ExistingFiles.Skip, Strings.Get("transfer", "skip"), Strings.Get("transfer", "skip_effect")),
-        (ExistingFiles.Ask, Strings.Get("transfer", "ask"), Strings.Get("transfer", "ask_effect")),
+        .. new[] { ExistingFiles.UpdateNewer, ExistingFiles.UpdateChanged, ExistingFiles.KeepBoth, ExistingFiles.Skip, ExistingFiles.Ask }
+            .Select(static rule => (rule, TransferText.Rule(rule), TransferText.Effect(rule)))
     ];
 
     /// <summary>
-    /// Asks where the captured selection goes and what happens to files already there. It reads no disk, so it
-    /// opens and closes at once; it stays open only for a destination that is not valid as text.
+    /// Asks where the captured selection goes and what happens to files already there. What the transfer costs is asked in
+    /// the background, so the dialog opens and closes at once; it stays open only for a destination that is not valid as text.
     /// </summary>
     internal async Task<TransferOptions?> ConfirmTransferAsync(TransferPrompt prompt)
     {
+        var plan = new TransferPlan(prompt, DefaultPolicy(), DefaultVerify());
+        var isEdit = prompt.Edited is not null;
         var copying = prompt.Kind == FileOperationKind.Copy;
-        var verb = Strings.Caption(copying ? CommandId.Copy : CommandId.Move);
-        var glyph = CommandIcons.For(prompt.Kind);
         FolderEntry? single = prompt.Entries is [var only] ? only : null;
+        var form = new Form();
+
+        FrameworkElement source = prompt.Sources.Length > 1
+            ? new TextBlock { Text = Strings.Format("transfer", "folders", prompt.Sources.Length), Style = TextStyle("BodyTextStyle") }
+            : new PathText { Path = prompt.Folder.Path, TextStyle = TextStyle("BodyTextStyle") };
+        form.Add(Strings.Get("operations", "from"), source);
+        if (single is null)
+            form.AddWide(new TransferItemsView(plan));
 
         var destination = new TextBox
         {
-            Header = Strings.Get("transfer", "to"),
-            AccessKey = Strings.Get("transfer", "to_key"),
-            Text = prompt.InitialDestination,
-            IsSpellCheckEnabled = false,
+            AccessKey = Strings.Get("transfer", "to_key"), Text = plan.Destination, IsSpellCheckEnabled = false,
         };
         AutomationProperties.SetAutomationId(destination, "TransferDestination");
+        form.Add(Strings.Get("transfer", "to"), destination);
         var issue = new FieldIssue();
-        var policies = Policies;
-        var initialPolicy = Math.Max(Array.FindIndex(policies, item => item.Policy == DefaultPolicy()), 0);
-        var policy = new ComboBox
-        {
-            Header = Strings.Get("transfer", "existing_files"),
-            AccessKey = Strings.Get("transfer", "existing_files_key"),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = policies.Select(static item => item.Name).ToArray(),
-            SelectedIndex = initialPolicy,
-        };
-        AutomationProperties.SetAutomationId(policy, "TransferPolicy");
-        var effect = Fact(policies[initialPolicy].Effect);
-        AutomationProperties.SetLiveSetting(effect, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        form.AddWide(issue.Line);
 
-        var lines = Lines(prompt.Folders > 1 ? Fact(prompt.From) : PathFact(prompt.Folder.Path, prompt.From), destination, issue.Line);
         RadioButtons? methods = null;
-        if (prompt.SynchronizationSource is not null)
+        if (prompt.SynchronizationSource is not null && !isEdit)
         {
             methods = new RadioButtons
             {
-                Header = Strings.Get("transfer", "method"),
                 AccessKey = Strings.Get("transfer", "method_key"),
                 MaxColumns = 3,
-                ItemsSource = new[] { Strings.Caption(CommandId.Copy), Strings.Get("transfer", "sync"), Strings.Get("transfer", "mirror") },
+                Items =
+                {
+                    new RadioButton { Content = Strings.Caption(CommandId.Copy) },
+                    WithTip(new RadioButton { Content = Strings.Get("transfer", "sync") }, Strings.Get("transfer", "sync_effect")),
+                    WithTip(new RadioButton { Content = Strings.Get("transfer", "mirror") }, Strings.Get("transfer", "mirror_effect")),
+                },
                 SelectedIndex = 0,
             };
             AutomationProperties.SetAutomationId(methods, "TransferMethod");
-            lines.Children.Add(methods);
+            form.Add(Strings.Get("transfer", "method"), methods);
         }
-        lines.Children.Add(policy);
-        lines.Children.Add(effect);
+
+        var policies = Policies;
+        var policy = new ComboBox
+        {
+            AccessKey = Strings.Get("transfer", "existing_files_key"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = policies.Select(static item => item.Name).ToArray(),
+        };
+        AutomationProperties.SetAutomationId(policy, "TransferPolicy");
+        // The tooltip stands on the area, because a disabled box shows none.
+        var policyArea = new Grid { Background = new SolidColorBrush(Colors.Transparent), Children = { policy } };
+        form.Add(Strings.Get("transfer", "existing_files"), policyArea, policy);
+
+        var replaces = new ValueLine("TransferReplaces");
+        form.Add(Strings.Get("transfer", "replaces"), replaces.Line);
+        ValueLine? notMoved = null;
+        if (!copying)
+        {
+            notMoved = new ValueLine("TransferNotMoved");
+            form.Add(Strings.Get("transfer", "not_moved"), notMoved.Line);
+        }
+        var uses = new ValueLine("TransferUses");
+        form.Add(Strings.Get("transfer", "uses"), uses.Line);
+
+        ValueLine? waitsFor = null;
+        CheckBox? runNow = null;
+        if (prompt.HasOthers)
+        {
+            waitsFor = new ValueLine("TransferWaitsFor");
+            runNow = WithTip(new CheckBox { Content = Strings.Get("operations", "run_now"), AccessKey = Strings.Get("transfer", "run_now_key") },
+                Strings.Get("transfer", "run_now_tip"));
+            AutomationProperties.SetAutomationId(runNow, "TransferRunNow");
+            Grid.SetColumn(runNow, 1);
+            form.Add(Strings.Get("transfer", "waits_for"), new Grid
+            {
+                ColumnSpacing = 12,
+                ColumnDefinitions = { new() { Width = new GridLength(1, GridUnitType.Star) }, new() { Width = GridLength.Auto } },
+                Children = { waitsFor.Line, runNow },
+            });
+        }
 
         // Last, below the fields of a routine copy. It starts empty and Down brings back the last mask,
         // because a mask applied unseen would leave files behind.
-        var filter = new TextBox
+        var filter = WithTip(new TextBox
         {
-            Header = Strings.Get("transfer", "filter"),
             AccessKey = Strings.Get("transfer", "filter_key"),
+            Text = plan.Filter,
             PlaceholderText = _transferFilter.Length == 0
                 ? Strings.Get("transfer", "filter_placeholder") : Strings.Format("transfer", "filter_placeholder_last", _transferFilter),
             IsSpellCheckEnabled = false,
-        };
-        ToolTipService.SetToolTip(filter, Strings.Get("transfer", "filter_tip"));
+        }, Strings.Get("transfer", "filter_tip"));
         AutomationProperties.SetAutomationId(filter, "TransferFilter");
-        lines.Children.Add(filter);
+        form.Add(Strings.Get("transfer", "filter"), filter);
 
-        // Off by default, as in Total Commander: entries from several folders otherwise land side by side.
-        var keepFolders = new CheckBox
+        var verify = WithTip(new CheckBox
         {
-            Content = Strings.Get("transfer", "keep_folders"),
-            AccessKey = Strings.Get("transfer", "keep_folders_key"),
-            Visibility = prompt.OffersKeepFolders ? Visibility.Visible : Visibility.Collapsed,
-        };
-        ToolTipService.SetToolTip(keepFolders, Strings.Format("transfer", "keep_folders_tip", prompt.RelativeBase));
-        AutomationProperties.SetAutomationId(keepFolders, "TransferKeepFolders");
-        lines.Children.Add(keepFolders);
-        var verify = new CheckBox
-        {
-            Content = Strings.Get("transfer", "verify"),
-            AccessKey = Strings.Get("transfer", "verify_key"),
-            IsChecked = DefaultVerify(),
-        };
-        ToolTipService.SetToolTip(verify, Strings.Get("transfer", "verify_tip"));
+            Content = Strings.Get("transfer", "verify"), AccessKey = Strings.Get("transfer", "verify_key"), IsChecked = plan.Verify,
+        }, Strings.Get("transfer", "verify_tip"));
         AutomationProperties.SetAutomationId(verify, "TransferVerify");
-        lines.Children.Add(verify);
+        var checks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 32, Children = { verify } };
+        CheckBox? keepFolders = null;
+        if (prompt.OffersKeepFolders)
+        {
+            // Off by default, as in Total Commander: entries from several folders otherwise land side by side.
+            keepFolders = WithTip(new CheckBox
+            {
+                Content = Strings.Get("transfer", "keep_folders"), AccessKey = Strings.Get("transfer", "keep_folders_key"),
+                IsChecked = plan.KeepFolders,
+            }, Strings.Format("transfer", "keep_folders_tip", prompt.RelativeBase));
+            AutomationProperties.SetAutomationId(keepFolders, "TransferKeepFolders");
+            checks.Children.Add(keepFolders);
+        }
+        form.Add(label: null, checks);
 
         var dialog = new Dialog
         {
-            Title = single is { } one
-                ? copying ? Strings.Format("transfer", "copy_named", one.Name) : Strings.Format("transfer", "move_named", one.Name)
-                : copying ? Strings.Format("transfer", "copy_many", prompt.Entries.Length)
-                : Strings.Format("transfer", "move_many", prompt.Entries.Length),
-            Glyph = glyph,
-            Content = lines,
-            PrimaryButtonText = verb,
-            PrimaryGlyph = glyph,
-            PrimaryToolTip = copying ? Strings.Get("transfer", "copy_tip") : Strings.Get("transfer", "move_tip"),
+            Content = form.Root,
+            PrimaryToolTip = isEdit ? Strings.Get("transfer", "edit_tip")
+                : copying ? Strings.Get("transfer", "copy_tip") : Strings.Get("transfer", "move_tip"),
         };
-        AutomationProperties.SetAutomationId(dialog, copying ? "CopyDialog" : "MoveDialog");
+        AutomationProperties.SetAutomationId(dialog, isEdit ? "EditTransferDialog" : copying ? "CopyDialog" : "MoveDialog");
 
         destination.Loaded += (_, _) =>
         {
@@ -143,12 +170,14 @@ internal sealed partial class Dialogs
             else
                 destination.SelectAll();
         };
+        // Said once Copy is pressed, because a path that is being typed is seldom valid.
+        string? invalidPath = null;
         destination.TextChanged += (_, _) =>
         {
-            issue.Show(null);
-            ShowBlocker();
+            invalidPath = null;
+            plan.SetDestination(destination.Text);
         };
-        filter.TextChanged += (_, _) => ShowBlocker();
+        filter.TextChanged += (_, _) => plan.SetFilter(filter.Text);
         filter.PreviewKeyDown += (_, args) =>
         {
             if (args.Key != VirtualKey.Down || filter.Text.Length != 0 || _transferFilter.Length == 0)
@@ -157,75 +186,149 @@ internal sealed partial class Dialogs
             filter.SelectAll();
             args.Handled = true;
         };
-        policy.SelectionChanged += (_, _) => ShowEffect();
-        if (methods is not null)
-            methods.SelectionChanged += (_, _) => ShowEffect();
+        verify.Click += (_, _) => plan.Verify = verify.IsChecked == true;
+        if (keepFolders is not null)
+            keepFolders.Click += (_, _) => plan.SetKeepFolders(keepFolders.IsChecked == true);
+        if (runNow is not null)
+            runNow.Click += (_, _) => plan.SetRunNow(runNow.IsChecked == true);
         dialog.PrimaryButtonClick += (_, args) =>
         {
-            if (prompt.ReadDestination(destination.Text) is TransferDestination.Input.Accepted)
+            if (plan.IsDestinationValid)
                 return;
             args.Cancel = true;
-            issue.Show(Strings.Get("dialogs", "invalid_path"));
+            invalidPath = Strings.Get("dialogs", "invalid_path");
+            Show();
         };
-        ShowBlocker();
-
-        if (await ShowAsync(dialog) != ContentDialogResult.Primary)
-            return null;
-        var mask = ReadFilter();
-        if (mask is not null)
-            _transferFilter = mask.Text.Trim();
-        return Method() switch
+        Show();
+        policy.SelectionChanged += (_, _) =>
         {
-            TransferMethod.Sync => new TransferOptions.Sync(destination.Text),
-            TransferMethod.Mirror => new TransferOptions.Mirror(destination.Text),
-            _ => new TransferOptions.Items(destination.Text, policies[Math.Max(policy.SelectedIndex, 0)].Policy)
+            // Sync and Mirror show the rule that they follow; the person's choice comes back with Copy.
+            if (plan.Method == TransferMethod.Items && policy.SelectedIndex >= 0)
+                plan.SetRule(policies[policy.SelectedIndex].Policy);
+        };
+        if (methods is not null)
+        {
+            methods.SelectionChanged += (_, _) => plan.SetMethod(methods.SelectedIndex switch
             {
-                Filter = mask,
-                KeepFolders = prompt.OffersKeepFolders && keepFolders.IsChecked == true,
-                Verify = verify.IsChecked == true
-            }
-        };
-
-        // Sync and Mirror keep their whole-tree meaning, so they take no filter.
-        NameMask? ReadFilter() => Method() == TransferMethod.Items ? NameMask.Parse(filter.Text) : null;
-
-        TransferMethod Method() => methods?.SelectedIndex switch
+                1 => TransferMethod.Sync,
+                2 => TransferMethod.Mirror,
+                _ => TransferMethod.Items
+            });
+        }
+        plan.Changed += Show;
+        _ = Work.ObserveAsync(plan.OpenAsync());
+        try
         {
-            1 => TransferMethod.Sync,
-            2 => TransferMethod.Mirror,
-            _ => TransferMethod.Items
-        };
-
-        void ShowBlocker()
+            if (await ShowAsync(dialog) != ContentDialogResult.Primary)
+                return null;
+            var options = plan.ToOptions();
+            if (options is TransferOptions.Items { Filter: { } mask })
+                _transferFilter = mask.Text.Trim();
+            return options;
+        }
+        finally
         {
-            var empty = string.IsNullOrWhiteSpace(destination.Text);
-            var invalidFilter = filter.IsEnabled && !string.IsNullOrWhiteSpace(filter.Text) && ReadFilter() is null;
-            dialog.IsPrimaryButtonEnabled = !empty && !invalidFilter;
-            dialog.Footer = empty ? new DialogFooter.Detail(Strings.Get("transfer", "enter_destination"))
-                : invalidFilter ? new DialogFooter.Detail(Strings.Get("transfer", "enter_filter"))
-                : null;
+            plan.Changed -= Show;
+            plan.Close();
         }
 
-        void ShowEffect()
+        void Show()
         {
-            var method = Method();
-            policy.IsEnabled = method == TransferMethod.Items;
-            filter.IsEnabled = method == TransferMethod.Items;
-            verify.IsEnabled = method == TransferMethod.Items;
-            effect.Text = method switch
+            var glyph = CommandIcons.For(plan.Kind);
+            // A title that is set again is drawn again.
+            if (dialog.Title as string != plan.Title)
+                dialog.Title = plan.Title;
+            dialog.Glyph = glyph;
+            dialog.PrimaryButtonText = isEdit ? Strings.Get("buttons", "save") : OperationText.Name(plan.Kind);
+            dialog.PrimaryGlyph = isEdit ? Segoe.Check : glyph;
+            dialog.IsPrimaryButtonEnabled = plan.CanStart;
+            dialog.Footer = plan.Blocker is { } blocker ? new DialogFooter.Detail(blocker) : null;
+            issue.Show(invalidPath ?? plan.DestinationIssue);
+
+            var isItems = plan.Method == TransferMethod.Items;
+            policy.SelectedIndex = Array.FindIndex(policies, item => item.Policy == plan.FollowedRule);
+            policy.IsEnabled = filter.IsEnabled = verify.IsEnabled = isItems;
+            ToolTipService.SetToolTip(policyArea, plan.Method switch
             {
                 TransferMethod.Sync => Strings.Get("transfer", "sync_effect"),
                 TransferMethod.Mirror => Strings.Get("transfer", "mirror_effect"),
-                _ => policies[Math.Max(policy.SelectedIndex, 0)].Effect
-            };
-            dialog.PrimaryButtonText = method switch
+                _ => TransferText.Effect(plan.Rule)
+            });
+            replaces.Show(TransferText.Replaces(plan.Kind, plan.Cost), TransferText.ReplacesNewer(plan.Cost));
+            notMoved?.Show(TransferText.NotMoved(plan.Cost));
+            uses.Show(TransferText.Uses(plan.Cost));
+            waitsFor?.Show(plan.WaitsFor);
+            if (runNow is not null)
+                runNow.IsEnabled = plan.CanRunNow;
+        }
+    }
+
+    private static T WithTip<T>(T control, string tip) where T : DependencyObject
+    {
+        ToolTipService.SetToolTip(control, tip);
+        return control;
+    }
+
+    /// <summary>Rows with their labels at the left and every field on one edge.</summary>
+    private sealed class Form
+    {
+        internal Grid Root { get; } = new()
+        {
+            ColumnSpacing = 12,
+            RowSpacing = 8,
+            ColumnDefinitions = { new() { Width = GridLength.Auto, MinWidth = 152 }, new() { Width = new GridLength(1, GridUnitType.Star) } }
+        };
+
+        /// <param name="field">The label, a control, or an area whose one control is <paramref name="labeled"/>.</param>
+        internal void Add(string? label, FrameworkElement field, Control? labeled = null)
+        {
+            AddWide(field);
+            Grid.SetColumnSpan(field, 1);
+            Grid.SetColumn(field, 1);
+            if (label is null)
+                return;
+            var name = new TextBlock { Text = label, Style = TextStyle("SecondaryTextStyle") };
+            Grid.SetRow(name, Root.RowDefinitions.Count - 1);
+            Root.Children.Add(name);
+            if ((labeled ?? field as Control) is { } control)
+                AutomationProperties.SetLabeledBy(control, name);
+        }
+
+        internal void AddWide(FrameworkElement element)
+        {
+            Root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Grid.SetRow(element, Root.RowDefinitions.Count - 1);
+            Grid.SetColumnSpan(element, 2);
+            Root.Children.Add(element);
+        }
+    }
+
+    /// <summary>One fact, with a warning icon while it needs attention. The line keeps its height, so nothing moves.</summary>
+    private sealed class ValueLine
+    {
+        private readonly StatusIcon _icon = new() { Tone = Tone.Caution, Margin = new(0, 0, 8, 0) };
+        private readonly TextBlock _text = new() { Style = TextStyle("BodyTextStyle") };
+
+        internal ValueLine(string automation)
+        {
+            Trimming.SetShowsToolTip(_text, true);
+            AutomationProperties.SetAutomationId(_text, automation);
+            AutomationProperties.SetAccessibilityView(_icon, AccessibilityView.Raw);
+            Grid.SetColumn(_text, 1);
+            Line = new Grid
             {
-                TransferMethod.Sync => Strings.Get("transfer", "sync"),
-                TransferMethod.Mirror => Strings.Get("transfer", "mirror"),
-                _ => verb
+                MinHeight = 20,
+                ColumnDefinitions = { new() { Width = GridLength.Auto }, new() { Width = new GridLength(1, GridUnitType.Star) } },
+                Children = { _icon, _text }
             };
-            dialog.PrimaryGlyph = method == TransferMethod.Items ? glyph : CommandIcons.Sync;
-            ShowBlocker();
+        }
+
+        internal Grid Line { get; }
+
+        internal void Show(string value, bool isWarning = false)
+        {
+            _icon.Glyph = isWarning ? Segoe.TriangleAlert : string.Empty;
+            _text.Text = value;
         }
     }
 

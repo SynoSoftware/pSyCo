@@ -2,8 +2,9 @@
 
 Transfers (Copy, a Move to another volume, Sync, Mirror) and Deletes wait in two lanes of
 `Syno.Files`' one scheduler. A Delete never waits for a transfer's disk, and a
-transfer never waits for a Delete; each lane counts its own users of a disk against
-Transfers per device or Deletes per device (owner rulings, 2026-11-01). The
+transfer never waits for a Delete; in each lane, one operation at a time holds a
+disk (owner rulings, 2026-11-01; the settings that allowed more went on
+2026-12-25). The
 owner requires that a waiting Delete can be reordered and stopped, and that
 Copy and Delete stay separate as in gozler-ui, where a Delete starts at once
 and never waits.

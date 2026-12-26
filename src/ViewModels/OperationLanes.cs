@@ -10,13 +10,14 @@ namespace Syno.SyCo.ViewModels;
 
 /// <summary>
 /// The File operations page's state: the Transfers and Deletes lanes in the engine's queue order, which lane's tab
-/// is open, the selection in it, the selected operation's details, and what waits for the person.
+/// is open, the selection in it, the selected operations' facts, and what waits for the person.
 /// <see cref="Operations"/> stays the owner of every operation; this state observes it only while the File operations
 /// page is the window's visible page.
 /// </summary>
 public sealed class OperationLanes : INotifyPropertyChanged
 {
     private readonly Operations _operations;
+    private readonly Problems _problems;
     private readonly MainViewModel _shell;
     private readonly Func<InterruptedOperation, Task<bool>> _confirmDelete;
     private readonly Func<LaneQuestion, Task<bool>> _ask;
@@ -31,17 +32,22 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private IReadOnlyList<OperationRow> _deleteOperations = [];
     private IReadOnlyList<LaneRow> _selection = [];
     private bool _isAttached;
+    // What the selected operations did not do, read once for all commands.
+    private bool _hasProblems;
+    private bool _canRetry;
 
+    /// <param name="problems">What the operations did not do, for Retry and Show files.</param>
     /// <param name="shell">The window's model, whose visible page decides whether the lanes observe.</param>
     /// <param name="ask">Asks the person before a command that cannot be taken back; false leaves everything as it is.</param>
-    internal OperationLanes(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete,
-        Func<LaneQuestion, Task<bool>> ask)
+    internal OperationLanes(Operations operations, Problems problems, MainViewModel shell,
+        Func<InterruptedOperation, Task<bool>> confirmDelete, Func<LaneQuestion, Task<bool>> ask)
     {
         _operations = operations;
+        _problems = problems;
         _shell = shell;
         _confirmDelete = confirmDelete;
         _ask = ask;
-        Detail = new(new UnlockOffer(operations));
+        Unlock = new(operations);
         Pause = new(() => SetPaused(true), () => Selected().Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
         Resume = new(ResumeSelected, () => _selection.Any(static row =>
             row is InterruptedRow or OperationRow { Activity.Turn.IsPaused: true }));
@@ -54,9 +60,17 @@ public sealed class OperationLanes : INotifyPropertyChanged
         MoveUp = new(() => Move(-1), () => Neighbour(-1) is not null);
         MoveDown = new(() => Move(1), () => Neighbour(1) is not null);
         RunNow = new(RunSelectedNow, () => LaneHead() is not null);
+        Edit = new(() => _ = Work.ObserveAsync(operations.EditAsync(SelectedToEdit()!)), () => SelectedToEdit() is not null);
+        Retry = new(() => _ = Work.ObserveAsync(problems.AnswerAsync(ProblemAnswer.Retry, SelectedProblems())),
+            () => _canRetry);
+        ShowFiles = new(() => FilesRequested?.Invoke(((OperationRow)_selection[0]).Activity),
+            () => _hasProblems && _selection is [OperationRow]);
+        Open = new(() => (Edit.CanExecute(null) ? Edit : ShowFiles).Execute(null),
+            () => Edit.CanExecute(null) || ShowFiles.CanExecute(null));
         StopTransfers = new(() => StopLane(OperationLane.Transfers), () => IsQueued(OperationLane.Transfers));
         StopDeletes = new(() => StopLane(OperationLane.Deletes), () => IsQueued(OperationLane.Deletes));
-        _commands = [Pause, Resume, PauseOrResume, Stop, Clear, Remove, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes];
+        _commands = [Pause, Resume, PauseOrResume, Stop, Clear, Remove, MoveUp, MoveDown, RunNow, Edit, Retry, ShowFiles, Open,
+            StopTransfers, StopDeletes];
         shell.PropertyChanged += OnShellChanged;
         FollowVisiblePage();
     }
@@ -67,7 +81,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// </summary>
     public IReadOnlyList<LaneRow> Transfers { get; private set; } = [];
     public IReadOnlyList<LaneRow> Deletes { get; private set; } = [];
-    /// <summary>The lane whose tab is open, or was open last while a Not done tab shows. The commands and the details
+    /// <summary>The lane whose tab is open, or was open last while a Not done tab shows. The commands and the facts
     /// follow the selection in it.</summary>
     public OperationLane OpenLane { get; private set; }
     /// <summary>A Not done tab is open in the place of a lane. No lane shows then, and no command acts on a row.</summary>
@@ -88,7 +102,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public string MirrorTitle => Mirror is not { } first ? string.Empty
         : _mirrors.Count == 1 ? first.Title
         : Strings.Format("operations", "mirror_position", 1, _mirrors.Count, first.Title);
-    public OperationDetail Detail { get; }
+    /// <summary>The facts of the selected transfers.</summary>
+    public OperationFacts Facts { get; } = new();
+    /// <summary>The offer to finish the one selected Delete when programs kept it from its items.</summary>
+    public UnlockOffer Unlock { get; }
 
     public OperationCommand Pause { get; }
     /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>
@@ -110,6 +127,14 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand MoveUp { get; }
     public OperationCommand MoveDown { get; }
     public OperationCommand RunNow { get; }
+    /// <summary>Changes what the one selected copy or move will do, while it has not started.</summary>
+    public OperationCommand Edit { get; }
+    /// <summary>Does the files again that the selected operations did not do.</summary>
+    public OperationCommand Retry { get; }
+    /// <summary>Opens Not done by reason on the files of the one selected operation.</summary>
+    public OperationCommand ShowFiles { get; }
+    /// <summary>What Enter and a double-click do: <see cref="Edit"/> before the start, otherwise <see cref="ShowFiles"/>.</summary>
+    public OperationCommand Open { get; }
     public OperationCommand StopTransfers { get; }
     public OperationCommand StopDeletes { get; }
 
@@ -121,6 +146,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
     internal InterruptedRow? FirstInterrupted(OperationLane lane) => _interrupted.FirstOrDefault(row => row.Lane == lane);
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>Raised by <see cref="ShowFiles"/> with the operation whose files the page has to show.</summary>
+    internal event Action<OperationActivity>? FilesRequested;
 
     /// <summary>Raised before Clear removes rows, so the view can apply the removal at once.</summary>
     internal event Action<IReadOnlyList<OperationRow>>? Clearing;
@@ -156,6 +184,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _isAttached = true;
         _operations.PropertyChanged += OnOperationsChanged;
         _operations.Items.CollectionChanged += OnItemsChanged;
+        _problems.Changed += RefreshCommands;
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged += OnActivityChanged;
         // Nobody saw whether a queue came to rest while the page was away. So its lines go, and what its ended
@@ -166,10 +195,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
             row.LeaveQueue();
         ReadItems();
         PublishInterrupted();
-        Detail.Read(property: null);
+        ReadSelected();
         // A Not done tab that was open stays while no queue has something to show first.
         if (!ShowsNotDone || HasMirrorQuestions || Works(_transferOperations) || Works(_deleteOperations))
-            Open(LaneToOpen());
+            OpenTab(LaneToOpen());
         Notify(nameof(IsAttached));
     }
 
@@ -180,6 +209,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _isAttached = false;
         _operations.PropertyChanged -= OnOperationsChanged;
         _operations.Items.CollectionChanged -= OnItemsChanged;
+        _problems.Changed -= RefreshCommands;
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged -= OnActivityChanged;
         Notify(nameof(IsAttached));
@@ -198,14 +228,14 @@ public sealed class OperationLanes : INotifyPropertyChanged
         PublishProgress();
         Notify(nameof(TransfersLabel));
         Notify(nameof(DeletesLabel));
-        Detail.RefreshText();
+        ReadSelected();
     }
 
     /// <summary>
     /// Opens a lane's tab. The selection is empty until the view gives that lane's selection with
     /// <see cref="Select"/>, so no command acts on a row of the lane that is no longer shown.
     /// </summary>
-    internal void Open(OperationLane lane)
+    internal void OpenTab(OperationLane lane)
     {
         if (lane == OpenLane && !ShowsNotDone)
             return;
@@ -226,7 +256,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private void ShowOpenTab()
     {
         _selection = [];
-        Detail.Show(null);
+        ReadSelected();
         RefreshCommands();
         Notify(nameof(OpenLane));
         Notify(nameof(ShowsNotDone));
@@ -237,8 +267,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// The selection of a lane's table. Only the open lane's selection counts. The details show it when it is one
-    /// operation.
+    /// The selection of a lane's table. Only the open lane's selection counts.
     /// </summary>
     internal void Select(OperationLane lane, IReadOnlyList<object> items)
     {
@@ -248,7 +277,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         if (rows.SequenceEqual(_selection))
             return;
         _selection = rows;
-        Detail.Show(rows is [OperationRow single] ? single : null);
+        ReadSelected();
         RefreshCommands();
         // With several operations at work, the lines show the selected one.
         PublishProgress(lane);
@@ -325,14 +354,23 @@ public sealed class OperationLanes : INotifyPropertyChanged
                  or nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion)
                  or nameof(TransferActivity.Failures))
         {
+            ReadWait(row);
             row.ReadStatus();
             Publish(row);
             if (property == nameof(TransferActivity.MirrorQuestion))
                 PublishMirrorQuestions();
         }
 
-        if (ReferenceEquals(Detail.Row, row))
-            Detail.Read(property);
+        if (_selection.Contains(row))
+            ReadSelected();
+    }
+
+    private void ReadSelected()
+    {
+        if (OpenLane == OperationLane.Transfers)
+            Facts.Read(_selection);
+        else
+            Unlock.Show(_selection is [OperationRow deleting] ? deleting.Activity : null);
     }
 
     // Brings the rows in line with Operations.Items: one row per activity for its whole life.
@@ -372,8 +410,6 @@ public sealed class OperationLanes : INotifyPropertyChanged
     {
         if (_selection.Any(row => !IsShown(row)))
             _selection = [.. _selection.Where(IsShown)];
-        if (Detail.Row is { } shown && !_rows.ContainsKey(shown.Activity))
-            Detail.Show(null);
     }
 
     private bool IsShown(LaneRow row) => row switch
@@ -415,6 +451,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
         }
         Number(transferOperations, OperationLane.Transfers);
         Number(deleteOperations, OperationLane.Deletes);
+        foreach (var row in ordered)
+            ReadWait(row);
+        ReadSelected();
         PublishProgress();
 
         // The interrupted operations started before this run, so they stand before the operations that ended in it.
@@ -440,6 +479,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
                 SortKeysChanged?.Invoke(which, moved);
         }
     }
+
+    // A row names the operation that it waits for by its place in the same table.
+    private void ReadWait(OperationRow row) => row.ReadWait(row.Activity.Turn?.WaitsFor is { } first
+        ? _rows.Values.FirstOrDefault(other => other.Activity.Id == first) : null);
 
     // A row's values changed: its lane's lines read them, and a sorted table places the row again.
     private void Publish(OperationRow row)
@@ -574,6 +617,13 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     private void RefreshCommands()
     {
+        _hasProblems = _canRetry = false;
+        foreach (var problem in SelectedProblems())
+        {
+            _hasProblems = true;
+            if (_canRetry = problem.Takes(ProblemAnswer.Retry))
+                break;
+        }
         var act = Pause.CanExecute(null) ? PauseAct.Pause
             : Selected().Any(static row => row.Activity.Turn is { IsPaused: true }) ? PauseAct.Resume
             : _selection.Any(static row => row is InterruptedRow) ? PauseAct.Continue
@@ -595,6 +645,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     // The selected operations of this run; an interrupted row has no activity.
     private IEnumerable<OperationRow> Selected() => _selection.OfType<OperationRow>();
+
+    private TransferActivity? SelectedToEdit() =>
+        _selection is [OperationRow { Activity: TransferActivity { CanEdit: true } transfer }] ? transfer : null;
+
+    private IEnumerable<Problem> SelectedProblems() => Selected().Select(static row => row.Activity).ToHashSet() is { Count: > 0 } operations
+        ? _problems.Of(operations) : [];
 
     private static bool CanStop(LaneRow row) => row is InterruptedRow or OperationRow { Activity: { HasEnded: false, CanAct: true } };
 
@@ -762,8 +818,19 @@ public abstract class LaneRow : INotifyPropertyChanged
     internal virtual bool CanOrder => false;
     public virtual string Position => string.Empty;
     public abstract string Title { get; }
+    /// <summary>The filter of a copy or move, as it stands after the name, such as " · only *.jpg"; empty without one.</summary>
+    public string FilterText { get; protected set; } = string.Empty;
     public abstract string From { get; }
     public abstract string To { get; }
+    /// <summary>The whole name and the folders, which a narrow page does not show.</summary>
+    public string ToolTip
+    {
+        get
+        {
+            var text = $"{this}\n{Strings.Get("operations", "from")}: {From}";
+            return To == OperationText.None ? text : $"{text}\n{Strings.Get("operations", "to")}: {To}";
+        }
+    }
     public abstract OperationState State { get; }
     public virtual bool HasFailures => false;
     public abstract string StatusText { get; }
@@ -780,10 +847,15 @@ public abstract class LaneRow : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     // The table and UI Automation read a row's name from it.
-    public override string ToString() => Title;
+    public override string ToString() => Title + FilterText;
 
     /// <summary>Words the row again after the language changed.</summary>
     internal abstract void RefreshText();
+
+    protected static readonly PropertyChangedEventArgs ToolTipChanged = new(nameof(ToolTip));
+
+    protected static string WordFilter(string? filter) =>
+        filter is null ? string.Empty : OperationText.Join(string.Empty, Strings.Format("transfer", "only", filter));
 
     protected void Notify(PropertyChangedEventArgs change) => PropertyChanged?.Invoke(this, change);
 
@@ -796,6 +868,7 @@ public sealed class OperationRow : LaneRow
 {
     private static readonly PropertyChangedEventArgs PositionChanged = new(nameof(Position));
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
+    private static readonly PropertyChangedEventArgs FilterTextChanged = new(nameof(FilterText));
     private static readonly PropertyChangedEventArgs StateChanged = new(nameof(State));
     private static readonly PropertyChangedEventArgs HasFailuresChanged = new(nameof(HasFailures));
     private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
@@ -807,6 +880,9 @@ public sealed class OperationRow : LaneRow
     private bool _hasLeftQueue;
     private int _place;
     private int _statusOrder;
+    // The operation that this one waits for, with its place when it was read.
+    private OperationRow? _first;
+    private int? _firstPlace;
     private double _itemsDone = double.NaN;
     private double _amountLeft = double.NaN;
     private double _speedNow = double.NaN;
@@ -828,6 +904,7 @@ public sealed class OperationRow : LaneRow
         // The page did not see an operation work that had ended before its row was made.
         _hasLeftQueue = activity.HasEnded;
         _title = OperationText.Title(activity);
+        FilterText = WordFilter((activity as TransferActivity)?.Terms?.Filter);
         ReadTexts();
     }
 
@@ -843,6 +920,16 @@ public sealed class OperationRow : LaneRow
     /// reads it on a worker thread when it sorts.
     /// </summary>
     public override string Title => _title;
+    /// <summary>What an operation that stands still waits for; a dash when it waits for nothing.</summary>
+    internal string WaitsFor => Activity switch
+    {
+        { HasEnded: true } => OperationText.None,
+        { WaitsForInterrupted: true } => Strings.Get("operations", "interrupted_operation"),
+        { Unreachable: { } location } => Strings.Format("operations", "to_answer", location),
+        _ when _first is { } first => first.ToString(),
+        { State: OperationState.Question, IsAdvancing: false } => Strings.Get("operations", "your_answer"),
+        _ => OperationText.None
+    };
     public override string From => Activity.Source ?? OperationText.None;
     public override string To => Activity.Destination ?? OperationText.None;
     public override OperationState State => _state;
@@ -890,6 +977,16 @@ public sealed class OperationRow : LaneRow
         return true;
     }
 
+    /// <summary>Takes the operation that this one waits for, or null.</summary>
+    internal void ReadWait(OperationRow? first)
+    {
+        var place = first?.Place;
+        if (ReferenceEquals(first, _first) && place == _firstPlace)
+            return;
+        (_first, _firstPlace) = (first, place);
+        ReadStatus();
+    }
+
     /// <summary>Takes the activity's state. Returns whether it changed.</summary>
     internal bool ReadState()
     {
@@ -935,7 +1032,7 @@ public sealed class OperationRow : LaneRow
     private void WordStatus()
     {
         _statusOrder = OrderOf(_state, Activity.OverallFraction ?? 0);
-        Set(ref _statusText, OperationText.Status(Activity), StatusTextChanged);
+        Set(ref _statusText, OperationText.Status(Activity, _firstPlace), StatusTextChanged);
         var hasFailures = !Activity.HasEnded && Activity.FailedSoFar != 0;
         if (hasFailures == _hasFailures)
             return;
@@ -943,15 +1040,15 @@ public sealed class OperationRow : LaneRow
         Notify(HasFailuresChanged);
     }
 
-    /// <summary>Words the row again after the language changed, and its report's lines.</summary>
     internal override void RefreshText()
     {
         _title = OperationText.Title(Activity);
+        FilterText = WordFilter((Activity as TransferActivity)?.Terms?.Filter);
         Notify(TitleChanged);
+        Notify(FilterTextChanged);
+        Notify(ToolTipChanged);
         Notify(PositionChanged);
         ReadTexts();
-        foreach (var line in Activity.ReportLines)
-            line.RefreshText();
     }
 
     private void ReadTexts()
@@ -994,6 +1091,7 @@ public sealed class OperationRow : LaneRow
 public sealed class InterruptedRow : LaneRow
 {
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
+    private static readonly PropertyChangedEventArgs FilterTextChanged = new(nameof(FilterText));
     private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
 
     private string _title;
@@ -1003,7 +1101,8 @@ public sealed class InterruptedRow : LaneRow
     {
         Operation = operation;
         Key = operation.Id;
-        _title = WordTitle();
+        _title = OperationText.Title(operation.Kind, operation.Source, operation.Destination);
+        FilterText = WordFilter(operation.Filter);
         _statusText = OperationText.Word(OperationState.Interrupted);
     }
 
@@ -1019,18 +1118,13 @@ public sealed class InterruptedRow : LaneRow
 
     internal override void RefreshText()
     {
-        _title = WordTitle();
+        _title = OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
+        FilterText = WordFilter(Operation.Filter);
         _statusText = OperationText.Word(OperationState.Interrupted);
         Notify(TitleChanged);
+        Notify(FilterTextChanged);
+        Notify(ToolTipChanged);
         Notify(StatusTextChanged);
-    }
-
-    // The copy filter stands after the name, so the person sees what Continue takes again.
-    private string WordTitle()
-    {
-        var title = OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
-        return Operation.Filter is { } filter
-            ? OperationText.Join(title, Strings.Format("operations", "interrupted_filter", filter)) : title;
     }
 }
 
@@ -1280,133 +1374,106 @@ public sealed class QueueLines : INotifyPropertyChanged
 }
 
 /// <summary>
-/// The selected operation's facts. With no single operation selected every value is a dash, so the area keeps its
-/// height and nothing under it moves.
+/// The facts of the selected transfers, under their table. With none selected every value is a dash, so the area keeps its
+/// height and nothing moves. With several, an amount is their sum and says what it lacks.
 /// </summary>
-public sealed class OperationDetail : INotifyPropertyChanged
+public sealed class OperationFacts : INotifyPropertyChanged
 {
-    private string _message = OperationText.None;
+    private string _selected = OperationText.None;
     private string _from = OperationText.None;
     private string _to = OperationText.None;
-    private bool _hasQuestions;
-    private IReadOnlyList<ReportLine> _report = [];
+    private string _rule = OperationText.None;
+    private string _replaces = OperationText.None;
+    private string _waitsFor = OperationText.None;
+    private string _uses = OperationText.None;
+    private string _done = OperationText.None;
+    private string _result = OperationText.None;
 
-    internal OperationDetail(UnlockOffer unlock) => Unlock = unlock;
-
-    internal OperationRow? Row { get; private set; }
-    /// <summary>The offer to finish the selected operation when programs kept it from its items.</summary>
-    public UnlockOffer Unlock { get; }
-    public string Message { get => _message; private set => Set(ref _message, value); }
+    public string Selected { get => _selected; private set => Set(ref _selected, value); }
     public string From { get => _from; private set => Set(ref _from, value); }
     public string To { get => _to; private set => Set(ref _to, value); }
-
-    /// <summary>Whether the operation asks about files. The Not done tabs take the answers.</summary>
-    public bool HasQuestions { get => _hasQuestions; private set => Set(ref _hasQuestions, value); }
-    public IReadOnlyList<ReportLine> Report
-    {
-        get => _report;
-        private set
-        {
-            var had = HasReport;
-            if (Set(ref _report, value) && had != HasReport)
-                Notify(nameof(HasReport));
-        }
-    }
-    public bool HasReport => _report.Count != 0;
+    /// <summary>What happens to the files that the destination has, and the filter after it.</summary>
+    public string Rule { get => _rule; private set => Set(ref _rule, value); }
+    public string Replaces { get => _replaces; private set => Set(ref _replaces, value); }
+    public string WaitsFor { get => _waitsFor; private set => Set(ref _waitsFor, value); }
+    public string Uses { get => _uses; private set => Set(ref _uses, value); }
+    public string Done { get => _done; private set => Set(ref _done, value); }
+    /// <summary>The whole result of an ended operation; a dash before the end.</summary>
+    public string Result { get => _result; private set => Set(ref _result, value); }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void Show(OperationRow? row)
+    internal void Read(IReadOnlyList<LaneRow> rows)
     {
-        if (ReferenceEquals(Row, row))
-            return;
-        Row = row;
-        Read(property: null);
-    }
-
-    /// <summary>Words every value again after the language changed. The report keeps its rows.</summary>
-    internal void RefreshText() => Read(property: null);
-
-    /// <summary>Reads the values that the named activity property affects, or every value when it is null.</summary>
-    internal void Read(string? property)
-    {
-        var activity = Row?.Activity;
-        if (property is null)
+        if (rows is [var only])
         {
-            From = activity?.Source ?? OperationText.None;
-            To = activity?.Destination ?? OperationText.None;
+            ReadOne(only);
+            return;
         }
-        if (property is null or nameof(OperationActivity.Message))
-            Message = activity?.Message ?? OperationText.None;
-        if (property is null or nameof(TransferActivity.Questions) or nameof(OperationActivity.Action))
-            HasQuestions = activity is { Questions.IsEmpty: false };
-        if (property is null or nameof(OperationActivity.Action))
-            Report = activity?.ReportLines ?? [];
-        if (property is null or nameof(OperationActivity.InUse) or nameof(OperationActivity.Action))
-            Unlock.Show(activity);
+        Selected = rows.Count == 0 ? OperationText.None : Strings.FormatCount("operations", "operations", rows.Count);
+        From = To = Rule = Replaces = WaitsFor = Result = OperationText.None;
+        var transfers = rows.OfType<OperationRow>().Select(static row => row.Activity).ToArray();
+        var known = transfers.Where(static activity => activity.Reached is { Unit: ProgressUnit.Bytes })
+            .Select(static activity => activity.Reached).ToArray();
+        Done = OperationAmount.Sum(known) is { } sum ? WithUnknown(OperationText.Amount(sum), rows.Count - known.Length) : OperationText.None;
+        var costs = transfers.Select(static activity => (activity as TransferActivity)?.Terms?.Cost).OfType<TransferCost>().ToArray();
+        // The amounts go to different drives, so the sum names none.
+        Uses = costs.Length == 0 ? OperationText.None : WithUnknown(TransferText.Uses(costs[0] with
+        {
+            Uses = costs.Aggregate(new KnownAmount(0, 0), static (total, cost) => total + cost.Uses), Drive = null
+        }), rows.Count - costs.Length);
+
+        static string WithUnknown(string amount, int unknown) =>
+            unknown == 0 ? amount : Strings.FormatCount("search", "size_and_unknown", unknown, amount);
     }
 
-    private bool Set<T>(ref T field, T value, [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+    private void ReadOne(LaneRow row)
     {
-        if (EqualityComparer<T>.Default.Equals(field, value))
-            return false;
-        field = value;
-        Notify(property);
-        return true;
+        var activity = (row as OperationRow)?.Activity;
+        var transfer = activity as TransferActivity;
+        Selected = transfer?.Progress.Estimate is { Items: var items }
+            ? OperationText.Join(row.Title, Strings.FormatCount("panel", "items", (long)items)) : row.Title;
+        From = row.From;
+        To = row.To;
+        Rule = transfer?.Terms is { } terms ? TransferText.Rule(terms.Rule, terms.Filter)
+            : row is InterruptedRow { Operation.Filter: { } filter } ? Strings.Format("transfer", "only", filter) : OperationText.None;
+        Replaces = transfer?.Terms is { Cost: { } cost } ? TransferText.Replaces(activity!.Kind, cost) : OperationText.None;
+        Uses = TransferText.Uses(transfer?.Terms?.Cost);
+        WaitsFor = (row as OperationRow)?.WaitsFor ?? OperationText.None;
+        Done = activity?.Reached is { } amount
+            ? OperationText.Join(OperationText.Amount(amount), OperationText.Percent(amount.Fraction)) : OperationText.None;
+        Result = activity is { HasEnded: true } ? activity.Message : OperationText.None;
     }
 
-    private void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
+    private void Set(ref string field, string value, [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+    {
+        if (field == value)
+            return;
+        field = value;
+        PropertyChanged?.Invoke(this, new(property));
+    }
 }
 
-/// <summary>One item of an ended operation's report: what it is, its full path, and why it needs attention.</summary>
-public sealed class ReportLine : INotifyPropertyChanged
+/// <summary>One item of an ended operation's report: what it is, its full path, and why it was not done.</summary>
+/// <param name="path">The item's path; null when the report names none.</param>
+/// <param name="reason">Words why the item was not done, in the current language.</param>
+internal sealed class ReportLine(string? path, ProblemReason cause, Func<string> reason)
 {
-    private readonly string? _path;
-    private readonly int _item;
-    private readonly Func<string> _wordReason;
+    internal string? Path => path;
+    internal ProblemReason Cause => cause;
 
-    /// <param name="path">The item's path; null when the report names none.</param>
-    /// <param name="reason">Words why the item needs attention, in the current language.</param>
-    internal ReportLine(string? path, Func<string> reason)
-    {
-        _path = path;
-        _wordReason = reason;
-        Reason = reason();
-    }
+    /// <summary>The item's number in its batch, from 1, for an item that the report names by no path.</summary>
+    internal int Item { get; init; }
 
-    /// <param name="item">The item's number in its batch, from 1, for an item the report names by no path.</param>
-    internal ReportLine(int item, Func<string> reason)
-    {
-        _item = item;
-        _wordReason = reason;
-        Reason = reason();
-    }
+    /// <summary>What a program that uses the item can have kept; null when no program can have caused it.</summary>
+    internal BlockedEntry? Blocked { get; init; }
 
-    public string Name => _path is null ? Label : Path.GetFileName(_path) is { Length: > 0 } name ? name : _path;
-    public string FullPath => _path ?? Label;
+    /// <summary>It stopped the operation as a whole; it is no item.</summary>
+    internal bool IsOfOperation { get; init; }
 
-    /// <summary>
-    /// Worded when the line is made and again when the language changes, not when the table shows the line, because
-    /// a reason can hold Windows' own message, which Windows formats for each request.
-    /// </summary>
-    public string Reason { get; private set; }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    private string Label => _item == 0 ? OperationText.None : Strings.Format("outcomes", "item_number", _item);
-
-    internal void RefreshText()
-    {
-        Reason = _wordReason();
-        if (_path is null)
-        {
-            PropertyChanged?.Invoke(this, new(nameof(Name)));
-            PropertyChanged?.Invoke(this, new(nameof(FullPath)));
-        }
-        PropertyChanged?.Invoke(this, new(nameof(Reason)));
-    }
-
-    public override string ToString() => Name;
+    internal string FullPath => path ?? (Item == 0 ? OperationText.None : Strings.Format("outcomes", "item_number", Item));
+    internal string Name => System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : FullPath;
+    internal string Reason => reason();
 }
 
 /// <summary>The one question a Mirror asks before it deletes destination files that the source lacks.</summary>
@@ -1519,7 +1586,8 @@ internal static class OperationText
     /// A row's Status: the state's word with the percent, then how many items failed or ask. It never holds a name, so
     /// its column keeps one width and a long name cannot push the columns after it out of the table.
     /// </summary>
-    internal static string Status(OperationActivity activity)
+    /// <param name="first">The place in the same table of the operation that this one waits for.</param>
+    internal static string Status(OperationActivity activity, int? first = null)
     {
         if (activity.HasEnded)
             return EndedStatus(activity);
@@ -1528,9 +1596,13 @@ internal static class OperationText
         {
             // The status line says this wait with what the person can do; that sentence is too long for a cell.
             OperationState.Waiting when activity.WaitsForInterrupted => Strings.Get("operations", "waiting_for_interrupted"),
+            // The location stands under the table.
+            OperationState.Waiting when activity.Unreachable is not null => Strings.Get("operations", "drive_not_answering"),
             OperationState.Waiting => activity.WaitingText,
+            OperationState.Queued when first is { } place => Strings.Format("operations", "waits_for_place", place),
             OperationState.Question when !activity.IsAdvancing => Strings.Get("operations", "waiting_for_answer"),
-            OperationState.Running or OperationState.Question => WithPercent(activity.Verb),
+            OperationState.Running or OperationState.Question =>
+                WithPercent(activity.Earlier is null ? activity.Verb : Strings.Get("problems", "retrying")),
             OperationState.Paused => WithPercent(Word(OperationState.Paused)),
             var state => Word(state)
         };
@@ -1549,7 +1621,13 @@ internal static class OperationText
     private static string EndedStatus(OperationActivity activity)
     {
         string? counts = null;
-        if (activity.Settled.Failed is var failed and not 0)
+        var (done, failed) = activity.Settled;
+        if (activity.Earlier is not null && activity.State is OperationState.Finished or OperationState.Issues)
+        {
+            var text = Strings.Format("operations", "count_done", done);
+            return failed == 0 ? text : Join(text, Strings.Format("problems", "failed_again_count", failed));
+        }
+        if (failed != 0)
             counts = Strings.Format("operations", "count_failed", failed);
         if (activity is TransferActivity { Report.Counts.Skipped: var kept and not 0 })
         {
@@ -1656,34 +1734,48 @@ internal static class OperationText
         {
             case DeleteActivity { Report: { } report }:
                 if (report.Failure is { } failure)
-                    lines.Add(new(PathOf(failure) ?? activity.Source, () => Reason(failure)));
+                    AddFailure(failure, activity.Source);
+                var blocked = report.Blocked.ToLookup(static entry => entry.Entry, StringComparer.Ordinal);
                 foreach (var issue in report.Issues)
-                    lines.Add(new(issue.Path, () => Reason(issue.Outcome)));
+                {
+                    BlockedEntry[] entries = [.. blocked[issue.Path]];
+                    lines.Add(new(issue.Path, issue.Outcome is DeleteOutcome.Failed refused ? CauseOf(refused.WindowsError) : ProblemReason.Other,
+                        () => Reason(issue.Outcome)) { Blocked = entries is [var entry, ..] ? entry : null });
+                }
                 break;
             case AttributeActivity { Report: { } report }:
                 foreach (var issue in report.Issues)
-                    lines.Add(new(issue.Path, () => Reason(issue.Failure)));
+                {
+                    lines.Add(new(issue.Path, issue.Failure is AttributeFailure.Failed refused ? CauseOf(refused.WindowsError) : ProblemReason.Other,
+                        () => Reason(issue.Failure)));
+                }
                 break;
             case ExtractActivity { Report: { } extracted }:
                 foreach (var (archive, destination, report) in extracted)
                 {
                     if (report.Failure is { } extractFailure)
-                        lines.Add(new(archive, () => Strings.Format("outcomes", "unpack_failed", extractFailure.Message.TrimEnd('.'))));
+                    {
+                        lines.Add(new(archive, ProblemReason.Other,
+                            () => Strings.Format("outcomes", "unpack_failed", extractFailure.Message.TrimEnd('.'))) { IsOfOperation = true });
+                    }
                     if (report.RecoveryFailure is { } extractRecovery)
-                        lines.Add(new(PathOf(extractRecovery) ?? destination, () => Reason(extractRecovery)));
+                        AddFailure(extractRecovery, destination);
                     foreach (var item in report.Items)
                     {
                         if (ExtractActivity.NeedsAttention(item.Outcome))
-                            lines.Add(new(Path.Join(destination, item.Path), () => Reason(item.Outcome)));
+                            lines.Add(new(Path.Join(destination, item.Path), CauseOf(item.Outcome), () => Reason(item.Outcome)));
                     }
                 }
                 break;
             case ArchiveTestActivity { Report: { } report }:
                 if (report.Failure is { } testFailure)
-                    lines.Add(new(activity.Source, () => Strings.Format("outcomes", "reading_stopped", testFailure.Message.TrimEnd('.'))));
+                {
+                    lines.Add(new(activity.Source, ProblemReason.Other,
+                        () => Strings.Format("outcomes", "reading_stopped", testFailure.Message.TrimEnd('.'))) { IsOfOperation = true });
+                }
                 foreach (var problem in report.Problems)
                 {
-                    lines.Add(new(Path.Join(activity.Source, problem.Path), () => problem.Outcome is ExtractOutcome.Damaged
+                    lines.Add(new(Path.Join(activity.Source, problem.Path), CauseOf(problem.Outcome), () => problem.Outcome is ExtractOutcome.Damaged
                         ? Strings.Get("outcomes", "damaged_checksum") : Reason(problem.Outcome)));
                 }
                 break;
@@ -1692,29 +1784,34 @@ internal static class OperationText
                 {
                     if (report.Result is ArchiveWrite.Failed failedWrite)
                     {
-                        var windows = WindowsMessage(failedWrite.HResult);
-                        lines.Add(new(failedWrite.Path, () => Strings.Format("outcomes", "no_archive_written", windows)));
+                        lines.Add(new(failedWrite.Path, CauseOf(failedWrite.HResult),
+                            () => Strings.Format("outcomes", "no_archive_written", WindowsMessage(failedWrite.HResult))) { IsOfOperation = true });
                     }
                     else if (report.Result is ArchiveWrite.NameInUse)
-                        lines.Add(new(report.Target, static () => Strings.Get("outcomes", "archive_name_in_use")));
+                    {
+                        lines.Add(new(report.Target, ProblemReason.Exists, static () => Strings.Get("outcomes", "archive_name_in_use"))
+                        {
+                            IsOfOperation = true
+                        });
+                    }
                     foreach (var skip in report.Skipped)
                     {
-                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out",
+                        lines.Add(new(skip.Path, skip.HResult is { } code ? CauseOf(code) : ProblemReason.Other, () => Strings.Format("outcomes", "left_out",
                             skip.HResult is { } error ? WindowsMessage(error) : Strings.Get("outcomes", "folder_link"))));
                     }
                 }
                 break;
             case ChecksumCreateActivity { Report: { } report }:
                 foreach (var issue in report.Issues)
-                    lines.Add(new(issue.Path, () => Strings.Format("outcomes", "left_out", Reason(issue.Outcome))));
+                    lines.Add(new(issue.Path, CauseOf(issue.Outcome), () => Strings.Format("outcomes", "left_out", Reason(issue.Outcome))));
                 foreach (var output in report.Outputs)
                 {
                     if (output.Write is ChecksumWrite.Exists)
-                        lines.Add(new(output.Path, static () => Strings.Get("outcomes", "checksum_file_kept")));
+                        lines.Add(new(output.Path, ProblemReason.Exists, static () => Strings.Get("outcomes", "checksum_file_kept")));
                     else if (output.Write is ChecksumWrite.Failed failed)
                     {
-                        var windows = WindowsMessage(failed.HResult);
-                        lines.Add(new(output.Path, () => Strings.Format("outcomes", "not_written", windows)));
+                        lines.Add(new(output.Path, CauseOf(failed.HResult),
+                            () => Strings.Format("outcomes", "not_written", WindowsMessage(failed.HResult))));
                     }
                 }
                 break;
@@ -1722,47 +1819,75 @@ internal static class OperationText
                 foreach (var check in report.Checks)
                 {
                     if (check.Outcome is not ChecksumOutcome.Match)
-                        lines.Add(new(check.Path, () => Reason(check.Outcome)));
+                        lines.Add(new(check.Path, CauseOf(check.Outcome), () => Reason(check.Outcome)));
                 }
                 break;
             case RenameActivity { Report: { } report }:
                 if (report.RecoveryFailure is { } recovery)
-                    lines.Add(new(PathOf(recovery) ?? activity.Source, () => Reason(recovery)));
+                    AddFailure(recovery, activity.Source);
                 for (var index = 0; index < report.Outcomes.Length; index++)
                 {
                     if (report.Outcomes[index] is RenameOutcome.Failed failed)
                     {
-                        lines.Add((failed.RelativePath ?? PathOf(failed.Outcome)) is { } path
-                            ? new ReportLine(path, () => Reason(failed.Outcome))
-                            : new ReportLine(index + 1, () => Reason(failed.Outcome)));
+                        // The entry's own path stands below the folder of the Rename.
+                        var path = failed.RelativePath is { } relative ? Path.Join(activity.Source, relative) : PathOf(failed.Outcome);
+                        lines.Add(new(path, CauseOf(failed.Outcome), () => Reason(failed.Outcome)) { Item = index + 1 });
                     }
                     else if (report.Outcomes[index] is RenameOutcome.Duplicate)
-                        lines.Add(new(index + 1, static () => Strings.Get("outcomes", "listed_twice")));
+                        lines.Add(new(null, ProblemReason.Other, static () => Strings.Get("outcomes", "listed_twice")) { Item = index + 1 });
                 }
                 break;
             case TransferActivity { Report: { } report }:
                 if (report.PreparationFailure is { } preparation)
-                    lines.Add(new(PathOf(preparation) ?? activity.Source, () => Reason(preparation)));
+                    AddFailure(preparation, activity.Source);
                 if (report.DestinationFailure is { } full)
-                    lines.Add(new(full.Path, () => Reason(full)));
+                    AddFailure(full, full.Path);
                 if (report.RecoveryFailure is { } recoveryFailure)
-                    lines.Add(new(PathOf(recoveryFailure) ?? activity.Source, () => Reason(recoveryFailure)));
+                    AddFailure(recoveryFailure, activity.Source);
                 foreach (var item in report.Details)
                 {
                     if (NeedsAttention(item))
-                        lines.Add(new(item.Source, () => Reason(item)));
+                    {
+                        lines.Add(new(item.Source, Problem.ReasonOf(TransferFailure.ReasonOf(item)),
+                            () => Reason(item)));
+                    }
                 }
                 if (report.Mirror is { } mirror)
                 {
                     if (mirror.Failure is { } mirrorFailure)
-                        lines.Add(new(PathOf(mirrorFailure) ?? activity.Destination, () => Reason(mirrorFailure)));
+                        AddFailure(mirrorFailure, activity.Destination);
                     foreach (var refusal in mirror.Refusals)
-                        lines.Add(new(PathOf(refusal), () => Strings.Format("outcomes", "not_deleted_because", Reason(refusal))));
+                        lines.Add(new(PathOf(refusal), CauseOf(refusal), () => Strings.Format("outcomes", "not_deleted_because", Reason(refusal))));
                 }
                 break;
         }
         return lines;
+
+        void AddFailure(EntryEditOutcome outcome, string? path) =>
+            lines.Add(new(PathOf(outcome) ?? path, CauseOf(outcome), () => Reason(outcome)) { IsOfOperation = true });
     }
+
+    /// <param name="code">A Windows error code or an HRESULT.</param>
+    private static ProblemReason CauseOf(int code) => Problem.ReasonOf(TransferFailure.ReasonOf(code));
+
+    private static ProblemReason CauseOf(EntryEditOutcome outcome) => outcome is EntryEditOutcome.NameInUse
+        ? ProblemReason.Exists : Problem.ReasonOf(TransferFailure.ReasonOf(outcome));
+
+    private static ProblemReason CauseOf(ExtractOutcome outcome) => outcome switch
+    {
+        ExtractOutcome.NameInUse => ProblemReason.Exists,
+        ExtractOutcome.Failed failed => CauseOf(failed.WindowsError),
+        ExtractOutcome.Damaged or ExtractOutcome.ReadFailed => ProblemReason.Damaged,
+        _ => ProblemReason.Other
+    };
+
+    private static ProblemReason CauseOf(ChecksumOutcome outcome) => outcome switch
+    {
+        ChecksumOutcome.Mismatch => ProblemReason.Damaged,
+        ChecksumOutcome.Missing => ProblemReason.NotFound,
+        ChecksumOutcome.ReadFailed failed => CauseOf(failed.HResult),
+        _ => ProblemReason.Other
+    };
 
     /// <summary>The items a transfer's report lists: those not done as the person asked.</summary>
     private static bool NeedsAttention(TransferItem item) =>

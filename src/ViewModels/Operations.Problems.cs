@@ -26,27 +26,40 @@ internal sealed partial class Operations
         return true;
     }
 
-    /// <summary>Gives up items that a Copy or Move could not do. It changes no file. The engine hears of it when the window
-    /// closes, because until then the person can take them back, and the next session still has to offer them.</summary>
-    internal void GiveUp(TransferActivity earlier, IReadOnlySet<string> entries)
+    /// <summary>Starts a run that deletes entries that an ended Delete left.</summary>
+    /// <returns>False when it could not start; the entries then stay with the earlier run.</returns>
+    internal async Task<bool> RetryAsync(DeleteActivity earlier, ImmutableArray<BlockedEntry> entries)
     {
-        if (!_givenUp.TryGetValue(earlier, out var given))
-            _givenUp.Add(earlier, given = new(StringComparer.OrdinalIgnoreCase));
-        given.UnionWith(entries);
+        if (!await FinishAsync(earlier, entries))
+            return false;
+        _ = Work.ObserveAsync(FindHoldersAsync(earlier));
+        return true;
+    }
+
+    /// <summary>Gives up items that a Copy, Move or Delete could not do. It changes no file. The engine hears of it when the window
+    /// closes, because until then the person can take them back, and the next session still has to offer them.</summary>
+    internal void GiveUp(OperationActivity earlier, IReadOnlySet<string> entries)
+    {
+        if (earlier is TransferActivity transfer)
+        {
+            if (!_givenUp.TryGetValue(transfer, out var given))
+                _givenUp.Add(transfer, given = new(StringComparer.OrdinalIgnoreCase));
+            given.UnionWith(entries);
+        }
         earlier.LetGo(entries);
         _ = Work.ObserveAsync(FindHoldersAsync(earlier));
     }
 
     /// <summary>Takes back items after <see cref="GiveUp"/>, or after a <see cref="RetryAsync"/> that did not reach them.</summary>
-    internal void TakeBack(TransferActivity earlier, IReadOnlyList<string> entries)
+    internal void TakeBack(OperationActivity earlier, IReadOnlyList<string> entries)
     {
-        if (_givenUp.TryGetValue(earlier, out var given))
+        if (earlier is TransferActivity transfer && _givenUp.TryGetValue(transfer, out var given))
             given.ExceptWith(entries);
         earlier.TakeBack(entries);
         _ = Work.ObserveAsync(FindHoldersAsync(earlier));
     }
 
-    private async Task FindHoldersAsync(TransferActivity earlier) =>
+    private async Task FindHoldersAsync(OperationActivity earlier) =>
         await FindHoldersAsync(earlier, (await RestoreSessionAsync()).Operations);
 
     /// <summary>Finds the programs that use files an operation could not do, in one search for all of them.</summary>

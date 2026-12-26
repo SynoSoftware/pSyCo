@@ -1,4 +1,3 @@
-using System.Windows.Input;
 using Kit.Controls;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -15,8 +14,8 @@ using Windows.UI.ViewManagement;
 namespace Syno.SyCo.Views;
 
 /// <summary>
-/// The File operations page: the queue of every operation, Mirror's questions and the reports. The page renders
-/// <see cref="OperationLanes"/> and owns only focus, the row menu and where the details stand.
+/// The File operations page: the queue of every operation, Mirror's questions and the files that were not done. The page
+/// renders <see cref="OperationLanes"/> and owns only focus, the row menu and what has room.
 /// </summary>
 public sealed partial class OperationsPage : UserControl
 {
@@ -27,12 +26,12 @@ public sealed partial class OperationsPage : UserControl
     private const double SpeedWidth = 614;
     // The lines' columns at their least widths, with their gaps.
     private const double LinesWidth = 858;
-    // The details stand beside the lanes only while a lane then still holds all its columns; they take 400 and the gap 24.
-    private const double SideBySideWidth = PathsWidth + 424;
     // A table's heading and one row. With less room above an open Mirror question, the question takes the table's place.
     private const double LeastTableHeight = 80;
     // Below this height the page gives the space around its parts to the parts.
     private const double RoomyHeight = 440;
+    // From this height on the facts have room also beside a Mirror question.
+    private const double TallHeight = 640;
     private readonly MenuFlyout _rowMenu = new();
     // Below this width the Not done tabs have their short names, and the line of the tabs leaves out what is settled.
     private const double NotDoneNamesWidth = 852;
@@ -47,7 +46,6 @@ public sealed partial class OperationsPage : UserControl
     // When the Mirror question that shows took its place, in milliseconds of Environment.TickCount64.
     private long? _mirrorShownAt;
     private bool _isRoomy = true;
-    private bool _detailsBeside = true;
     // The columns that the page's width shows; the tables start with all of them.
     private bool _showsPaths = true;
     private bool _showsSpeed = true;
@@ -59,18 +57,21 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _moveDownItem;
     private readonly MenuFlyoutItem _runNowItem;
     private readonly MenuFlyoutItem _clearItem;
+    private readonly MenuFlyoutItem _showFilesItem;
+    private readonly MenuFlyoutItem _editItem;
+    private readonly MenuFlyoutItem _retryItem;
+    private readonly MenuFlyoutItem _unlockItem;
 
     /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
     /// <param name="compare">Compares both files of one name.</param>
     /// <param name="show">Shows the file in Commander.</param>
     internal OperationsPage(Operations operations, Problems problems, MainViewModel shell,
         Func<InterruptedOperation, Task<bool>> confirmDelete, Func<LaneQuestion, Task<bool>> ask,
-        Func<int, string?, Task<bool>> confirmReplace, Action<Problem> compare, Action<Problem> show, ICommand showProblems)
+        Func<int, string?, Task<bool>> confirmReplace, Action<Problem> compare, Action<Problem> show)
     {
-        Model = new OperationLanes(operations, shell, confirmDelete, ask);
+        Model = new OperationLanes(operations, problems, shell, confirmDelete, ask);
         NotDone = new NotDonePane(problems, operations, Model, confirmReplace, compare, show);
         InitializeComponent();
-        ProblemsButton.Command = showProblems;
         _questionIcon = new FontIcon
         {
             FontFamily = Segoe.Font, Glyph = Segoe.CircleQuestionMark, Style = (Style)Resources["QuestionTabIconStyle"]
@@ -107,17 +108,20 @@ public sealed partial class OperationsPage : UserControl
             table.ItemContextRequested += (_, request) =>
             {
                 Model.Select(lane, request.SelectedItems);
+                _editItem.Visibility = lane == OperationLane.Transfers ? Visibility.Visible : Visibility.Collapsed;
+                _unlockItem.Visibility = lane == OperationLane.Deletes ? Visibility.Visible : Visibility.Collapsed;
+                SetMenuText(_unlockItem, Model.Unlock.Word, string.Empty);
                 if (request.Position is { } point)
                     _rowMenu.ShowAt(request.Target, point);
                 else
                     _rowMenu.ShowAt(request.Target);
             };
+            table.ItemInvoked += (_, _) => Model.Open.Execute(null);
             table.PreviewKeyDown += OnLaneKey;
         }
         TransfersTable.Schema<LaneRow>()
             .SortKey(TransfersToColumn, static row => row.To, StringComparer.CurrentCultureIgnoreCase);
         DeletesTable.Schema<LaneRow>().SortKey(DeletesItemsColumn, static row => row.ItemsDone, emptyLast: true);
-        ReportTable.Schema<ReportLine>();
         Tabs.SelectionChanged += (_, _) => OpenSelectedTab();
         FindBox.TextChanged += (_, _) => NotDone.Model.Find = FindBox.Text;
         NotDone.Model.PropertyChanged += (_, change) =>
@@ -143,6 +147,7 @@ public sealed partial class OperationsPage : UserControl
             };
         }
         PreviewKeyDown += OnPageKey;
+        Model.FilesRequested += ShowFilesOf;
         Model.Clearing += rows =>
         {
             TransfersTable.Release(rows);
@@ -161,6 +166,11 @@ public sealed partial class OperationsPage : UserControl
         TransfersTab.Loaded += (_, _) => HoldTabWidth(TransfersTab, OperationLane.Transfers);
         DeletesTab.Loaded += (_, _) => HoldTabWidth(DeletesTab, OperationLane.Deletes);
         // The menu is ready before the model's first change, because that change words its items.
+        _showFilesItem = AddMenuItem(Segoe.ListX, Model.ShowFiles);
+        _editItem = AddMenuItem(Segoe.Pencil, Model.Edit);
+        _retryItem = AddMenuItem(Segoe.RotateCw, Model.Retry);
+        _unlockItem = AddMenuItem(UnlockGlyph, Model.Unlock.Accept);
+        _rowMenu.Items.Add(new MenuFlyoutSeparator());
         _pauseItem = AddMenuItem(Segoe.Pause, Model.Pause);
         _resumeItem = AddMenuItem(Segoe.Play, Model.Resume);
         _stopItem = AddMenuItem(StopGlyph, Model.Stop);
@@ -178,7 +188,11 @@ public sealed partial class OperationsPage : UserControl
         // The question's height changes with its text and the lines' height with what works, and the table's room with both.
         MirrorPanel.SizeChanged += (_, _) => ShowTables();
         NowLines.SizeChanged += (_, _) => ShowTables();
-        SizeChanged += (_, _) => FitHeight();
+        SizeChanged += (_, _) =>
+        {
+            FitHeight();
+            ShowFacts();
+        };
         Model.PropertyChanged += (_, change) =>
         {
             switch (change.PropertyName)
@@ -197,8 +211,8 @@ public sealed partial class OperationsPage : UserControl
                 case nameof(OperationLanes.OpenLane):
                     ShowOpenLane();
                     break;
-                case nameof(OperationLanes.ShowsNotDone):
-                    PlaceDetails();
+                case nameof(OperationLanes.ShowsTransfers):
+                    ShowFacts();
                     break;
                 case nameof(OperationLanes.PauseAct) or nameof(OperationLanes.StopDismisses):
                     ShowActs();
@@ -210,7 +224,7 @@ public sealed partial class OperationsPage : UserControl
                     TransfersTab.Icon = Model.HasMirrorQuestions ? _questionIcon : null;
                     break;
                 case nameof(OperationLanes.ShowsMirror):
-                    PlaceDetails();
+                    ShowFacts();
                     if (!Model.ShowsMirror)
                     {
                         ShowTables();
@@ -226,14 +240,6 @@ public sealed partial class OperationsPage : UserControl
         };
         TransfersTab.Icon = Model.HasMirrorQuestions ? _questionIcon : null;
         ShowOpenLane();
-        Main.SizeChanged += (_, size) =>
-        {
-            var beside = size.NewSize.Width >= SideBySideWidth;
-            if (beside == _detailsBeside)
-                return;
-            _detailsBeside = beside;
-            PlaceDetails();
-        };
 
         Loaded += (sender, args) =>
         {
@@ -270,7 +276,17 @@ public sealed partial class OperationsPage : UserControl
     /// <summary>Opens the tab of one queue, with the focus on what it shows first.</summary>
     internal void ShowLane(OperationLane lane)
     {
-        Model.Open(lane);
+        Model.OpenTab(lane);
+        FocusContent();
+    }
+
+    /// <summary>Opens Not done by reason on the files that one operation did not do.</summary>
+    private void ShowFilesOf(OperationActivity operation)
+    {
+        NotDone.ShowsFolders = false;
+        Model.OpenNotDone();
+        ShowOpenLane();
+        NotDone.Model.ChooseFilesOf(operation);
         FocusContent();
     }
 
@@ -280,17 +296,17 @@ public sealed partial class OperationsPage : UserControl
 
     public static string KindGlyph(FileOperationKind kind) => CommandIcons.For(kind);
 
-    // The button goes once the finishing run starts, and the report beside it stays.
+    // The button is off once the finishing run starts, and a button that is off can't keep the focus.
     private void OnUnlock(object sender, RoutedEventArgs args)
     {
         if (UnlockButton.FocusState is not FocusState.Unfocused and var state)
-            ReportTable.FocusRows(state);
+            OpenTable.FocusRows(state);
     }
 
     private Table OpenTable => Model.OpenLane == OperationLane.Deletes ? DeletesTable : TransfersTable;
 
     // The model opens a lane when the page comes into view, and the person opens one with its tab. Either way the tab
-    // shows it, and the commands and the details follow the selection of that lane's table.
+    // shows it, and the commands and the facts follow the selection of that lane's table.
     private void ShowOpenLane()
     {
         Tabs.SelectedItem = Model.ShowsNotDone ? NotDone.ShowsFolders ? FoldersTab : ReasonsTab
@@ -309,7 +325,7 @@ public sealed partial class OperationsPage : UserControl
             Model.OpenNotDone();
         }
         else
-            Model.Open(ReferenceEquals(tab, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
+            Model.OpenTab(ReferenceEquals(tab, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
     }
 
     // The Not done by reason tab says how many files were not done, with the warning icon while there are some. In a
@@ -353,12 +369,13 @@ public sealed partial class OperationsPage : UserControl
     // The Transfers table shows with its tab. In a low window an open Mirror question takes its place until it is
     // answered, because less than a heading and one row would stay above the question. The row keeps its height
     // while the table is hidden, so the table comes back when the window grows. The question gets at most what the
-    // tabs and the lines leave of the page; with less it scrolls, so its text and its answers are never cut off.
+    // tabs, the lines and the facts leave of the page; with less it scrolls, so its text and its answers are never cut off.
     private void ShowTables()
     {
         var isLaidOut = Lanes.ActualHeight > 0;
         MirrorPanel.MaxHeight = isLaidOut
-            ? Math.Max(0, Lanes.ActualHeight - TabsRow.ActualHeight - LinesRow.ActualHeight - 3 * Lanes.RowSpacing)
+            ? Math.Max(0, Lanes.ActualHeight - TabsRow.ActualHeight - LinesRow.ActualHeight - 3 * Lanes.RowSpacing -
+                (FactsArea.Visibility == Visibility.Visible ? FactsArea.ActualHeight + Lanes.RowSpacing : 0))
             : double.PositiveInfinity;
         var questionTakesPlace = Model.ShowsMirror && isLaidOut && TablesRow.ActualHeight < LeastTableHeight;
         // Windows gives the focus of a hidden table to the next control, which is Delete them. So the focus goes to
@@ -381,8 +398,11 @@ public sealed partial class OperationsPage : UserControl
         Body.Padding = new Thickness(isRoomy ? 24 : 16);
         Body.RowSpacing = isRoomy ? 24 : 8;
         ShowSettled();
-        PlaceDetails();
     }
+
+    // A narrow or a low page has no room for the facts; the tooltip of a row says where its operation works.
+    private void ShowFacts() => FactsArea.Visibility = Model.ShowsTransfers && _linesAreWide &&
+        ActualHeight >= (Model.ShowsMirror ? TallHeight : RoomyHeight) ? Visibility.Visible : Visibility.Collapsed;
 
     // What the answers settled stands before Find where the line of the tabs has room: not in a narrow or a low page.
     private void ShowSettled() =>
@@ -525,18 +545,21 @@ public sealed partial class OperationsPage : UserControl
 
     /// <summary>
     /// Sets the text that code builds: the row menu, the column names and the tables' own words, and announces the
-    /// rows' and details' text again. Selection, focus and scroll stay.
+    /// rows' and the facts' text again. Selection, focus and scroll stay.
     /// </summary>
     private void ApplyText()
     {
         SetMenuText(_pauseItem, Strings.Get("operations", "pause"), Strings.ShortcutText(VirtualKey.P, VirtualKeyModifiers.Control));
+        SetMenuText(_showFilesItem, Strings.Get("operations", "show_files"), string.Empty);
+        SetMenuText(_editItem, Strings.Get("commands", "edit"), string.Empty);
+        SetMenuText(_retryItem, Strings.Get("buttons", "retry"), string.Empty);
         ShowActs();
         SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu));
         SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu));
         SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), Strings.ShortcutText(VirtualKey.Enter, VirtualKeyModifiers.Control));
         SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.ShortcutText(VirtualKey.Delete, VirtualKeyModifiers.Control));
 
-        foreach (var table in new[] { TransfersTable, DeletesTable, ReportTable })
+        foreach (var table in new[] { TransfersTable, DeletesTable })
             table.Strings = Strings.Table;
         foreach (var column in new[] { TransfersPositionColumn, DeletesPositionColumn })
             column.DisplayName = "#";
@@ -554,8 +577,6 @@ public sealed partial class OperationsPage : UserControl
             column.DisplayName = Strings.Get("operations", "speed");
         foreach (var column in new[] { TransfersTimeLeftColumn, DeletesTimeLeftColumn })
             column.DisplayName = Strings.Get("operations", "time_left");
-        ReportItemColumn.DisplayName = Strings.Get("operations", "item");
-        ReportReasonColumn.DisplayName = Strings.Get("operations", "reason");
 
         Model.RefreshText();
         // The rows' names are worded again, so a table that is sorted by them reads its keys again.
@@ -626,6 +647,7 @@ public sealed partial class OperationsPage : UserControl
         if (wide == _linesAreWide)
             return;
         _linesAreWide = wide;
+        ShowFacts();
         var whole = wide ? Visibility.Visible : Visibility.Collapsed;
         WorkLines.Visibility = whole;
         QueueAmount.Visibility = whole;
@@ -702,24 +724,6 @@ public sealed partial class OperationsPage : UserControl
 
         args.Handled = true;
         command.Execute(null);
-    }
-
-    // The details stand beside the lanes where the page is wide enough, and under them otherwise. Under them they take
-    // half of the height. They give it up while a Mirror question shows, because the question and the rows come first.
-    private void PlaceDetails()
-    {
-        // A Not done tab has no selected operation, so the details go and the tab takes the whole width.
-        var beside = _detailsBeside && !Model.ShowsNotDone;
-        var isHidden = Model.ShowsNotDone || (!beside && Model.ShowsMirror);
-        if (isHidden && !Model.ShowsNotDone && FocusIn(DetailPane) is { } state)
-            OpenTable.FocusRows(state);
-        DetailColumn.Width = beside ? new GridLength(400) : new GridLength(0);
-        DetailRow.Height = beside || isHidden ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        Main.ColumnSpacing = beside ? 24 : 0;
-        Main.RowSpacing = beside || isHidden ? 0 : Body.RowSpacing;
-        DetailPane.Visibility = isHidden ? Visibility.Collapsed : Visibility.Visible;
-        Grid.SetColumn(DetailPane, beside ? 1 : 0);
-        Grid.SetRow(DetailPane, beside ? 0 : 1);
     }
 
     private void OnMirrorDelete(object sender, RoutedEventArgs args) => AnswerMirror(MirrorDecision.DeleteThem);

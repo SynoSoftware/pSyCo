@@ -7,7 +7,8 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>Names a problem for as long as it exists. A retry that fails again has the key of the first failure, so the page
 /// keeps the row's place and selection.</summary>
 /// <param name="Origin">The run the person started, not the retry that met the problem last.</param>
-internal readonly record struct ProblemKey(string Source, OperationId Origin);
+/// <param name="Line">The line of the report, from 1, where a report can name one path more than once; otherwise 0.</param>
+internal readonly record struct ProblemKey(string Source, OperationId Origin, int Line = 0);
 
 /// <summary>
 /// A row of the Not done by reason table: a reason (<see cref="ReasonLine"/>) or one of its files (<see cref="Problem"/>).
@@ -58,25 +59,27 @@ public abstract class ProblemRow : INotifyPropertyChanged
     protected void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
 }
 
-/// <summary>A file or folder that a Copy, Move or Unpack did not do: one that failed, one that a rule left because the file at
-/// the destination is not older, or one whose name is taken there and that waits for an answer.</summary>
+/// <summary>A file or folder that an operation did not do: one that failed, one that a rule left because the file at the
+/// destination is not older, or one whose name is taken there and that waits for an answer. An operation that could not do its
+/// work as a whole is one too.</summary>
 /// <remarks>The page's worker reads it. <see cref="Pressed"/>, <see cref="Programs"/> and <see cref="HasFailedAgain"/> change
 /// on the UI thread, and the worker reads none of them.</remarks>
 public sealed class Problem : ProblemRow
 {
-    private readonly OperationActivity _origin;
     // The folder that the operation reads. The table's worker sorts by Place, so it reads this copy and not the activity.
     private readonly string? _base;
+    private readonly ReportLine? _line;
+    private readonly string _name;
 
-    private Problem(OperationActivity owner, OperationActivity origin, string source)
+    private Problem(OperationActivity owner, OperationActivity origin, string source, int line = 0)
     {
         Owner = owner;
-        Key = new(source, origin.Id);
+        Origin = origin;
+        Key = new(source, origin.Id, line);
         RowKey = Key;
-        _origin = origin;
         _base = origin.Source;
         Folder = Path.GetDirectoryName(source) ?? string.Empty;
-        Name = Path.GetFileName(source) is { Length: > 0 } name ? name : source;
+        _name = Path.GetFileName(source) is { Length: > 0 } name ? name : source;
     }
 
     internal Problem(OperationActivity owner, OperationActivity origin, TransferQuestion question) : this(owner, origin, question.Source)
@@ -89,19 +92,35 @@ public sealed class Problem : ProblemRow
     internal Problem(TransferActivity owner, OperationActivity origin, TransferFailure failure) : this(owner, origin, failure.Item.Source)
     {
         Failure = failure;
-        Reason = failure.Reason switch
-        {
-            TransferFailureReason.InUse => ProblemReason.InUse,
-            TransferFailureReason.AccessDenied => ProblemReason.AccessDenied,
-            TransferFailureReason.KeptNewer => ProblemReason.KeptNewer,
-            TransferFailureReason.KeptSameDate => ProblemReason.KeptSameDate,
-            TransferFailureReason.Unreadable => ProblemReason.Unreadable,
-            TransferFailureReason.TooLarge => ProblemReason.TooLarge,
-            TransferFailureReason.NotFound => ProblemReason.NotFound,
-            _ => ProblemReason.Other
-        };
+        Reason = ReasonOf(failure.Reason);
         Size = failure.Size;
     }
+
+    /// <param name="number">The line's place in the report, from 1.</param>
+    internal Problem(OperationActivity owner, OperationActivity origin, ReportLine line, int number)
+        : this(owner, origin, line.FullPath, KeyLine(owner, line, number))
+    {
+        _line = line;
+        Reason = line.Cause;
+        if (line.Path is null)
+            Folder = origin.Source ?? string.Empty;
+    }
+
+    /// <summary>A Delete names each entry once, so the entry keeps its key when a retry fails again.</summary>
+    internal static int KeyLine(OperationActivity owner, ReportLine line, int number) =>
+        owner is DeleteActivity && !line.IsOfOperation ? 0 : number;
+
+    internal static ProblemReason ReasonOf(TransferFailureReason reason) => reason switch
+    {
+        TransferFailureReason.InUse => ProblemReason.InUse,
+        TransferFailureReason.AccessDenied => ProblemReason.AccessDenied,
+        TransferFailureReason.KeptNewer => ProblemReason.KeptNewer,
+        TransferFailureReason.KeptSameDate => ProblemReason.KeptSameDate,
+        TransferFailureReason.Unreadable => ProblemReason.Unreadable,
+        TransferFailureReason.TooLarge => ProblemReason.TooLarge,
+        TransferFailureReason.NotFound => ProblemReason.NotFound,
+        _ => ProblemReason.Other
+    };
 
     internal ProblemKey Key { get; }
 
@@ -110,6 +129,9 @@ public sealed class Problem : ProblemRow
 
     /// <summary>The run that met the problem and takes the answer.</summary>
     internal OperationActivity Owner { get; }
+
+    /// <summary>The run that the person started; <see cref="Owner"/> can be a retry of it.</summary>
+    internal OperationActivity Origin { get; }
     internal TransferQuestion? Question { get; }
     internal TransferFailure? Failure { get; }
     internal ProblemReason Reason { get; }
@@ -121,7 +143,16 @@ public sealed class Problem : ProblemRow
     internal long? Size { get; }
 
     internal string Folder { get; }
-    public override string Name { get; }
+    public override string Name => _line?.Name ?? _name;
+
+    /// <summary>What a program that uses the entry can have kept; null when no program can have caused the problem.</summary>
+    internal BlockedEntry? Blocked => _line is null ? Failure?.Blocked : _line.Blocked;
+
+    /// <summary>The problem is an entry that the operation could not do, not a question and not the operation as a whole.</summary>
+    internal bool IsEntry => Question is null && Key.Line == 0;
+
+    /// <summary>The exact cause, in the words of Windows where it named one.</summary>
+    internal string Cause => _line?.Reason ?? (Question is { } question ? OperationText.Reason(question.Reason) : OperationText.Reason(Failure!.Item));
 
     /// <summary>The folder as the Folder column shows it: below the folder the operation reads.</summary>
     public override string Place => PlaceBelow(_base, Folder);
@@ -139,7 +170,7 @@ public sealed class Problem : ProblemRow
     public override string FullPath => Key.Source;
 
     /// <summary>The operation that the person started, by its name in the queue, such as "Copy Invoices".</summary>
-    public override string OperationName => OperationText.Title(_origin);
+    public override string OperationName => OperationText.Title(Origin);
 
     /// <summary>The answer that is being carried out; null while the problem waits for one.</summary>
     internal ProblemAnswer? Pressed
@@ -187,13 +218,12 @@ public sealed class Problem : ProblemRow
                 < 0 => Strings.Get("problems", "older"),
                 _ => Strings.Get("problems", "same_date")
             },
-            ProblemReason.Exists => OperationText.Reason(Question!.Reason),
-            ProblemReason.Other => OperationText.Reason(Failure!.Item),
+            ProblemReason.Exists or ProblemReason.Damaged or ProblemReason.Other => Cause,
             _ => HasFailedAgain ? Strings.Get("problems", "failed_again") : string.Empty
         }
     };
 
-    public override bool HasWarning => Pressed is null && HasFailedAgain && Reason is not (ProblemReason.Exists or ProblemReason.Other);
+    public override bool HasWarning => Pressed is null && HasFailedAgain && Reason is not (ProblemReason.Exists or ProblemReason.Damaged or ProblemReason.Other);
 
     public override string SizeText => Size is { } size ? ByteSize.Format(size) : string.Empty;
     internal override long? SizeValue => Size;
@@ -210,9 +240,14 @@ public sealed class Problem : ProblemRow
         ? (question.Destination, question.SourceVersion, question.ExistingVersion)
         : Failure?.Kept is { } kept ? (kept.Path, kept.Source, kept.Version) : null;
 
-    /// <summary>Where the person finds the file: the source, or for an Unpack the existing file, because its source lies inside
-    /// an archive.</summary>
-    internal string ShownPath => Owner is TransferActivity || Question is null ? Key.Source : Question.Destination;
+    /// <summary>Where the person finds the file: the source, or what holds it when the source lies inside an archive.</summary>
+    internal string ShownPath => Owner switch
+    {
+        ArchiveTestActivity { Source: { } archive } => archive,
+        ExtractActivity when Question is not null => Question.Destination,
+        _ when _line is { Path: null } => Folder,
+        _ => Key.Source
+    };
 
     /// <summary>Whether both files lie on a disk, so they can be compared.</summary>
     internal bool CanCompare => Owner is TransferActivity && (Failure?.Kept is not null ||
@@ -221,10 +256,12 @@ public sealed class Problem : ProblemRow
     /// <summary>Whether the answer fits the problem, and no other answer is being carried out.</summary>
     internal bool Takes(ProblemAnswer answer) => Pressed is null && answer switch
     {
-        ProblemAnswer.Retry => Failure is { CanRetry: true } && Owner is TransferActivity { CanRetry: true },
+        ProblemAnswer.Retry => Owner is TransferActivity { CanRetry: true } ? Failure is { CanRetry: true }
+            : Owner is DeleteActivity && Blocked is not null,
         ProblemAnswer.KeepBoth => Question is not null || IsKept,
         ProblemAnswer.Replace => Question is { CanReplace: true } || IsKept,
-        _ => true
+        // The other kinds of operation have nothing that a skip gives up; Clear takes their lists away.
+        _ => Question is not null || Owner.Kind is FileOperationKind.Copy or FileOperationKind.Move or FileOperationKind.Delete
     };
 
     private bool IsKept => Failure is { Kept: not null } && Owner is TransferActivity { CanRetry: true };

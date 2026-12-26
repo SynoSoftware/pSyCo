@@ -85,7 +85,7 @@ decisions rather than silently dropping a feature.
 | B12 | Copy, move and creation | Fast engine paths with the engine's automatic speed values, same-volume move, cross-volume move, rename via Move, new folder, explicit destinations and existing-file policies |
 | B13 | Permanent delete | Fast delete, explicit confirmation and scope, Deletes waiting in their own lane, Stop, partial failure reports and clear irreversible behavior |
 | B14 | Synchronization | One-way Sync and Mirror started from the Copy dialog, conflict refusal, a Mirror question with counts before any deletion, verified Mirror deletions and fresh comparison on recovery |
-| B15 | Operation control | Device scheduling with Transfers per device and Deletes per device settings, queue order including placing an operation ahead of a running one, pause/resume, Stop, Cancel all copies and Cancel all deletes, byte/item progress, current file, rates and taskbar progress |
+| B15 | Operation control | One operation of each lane at a time on a drive, queue order including placing an operation ahead of a running one, pause/resume, Stop, Cancel all copies and Cancel all deletes, byte/item progress, current file, rates and taskbar progress |
 | B16 | Reports and recovery | Durable started work (waiting operations are listed at Exit and not saved), interrupted-operation Continue/Dismiss, recovery before new submissions, retained reports, skipped/failed/successful distinctions, panel refresh after completion |
 | B17 | Text and Hex viewers | Independent windows, marked-file navigation, focused-file and external viewing, bounded large-file reads, encoding choice, reload, text caret and selection, copy limits, wrap, zoom, retry/removal handling and remembered placement. Text and hex find share the A17 delivery |
 | B18 | Export | All matching results to CSV/TSV/TXT, shared query/output semantics, background execution, cancellation and write failures |
@@ -219,10 +219,10 @@ supported for now (owner ruling, 2026-11-01), so every delete question says
 that the delete is permanent. Recovery is not Undo, and equal size/date is not
 content verification.
 
-How many operations run at once on one disk is the person's setting:
-Transfers per device and Deletes per device, each from 1 to 3 with a default
-of 1. How many threads one operation uses is the engine's decision; the
-product shows no speed presets (owner rulings, 2026-11-01).
+One transfer and one Delete at a time hold a disk, because two on one disk
+only share its speed. There is no setting for it: the owner removed Transfers
+per device and Deletes per device on 2026-12-25, as gozler did. How many
+files one operation copies at once is the engine's decision.
 
 Preserve engine conflict and Mirror integrity guarantees. Product defaults for
 delete, tray behavior, opening search results and column sizing are chosen for

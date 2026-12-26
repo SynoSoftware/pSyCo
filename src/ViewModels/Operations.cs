@@ -119,18 +119,24 @@ internal sealed record ResultOperations(ImmutableArray<OperationFolders> Started
 internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Folder,
     ImmutableArray<FolderEntry> Entries, string Destination)
 {
-    /// <summary>How many folders the entries come from; search results can name many.</summary>
-    internal int Folders { get; init; } = 1;
+    /// <summary>The entries by the folder that holds each; search results can come from many.</summary>
+    internal required ImmutableArray<SourceFolder> Sources { get; init; }
 
-    internal string From => Folders > 1 ? Strings.Format("operations", "from_folders", Folders)
-        : Strings.Format("operations", "from_folder", Folder.Path);
+    /// <summary>Asks what a selection of the entries does at its destination, off the UI thread; null when nobody can tell.</summary>
+    internal Func<TransferSelection, CancellationToken, Task<TransferAnswer>>? ReadFacts { get; init; }
+
+    /// <summary>Another transfer runs or waits, so this one can wait for it.</summary>
+    internal bool HasOthers { get; init; }
+
+    /// <summary>The settings of the waiting operation that the person edits; null for a new one.</summary>
+    internal TransferOptions.Items? Edited { get; init; }
 
     /// <summary>The folder below which "Keep folders" keeps each entry's folder path: the searched folder for rows in a
     /// panel, the folder that holds all the entries for Search results.</summary>
     internal string? RelativeBase { get; init; }
 
     /// <summary>Entries from several folders can keep their folder paths at the destination.</summary>
-    internal bool OffersKeepFolders => Folders > 1 && RelativeBase is not null;
+    internal bool OffersKeepFolders => Sources.Length > 1 && RelativeBase is not null;
 
     /// <summary>The entries go to the folder that holds them, as Shift+F5 asks, so a single entry needs a new name.</summary>
     internal bool IsSameFolder => StringComparer.OrdinalIgnoreCase.Equals(
@@ -152,15 +158,36 @@ internal sealed record TransferPrompt(FileOperationKind Kind, FolderReference Fo
 
 internal abstract record TransferOptions(string Destination)
 {
+    /// <summary>What the dialog said that the transfer does; null when it was not known yet.</summary>
+    internal TransferCost? Cost { get; init; }
+
+    /// <summary>The transfer goes before the others in the queue.</summary>
+    internal bool RunNow { get; init; }
+
     internal sealed record Items(string Destination, ExistingFiles Policy) : TransferOptions(Destination)
     {
         internal NameMask? Filter { get; init; }
         /// <summary>Each entry keeps its folder path below <see cref="TransferPrompt.RelativeBase"/>.</summary>
         internal bool KeepFolders { get; init; }
         internal bool Verify { get; init; }
+        /// <summary>The entries that go; null for all entries of the prompt.</summary>
+        internal ImmutableArray<SourceFolder>? Sources { get; init; }
+        /// <summary>The places of the entries that the person left out, for the next Edit.</summary>
+        internal ImmutableArray<int> Unticked { get; init; } = [];
+        internal TransferClaim? Claim { get; init; }
     }
     internal sealed record Sync(string Destination) : TransferOptions(Destination);
     internal sealed record Mirror(string Destination) : TransferOptions(Destination);
+}
+
+/// <summary>What a transfer was started with.</summary>
+/// <param name="Rule">What happens to existing files. Sync and Mirror replace what differs.</param>
+/// <param name="Filter">The filter as the person wrote it; null without one.</param>
+/// <param name="Cost">What the dialog said that the transfer does; null when it was not known.</param>
+internal sealed record TransferTerms(ExistingFiles Rule, string? Filter, TransferCost? Cost)
+{
+    /// <summary>The question and its answer, for Edit; null when no question fits the transfer, as for a retry of single files.</summary>
+    internal (TransferPrompt Prompt, TransferOptions.Items Answer)? Asked { get; init; }
 }
 
 internal readonly record struct PathTransfers(int Started, int Skipped);
@@ -637,33 +664,38 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     /// <param name="relativeBase">The folder below which "Keep folders" keeps the entries' folder paths; null takes the
     /// folder that holds every entry.</param>
     /// <returns>Null when the person cancelled or nothing could start.</returns>
-    internal Task<ResultOperations?> TransferEntriesAsync(FileOperationKind kind, ResultSelection selection, string? destination,
+    internal async Task<ResultOperations?> TransferEntriesAsync(FileOperationKind kind, ResultSelection selection, string? destination,
         string? relativeBase = null)
     {
         if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
             throw new ArgumentOutOfRangeException(nameof(kind));
         if (confirmTransfer is not { } confirm)
-            return Task.FromResult<ResultOperations?>(null);
+            return null;
 
-        var prompt = new TransferPrompt(kind, selection.Folders[0].Folder, selection.Entries,
+        var prompt = WithFacts(new TransferPrompt(kind, selection.Folders[0].Folder, selection.Entries,
             destination ?? commander.ActiveTab.Path)
         {
-            Folders = selection.Folders.Length,
+            Sources = selection.Folders,
             RelativeBase = relativeBase ?? SourceFolder.CommonFolder(selection.Folders.Select(static source => source.Folder.Path))
-        };
-        return RequestEntriesAsync(async () =>
+        });
+        var runsNow = false;
+        var started = await RequestEntriesAsync(async () =>
         {
             if (await confirm(prompt) is not { } options)
                 return null;
+            runsNow = options.RunNow;
             if (prompt.ReadDestination(options.Destination) is not TransferDestination.Input.Accepted accepted)
             {
                 await showFailure(Strings.Get("operations", "invalid_destination"));
                 return null;
             }
             var choice = new TransferChoice(options, accepted.Destination);
-            return new EntriesStart((session, token) => StartEntryTransfers(session, prompt, selection, choice, token),
+            return new EntriesStart((session, token) => StartEntryTransfers(session, prompt, choice, token),
                 accepted.Destination is TransferDestination.Folder folder ? folder.Path : null);
         });
+        if (runsNow && started is { Started: [{ Activity: var activity }, ..] })
+            _ = Work.ObserveAsync(RunFirstAsync(activity));
+        return started;
     }
 
     /// <summary>Asks the Delete question once for search results and starts one Delete for every folder
@@ -720,11 +752,11 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
 
     /// <returns>The one Copy or Move of every folder's entries; empty when a Move would leave every entry where it is.</returns>
     private static ImmutableArray<OperationFolders> StartEntryTransfers(FileOperations session, TransferPrompt prompt,
-        ResultSelection selection, TransferChoice choice, CancellationToken token)
+        TransferChoice choice, CancellationToken token)
     {
         // A Move that keeps folder paths sends a folder's entries below the destination, not into it.
         var keepsFolders = choice.Options is TransferOptions.Items { KeepFolders: true };
-        ImmutableArray<SourceFolder> sources = [.. selection.Folders.Where(source => prompt.Kind != FileOperationKind.Move ||
+        ImmutableArray<SourceFolder> sources = [.. choice.SourcesOf(prompt).Where(source => prompt.Kind != FileOperationKind.Move ||
             keepsFolders || choice.Destination is not TransferDestination.Folder target ||
             !IsSameFolder(source.Folder.Path, target.Path))];
         if (sources.IsEmpty)
@@ -779,14 +811,13 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             .Select(static folder => new SourceFolder(new FolderReference(folder.Key), folder.Value.DrainToImmutable()))];
         if (sources.IsEmpty)
             return (null, skipped);
-        var target = new TransferDestination.Folder(destination);
-        var selection = new TransferSelection(sources, target, ExistingFiles.Ask);
-        var operation = kind == FileOperationKind.Copy ? session.StartCopy(selection, token) : session.StartMove(selection, token);
-        var activity = new TransferActivity(operation, kind, target)
+        var prompt = new TransferPrompt(kind, sources[0].Folder, [.. sources.SelectMany(static source => source.Entries)], destination)
         {
-            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),
-            Subject = OperationSubject.Of(sources)
+            Sources = sources, RelativeBase = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
         };
+        var choice = new TransferChoice(new TransferOptions.Items(prompt.InitialDestination, ExistingFiles.Ask),
+            new TransferDestination.Folder(destination));
+        var activity = StartTransfer(session, prompt, sources, choice, token);
         return (new OperationFolders(activity, [.. sources.Select(static source => source.Folder)]), skipped);
     }
 
@@ -983,7 +1014,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (confirmTransfer is null)
             return null;
 
-        var prompt = new TransferPrompt(kind, selection.Folder, selection.Entries, destination);
+        var prompt = WithFacts(new TransferPrompt(kind, selection.Folder, selection.Entries, destination) { Sources = selection.Sources });
         var options = await confirmTransfer(prompt);
         if (options is null || token.IsCancellationRequested)
             return null;
@@ -996,12 +1027,12 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         }
 
         var session = (await RestoreSessionAsync()).Operations;
-        return await Task.Run(() => StartTransfer(session, prompt, new TransferChoice(options, accepted.Destination), token), token);
+        var choice = new TransferChoice(options, accepted.Destination);
+        var activity = await Task.Run(() => StartTransfer(session, prompt, choice.SourcesOf(prompt), choice, token), token);
+        if (options.RunNow)
+            _ = Work.ObserveAsync(RunFirstAsync(activity));
+        return activity;
     }
-
-    private static TransferActivity StartTransfer(FileOperations session, TransferPrompt prompt, TransferChoice choice,
-        CancellationToken token) =>
-        StartTransfer(session, prompt, [new SourceFolder(prompt.Folder, prompt.Entries)], choice, token);
 
     /// <param name="sources">The folders of the entries; Sync and Mirror use the prompt's one folder.</param>
     private static TransferActivity StartTransfer(FileOperations session, TransferPrompt prompt,
@@ -1014,7 +1045,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             {
                 Filter = items.Filter,
                 RelativeBase = items.KeepFolders ? prompt.RelativeBase : null,
-                Verify = items.Verify
+                Verify = items.Verify,
+                Claim = items.Claim
             };
             var operation = prompt.Kind == FileOperationKind.Copy
                 ? session.StartCopy(transfer, token)
@@ -1022,22 +1054,24 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             return new TransferActivity(operation, prompt.Kind, destination)
             {
                 Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),
-                Subject = OperationSubject.Of(sources)
+                Subject = OperationSubject.Of(sources),
+                Terms = new(items.Policy, items.Filter?.Text.Trim(), items.Cost) { Asked = (prompt with { ReadFacts = null, Edited = null }, items) }
             };
         }
 
         if (prompt.SynchronizationSource is not { } source)
             throw new InvalidOperationException("Sync and Mirror require one ordinary folder selected for Copy.");
+        var terms = new TransferTerms(ExistingFiles.UpdateChanged, Filter: null, choice.Options.Cost);
 
         return choice.Options switch
         {
             TransferOptions.Sync => new(session.StartSync(source, destination, token), FileOperationKind.Sync, destination)
             {
-                Source = source.Path, Subject = OperationSubject.OfPath(source.Path)
+                Source = source.Path, Subject = OperationSubject.OfPath(source.Path), Terms = terms
             },
             TransferOptions.Mirror => new(session.StartMirror(source, destination, token), FileOperationKind.Mirror, destination)
             {
-                Source = source.Path, Subject = OperationSubject.OfPath(source.Path)
+                Source = source.Path, Subject = OperationSubject.OfPath(source.Path), Terms = terms
             },
             _ => throw new ArgumentOutOfRangeException(nameof(choice))
         };
@@ -1270,7 +1304,11 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private sealed record Selection(FolderReference Folder, ImmutableArray<FolderEntry> Entries, FileAttributes Attributes,
         ImmutableArray<SourceFolder> Sources);
 
-    private sealed record TransferChoice(TransferOptions Options, TransferDestination Destination);
+    private sealed record TransferChoice(TransferOptions Options, TransferDestination Destination)
+    {
+        /// <summary>The entries that go, by the folder that holds each.</summary>
+        internal ImmutableArray<SourceFolder> SourcesOf(TransferPrompt prompt) => (Options as TransferOptions.Items)?.Sources ?? prompt.Sources;
+    }
     private sealed record EntriesStart(Func<FileOperations, CancellationToken, ImmutableArray<OperationFolders>> Start,
         string? Destination);
 }

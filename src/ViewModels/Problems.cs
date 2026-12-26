@@ -6,8 +6,8 @@ using Syno.Files;
 namespace Syno.SyCo.ViewModels;
 
 /// <summary>
-/// Every file that the window's Copies, Moves and Unpacks did not do, and the person's answers to them. It follows the
-/// operations as long as the window lives, so the status bar and the Not done tabs agree. The UI thread owns it.
+/// Every file that the window's operations did not do, and the person's answers to them. It follows the operations as long
+/// as the window lives, so the status bar and the Not done tabs agree. The UI thread owns it.
 /// </summary>
 internal sealed class Problems
 {
@@ -62,8 +62,13 @@ internal sealed class Problems
         await Task.WhenAll(taken.GroupBy(static problem => problem.Owner).Select(group => AnswerAsync(group.Key, answer, [.. group])));
     }
 
+    /// <summary>The problems of an operation, with those that a retry of it met last.</summary>
+    internal IEnumerable<Problem> Of(IReadOnlySet<OperationActivity> operations) =>
+        _left.Values.Where(problem => operations.Contains(problem.Owner) || operations.Contains(problem.Origin));
+
     /// <summary>Whether a skip of the problem can be taken back.</summary>
-    internal static bool CanUndo(Problem problem) => problem.Owner is TransferActivity { CanRetry: true };
+    internal static bool CanUndo(Problem problem) => problem.Owner is TransferActivity { CanRetry: true } ||
+        problem.Question is null && problem.Takes(ProblemAnswer.Skip);
 
     /// <summary>Brings skipped problems back. A new run asks a skipped question again, because the first run has already left
     /// the file out.</summary>
@@ -79,8 +84,8 @@ internal sealed class Problems
         }
         ForgetSkips(back.ToHashSet().Contains);
         Changed?.Invoke();
-        foreach (var group in back.Where(static problem => problem.Failure is not null).GroupBy(static problem => problem.Owner))
-            _operations.TakeBack((TransferActivity)group.Key, [.. group.Select(static problem => problem.Key.Source)]);
+        foreach (var group in back.Where(static problem => problem.IsEntry).GroupBy(static problem => problem.Owner))
+            _operations.TakeBack(group.Key, [.. group.Select(static problem => problem.Key.Source)]);
         await Task.WhenAll(back.Where(static problem => problem.Question is not null).GroupBy(static problem => problem.Owner)
             .Select(group => RetryAsync((TransferActivity)group.Key, [.. group])));
     }
@@ -99,12 +104,17 @@ internal sealed class Problems
             });
         }
 
-        var failures = problems.Where(static problem => problem.Failure is not null).ToArray();
-        if (failures.Length == 0 || owner is not TransferActivity transfer)
+        var failures = problems.Where(static problem => problem.IsEntry).ToArray();
+        if (failures.Length == 0)
             return;
         if (answer == ProblemAnswer.Skip)
-            _operations.GiveUp(transfer, failures.Select(static problem => problem.Key.Source).ToHashSet(StringComparer.OrdinalIgnoreCase));
-        else
+            _operations.GiveUp(owner, failures.Select(static problem => problem.Key.Source).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        else if (owner is DeleteActivity delete)
+        {
+            if (!await _operations.RetryAsync(delete, [.. failures.Select(static problem => problem.Blocked!.Value)]))
+                Release(failures);
+        }
+        else if (owner is TransferActivity transfer)
         {
             await RetryAsync(transfer, failures, answer switch
             {
@@ -119,8 +129,13 @@ internal sealed class Problems
     {
         TransferItem[] items = [.. problems.Select(static problem => problem.Failure?.Item ??
             new TransferItem.Conflict(problem.Question!.Source, problem.Question.Destination, problem.Question.Reason))];
-        if (await _operations.RetryAsync(owner, items, existing))
-            return;
+        if (!await _operations.RetryAsync(owner, items, existing))
+            Release(problems);
+    }
+
+    /// <summary>Lets the person answer again, because the run that carries the answer out could not start.</summary>
+    private void Release(Problem[] problems)
+    {
         foreach (var problem in problems.Where(IsLeft))
         {
             if (problem.Question is not null)
@@ -142,11 +157,10 @@ internal sealed class Problems
 
     private void Follow(OperationActivity activity)
     {
-        var transfer = activity as TransferActivity;
-        var run = new Run(activity, transfer?.Earlier is { } earlier && _runs.TryGetValue(earlier, out var before) ? before.First : null);
+        var run = new Run(activity, activity.Earlier is { } earlier && _runs.TryGetValue(earlier, out var before) ? before.First : null);
         _runs.Add(activity, run);
         activity.PropertyChanged += OnActivityChanged;
-        foreach (var entry in transfer?.TakenOverEntries ?? [])
+        foreach (var entry in activity.TakenOverEntries)
         {
             if (!_left.TryGetValue(new(entry, run.First.Activity.Id), out var problem))
                 continue;
@@ -191,6 +205,10 @@ internal sealed class Problems
                 break;
             case nameof(OperationActivity.Turn):
                 AnnounceRemaining(run);
+                break;
+            // The programs that use what is left were found, so Unlock can free it.
+            case nameof(OperationActivity.InUse):
+                Changed?.Invoke();
                 break;
             // An operation announces its action when it ends.
             case nameof(OperationActivity.Action) when activity.HasEnded:
@@ -254,6 +272,28 @@ internal sealed class Problems
         return hasChanged;
     }
 
+    /// <summary>Adds what the ended run reports. A Copy or Move has listed its entries while it ran, so its report adds only
+    /// what stopped it as a whole.</summary>
+    private void ReadReport(Run run)
+    {
+        var activity = run.Activity;
+        var hasListed = activity.Kind is FileOperationKind.Copy or FileOperationKind.Move;
+        for (var index = 0; index < activity.ReportLines.Count; index++)
+        {
+            var line = activity.ReportLines[index];
+            if (hasListed && !line.IsOfOperation)
+                continue;
+            var key = new ProblemKey(line.FullPath, run.First.Activity.Id, Problem.KeyLine(activity, line, index + 1));
+            Add(run, new(activity, run.First.Activity, line, index + 1) { Order = OrderOf(key) });
+        }
+        // The report of a Delete names all that it left, so it did the other entries that it took over.
+        if (activity is DeleteActivity { Report: { Stopped: false, Failure: null } })
+        {
+            foreach (var done in run.TakenOver.Where(IsLeft).ToArray())
+                Settle(done, isSkipped: false);
+        }
+    }
+
     private void Add(Run run, Problem problem)
     {
         // Once every earlier problem is settled, the problems of another operation start a new count.
@@ -269,8 +309,8 @@ internal sealed class Problems
             }
         }
         run.First.HasProblems = true;
-        problem.HasFailedAgain = problem.Failure is { Kept: null } && Known(problem.Key) is { Failure: not null } before &&
-            !ReferenceEquals(before.Owner, problem.Owner);
+        problem.HasFailedAgain = problem is { Question: null, Failure: null or { Kept: null } } &&
+            Known(problem.Key) is { Question: null } before && !ReferenceEquals(before.Owner, problem.Owner);
         _settled.Remove(problem.Key);
         _left[problem.Key] = problem;
     }
@@ -308,10 +348,11 @@ internal sealed class Problems
     private void End(Run run)
     {
         Read(run);
+        ReadReport(run);
         // What is left now, the run did not reach: it ended early, or the file or its folder can't be opened any more.
         var givenBack = run.TakenOver.Where(IsLeft).ToArray();
         foreach (var group in givenBack.GroupBy(static problem => problem.Owner))
-            _operations.TakeBack((TransferActivity)group.Key, [.. group.Select(static problem => problem.Key.Source)]);
+            _operations.TakeBack(group.Key, [.. group.Select(static problem => problem.Key.Source)]);
         foreach (var problem in givenBack.Concat(run.Asked.Where(asked => IsLeft(asked) &&
             asked.Pressed != ProblemAnswer.Retry)).ToArray())
         {

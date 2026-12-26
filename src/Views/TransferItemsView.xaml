@@ -1,0 +1,67 @@
+<UserControl
+    x:Class="Syno.SyCo.Views.TransferItemsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kit.Controls"
+    xmlns:table="using:Syno.TableView"
+    xmlns:viewmodels="using:Syno.SyCo.ViewModels"
+    xmlns:views="using:Syno.SyCo.Views">
+    <!-- The entries of a Copy or Move, with what each one meets at the destination. One that cannot go says why. -->
+    <Border BorderThickness="1"
+            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            CornerRadius="{ThemeResource ControlCornerRadius}">
+        <table:Table x:Name="Items" IsTabStop="True" SelectionMode="Extended" CellPadding="6"
+                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('transfer', 'items_list'), Mode=OneWay}"
+                     AutomationProperties.AutomationId="TransferItems">
+            <table:Table.Columns>
+                <table:Column x:Name="IncludeColumn" Width="44" CanHide="False" CanShrink="False" CanGrow="False">
+                    <!-- The table reads the column's name to a person who hears it; a check box needs no heading to see. -->
+                    <table:Column.HeaderTemplate>
+                        <DataTemplate>
+                            <Grid />
+                        </DataTemplate>
+                    </table:Column.HeaderTemplate>
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:TransferRow">
+                            <Grid>
+                                <!-- Not a tab stop: Space on the row does what a click does. -->
+                                <CheckBox MinWidth="0" MinHeight="0" Padding="0" IsTabStop="False"
+                                          IsChecked="{x:Bind IsIncluded, Mode=TwoWay}" Visibility="{x:Bind CanGo, Mode=OneWay}"
+                                          AutomationProperties.Name="{x:Bind Name, Mode=OneTime}" />
+                                <controls:StatusIcon Tone="Caution" HorizontalAlignment="Left"
+                                                     Glyph="{x:Bind views:TransferItemsView.WarningGlyph(IsRefused), Mode=OneWay}"
+                                                     AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+                <table:Column x:Name="NameColumn" Width="178" CanHide="False">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:TransferRow">
+                            <TextBlock Text="{x:Bind Name, Mode=OneTime}" Style="{StaticResource BodyTextStyle}"
+                                       controls:Trimming.ShowsToolTip="True" />
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+                <table:Column x:Name="SizeColumn" Width="92" CanHide="False" CanShrink="False" CanGrow="False" CellAlignment="Right">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:TransferRow">
+                            <TextBlock Text="{x:Bind Size, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right"
+                                       controls:Trimming.ShowsToolTip="True" />
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+                <table:Column x:Name="ExistingColumn" Width="200" CanHide="False">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:TransferRow">
+                            <TextBlock Text="{x:Bind Existing, Mode=OneWay}"
+                                       Style="{x:Bind views:TransferItemsView.ExistingStyle(IsRefused), Mode=OneWay}"
+                                       controls:Trimming.ShowsToolTip="True" />
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+            </table:Table.Columns>
+        </table:Table>
+    </Border>
+</UserControl>

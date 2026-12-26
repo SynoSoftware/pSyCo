@@ -239,17 +239,22 @@ internal sealed partial class TransferOperation
         // An older service compares nothing, and still knows the size of each folder.
         foreach (var parent in folders.Where(static folder => folder.Cost.Files == new IndexedComparison()).GroupBy(static folder => folder.Cost.Folder))
         {
+            // The sizes do not say that the person keeps some files out of the index.
+            bool? hasEverything = null;
             foreach (var part in parent.Chunk(IndexClient.FolderSizeNameLimit))
             {
                 var reply = await client.ReadFolderSizesAsync(parent.Key, CompareTimeout, token, [.. part.Select(static folder => folder.Cost.Entry.Name)])
                     .ConfigureAwait(false);
                 if (reply is not IndexOutcome<IndexedFolderSizes>.Available { Value: var sizes })
                     break;
+                hasEverything ??= sizes.IsComplete && !sizes.MetadataPending &&
+                    await client.CheckCoverageAsync(parent.Key, descendants: true, CompareTimeout, token).ConfigureAwait(false)
+                        is IndexOutcome<bool>.Available { Value: true };
                 var bySize = sizes.Entries.ToLookup(static entry => entry.Name, StringComparer.Ordinal);
                 foreach (var (cost, _, _) in part)
                 {
                     if (bySize[cost.Entry.Name].FirstOrDefault() is { Bytes: { } bytes, Files: { } files })
-                        cost.Files = Place(cost, new() { Missing = new(files, bytes), IsComplete = sizes.IsComplete && !sizes.MetadataPending });
+                        cost.Files = Place(cost, new() { Missing = new(files, bytes), IsComplete = hasEverything.Value && sizes.IsComplete && !sizes.MetadataPending });
                 }
             }
         }

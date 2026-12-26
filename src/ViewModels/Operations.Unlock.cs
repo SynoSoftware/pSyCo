@@ -58,7 +58,7 @@ internal sealed partial class Operations
                 if (released.Count == report.Holders.Length)
                 {
                     if (isFinished)
-                        activity.PublishInUse(null, freed.Length);
+                        activity.PublishInUse(null);
                     return;
                 }
                 // The dialog lists only the programs that still use what is left.
@@ -89,7 +89,7 @@ internal sealed partial class Operations
     private async Task SearchAgainAsync(OperationActivity activity, ItemsInUse before, ImmutableArray<BlockedEntry> takenOver)
     {
         var left = await Task.Run(() => new ItemsInUse([.. before.Asked.Except(takenOver)]));
-        activity.PublishInUse(left.Asked.IsEmpty ? null : left, takenOver.Length);
+        activity.PublishInUse(left.Asked.IsEmpty ? null : left);
         await FindHoldersAsync(activity, (await RestoreSessionAsync()).Operations);
     }
 
@@ -132,23 +132,23 @@ internal sealed partial class Operations
     private async Task<bool> FinishAsync(OperationActivity ended, ImmutableArray<BlockedEntry> items)
     {
         var token = _closing.Token;
-        var folders = await Task.Run(() => FoldersOf(ended.Source, items.Select(static item => item.Entry)));
+        ImmutableArray<string> entries = [.. items.Select(static item => item.Entry)];
+        var folders = await Task.Run(() => FoldersOf(ended.Source, entries));
         if (await StartAsync<OperationActivity>(session => ended switch
             {
                 DeleteActivity { Report: { } report } => new DeleteActivity(session.FinishDelete(report, items, token))
                 {
-                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length
+                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length, Earlier = ended, TakenOverEntries = entries
                 },
                 TransferActivity { Report: { } report } move => new TransferActivity(session.FinishMove(report, items, token),
                     FileOperationKind.Move, move.Target)
                 {
-                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length,
-                    Earlier = move, TakenOverEntries = [.. items.Select(static item => item.Entry)]
+                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length, Earlier = ended, TakenOverEntries = entries
                 },
                 _ => throw new InvalidOperationException("Only a Delete or a Move leaves items to finish.")
             }) is not var (activity, engine))
             return false;
-        (ended as TransferActivity)?.LetGo(items.Select(static item => item.Entry).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        ended.LetGo(entries.ToHashSet(StringComparer.OrdinalIgnoreCase));
         _ = Work.ObserveAsync(ObserveAsync(activity, engine, folders, token));
         return true;
     }

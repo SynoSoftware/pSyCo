@@ -30,7 +30,7 @@ public enum PageId
     Settings
 }
 
-/// <summary>Why a Copy, Move or Unpack did not do a file, in the order the Not done tabs list the reasons.</summary>
+/// <summary>Why an operation did not do a file, in the order the Not done tabs list the reasons.</summary>
 public enum ProblemReason
 {
     InUse,
@@ -41,7 +41,8 @@ public enum ProblemReason
     Unreadable,
     TooLarge,
     NotFound,
-    Other
+    Other,
+    Damaged
 }
 
 /// <summary>What the person can do about a problem.</summary>

@@ -1,5 +1,7 @@
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace Kit.Controls;
@@ -11,7 +13,8 @@ namespace Kit.Controls;
 /// <see cref="ActionButton"/> in it shows its icon alone, so the row never
 /// wraps or clips. The row learns its width only from a parent that limits it,
 /// such as a star column; an Auto column never does. The dialog's buttons
-/// follow the same size rule through <see cref="WidestOf"/>.
+/// follow the same size rule through <see cref="WidestOf"/>. A button that is
+/// off shows its tooltip too, which then says why it is off.
 /// </summary>
 public sealed partial class ButtonRow : Panel
 {
@@ -23,6 +26,18 @@ public sealed partial class ButtonRow : Panel
     // showed them. While the row is icon-only it shows the words again once
     // this width is free, so a change of width switches at most once.
     private double _labelledWidth;
+
+    public ButtonRow() => Loaded += (_, _) => AddCovers();
+
+    // Windows gives the pointer over a button that is off to what lies behind
+    // the button, so a cover there shows the button's tooltip.
+    private void AddCovers()
+    {
+        if (Children.OfType<Cover>().Any())
+            return;
+        foreach (var button in Children.OfType<ActionButton>().ToArray())
+            Children.Insert(0, new Cover(button));
+    }
 
     /// <summary>
     /// Measures each element at its natural size and returns the widest width,
@@ -87,9 +102,30 @@ public sealed partial class ButtonRow : Panel
             button.Arrange(new Rect(left, 0, widest, finalSize.Height));
             left += widest + Gap;
         }
+        foreach (var cover in Children.OfType<Cover>())
+        {
+            var place = shown.IndexOf(cover.Button);
+            cover.Arrange(place < 0 ? new Rect(0, 0, 0, 0) : new Rect(place * (widest + Gap), 0, widest, finalSize.Height));
+        }
         return finalSize;
     }
 
     private List<FrameworkElement> Shown() =>
-        Children.OfType<FrameworkElement>().Where(button => button.Visibility == Visibility.Visible).ToList();
+        Children.OfType<FrameworkElement>().Where(button => button is not Cover && button.Visibility == Visibility.Visible).ToList();
+
+    private sealed partial class Cover : Grid
+    {
+        internal Cover(ActionButton button)
+        {
+            Button = button;
+            Background = new SolidColorBrush(Colors.Transparent);
+            button.RegisterPropertyChangedCallback(ToolTipService.ToolTipProperty, (_, _) => Take());
+            Take();
+        }
+
+        internal ActionButton Button { get; }
+
+        // One tooltip object can't have two owners; a text can.
+        private void Take() => ToolTipService.SetToolTip(this, ToolTipService.GetToolTip(Button) as string);
+    }
 }

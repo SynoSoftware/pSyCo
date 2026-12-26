@@ -49,7 +49,7 @@ static class ProblemsChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var commander = new Commander(TabChecks.Opened(left, right), new Engine(new Folders(index: null)));
         var opening = FileOperations.OpenAsync(Path.Join(root.FullName, "recovery"), cancellationToken: deadline.Token);
-        var operations = new Operations(commander, opening, _ => Task.FromResult(DeleteChoice.Cancel),
+        var operations = new Operations(commander, opening, _ => Task.FromResult(DeleteChoice.Delete),
             message => throw new InvalidOperationException(message),
             prompt => Task.FromResult<TransferOptions?>(new TransferOptions.Items(prompt.InitialDestination, ExistingFiles.Ask)));
         var problems = new Problems(operations);
@@ -90,6 +90,35 @@ static class ProblemsChecks
                 problems.Settled.Count == 3 && problems.Settled.All(static settled => !settled.IsSkipped),
                 "Replace left a file as it was, or a settled file was counted as skipped.");
             await copy.WaitAsync(deadline.Token);
+
+            // A Delete lists what it left as a Copy does, and Retry on its row deletes exactly that.
+            var shell = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
+            var lanes = new OperationLanes(operations, problems, shell, _ => Task.FromResult(false), _ => Task.FromResult(false));
+            holder = new FileStream(busy, FileMode.Open, FileAccess.Read, FileShare.None);
+            commander.Left.SetMarksAndFocus([], commander.Left.Rows.Single(static row => row.Name == "docs"));
+            var delete = operations.DeleteAsync(commander.Left);
+            await WaitAsync(() => problems.Left.Any(static problem => problem.Name == "busy.txt"));
+            await delete.WaitAsync(deadline.Token);
+            held = Find("busy.txt");
+            Check(held is { Reason: ProblemReason.InUse, Origin: DeleteActivity } && held.Takes(ProblemAnswer.Retry) && !held.Takes(ProblemAnswer.Replace) &&
+                !File.Exists(Path.Join(source, "a.txt")), "A Delete did not list the file that a program holds, or offered an answer that does not fit it.");
+
+            shell.Show(PageId.Operations);
+            lanes.OpenTab(OperationLane.Deletes);
+            lanes.Select(OperationLane.Deletes, [.. lanes.Deletes]);
+            OperationActivity? shown = null;
+            lanes.FilesRequested += operation => shown = operation;
+            Check(lanes.Retry.CanExecute(null) && lanes.ShowFiles.CanExecute(null) && !lanes.Edit.CanExecute(null),
+                "The row of a Delete that left a file did not offer Retry and Show files.");
+            lanes.ShowFiles.Execute(null);
+            Check(shown == held.Origin, "Show files asked for the files of another operation.");
+            await problems.AnswerAsync(ProblemAnswer.Retry, [held]);
+            await WaitAsync(() => Find("busy.txt") is { HasFailedAgain: true, Pressed: null });
+
+            holder.Dispose();
+            lanes.Retry.Execute(null);
+            await WaitAsync(() => problems.Left.Count == 0);
+            Check(!File.Exists(busy), "A file counted as deleted, but the retry left it.");
         }
         finally
         {

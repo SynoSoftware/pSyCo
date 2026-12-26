@@ -25,8 +25,7 @@
                 </Grid.ColumnDefinitions>
                 <FontIcon Style="{StaticResource InlineIconStyle}"
                           Glyph="{x:Bind views:OperationsPage.KindGlyph(Kind), Mode=OneTime}" />
-                <TextBlock Grid.Column="1" Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                           controls:Trimming.ShowsToolTip="True" />
+                <TextBlock Grid.Column="1" Style="{StaticResource IdentityTextStyle}" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"><Run Text="{x:Bind Title, Mode=OneWay}" /><Run Text="{x:Bind FilterText, Mode=OneWay}" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="OperationFromCell" x:DataType="viewmodels:LaneRow">
@@ -65,8 +64,8 @@
     <!-- The queue of file operations. The title line holds the commands for the
          selected rows. An interrupted operation is a row of its lane, and a
          Mirror question stands under the Transfers table, so the tabs and the
-         rows keep their place when one comes and goes. The selected operation's
-         details stand beside the lanes. -->
+         rows keep their place when one comes and goes. The facts of the selected
+         transfers stand under both. -->
     <Grid x:Name="Body" Padding="24" RowSpacing="24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -83,14 +82,31 @@
                        Style="{StaticResource PageTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" />
             <!-- The first button pauses, resumes paused operations, or continues interrupted ones, and Stop dismisses
                  interrupted ones. ShowActs gives each the word, the icon and the tooltip for the selection. -->
-            <controls:ButtonRow Grid.Column="2" VerticalAlignment="Center"
+            <controls:ButtonRow Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Center"
                                 Visibility="{x:Bind views:OperationsPage.ShownOnLanes(x:True, Model.ShowsNotDone), Mode=OneWay}">
                 <controls:ActionButton x:Name="PauseButton" Command="{x:Bind Model.PauseOrResume, Mode=OneTime}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'run_now'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.ArrowUpToLine, Mode=OneTime}"
                                        Command="{x:Bind Model.RunNow, Mode=OneTime}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'run_now_tip'), Mode=OneWay}" />
+                <!-- A delete has nothing to edit, so Unlock stands in the place of Edit on its tab. -->
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('commands', 'edit'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}"
+                                       Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                                       Command="{x:Bind Model.Edit, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'edit_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="UnlockButton" Text="{x:Bind Model.Unlock.Word, Mode=OneWay}"
+                                       Glyph="{x:Bind views:OperationsPage.UnlockGlyph, Mode=OneTime}"
+                                       Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
+                                       Command="{x:Bind Model.Unlock.Accept, Mode=OneTime}" Click="OnUnlock"
+                                       ToolTipService.ToolTip="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
+                                       AutomationProperties.HelpText="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
+                                       AutomationProperties.AutomationId="OperationsUnlock" />
                 <controls:ActionButton x:Name="StopButton" Command="{x:Bind Model.Stop, Mode=OneTime}" />
+                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                       Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                       Command="{x:Bind Model.Retry, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'retry_tip'), Mode=OneWay}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'clear'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.Eraser, Mode=OneTime}"
                                        Command="{x:Bind Model.Clear, Mode=OneTime}"
@@ -134,212 +150,200 @@
             </Grid>
         </Grid>
 
-        <!-- The open lane takes the free width. The details are 400 wide beside
-             it, and stand under it while the page is narrower than
-             OperationsPage.SideBySideWidth. -->
-        <Grid x:Name="Main" Grid.Row="1" ColumnSpacing="24">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition x:Name="DetailColumn" Width="400" />
-            </Grid.ColumnDefinitions>
+        <!-- Each lane is a queue of its own, so each has its tab, its table and its Stop all. A tab says how far
+             its queue is, so a running delete shows while Transfers is open. -->
+        <Grid x:Name="Lanes" Grid.Row="1" RowSpacing="8">
             <Grid.RowDefinitions>
-                <RowDefinition Height="*" />
-                <RowDefinition x:Name="DetailRow" Height="0" />
+                <RowDefinition x:Name="TabsRow" Height="Auto" />
+                <RowDefinition x:Name="LinesRow" Height="Auto" />
+                <RowDefinition x:Name="TablesRow" Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-
-            <!-- Each lane is a queue of its own, so each has its tab, its table and its Stop all. A tab says how far
-                 its queue is, so a running delete shows while Transfers is open. -->
-            <Grid x:Name="Lanes" RowSpacing="8">
-                <Grid.RowDefinitions>
-                    <RowDefinition x:Name="TabsRow" Height="Auto" />
-                    <RowDefinition x:Name="LinesRow" Height="Auto" />
-                    <RowDefinition x:Name="TablesRow" Height="*" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Grid MinHeight="32" ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <!-- The tabs' own padding, so the first word stands on the page's left edge. -->
-                    <SelectorBar x:Name="Tabs" Margin="-12,0,0,0" HorizontalAlignment="Left"
-                                 AutomationProperties.AutomationId="OperationsTabs">
-                        <SelectorBarItem x:Name="TransfersTab" IsSelected="True" Text="{x:Bind Model.TransfersLabel, Mode=OneWay}" />
-                        <SelectorBarItem x:Name="DeletesTab" Text="{x:Bind Model.DeletesLabel, Mode=OneWay}" />
-                        <!-- The files that were not done, by reason and by folder. ShowNotDoneTabs words both. -->
-                        <SelectorBarItem x:Name="ReasonsTab" />
-                        <SelectorBarItem x:Name="FoldersTab" />
-                    </SelectorBar>
-                    <!-- On a Not done tab: what the answers settled, and Find. -->
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center"
-                                Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
-                        <TextBlock x:Name="SettledText" Text="{x:Bind NotDone.Model.SettledText, Mode=OneWay}"
-                                   VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
-                        <Grid x:Name="FindArea" Width="320">
-                            <TextBox x:Name="FindBox" IsSpellCheckEnabled="False" Padding="36,5,8,6"
-                                     PlaceholderText="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
-                                     ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('problems', 'find_tip'), Mode=OneWay}"
-                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
-                                     AutomationProperties.AutomationId="NotDoneFind" />
-                            <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
-                                      Margin="8,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
-                        </Grid>
-                    </StackPanel>
-                    <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
-                                           Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
-                                           Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
-                                           Command="{x:Bind Model.StopTransfers, Mode=OneTime}"
-                                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers'), Mode=OneWay}"
-                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers_tip'), Mode=OneWay}" />
-                    <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
-                                           Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
-                                           Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
-                                           Command="{x:Bind Model.StopDeletes, Mode=OneTime}"
-                                           AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes'), Mode=OneWay}"
-                                           ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes_tip'), Mode=OneWay}" />
-                </Grid>
-
-                <!-- What the open lane's queue does now: the queue, the operation that works, and the file of a
-                     transfer. The lines show once the queue worked, and stay when it comes to rest, so no row moves
-                     under the pointer. The two grids have the same columns, so the bars stand under each other. A
-                     name keeps its line's height while it is empty. In a narrow page FitLanes leaves the queue's
-                     line alone, with the time left in the place of the amount and the speed. -->
-                <StackPanel x:Name="NowLines" Grid.Row="1" Spacing="4"
-                            Visibility="{x:Bind views:OperationsPage.ShownOnLanes(Model.Now.IsShown, Model.ShowsNotDone), Mode=OneWay}">
-                    <Grid ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition x:Name="QueueNameColumn" Width="35*" MinWidth="320" MaxWidth="350" />
-                            <ColumnDefinition x:Name="QueueBarColumn" Width="48*" MinWidth="80" MaxWidth="480" />
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition x:Name="QueueAmountColumn" Width="150" />
-                            <ColumnDefinition x:Name="QueueEndColumn" Width="200" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock MinHeight="20" Text="{x:Bind Model.Now.Queue.Name, Mode=OneWay}"
-                                   Style="{StaticResource IdentityTextStyle}" controls:Trimming.ShowsToolTip="True" />
-                        <ProgressBar Grid.Column="1" Maximum="1" VerticalAlignment="Center"
-                                     Value="{x:Bind Model.Now.Queue.Fraction, Mode=OneWay}"
-                                     Visibility="{x:Bind Model.Now.Queue.HasBar, Mode=OneWay}"
-                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'overall_progress'), Mode=OneWay}" />
-                        <TextBlock Grid.Column="2" Text="{x:Bind Model.Now.Queue.Percent, Mode=OneWay}"
-                                   Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
-                        <TextBlock x:Name="QueueAmount" Grid.Column="3" Text="{x:Bind Model.Now.Queue.Amount, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
-                        <TextBlock x:Name="QueueEnd" Grid.Column="4" Text="{x:Bind Model.Now.Queue.End, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
-                        <TextBlock x:Name="QueueBrief" Grid.Column="4" Visibility="Collapsed"
-                                   Text="{x:Bind Model.Now.Queue.Brief, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
-                    </Grid>
-                    <Grid x:Name="WorkLines" ColumnSpacing="16" RowSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="35*" MinWidth="320" MaxWidth="350" />
-                            <ColumnDefinition Width="48*" MinWidth="80" MaxWidth="480" />
-                            <ColumnDefinition Width="44" />
-                            <ColumnDefinition Width="150" />
-                            <ColumnDefinition Width="200" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock MinHeight="20" Text="{x:Bind Model.Now.Operation.Name, Mode=OneWay}"
-                                   Style="{StaticResource IdentityTextStyle}" controls:Trimming.ShowsToolTip="True" />
-                        <ProgressBar Grid.Column="1" Maximum="1" VerticalAlignment="Center"
-                                     Value="{x:Bind Model.Now.Operation.Fraction, Mode=OneWay}"
-                                     Visibility="{x:Bind Model.Now.Operation.HasBar, Mode=OneWay}"
-                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'progress'), Mode=OneWay}" />
-                        <TextBlock Grid.Column="2" Text="{x:Bind Model.Now.Operation.Percent, Mode=OneWay}"
-                                   Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
-                        <TextBlock Grid.Column="3" Text="{x:Bind Model.Now.Operation.Amount, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
-                        <TextBlock Grid.Column="4" Text="{x:Bind Model.Now.Operation.End, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
-
-                        <!-- A delete has no file, so the Deletes tab has two lines. -->
-                        <TextBlock Grid.Row="1" MinHeight="20" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
-                                   Text="{x:Bind Model.Now.File.Name, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" controls:Trimming.ShowsToolTip="True" />
-                        <ProgressBar Grid.Row="1" Grid.Column="1" Maximum="1" VerticalAlignment="Center"
-                                     Value="{x:Bind Model.Now.File.Fraction, Mode=OneWay}"
-                                     Visibility="{x:Bind Model.Now.File.HasBar, Mode=OneWay}"
-                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'file'), Mode=OneWay}" />
-                        <TextBlock Grid.Row="1" Grid.Column="2" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
-                                   Text="{x:Bind Model.Now.File.Percent, Mode=OneWay}"
-                                   Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
-                        <TextBlock Grid.Row="1" Grid.Column="3" Grid.ColumnSpan="2"
-                                   Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
-                                   Text="{x:Bind Model.Now.File.Amount, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
+            <Grid MinHeight="32" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <!-- The tabs' own padding, so the first word stands on the page's left edge. -->
+                <SelectorBar x:Name="Tabs" Margin="-12,0,0,0" HorizontalAlignment="Left"
+                             AutomationProperties.AutomationId="OperationsTabs">
+                    <SelectorBarItem x:Name="TransfersTab" IsSelected="True" Text="{x:Bind Model.TransfersLabel, Mode=OneWay}" />
+                    <SelectorBarItem x:Name="DeletesTab" Text="{x:Bind Model.DeletesLabel, Mode=OneWay}" />
+                    <!-- The files that were not done, by reason and by folder. ShowNotDoneTabs words both. -->
+                    <SelectorBarItem x:Name="ReasonsTab" />
+                    <SelectorBarItem x:Name="FoldersTab" />
+                </SelectorBar>
+                <!-- On a Not done tab: what the answers settled, and Find. -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center"
+                            Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
+                    <TextBlock x:Name="SettledText" Text="{x:Bind NotDone.Model.SettledText, Mode=OneWay}"
+                               VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
+                    <Grid x:Name="FindArea" Width="320">
+                        <TextBox x:Name="FindBox" IsSpellCheckEnabled="False" Padding="36,5,8,6"
+                                 PlaceholderText="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                 ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('problems', 'find_tip'), Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                 AutomationProperties.AutomationId="NotDoneFind" />
+                        <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
+                                  Margin="8,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
                     </Grid>
                 </StackPanel>
+                <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                                       Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
+                                       Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
+                                       Command="{x:Bind Model.StopTransfers, Mode=OneTime}"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_transfers_tip'), Mode=OneWay}" />
+                <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
+                                       Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
+                                       Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
+                                       Command="{x:Bind Model.StopDeletes, Mode=OneTime}"
+                                       AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes'), Mode=OneWay}"
+                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_all_deletes_tip'), Mode=OneWay}" />
+            </Grid>
 
-                <!-- From and To never grow past their paths, and Operation takes the free width. Status, Speed and
-                     Time left hold short texts and never shrink. The amount that is left is hidden at first. In a
-                     narrow page FitLanes hides the paths, and then Speed and Time left. -->
-                <table:Table x:Name="TransfersTable" AutomationProperties.AutomationId="OperationsTransfersTable" Grid.Row="2"
-                             ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}" CanReorder="True"
-                             AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'transfers'), Mode=OneWay}">
-                    <table:Table.EmptyContent>
-                        <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_transfers'), Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" HorizontalAlignment="Center" />
-                    </table:Table.EmptyContent>
-                    <table:Table.Columns>
-                        <table:Column x:Name="TransfersPositionColumn" Id="position" Width="52" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationPositionCell}" />
-                        <table:Column x:Name="TransfersOperationColumn" Id="operation" Width="240" CanHide="False"
-                                      CellTemplate="{StaticResource OperationTitleCell}" />
-                        <table:Column x:Name="TransfersFromColumn" Id="from" Width="200" CanGrow="False"
-                                      CellTemplate="{StaticResource OperationFromCell}" />
-                        <table:Column x:Name="TransfersToColumn" Id="to" Width="200" CanGrow="False"
-                                      CellTemplate="{StaticResource OperationToCell}" />
-                        <table:Column x:Name="TransfersStatusColumn" Id="status" Width="220" CanShrink="False" CanGrow="False"
-                                      CellTemplate="{StaticResource OperationStatusCell}" />
-                        <table:Column x:Name="TransfersLeftColumn" Id="left" Width="100" IsVisible="False" CanShrink="False"
-                                      CanGrow="False" CellAlignment="Right" CellTemplate="{StaticResource OperationLeftCell}" />
-                        <table:Column x:Name="TransfersSpeedColumn" Id="speed" Width="100" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationSpeedCell}" />
-                        <table:Column x:Name="TransfersTimeLeftColumn" Id="time_left" Width="80" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationTimeLeftCell}" />
-                    </table:Table.Columns>
-                </table:Table>
-                <!-- A delete has no destination. Items stands in the place of To: how many are gone, of how many. -->
-                <table:Table x:Name="DeletesTable" AutomationProperties.AutomationId="OperationsDeletesTable" Grid.Row="2"
-                             ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}" CanReorder="True"
-                             Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
-                             AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'deletes'), Mode=OneWay}">
-                    <table:Table.EmptyContent>
-                        <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_deletes'), Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" HorizontalAlignment="Center" />
-                    </table:Table.EmptyContent>
-                    <table:Table.Columns>
-                        <table:Column x:Name="DeletesPositionColumn" Id="position" Width="52" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationPositionCell}" />
-                        <table:Column x:Name="DeletesOperationColumn" Id="operation" Width="240" CanHide="False"
-                                      CellTemplate="{StaticResource OperationTitleCell}" />
-                        <table:Column x:Name="DeletesFromColumn" Id="from" Width="200" CanGrow="False"
-                                      CellTemplate="{StaticResource OperationFromCell}" />
-                        <table:Column x:Name="DeletesItemsColumn" Id="items" Width="160" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationItemsCell}" />
-                        <table:Column x:Name="DeletesStatusColumn" Id="status" Width="220" CanShrink="False" CanGrow="False"
-                                      CellTemplate="{StaticResource OperationStatusCell}" />
-                        <table:Column x:Name="DeletesLeftColumn" Id="left" Width="100" IsVisible="False" CanShrink="False"
-                                      CanGrow="False" CellAlignment="Right" CellTemplate="{StaticResource OperationLeftCell}" />
-                        <table:Column x:Name="DeletesSpeedColumn" Id="speed" Width="100" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationSpeedCell}" />
-                        <table:Column x:Name="DeletesTimeLeftColumn" Id="time_left" Width="80" CanShrink="False" CanGrow="False"
-                                      CellAlignment="Right" CellTemplate="{StaticResource OperationTimeLeftCell}" />
-                    </table:Table.Columns>
-                </table:Table>
+            <!-- What the open lane's queue does now: the queue, the operation that works, and the file of a
+                 transfer. The lines show once the queue worked, and stay when it comes to rest, so no row moves
+                 under the pointer. The two grids have the same columns, so the bars stand under each other. A
+                 name keeps its line's height while it is empty. In a narrow page FitLanes leaves the queue's
+                 line alone, with the time left in the place of the amount and the speed. -->
+            <StackPanel x:Name="NowLines" Grid.Row="1" Spacing="4"
+                        Visibility="{x:Bind views:OperationsPage.ShownOnLanes(Model.Now.IsShown, Model.ShowsNotDone), Mode=OneWay}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="QueueNameColumn" Width="35*" MinWidth="320" MaxWidth="350" />
+                        <ColumnDefinition x:Name="QueueBarColumn" Width="48*" MinWidth="80" MaxWidth="480" />
+                        <ColumnDefinition Width="44" />
+                        <ColumnDefinition x:Name="QueueAmountColumn" Width="150" />
+                        <ColumnDefinition x:Name="QueueEndColumn" Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock MinHeight="20" Text="{x:Bind Model.Now.Queue.Name, Mode=OneWay}"
+                               Style="{StaticResource IdentityTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    <ProgressBar Grid.Column="1" Maximum="1" VerticalAlignment="Center"
+                                 Value="{x:Bind Model.Now.Queue.Fraction, Mode=OneWay}"
+                                 Visibility="{x:Bind Model.Now.Queue.HasBar, Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'overall_progress'), Mode=OneWay}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind Model.Now.Queue.Percent, Mode=OneWay}"
+                               Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
+                    <TextBlock x:Name="QueueAmount" Grid.Column="3" Text="{x:Bind Model.Now.Queue.Amount, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" />
+                    <TextBlock x:Name="QueueEnd" Grid.Column="4" Text="{x:Bind Model.Now.Queue.End, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" />
+                    <TextBlock x:Name="QueueBrief" Grid.Column="4" Visibility="Collapsed"
+                               Text="{x:Bind Model.Now.Queue.Brief, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                </Grid>
+                <Grid x:Name="WorkLines" ColumnSpacing="16" RowSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="35*" MinWidth="320" MaxWidth="350" />
+                        <ColumnDefinition Width="48*" MinWidth="80" MaxWidth="480" />
+                        <ColumnDefinition Width="44" />
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock MinHeight="20" Text="{x:Bind Model.Now.Operation.Name, Mode=OneWay}"
+                               Style="{StaticResource IdentityTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    <ProgressBar Grid.Column="1" Maximum="1" VerticalAlignment="Center"
+                                 Value="{x:Bind Model.Now.Operation.Fraction, Mode=OneWay}"
+                                 Visibility="{x:Bind Model.Now.Operation.HasBar, Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'progress'), Mode=OneWay}" />
+                    <TextBlock Grid.Column="2" Text="{x:Bind Model.Now.Operation.Percent, Mode=OneWay}"
+                               Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
+                    <TextBlock Grid.Column="3" Text="{x:Bind Model.Now.Operation.Amount, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" />
+                    <TextBlock Grid.Column="4" Text="{x:Bind Model.Now.Operation.End, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" />
 
-                <!-- A Not done tab takes the place of the lines, the table and the question. -->
-                <ContentPresenter Grid.Row="1" Grid.RowSpan="3" Content="{x:Bind NotDone, Mode=OneTime}"
-                                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                                  Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}" />
+                    <!-- A delete has no file, so the Deletes tab has two lines. -->
+                    <TextBlock Grid.Row="1" MinHeight="20" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                               Text="{x:Bind Model.Now.File.Name, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    <ProgressBar Grid.Row="1" Grid.Column="1" Maximum="1" VerticalAlignment="Center"
+                                 Value="{x:Bind Model.Now.File.Fraction, Mode=OneWay}"
+                                 Visibility="{x:Bind Model.Now.File.HasBar, Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'file'), Mode=OneWay}" />
+                    <TextBlock Grid.Row="1" Grid.Column="2" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                               Text="{x:Bind Model.Now.File.Percent, Mode=OneWay}"
+                               Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
+                    <TextBlock Grid.Row="1" Grid.Column="3" Grid.ColumnSpan="2"
+                               Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                               Text="{x:Bind Model.Now.File.Amount, Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" />
+                </Grid>
+            </StackPanel>
 
+            <!-- From and To never grow past their paths, and Operation takes the free width. Status, Speed and
+                 Time left hold short texts and never shrink. The amount that is left is hidden at first. In a
+                 narrow page FitLanes hides the paths, and then Speed and Time left. -->
+            <table:Table x:Name="TransfersTable" AutomationProperties.AutomationId="OperationsTransfersTable" Grid.Row="2"
+                         ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}" CanReorder="True"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'transfers'), Mode=OneWay}">
+                <table:Table.EmptyContent>
+                    <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_transfers'), Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" HorizontalAlignment="Center" />
+                </table:Table.EmptyContent>
+                <table:Table.Columns>
+                    <table:Column x:Name="TransfersPositionColumn" Id="position" Width="52" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationPositionCell}" />
+                    <table:Column x:Name="TransfersOperationColumn" Id="operation" Width="240" CanHide="False"
+                                  CellTemplate="{StaticResource OperationTitleCell}" />
+                    <table:Column x:Name="TransfersFromColumn" Id="from" Width="200" CanGrow="False"
+                                  CellTemplate="{StaticResource OperationFromCell}" />
+                    <table:Column x:Name="TransfersToColumn" Id="to" Width="200" CanGrow="False"
+                                  CellTemplate="{StaticResource OperationToCell}" />
+                    <table:Column x:Name="TransfersStatusColumn" Id="status" Width="220" CanShrink="False" CanGrow="False"
+                                  CellTemplate="{StaticResource OperationStatusCell}" />
+                    <table:Column x:Name="TransfersLeftColumn" Id="left" Width="100" IsVisible="False" CanShrink="False"
+                                  CanGrow="False" CellAlignment="Right" CellTemplate="{StaticResource OperationLeftCell}" />
+                    <table:Column x:Name="TransfersSpeedColumn" Id="speed" Width="100" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationSpeedCell}" />
+                    <table:Column x:Name="TransfersTimeLeftColumn" Id="time_left" Width="80" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationTimeLeftCell}" />
+                </table:Table.Columns>
+            </table:Table>
+            <!-- A delete has no destination. Items stands in the place of To: how many are gone, of how many. -->
+            <table:Table x:Name="DeletesTable" AutomationProperties.AutomationId="OperationsDeletesTable" Grid.Row="2"
+                         ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}" CanReorder="True"
+                         Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
+                         AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'deletes'), Mode=OneWay}">
+                <table:Table.EmptyContent>
+                    <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_deletes'), Mode=OneWay}"
+                               Style="{StaticResource SecondaryTextStyle}" HorizontalAlignment="Center" />
+                </table:Table.EmptyContent>
+                <table:Table.Columns>
+                    <table:Column x:Name="DeletesPositionColumn" Id="position" Width="52" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationPositionCell}" />
+                    <table:Column x:Name="DeletesOperationColumn" Id="operation" Width="240" CanHide="False"
+                                  CellTemplate="{StaticResource OperationTitleCell}" />
+                    <table:Column x:Name="DeletesFromColumn" Id="from" Width="200" CanGrow="False"
+                                  CellTemplate="{StaticResource OperationFromCell}" />
+                    <table:Column x:Name="DeletesItemsColumn" Id="items" Width="160" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationItemsCell}" />
+                    <table:Column x:Name="DeletesStatusColumn" Id="status" Width="220" CanShrink="False" CanGrow="False"
+                                  CellTemplate="{StaticResource OperationStatusCell}" />
+                    <table:Column x:Name="DeletesLeftColumn" Id="left" Width="100" IsVisible="False" CanShrink="False"
+                                  CanGrow="False" CellAlignment="Right" CellTemplate="{StaticResource OperationLeftCell}" />
+                    <table:Column x:Name="DeletesSpeedColumn" Id="speed" Width="100" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationSpeedCell}" />
+                    <table:Column x:Name="DeletesTimeLeftColumn" Id="time_left" Width="80" CanShrink="False" CanGrow="False"
+                                  CellAlignment="Right" CellTemplate="{StaticResource OperationTimeLeftCell}" />
+                </table:Table.Columns>
+            </table:Table>
+
+            <!-- A Not done tab takes the place of the lines, the table and the question. -->
+            <ContentPresenter Grid.Row="1" Grid.RowSpan="3" Content="{x:Bind NotDone, Mode=OneTime}"
+                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                              Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}" />
+
+            <StackPanel Grid.Row="3" Spacing="8">
                 <!-- The Mirror question that waits, in the app's settings row: the operation, what goes for good, and
                      the three answers. Keep them deletes nothing, so the focus goes to it. In a narrow page FitLanes
                      puts the answers under the text. ShowTables gives the question the table's place in a low page,
                      and never more height than the page has: the question then scrolls, so its answers stay in reach. -->
-                <Border x:Name="MirrorPanel" Grid.Row="3" Style="{StaticResource CardStyle}" Padding="16,0"
+                <Border x:Name="MirrorPanel" Style="{StaticResource CardStyle}" Padding="16,0"
                         Visibility="{x:Bind Model.ShowsMirror, Mode=OneWay}">
                     <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto" IsTabStop="False">
@@ -369,84 +373,86 @@
                         </controls:SettingsRow>
                     </ScrollViewer>
                 </Border>
-            </Grid>
 
-            <Grid x:Name="DetailPane" Grid.Column="1" RowSpacing="24">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <controls:Section Header="{x:Bind Catalogue.Text.Get('operations', 'details'), Mode=OneWay}" Padding="16,10">
-                    <StackPanel>
-                        <controls:Field Glyph="{x:Bind icons:Segoe.Info, Mode=OneTime}"
-                                        Label="{x:Bind Catalogue.Text.Get('operations', 'status'), Mode=OneWay}">
-                            <TextBlock Text="{x:Bind Model.Detail.Message, Mode=OneWay}" Style="{StaticResource BodyTextStyle}"
-                                       controls:Trimming.ShowsToolTip="True" />
-                        </controls:Field>
-                        <controls:Field Glyph="{x:Bind icons:Segoe.Folder, Mode=OneTime}"
-                                        Label="{x:Bind Catalogue.Text.Get('operations', 'from'), Mode=OneWay}">
-                            <views:PathText Path="{x:Bind Model.Detail.From, Mode=OneWay}" TextStyle="{StaticResource BodyTextStyle}" />
-                        </controls:Field>
-                        <controls:Field Glyph="{x:Bind icons:Segoe.ArrowRight, Mode=OneTime}"
-                                        Label="{x:Bind Catalogue.Text.Get('operations', 'to'), Mode=OneWay}">
-                            <views:PathText Path="{x:Bind Model.Detail.To, Mode=OneWay}" TextStyle="{StaticResource BodyTextStyle}" />
-                        </controls:Field>
-                    </StackPanel>
-                </controls:Section>
-
-                <!-- The Not done tabs take the answers to the selected transfer's file questions. -->
-                <controls:ActionButton x:Name="ProblemsButton" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                       Visibility="{x:Bind Model.Detail.HasQuestions, Mode=OneWay}"
-                                       Text="{x:Bind Catalogue.Text.Get('commands', 'show_problems'), Mode=OneWay}"
-                                       Glyph="{x:Bind icons:Segoe.TriangleAlert, Mode=OneTime}"
-                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('status', 'problems_tip'), Mode=OneWay}"
-                                       AutomationProperties.AutomationId="OperationsProblems" />
-
-                <!-- An ended operation's report: what failed, was skipped or needs attention. -->
-                <Grid Grid.Row="1" RowSpacing="8" Visibility="{x:Bind Model.Detail.HasReport, Mode=OneWay}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Grid ColumnSpacing="8" MinHeight="32">
+                <!-- The selected transfers: each fact in its own place, and a dash for one that is not known. ShowFacts
+                     hides them in a page that has no room for them. -->
+                <Grid x:Name="FactsArea" ColumnSpacing="24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="12*" MaxWidth="440" />
+                        <ColumnDefinition Width="11*" MaxWidth="400" />
+                        <ColumnDefinition Width="10*" MaxWidth="360" />
+                    </Grid.ColumnDefinitions>
+                    <Grid ColumnSpacing="12" RowSpacing="2">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'report'), Mode=OneWay}" VerticalAlignment="Center"
-                                   Style="{StaticResource GroupTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <controls:ActionButton x:Name="UnlockButton" Grid.Column="1"
-                                               Visibility="{x:Bind Model.Detail.Unlock.IsOffered, Mode=OneWay}"
-                                               Text="{x:Bind Model.Detail.Unlock.Word, Mode=OneWay}"
-                                               Glyph="{x:Bind views:OperationsPage.UnlockGlyph, Mode=OneTime}"
-                                               Command="{x:Bind Model.Detail.Unlock.Accept, Mode=OneTime}" Click="OnUnlock"
-                                               ToolTipService.ToolTip="{x:Bind Model.Detail.Unlock.ToolTip, Mode=OneWay}"
-                                               AutomationProperties.HelpText="{x:Bind Model.Detail.Unlock.ToolTip, Mode=OneWay}"
-                                               AutomationProperties.AutomationId="OperationsUnlock" />
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'selected'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Model.Facts.Selected, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <TextBlock Grid.Row="1" Text="{x:Bind Catalogue.Text.Get('operations', 'from'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <views:PathText Grid.Row="1" Grid.Column="1" Path="{x:Bind Model.Facts.From, Mode=OneWay}"
+                                        TextStyle="{StaticResource BodyTextStyle}" />
+                        <TextBlock Grid.Row="2" Text="{x:Bind Catalogue.Text.Get('operations', 'to'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <views:PathText Grid.Row="2" Grid.Column="1" Path="{x:Bind Model.Facts.To, Mode=OneWay}"
+                                        TextStyle="{StaticResource BodyTextStyle}" />
                     </Grid>
-                    <table:Table x:Name="ReportTable" AutomationProperties.AutomationId="OperationsReportTable" Grid.Row="1" SelectionMode="Single"
-                                 ItemsSource="{x:Bind Model.Detail.Report, Mode=OneWay}"
-                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'report'), Mode=OneWay}">
-                        <table:Table.Columns>
-                            <table:Column x:Name="ReportItemColumn" Width="160" CanHide="False">
-                                <table:Column.CellTemplate>
-                                    <DataTemplate x:DataType="viewmodels:ReportLine">
-                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource IdentityTextStyle}"
-                                                   ToolTipService.ToolTip="{x:Bind FullPath, Mode=OneWay}" />
-                                    </DataTemplate>
-                                </table:Column.CellTemplate>
-                            </table:Column>
-                            <table:Column x:Name="ReportReasonColumn" Width="180" CanShrink="False" CanGrow="False">
-                                <table:Column.CellTemplate>
-                                    <DataTemplate x:DataType="viewmodels:ReportLine">
-                                        <TextBlock Text="{x:Bind Reason, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
-                                    </DataTemplate>
-                                </table:Column.CellTemplate>
-                            </table:Column>
-                        </table:Table.Columns>
-                    </table:Table>
+                    <Grid Grid.Column="1" ColumnSpacing="12" RowSpacing="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="{x:Bind Catalogue.Text.Get('transfer', 'existing_files'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Model.Facts.Rule, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <TextBlock Grid.Row="1" Text="{x:Bind Catalogue.Text.Get('transfer', 'replaces'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Model.Facts.Replaces, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <TextBlock Grid.Row="2" Text="{x:Bind Catalogue.Text.Get('transfer', 'waits_for'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind Model.Facts.WaitsFor, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    </Grid>
+                    <Grid Grid.Column="2" ColumnSpacing="12" RowSpacing="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="{x:Bind Catalogue.Text.Get('transfer', 'uses'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Model.Facts.Uses, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <TextBlock Grid.Row="1" Text="{x:Bind Catalogue.Text.Get('operations', 'done'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Model.Facts.Done, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <TextBlock Grid.Row="2" Text="{x:Bind Catalogue.Text.Get('operations', 'result'), Mode=OneWay}"
+                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{x:Bind Model.Facts.Result, Mode=OneWay}"
+                                   Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                    </Grid>
                 </Grid>
-            </Grid>
+            </StackPanel>
         </Grid>
     </Grid>
 </UserControl>

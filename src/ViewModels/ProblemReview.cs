@@ -39,6 +39,8 @@ public sealed class ProblemReview : INotifyPropertyChanged
     private bool _isSearching;
     private bool _isRead;
     private bool _wantsQuestion;
+    // The operation whose files the person asked for; null once they are selected.
+    private OperationActivity? _wanted;
 
     /// <param name="lanes">The page's model: it tells whether the page is the visible one and a Not done tab is open.</param>
     /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
@@ -54,6 +56,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
         KeepBoth = OfChosen(ProblemAnswer.KeepBoth);
         Replace = OfChosen(ProblemAnswer.Replace);
         Skip = OfChosen(ProblemAnswer.Skip);
+        Unlock = new UnlockOffer(operations);
         lanes.PropertyChanged += (_, change) =>
         {
             if (change.PropertyName is nameof(OperationLanes.IsAttached) or nameof(OperationLanes.ShowsNotDone))
@@ -76,6 +79,9 @@ public sealed class ProblemReview : INotifyPropertyChanged
     public ProblemCommand KeepBoth { get; }
     public ProblemCommand Replace { get; }
     public ProblemCommand Skip { get; }
+
+    /// <summary>Unlock, while the chosen files hold all that one Delete or Move left in use.</summary>
+    public UnlockOffer Unlock { get; }
 
     /// <summary>How many files were not done, for the tab's name; empty without one.</summary>
     public string CountText => HasProblems ? _problems.Left.Count.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
@@ -214,30 +220,40 @@ public sealed class ProblemReview : INotifyPropertyChanged
             return;
         }
 
-        // A reason whose files are all in the part is selected as one row; of another reason, the files themselves.
+        if (part.Problems.IsEmpty)
+            return;
+        var rows = SelectRows(part.Problems, opensAll: false);
+        ReadChosen();
+        ReasonsChanged?.Invoke(rows);
+    }
+
+    /// <summary>Selects files on the reason tab. A reason whose files are all among them is selected as one row; of another
+    /// reason, the files themselves.</summary>
+    /// <param name="opensAll">Opens also the reasons that are selected as one row.</param>
+    private List<ProblemRow> SelectRows(IEnumerable<Problem> chosen, bool opensAll)
+    {
         List<ProblemRow> rows = [];
         List<Problem> files = [];
         HashSet<ProblemReason> reasons = [];
-        foreach (var group in part.Problems.GroupBy(static problem => problem.Reason))
+        foreach (var group in chosen.GroupBy(static problem => problem.Reason))
         {
             var line = Lines[(int)group.Key];
             var own = group.ToArray();
-            if (own.Length == line.Files.Length)
+            var isWhole = own.Length == line.Files.Length;
+            if (opensAll || !isWhole)
+                SetExpanded(line, isExpanded: true);
+            if (isWhole)
             {
                 reasons.Add(line.Reason);
                 rows.Add(line);
                 continue;
             }
-            SetExpanded(line, isExpanded: true);
             files.AddRange(own);
             rows.AddRange(own);
         }
-        if (rows.Count == 0)
-            return;
         _chosenReasons = reasons;
         _chosenFiles = files;
-        ReadChosen();
-        ReasonsChanged?.Invoke(rows);
+        return rows;
     }
 
     internal void SetExpanded(ReasonLine line, bool isExpanded)
@@ -275,9 +291,19 @@ public sealed class ProblemReview : INotifyPropertyChanged
         Rebuild();
     }
 
+    /// <summary>Selects the files that an operation did not do and opens their reasons, when the files are read. Find is
+    /// emptied, so every one of them is listed.</summary>
+    internal void ChooseFilesOf(OperationActivity operation)
+    {
+        _wanted = operation;
+        Find = string.Empty;
+        Rebuild();
+    }
+
     /// <summary>Words everything again after the language changed.</summary>
     internal void RefreshText()
     {
+        Unlock.RefreshText();
         foreach (var problem in _shown.Found)
             problem.RefreshText();
         foreach (var line in Lines)
@@ -438,6 +464,15 @@ public sealed class ProblemReview : INotifyPropertyChanged
             changed = true;
         }
 
+        List<ProblemRow>? wanted = null;
+        if (_wanted is { } operation && !ShowsFolders)
+        {
+            wanted = SelectRows(snapshot.Found.Where(file => ReferenceEquals(file.Owner, operation) || ReferenceEquals(file.Origin, operation)),
+                opensAll: true);
+            changed = true;
+        }
+        _wanted = null;
+
         var hadFiles = _chosenFiles;
         var hadReasons = _chosenReasons.Count != 0;
         _chosenReasons.RemoveWhere(reason => Lines[(int)reason].Files.IsEmpty);
@@ -453,7 +488,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
         {
             _isRead = true;
             Rows = [.. Lines.Where(static line => !line.Files.IsEmpty)];
-            ReasonsChanged?.Invoke(replaced || asked is not null ? [.. _chosenFiles] : null);
+            ReasonsChanged?.Invoke(wanted ?? (replaced || asked is not null ? [.. _chosenFiles] : null));
         }
         foreach (var line in Lines)
             line.Refresh();
@@ -555,6 +590,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
         _chosen = [.. chosen.Values];
         foreach (var command in new[] { Retry, KeepBoth, Replace, Skip })
             command.Show(_chosen);
+        Unlock.Show(FindLocked(chosen));
         Notify(nameof(ChosenText));
         ReadFacts();
 
@@ -577,6 +613,15 @@ public sealed class ProblemReview : INotifyPropertyChanged
         }
     }
 
+    /// <returns>The one ended Delete or Move whose files in use are all chosen; null for none and for several.</returns>
+    private static OperationActivity? FindLocked(Dictionary<ProblemKey, Problem> chosen)
+    {
+        var locked = chosen.Values.Where(static problem => problem.IsEntry && UnlockOffer.IsFor(problem.Owner))
+            .GroupBy(static problem => problem.Owner).Take(2).ToArray();
+        return locked is [var files] && files.Key.InUse!.Entries.All(entry =>
+            chosen.ContainsKey(new(entry.Entry, files.First().Key.Origin))) ? files.Key : null;
+    }
+
     private void ReadFacts()
     {
         Facts = ProblemFacts.Read(_chosen.IsEmpty ? _shown.Found : _chosen);
@@ -593,10 +638,10 @@ public sealed class ProblemReview : INotifyPropertyChanged
         {
             while (_isAttached)
             {
-                var asked = _problems.Left.Where(static problem => problem is { Programs: null, Failure.Blocked: not null, Reason: ProblemReason.InUse })
+                var asked = _problems.Left.Where(static problem => problem is { Programs: null, Blocked: not null, Reason: ProblemReason.InUse })
                     .ToArray();
                 if (asked.Length == 0 ||
-                    await _operations.FindProgramsAsync([.. asked.Select(static problem => problem.Failure!.Blocked!.Value)]) is not { } programs)
+                    await _operations.FindProgramsAsync([.. asked.Select(static problem => problem.Blocked!.Value)]) is not { } programs)
                     return;
                 for (var index = 0; index < asked.Length; index++)
                     asked[index].Programs = programs[index];
@@ -652,6 +697,7 @@ public sealed class ReasonLine : ProblemRow
         ProblemReason.Unreadable => Strings.Get("problems", "reason_unreadable"),
         ProblemReason.TooLarge => Strings.Get("problems", "reason_too_large"),
         ProblemReason.NotFound => Strings.Get("problems", "reason_not_found"),
+        ProblemReason.Damaged => Strings.Get("problems", "reason_damaged"),
         _ => Strings.Get("problems", "other_problems")
     };
 
@@ -697,6 +743,7 @@ public sealed class ReasonLine : ProblemRow
         ProblemReason.Unreadable => Segoe.HardDrive,
         ProblemReason.TooLarge => Segoe.Maximize,
         ProblemReason.NotFound => Segoe.FileSearch,
+        ProblemReason.Damaged => Segoe.CircleX,
         _ => Segoe.CircleQuestionMark
     };
 
@@ -706,11 +753,13 @@ public sealed class ReasonLine : ProblemRow
     internal void Refresh() => Notify(string.Empty);
 }
 
-/// <summary>A button that answers problems, or that takes a skip back. Its tooltip says how many files it takes.</summary>
+/// <summary>A button that answers problems, or that takes a skip back. Its tooltip says how many files it takes, or why it takes
+/// none.</summary>
 public sealed class ProblemCommand : INotifyPropertyChanged
 {
     private readonly ProblemAnswer? _answer;
     private int _count;
+    private bool _isChosen;
 
     /// <param name="answer">Null for Undo.</param>
     internal ProblemCommand(ProblemAnswer? answer, Action run)
@@ -723,6 +772,11 @@ public sealed class ProblemCommand : INotifyPropertyChanged
 
     public string ToolTip => _answer switch
     {
+        null when _count == 0 => Strings.Get("problems", "undo_off_tip"),
+        not null when !_isChosen => Strings.Get("problems", "none_chosen_tip"),
+        ProblemAnswer.Retry when _count == 0 => Strings.Get("problems", "retry_off_tip"),
+        ProblemAnswer.KeepBoth or ProblemAnswer.Replace when _count == 0 => Strings.Get("problems", "existing_off_tip"),
+        ProblemAnswer.Skip when _count == 0 => Strings.Get("problems", "skip_off_tip"),
         ProblemAnswer.Retry => Strings.FormatCount("problems", "retry_tip", _count),
         ProblemAnswer.KeepBoth => Strings.FormatCount("problems", "keep_both_tip", _count),
         ProblemAnswer.Replace => Strings.FormatCount("problems", "replace_tip", _count),
@@ -737,6 +791,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         var count = chosen.Count(problem => _answer is { } answer ? problem.Takes(answer) : Problems.CanUndo(problem));
         var couldRun = _count != 0;
         _count = count;
+        _isChosen = chosen.Count != 0;
         PropertyChanged?.Invoke(this, new(nameof(ToolTip)));
         if (couldRun != (count != 0))
             Command.Refresh();

@@ -141,12 +141,6 @@ One of the two queues for disk admission: transfers or Deletes. A queued
 Delete can also [hold entries a transfer still uses](docs/ARCHITECTURE.md#operations-in-the-window).
 _Avoid_: Queue type, priority class
 
-**Transfers per device**:
-The person's limit on how many transfers may use one disk at the same time.
-
-**Deletes per device**:
-The person's limit on how many Deletes may run on one disk at the same time.
-
 **Stop**:
 Ending an operation early. The work it finished stays, and its report says how
 far it got.

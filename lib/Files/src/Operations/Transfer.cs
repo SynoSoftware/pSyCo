@@ -30,8 +30,7 @@ public enum TransferFailureReason { InUse, AccessDenied, KeptNewer, KeptSameDate
 /// <param name="Size">The file's size; null for a folder and when it is not known.</param>
 public sealed record TransferFailure(TransferItem Item, long? Size)
 {
-    public TransferFailureReason Reason { get; } = KeptBy(Item) is { } kept
-        ? kept.IsSameDate ? TransferFailureReason.KeptSameDate : TransferFailureReason.KeptNewer : ReasonOf(OutcomeOf(Item));
+    public TransferFailureReason Reason { get; } = ReasonOf(Item);
 
     /// <summary>The file at the destination that stayed because it is not older; null for an item that failed.</summary>
     public KeptFile? Kept => KeptBy(Item);
@@ -66,17 +65,22 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
         _ => null
     };
 
-    private static TransferFailureReason ReasonOf(EntryEditOutcome? outcome) => outcome switch
+    public static TransferFailureReason ReasonOf(TransferItem item) => KeptBy(item) is { } kept
+        ? kept.IsSameDate ? TransferFailureReason.KeptSameDate : TransferFailureReason.KeptNewer : ReasonOf(OutcomeOf(item));
+
+    public static TransferFailureReason ReasonOf(EntryEditOutcome? outcome) => outcome switch
     {
         EntryEditOutcome.ReplacementIncomplete incomplete => ReasonOf(incomplete.Failure),
         EntryEditOutcome.UnresolvedPath => TransferFailureReason.NotFound,
         EntryEditOutcome.Refused refused => ReasonOf(refused.WindowsError),
-        EntryEditOutcome.CopyFailed failed when (failed.HResult & 0xFFFF0000) == 0x80070000 => ReasonOf(failed.HResult & 0xFFFF),
+        EntryEditOutcome.CopyFailed failed => ReasonOf(failed.HResult),
         _ => TransferFailureReason.Other
     };
 
-    private static TransferFailureReason ReasonOf(int windowsError) => windowsError switch
+    /// <param name="windowsError">A Windows error code, or the HRESULT that holds one.</param>
+    public static TransferFailureReason ReasonOf(int windowsError) => windowsError switch
     {
+        _ when (windowsError & 0xFFFF0000) == 0x80070000 => ReasonOf(windowsError & 0xFFFF),
         _ when BlockedEntry.From(string.Empty, string.Empty, windowsError) is { } blocked =>
             blocked.IsInUse ? TransferFailureReason.InUse : TransferFailureReason.AccessDenied,
         // ERROR_CRC, ERROR_SEEK, ERROR_SECTOR_NOT_FOUND, ERROR_READ_FAULT, ERROR_IO_DEVICE and ERROR_FILE_CORRUPT.

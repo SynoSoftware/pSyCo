@@ -5,8 +5,8 @@ using Syno.SyCo.Services;
 
 namespace Syno.SyCo.ViewModels;
 
-/// <summary>The offer to free the items that an ended Delete or Move left and to finish it. The status bar and the operation's
-/// report each show one.</summary>
+/// <summary>The offer to free the items that an ended Delete or Move left and to finish it. The status bar, the Deletes tab and
+/// the Not done tabs each show one.</summary>
 public sealed class UnlockOffer : INotifyPropertyChanged
 {
     private OperationActivity? _activity;
@@ -14,8 +14,11 @@ public sealed class UnlockOffer : INotifyPropertyChanged
     private string _toolTip = string.Empty;
     private bool _isOffered;
 
-    internal UnlockOffer(Operations operations) =>
+    internal UnlockOffer(Operations operations)
+    {
         Accept = new(() => _ = Work.ObserveAsync(operations.UnlockAsync(_activity!)), () => IsOffered);
+        Show(null);
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -23,7 +26,7 @@ public sealed class UnlockOffer : INotifyPropertyChanged
     public OperationCommand Accept { get; }
 
     /// <summary>Unlock, with an ellipsis when a dialog asks first. The tooltip says what the operation then does to the
-    /// items, because the offers of a Delete and of a Move have one word and one icon.</summary>
+    /// items, because the offers of a Delete and of a Move have one word and one icon; without an offer it says why.</summary>
     public string Word { get => _word; private set => Set(ref _word, value); }
     public string ToolTip { get => _toolTip; private set => Set(ref _toolTip, value); }
 
@@ -44,11 +47,16 @@ public sealed class UnlockOffer : INotifyPropertyChanged
     internal void Show(OperationActivity? activity)
     {
         _activity = activity;
+        var word = Strings.Get("commands", "unlock");
         if (activity?.InUse is { Holders: { } report } items)
         {
-            var word = Strings.Get("commands", "unlock");
             Word = items.IsDirect ? word : word + "…";
             ToolTip = WordToolTip(activity.Kind == FileOperationKind.Move, items, report);
+        }
+        else
+        {
+            Word = word;
+            ToolTip = Strings.Get("unlock", "off_tip");
         }
         IsOffered = IsFor(activity);
     }

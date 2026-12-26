@@ -48,7 +48,8 @@ public sealed partial class NotDonePane : UserControl
             (UnreadableColumn, ProblemReason.Unreadable),
             (TooLargeColumn, ProblemReason.TooLarge),
             (NotFoundColumn, ProblemReason.NotFound),
-            (OtherColumn, ProblemReason.Other)
+            (OtherColumn, ProblemReason.Other),
+            (DamagedColumn, ProblemReason.Damaged)
         ];
         // The reasons give every sort the same key, so they keep their order and only the files of a reason are sorted.
         Reasons.Schema<ProblemRow>().Key(static row => row.RowKey)
@@ -160,6 +161,7 @@ public sealed partial class NotDonePane : UserControl
         TooLargeColumn.DisplayName = Strings.Get("problems", "column_too_large");
         NotFoundColumn.DisplayName = Strings.Get("problems", "column_not_found");
         OtherColumn.DisplayName = Strings.Get("problems", "column_rest");
+        DamagedColumn.DisplayName = Strings.Get("problems", "column_damaged");
         Model.RefreshText();
         // The rows are worded again, so a table that is sorted by their words reads its keys again.
         if (Reasons.Sort is not null)
@@ -297,6 +299,13 @@ public sealed partial class NotDonePane : UserControl
             if (hadFocus)
                 FocusList(FocusState.Programmatic);
         }
+    }
+
+    // The button goes once the finishing run starts, and the list stays.
+    private void OnUnlock(object sender, RoutedEventArgs args)
+    {
+        if (UnlockButton.FocusState is not FocusState.Unfocused and var state)
+            FocusList(state);
     }
 
     private void OnCompare(object sender, RoutedEventArgs args)
