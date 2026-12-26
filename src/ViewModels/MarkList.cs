@@ -1,3 +1,4 @@
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 
 namespace Syno.SyCo.ViewModels;
@@ -8,9 +9,8 @@ namespace Syno.SyCo.ViewModels;
 /// that shows another folder or other results by the time the list is read is left as it is.
 /// </summary>
 /// <param name="pickFile">Asks where to save (true) or which file to load; null when the person cancels.</param>
-/// <param name="readClipboard">The clipboard's text; null when it holds none.</param>
 internal sealed class MarkList(Commander commander, Func<string, Task> showNotice, Func<bool, Task<string?>> pickFile,
-    Func<Task<string?>> readClipboard)
+    Func<Task<ClipboardTextRead>> readClipboard)
 {
     private bool _isBusy;
 
@@ -77,12 +77,14 @@ internal sealed class MarkList(Commander commander, Func<string, Task> showNotic
         _isBusy = true;
         try
         {
-            if (await readClipboard() is not { } text)
+            var clipboard = await readClipboard();
+            if (clipboard is not ClipboardTextRead.Found found)
             {
-                await showNotice(Strings.Get("mark_list", "clipboard_no_text"));
+                await showNotice(clipboard is ClipboardTextRead.Busy ? Strings.Get("shell", "clipboard_busy")
+                    : Strings.Get("mark_list", "clipboard_no_text"));
                 return;
             }
-            await LoadAsync(() => MarkListFile.Parse(text), read => read switch
+            await LoadAsync(() => MarkListFile.Parse(found.Text), read => read switch
             {
                 MarkListRead.TooLarge => Strings.Format("mark_list", "clipboard_too_large", MarkListFile.MaxLines),
                 _ => Strings.Get("mark_list", "clipboard_no_names"),

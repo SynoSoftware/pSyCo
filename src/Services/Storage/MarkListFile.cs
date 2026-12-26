@@ -73,10 +73,10 @@ internal static class MarkListFile
 
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">Windows refused to write the file.</exception>
-    internal static void Write(string path, IEnumerable<string> lines)
+    internal static void Write(string path, IEnumerable<string> lines) => SavedFile.Replace(path, stream =>
     {
-        using var writer = new StreamWriter(path, append: false, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), leaveOpen: true);
         foreach (var line in lines)
             writer.WriteLine(line);
-    }
+    });
 }

@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -327,13 +328,19 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         });
 
     /// <summary>
-    /// Checks one file against the checksum in <paramref name="clipboardText"/> as one operation of the queue, and
+    /// Checks one file against the checksum in <paramref name="clipboard"/> as one operation of the queue, and
     /// hands its activity to <paramref name="show"/> with the file's name and the checksum. A text without a checksum
     /// starts nothing and says why.
     /// </summary>
-    internal async Task VerifyPastedChecksumAsync(Tab tab, string? clipboardText, Action<ChecksumVerifyActivity, string, string> show)
+    internal async Task VerifyPastedChecksumAsync(Tab tab, ClipboardTextRead clipboard,
+        Action<ChecksumVerifyActivity, string, string> show)
     {
-        var read = PastedChecksum.Read(clipboardText);
+        if (clipboard is ClipboardTextRead.Busy)
+        {
+            await showFailure(Strings.Get("shell", "clipboard_busy"));
+            return;
+        }
+        var read = PastedChecksum.Read((clipboard as ClipboardTextRead.Found)?.Text);
         if (read is PastedChecksum.Refused refused)
         {
             await showFailure(refused.Reason);

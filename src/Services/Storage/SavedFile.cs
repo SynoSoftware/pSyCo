@@ -44,7 +44,12 @@ internal sealed class SavedFile(string path, int maxBytes)
         }
     }
 
-    internal void Write(Action<Stream> write)
+    internal void Write(Action<Stream> write) => Replace(path, write, _isUnread ? MoveAside : null);
+
+    /// <summary>Writes a file whole: until <paramref name="write"/> has succeeded, a file that has the name stays as it is.</summary>
+    /// <param name="write">Leaves the stream open.</param>
+    /// <param name="beforeReplace">Runs when the new content is on the disk and does not have its name yet.</param>
+    internal static void Replace(string path, Action<Stream> write, Action? beforeReplace = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -55,8 +60,7 @@ internal sealed class SavedFile(string path, int maxBytes)
                 write(stream);
                 stream.Flush(flushToDisk: true);
             }
-            if (_isUnread)
-                MoveAside();
+            beforeReplace?.Invoke();
             File.Move(temporaryPath, path, overwrite: true);
         }
         catch

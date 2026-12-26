@@ -49,7 +49,8 @@ internal static class FileClipboard
         return 0;
     }));
 
-    private static async Task<int> RetryWhileBusyAsync(Func<int> attempt)
+    /// <returns>0, or the Windows error of the last attempt, such as <see cref="ErrorClipboardBusy"/>.</returns>
+    internal static async Task<int> RetryWhileBusyAsync(Func<int> attempt)
     {
         var error = 0;
         for (var count = 0; count < Attempts; count++)
@@ -63,7 +64,7 @@ internal static class FileClipboard
         return error;
     }
 
-    private static int WithClipboard(Func<int> work)
+    internal static int WithClipboard(Func<int> work)
     {
         // A clipboard opened without a window cannot take data, so a message-only window owns it
         // for the call. The data stays on the clipboard after the window is destroyed.
@@ -206,17 +207,25 @@ internal static class FileClipboard
         return paths.Count == 0 ? null : new(paths.DrainToImmutable(), ReadsAsMove(), sequence);
     }
 
-    private static bool ReadsAsMove()
+    private static bool ReadsAsMove() => ReadMemory(PreferredDropEffect) is { Length: >= sizeof(int) } effect &&
+        (BitConverter.ToInt32(effect) & DropEffectMove) != 0;
+
+    /// <summary>The clipboard's data in one format that is kept in memory, inside <see cref="WithClipboard"/>. Another
+    /// program wrote it.</summary>
+    /// <returns>Null when the clipboard has no such format.</returns>
+    internal static byte[]? ReadMemory(uint format)
     {
-        var memory = GetClipboardData(PreferredDropEffect);
-        if (memory == 0 || GlobalSize(memory) < sizeof(int))
-            return false;
+        var memory = GetClipboardData(format);
+        var size = memory == 0 ? 0 : GlobalSize(memory);
+        if (size == 0 || size > (nuint)Array.MaxLength)
+            return null;
         var source = GlobalLock(memory);
         if (source == 0)
-            return false;
-        var effect = Marshal.ReadInt32(source);
+            return null;
+        var data = new byte[(int)size];
+        Marshal.Copy(source, data, 0, data.Length);
         GlobalUnlock(memory);
-        return (effect & DropEffectMove) != 0;
+        return data;
     }
 
     private const uint CfHdrop = 15;
@@ -229,7 +238,7 @@ internal static class FileClipboard
     private const int DropEffectMove = 2;
     private const int MaxPath = 260;
     private const nint MessageOnlyParent = -3;
-    private const int ErrorClipboardBusy = 1418;
+    internal const int ErrorClipboardBusy = 1418;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint RegisterClipboardFormatW(string lpszFormat);

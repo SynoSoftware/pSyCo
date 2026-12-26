@@ -69,15 +69,14 @@ internal static class TabSetFile
 
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">Windows refused to write the file.</exception>
-    internal static void Write(string path, TabSet set)
+    internal static void Write(string path, TabSet set) => SavedFile.Replace(path, stream =>
     {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
         writer.WriteStartObject();
         WriteSide(writer, "left", set.Left);
         WriteSide(writer, "right", set.Right);
         writer.WriteEndObject();
-    }
+    });
 
     private static void WriteSide(Utf8JsonWriter writer, string name, SideTabs? side)
     {
