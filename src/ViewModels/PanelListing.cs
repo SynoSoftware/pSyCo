@@ -1,6 +1,7 @@
 using Syno.Index;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services.Desktop;
+using Syno.SyCo.Services.Storage;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -93,8 +94,8 @@ internal sealed class PanelListing(Commander commander, Func<string, Task> showN
             {
                 try
                 {
-                    using var output = new FileStream(file.Path, FileMode.Create, FileAccess.Write, FileShare.None);
-                    Write(output, file.Format, listing.Rows, listing.Columns, fullPaths: true);
+                    SavedFile.Replace(file.Path,
+                        output => Write(output, file.Format, listing.Rows, listing.Columns, fullPaths: true));
                     return null;
                 }
                 catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)

@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Text;
 using Syno.Files;
 using Syno.SyCo;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 
@@ -31,7 +32,7 @@ static class MultiRenameChecks
             async (rows, names) => await session.StartRename(rows, names).Completion,
             async (report, _) => await session.UndoRename(report).Completion,
             new(_ => Task.FromResult(true), _ => Task.FromResult<string?>(typedName), AskReplaceAsync, _ => Task.FromResult(true)),
-            () => Task.FromResult<string?>(null), LoadRulesAsync(), rulesFile.SaveAsync);
+            () => Task.FromResult<ClipboardTextRead>(new ClipboardTextRead.NoText()), LoadRulesAsync(), rulesFile.SaveAsync);
         try
         {
             batch.Open(Draft(folder, "a.txt", "b.txt", "c.txt"));

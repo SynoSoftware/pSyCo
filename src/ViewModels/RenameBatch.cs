@@ -5,6 +5,7 @@ using System.Globalization;
 using Syno.Files;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -159,7 +160,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private readonly Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> _rename;
     private readonly Func<RenameReport, string, Task<RenameReport?>> _undo;
     private readonly RenameQuestions _questions;
-    private readonly Func<Task<string?>> _readClipboard;
+    private readonly Func<Task<ClipboardTextRead>> _readClipboard;
     private readonly Func<RenameRules, Task> _saveRules;
     // Completes once _rules holds what the file held; every change of the rules waits for it.
     private readonly Task _rulesRead;
@@ -201,7 +202,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
     private bool _closed;
 
     internal RenameBatch(Func<ImmutableArray<RenameRow>, ImmutableArray<RenameName>, Task<RenameReport?>> rename,
-        Func<RenameReport, string, Task<RenameReport?>> undo, RenameQuestions questions, Func<Task<string?>> readClipboard,
+        Func<RenameReport, string, Task<RenameReport?>> undo, RenameQuestions questions, Func<Task<ClipboardTextRead>> readClipboard,
         Task<RenameRules> loadingRules, Func<RenameRules, Task> saveRules)
     {
         _rename = rename;
@@ -811,7 +812,7 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 return false;
             }
 
-            var clipboard = rule.UsesClipboard ? await _readClipboard() : null;
+            var clipboard = rule.UsesClipboard ? (await _readClipboard() as ClipboardTextRead.Found)?.Text : null;
             if (version != _version)
                 return false;
             var context = new RenameContext(_opened, _changed, CultureInfo.CurrentCulture)

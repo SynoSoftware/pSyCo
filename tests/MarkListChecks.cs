@@ -3,6 +3,7 @@ using Syno.Files;
 using Syno.SyCo;
 using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 using Syno.SyCo.Services.Storage;
 using Syno.SyCo.ViewModels;
 
@@ -107,7 +108,7 @@ static class MarkListChecks
         async Task CheckListsAsync(CancellationToken token)
         {
             var path = Path.Join(lists.FullName, "list.txt");
-            string? clipboard = null;
+            ClipboardTextRead clipboard = new ClipboardTextRead.NoText();
             string? notice = null;
             var list = new MarkList(commander, message =>
             {
@@ -141,6 +142,18 @@ static class MarkListChecks
             await list.SaveAsync().WaitAsync(token);
             Check(MarkListFile.Read(path) is MarkListRead.Loaded saved && string.Join('|', saved.Lines) == "README|img_10.jpg",
                 "Save selection to file did not write the marked names one to a line.");
+            var failed = false;
+            try
+            {
+                MarkListFile.Write(path, Enumerable.Range(0, 2).Select(static index => index == 0 ? "lost" : throw new IOException()));
+            }
+            catch (IOException)
+            {
+                failed = true;
+            }
+            Check(failed && MarkListFile.Read(path) is MarkListRead.Loaded { Lines: ["README", "img_10.jpg"] } &&
+                  Directory.GetFiles(lists.FullName) is [var only] && only == path,
+                "A failed save of a list emptied the list that was there, or left its temporary file.");
 
             File.WriteAllBytes(path, new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0x03, 0x0A });
             await LoadAsync();
@@ -157,7 +170,11 @@ static class MarkListChecks
             notice = null;
             await list.LoadClipboardAsync().WaitAsync(token);
             Check(requested is null && notice is not null, "A clipboard without text changed the marks or gave no reason.");
-            clipboard = "README";
+            var noText = notice;
+            clipboard = new ClipboardTextRead.Busy();
+            await list.LoadClipboardAsync().WaitAsync(token);
+            Check(requested is null && notice != noText, "A busy clipboard was reported as a clipboard without text.");
+            clipboard = new ClipboardTextRead.Found("README");
             await list.LoadClipboardAsync().WaitAsync(token);
             Check(Marked("README") && tab.Message is null, "Load selection from clipboard did not mark the copied name.");
         }
