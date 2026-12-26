@@ -86,6 +86,9 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
         return (opened as EditParentOpen.Failed)?.Outcome;
     }
 
+    // The run made or accepted each output by its own rule, so an hour apart needs no look at the volumes here.
+    private static readonly FileMatch Match = new() { AllowsHourApart = true };
+
     /// <param name="link">Where a link leads: read from the source, and required of the destination.</param>
     private static EntryEditOutcome? Check(EntryHandle root, TransferRoot binding, MirrorEntry expected, bool source,
         bool ignoresDate, ref LinkTarget? link, CancellationToken token)
@@ -123,7 +126,8 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                         link = actual.Link;
                     if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
                         actual.Link != link || tag.IsDirectory != expected.Tag.IsDirectory ||
-                        actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified)
+                        actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified &&
+                        (source || !Match.IsSameTime(expected.Modified, actual.Modified)))
                         return Changed();
                     if (!source)
                         return null;

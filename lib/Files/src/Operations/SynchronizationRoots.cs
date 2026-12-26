@@ -25,6 +25,9 @@ internal sealed class SynchronizationRoots : IDisposable
     /// <summary>The devices both roots occupy, for the transfer lane's admission.</summary>
     internal IEnumerable<DeviceId> Devices { get; }
 
+    /// <summary>One root keeps local time and the other does not.</summary>
+    internal bool AreHourApart { get; private init; }
+
     /// <summary>Opens both roots, refusing the same folder, a folder inside the other, and a root whose volume is unknown.</summary>
     /// <returns>Null when <paramref name="roots"/> holds both roots.</returns>
     internal static EntryEditOutcome? Open(string source, string destination, out SynchronizationRoots? roots)
@@ -42,21 +45,24 @@ internal sealed class SynchronizationRoots : IDisposable
         }
         var to = ((EditParentOpen.Opened)right).Parent;
 
-        var refusal = Check(from, to, out var fromId, out var toId, out var devices);
+        var refusal = Check(from, to, out var fromId, out var toId, out var volumes);
         if (refusal is not null)
         {
             from.Handle.Dispose();
             to.Handle.Dispose();
             return refusal;
         }
-        roots = new SynchronizationRoots(from, fromId, to, toId, devices!);
+        roots = new SynchronizationRoots(from, fromId, to, toId, volumes.From!.Devices.Concat(volumes.To!.Devices))
+        {
+            AreHourApart = volumes.From.KeepsLocalTime != volumes.To.KeepsLocalTime
+        };
         return null;
     }
 
     private static EntryEditOutcome? Check(EditParent from, EditParent to, out EntryIdentity fromId, out EntryIdentity toId,
-        out IEnumerable<DeviceId>? devices)
+        out (OperationVolume? From, OperationVolume? To) volumes)
     {
-        devices = null;
+        volumes = default;
         toId = default;
         var error = from.Handle.ReadIdentity(out fromId);
         if (error != 0)
@@ -75,7 +81,7 @@ internal sealed class SynchronizationRoots : IDisposable
         var toVolume = fromId.Volume == toId.Volume ? fromVolume : OperationVolume.Read(to.Handle);
         if (toVolume is null)
             return new EntryEditOutcome.UnresolvedPath(to.Path);
-        devices = fromVolume.Devices.Concat(toVolume.Devices);
+        volumes = (fromVolume, toVolume);
         return null;
     }
 

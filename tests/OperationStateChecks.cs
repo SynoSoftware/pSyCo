@@ -26,8 +26,6 @@ static class OperationStateChecks
             (Turn(TurnMode.SetAside), true, false, 0, OperationState.Question, "SetAside"),
             (Turn(TurnMode.SetAside, stalled: true), true, false, 0, OperationState.Waiting, "SetAside, stalled"),
             (Turn(TurnMode.Stopping), true, true, 0, OperationState.Stopping, "Stopping"),
-            (Turn(TurnMode.WaitingForCleanup), true, true, 0, OperationState.Stopping, "WaitingForCleanup"),
-            (Turn(TurnMode.Cleaning), true, true, 0, OperationState.Stopping, "Cleaning"),
             (Turn(TurnMode.Ended), true, true, 0, OperationState.Running, "Ended, before the report"),
             (Turn(TurnMode.WaitingForTransfer), true, false, 0, OperationState.Waiting, "WaitingForTransfer"),
             (Turn(TurnMode.WaitingForTransfer), false, false, 0, OperationState.Waiting, "WaitingForTransfer, Stop requested"),

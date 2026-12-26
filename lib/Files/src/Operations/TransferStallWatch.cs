@@ -53,6 +53,17 @@ internal sealed class TransferStallWatch : IDisposable
         return new Scope(this);
     }
 
+    /// <summary>Watches again after a pause in the middle of a file.</summary>
+    internal void Resume()
+    {
+        lock (_gate)
+        {
+            MarkProgress();
+            if (_locations is not null && !_armed)
+                Arm(Inactivity);
+        }
+    }
+
     private void MarkProgress() => Volatile.Write(ref _lastProgress, _clock.GetTimestamp());
 
     private void Check()
@@ -132,6 +143,13 @@ internal sealed class TransferStallWatch : IDisposable
         /// <summary>Clears the current file if it is this one. The walk settles its bytes later, in walk order.</summary>
         internal void End() => _watch._progress?.Update(this, static (progress, file) =>
             ReferenceEquals(progress.CurrentCopy, file) ? progress with { CurrentCopy = null, CurrentFile = null } : progress);
+
+        /// <summary>Takes back the bytes that were ready, because another attempt does the file from its start.</summary>
+        internal void Withdraw() => _watch._progress?.Update(this, static (progress, file) =>
+        {
+            var left = progress with { BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, file.Progress.BytesReady) };
+            return ReferenceEquals(progress.CurrentCopy, file) ? left with { CurrentCopy = null, CurrentFile = null } : left;
+        });
 
         private void Report(CopyBytes bytes)
         {

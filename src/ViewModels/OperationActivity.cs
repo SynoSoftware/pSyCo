@@ -124,11 +124,14 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         ? OperationText.TimeLeft((double)(amount.Total - amount.Done) / speed.PerSecond) : null;
     /// <summary>The operation waits for an interrupted transfer, until the person continues or dismisses that one.</summary>
     internal bool WaitsForInterrupted => Turn is { Mode: TurnMode.WaitingForTransfer, BlockingRecovery: not null };
+    /// <summary>The drive or share that went away and that the operation waits for; null when it waits for none.</summary>
+    internal virtual string? Unreachable => null;
     /// <summary>What a waiting operation waits for, in the words of the status line.</summary>
     internal string WaitingText => Turn switch
     {
         _ when WaitsForInterrupted => Strings.Get("operations", "waiting_for_interrupted_transfer"),
         { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
+        _ when Unreachable is { } location => Strings.Format("operations", "not_answering", location),
         _ => Strings.Get("operations", "waiting_for_folder_access")
     };
     /// <summary>
@@ -303,7 +306,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
             IsAdvancing = advancing;
             OnAdvancingChanged();
         }
-        var state = HasEnded ? _endedState : ReadState(Turn, CanAct, HasProgress, QuestionCount);
+        var state = HasEnded ? _endedState : ReadState(Turn, CanAct, HasProgress, QuestionCount, Unreachable is not null);
         var stateChanged = state != State;
         State = state;
         var previous = _message;
@@ -319,12 +322,16 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     /// <summary>The status of an operation that has not ended. This is the one order of precedence.</summary>
     /// <param name="canAct">False after Stop, until the operation ends.</param>
-    internal static OperationState ReadState(OperationTurn? turn, bool canAct, bool hasProgress, int questionCount)
+    /// <param name="isUnreachable">A drive or share went away, and the operation has no turn until it is back.</param>
+    internal static OperationState ReadState(OperationTurn? turn, bool canAct, bool hasProgress, int questionCount,
+        bool isUnreachable = false)
     {
         if (turn is { Mode: TurnMode.WaitingForTransfer })
             return OperationState.Waiting;
-        if (!canAct || turn is { Mode: TurnMode.Stopping or TurnMode.WaitingForCleanup or TurnMode.Cleaning })
+        if (!canAct || turn is { Mode: TurnMode.Stopping })
             return OperationState.Stopping;
+        if (isUnreachable)
+            return OperationState.Waiting;
         if (turn is { IsPaused: true })
             return OperationState.Paused;
         if (questionCount != 0)
@@ -713,6 +720,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal TransferProgress Progress { get; private set; }
     internal TransferReport? Report { get; private set; }
     internal TransferFileProgress? CurrentFile => HasEnded ? null : Progress.CurrentFile;
+    internal override string? Unreachable => HasEnded ? null : Progress.Unreachable;
     protected override OperationAmount? Amount => ReadAmount(Progress);
     internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;

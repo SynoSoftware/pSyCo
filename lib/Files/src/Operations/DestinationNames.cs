@@ -81,6 +81,9 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     /// <summary>Decides for a Sync which existing files are current; null keeps the plain size and date rule.</summary>
     internal SyncFolder? Sync { get; init; }
 
+    /// <summary>Which existing file is a copy of the source already.</summary>
+    internal FileMatch Match { get; init; }
+
     /// <summary>Whether the run replaces files that an earlier try left, which it knows only by their identity.</summary>
     internal bool ReplacesLeftovers { get; init; }
     internal bool CanReplace => ReplacesLeftovers || policy is ExistingFiles.UpdateChanged or ExistingFiles.UpdateNewer or ExistingFiles.Ask;
@@ -184,7 +187,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                     if (policy == ExistingFiles.Skip)
                         return Skip;
                     // A Sync with a plan decides by its own saved rule, also when it continues.
-                    if (continues && Sync is null && MetadataMatches(source, existing))
+                    if (continues && Sync is null && Match.MetadataMatches(source, existing))
                     {
                         if (ReservesNames)
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
@@ -233,7 +236,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 _ => new Placement.Compare(existing)
             };
         // A metadata match can complete a Copy. A Move still keeps its source.
-        if (MetadataMatches(source, existing))
+        if (Match.MetadataMatches(source, existing))
             return Current;
         if (policy == ExistingFiles.UpdateNewer &&
             (source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified))
@@ -317,7 +320,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                             return new Placement.Replace(observed) { IsLeftover = true };
                     }
                 }
-                if (verifyExisting && MetadataMatches(source, observed))
+                if (verifyExisting && Match.MetadataMatches(source, observed))
                 {
                     lock (_gate)
                     {

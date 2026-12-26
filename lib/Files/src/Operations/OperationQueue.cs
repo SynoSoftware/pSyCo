@@ -6,7 +6,7 @@ public enum OperationLane { Transfers, Deletes }
 
 public enum TurnMode
 {
-    Waiting, Running, Yielding, Yielded, SetAside, Stopping, WaitingForCleanup, Cleaning, Ended, WaitingForTransfer
+    Waiting, Running, Yielding, Yielded, SetAside, Stopping, Ended, WaitingForTransfer
 }
 
 internal static class TurnModes
@@ -96,7 +96,7 @@ internal sealed class OperationQueue
             while (!result.IsCompleted)
             {
                 if (Observe(id) is not { } turn ||
-                    turn.Status.Mode is TurnMode.Stopping or TurnMode.Cleaning or TurnMode.Ended)
+                    turn.Status.Mode is TurnMode.Stopping or TurnMode.Ended)
                 {
                     await stop.CancelAsync().ConfigureAwait(false);
                     break;
@@ -145,13 +145,45 @@ internal sealed class OperationQueue
                     case TurnMode.Yielding when turn.Workers == 0:
                         Yield(turn);
                         continue;
-                    case TurnMode.Stopping or TurnMode.Cleaning or TurnMode.Ended:
+                    case TurnMode.Stopping or TurnMode.Ended:
                         return false;
                 }
                 changed = ChangeTask();
             }
 
             await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Lets a worker in the middle of a file give the disks away while its turn yields, and waits until the turn
+    /// runs again or stops. The worker stays inside its work.</summary>
+    internal async ValueTask RestAsync(OperationId id)
+    {
+        lock (_gate)
+        {
+            if (_turns[id].Mode != TurnMode.Yielding)
+                return;
+            LeaveWork(id);
+        }
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                var turn = _turns[id];
+                if (turn.Mode is TurnMode.Running or TurnMode.Stopping)
+                {
+                    turn.Workers++;
+                    return;
+                }
+                if (turn.Mode == TurnMode.Yielding && turn.Workers == 0)
+                {
+                    Yield(turn);
+                    continue;
+                }
+                changed = ChangeTask();
+            }
+            await changed.ConfigureAwait(false);
         }
     }
 
@@ -401,18 +433,12 @@ internal sealed class OperationQueue
                 case (WorkerUpdate.Quiet, TurnMode.Yielding):
                     Yield(turn);
                     return true;
-                case (WorkerUpdate.Quiet, TurnMode.Stopping):
-                    turn.SetMode(TurnMode.Cleaning);
-                    break;
                 case (WorkerUpdate.Finished, _):
                     Retire(turn);
                     return true;
                 default:
                     return false;
             }
-
-            Commit(turn.Lane);
-            return true;
         }
     }
 
@@ -425,8 +451,9 @@ internal sealed class OperationQueue
         turn.ReturnAfter = null;
         turn.SetMode(turn.Mode switch
         {
-            TurnMode.Running or TurnMode.Yielding or TurnMode.SetAside or TurnMode.WaitingForTransfer => TurnMode.Stopping,
-            TurnMode.Yielded => TurnMode.WaitingForCleanup,
+            // A turn that gave its disks away ends without them: what is left to clean up is a file or two.
+            TurnMode.Running or TurnMode.Yielding or TurnMode.Yielded or TurnMode.SetAside or TurnMode.WaitingForTransfer =>
+                TurnMode.Stopping,
             _ => TurnMode.Ended
         });
         return true;
@@ -465,7 +492,7 @@ internal sealed class OperationQueue
             {
                 turn.Priority = false;
                 turn.ReturnAfter = null;
-                turn.SetMode(turn.Mode == TurnMode.WaitingForCleanup ? TurnMode.Cleaning : TurnMode.Running);
+                turn.SetMode(TurnMode.Running);
                 Count(turn);
             }
             else if (allowYield && turn.Priority)
@@ -547,7 +574,7 @@ internal sealed class OperationQueue
         internal bool IsAwaitingAnswer => Mode == TurnMode.SetAside && StalledTransfer is null;
         internal bool CanStart => !IsPaused && (ReturnAfter is null or { Mode: TurnMode.Ended or TurnMode.WaitingForTransfer }
             or { IsPaused: true }) &&
-            (Mode is TurnMode.Waiting or TurnMode.Yielded or TurnMode.WaitingForCleanup);
+            Mode is TurnMode.Waiting or TurnMode.Yielded;
         internal TurnGrant? Grant { get; private set; }
         private TransferLocations? StalledTransfer { get; set; }
         private TransferBlocker? Blocker { get; set; }
@@ -571,7 +598,7 @@ internal sealed class OperationQueue
             Mode = mode;
             Grant = mode switch
             {
-                TurnMode.Running or TurnMode.Cleaning => new TurnGrant(Id, ++_generation),
+                TurnMode.Running => new TurnGrant(Id, ++_generation),
                 TurnMode.Yielding or TurnMode.Stopping => Grant,
                 _ => null
             };

@@ -1034,6 +1034,7 @@ internal sealed class OperationRecovery(string directory)
         private readonly List<SavedName> _names = [];
         private FileStream? _claim = claim;
         private EntryEditOutcome? _failure;
+        private bool _goesOn;
         private Action<bool>? _publish;
 
         internal bool WriteFailed => _failure is not null;
@@ -1435,6 +1436,12 @@ internal sealed class OperationRecovery(string directory)
 
         internal TransferReport Finish(TransferReport report)
         {
+            // The transfer goes on under this record, so a Delete that waits for it waits on.
+            if (report.Lost is not null)
+            {
+                _goesOn = IsWritten;
+                return report with { RecoveryId = IsWritten ? id : null };
+            }
             if (saved is Saved.Transfer transfer)
                 completion?.TrySetResult(new(transfer.Source.Identity, transfer.Destination.Identity, transfer.DescribeSource(), report));
             if (!report.CanRetireRecovery || report.Mirror is { Failure: not null } or { Refusals.IsEmpty: false })
@@ -1488,14 +1495,15 @@ internal sealed class OperationRecovery(string directory)
 
         public void Dispose()
         {
-            completion?.TrySetResult(null);
+            if (!_goesOn)
+                completion?.TrySetResult(null);
             try
             {
                 _claim?.Dispose();
             }
             finally
             {
-                if (_startedHere && completion is not null)
+                if (_startedHere && !_goesOn && completion is not null)
                     owner._transfers.TryRemove(new KeyValuePair<Guid, TaskCompletionSource<CompletedTransfer?>>(id, completion));
             }
         }

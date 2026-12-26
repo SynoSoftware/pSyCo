@@ -16,10 +16,11 @@ internal static class QueueChecks
         await CheckDeleteWaitingForTransferAsync();
         await CheckStalledTransferAsync();
         await CheckStalledCopyWorkersAsync();
+        await CheckRestAsync();
         CheckVolumeDevices();
         if (OperatingSystem.IsWindows())
             CheckLocalVolume();
-        Console.WriteLine("PASS: separate device lanes, atomic grants, priority yields, pause, Stop, and cleanup admission.");
+        Console.WriteLine("PASS: separate device lanes, atomic grants, priority yields, pause between and inside files, and Stop.");
     }
 
     private static async Task CheckStalledTransferAsync()
@@ -360,13 +361,11 @@ internal static class QueueChecks
             "A manual pause did not survive, or a retired grant could still update a turn.");
 
         var other = queue.Enqueue(OperationLane.Transfers, [A]);
-        Check(queue.Stop(first) && State(queue, first).Mode == TurnMode.WaitingForCleanup &&
+        Check(queue.Stop(first) && State(queue, first) is { Mode: TurnMode.Stopping, Grant: null } &&
               State(queue, other).Mode == TurnMode.Running,
-            "Stop let a yielded worker clean up without its device.");
+            "Stop of a yielded turn waited for its device or took it from another turn.");
+        queue.CompleteWork(first);
         Finish(queue, other);
-        Check(State(queue, first).Mode == TurnMode.Cleaning && Grant(queue, first) != firstGrant,
-            "The stopped worker did not receive a fresh grant for cleanup.");
-        Finish(queue, first);
     }
 
     private static void CheckLimits()
@@ -401,6 +400,37 @@ internal static class QueueChecks
             "Nested queue moves resumed in the wrong order.");
         Finish(queue, second);
         Check(State(queue, first).Mode == TurnMode.Running, "The first yielded turn did not return.");
+    }
+
+    // A worker compares a large file by itself, so it gives the disk away between two blocks and goes on where it was.
+    private static async Task CheckRestAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var queue = new OperationQueue();
+        var comparing = queue.Enqueue(OperationLane.Transfers, [A]);
+        var next = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(await queue.EnterWorkAsync(comparing, deadline.Token) && queue.RestAsync(comparing).IsCompletedSuccessfully &&
+              State(queue, comparing).Mode == TurnMode.Running, "A worker rested although nothing asked its turn to yield.");
+
+        Check(queue.SetPaused(comparing, true), "A running turn could not be paused.");
+        var resting = queue.RestAsync(comparing).AsTask();
+        Check(!resting.IsCompleted && State(queue, comparing).Mode == TurnMode.Yielded && State(queue, next).Mode == TurnMode.Running,
+            "A pause in the middle of a file did not give the disk to the next turn.");
+        Finish(queue, next);
+        Check(!resting.IsCompleted && queue.SetPaused(comparing, false), "A paused worker went on by itself.");
+        await resting.WaitAsync(deadline.Token);
+        Check(State(queue, comparing).Mode == TurnMode.Running, "Resume did not give the worker its disk back.");
+
+        Check(queue.SetPaused(comparing, true), "The turn could not be paused again.");
+        resting = queue.RestAsync(comparing).AsTask();
+        var other = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(queue.Stop(comparing), "A paused turn could not stop.");
+        await resting.WaitAsync(deadline.Token);
+        Check(State(queue, comparing) is { Mode: TurnMode.Stopping, Grant: null } && State(queue, other).Mode == TurnMode.Running,
+            "Stop of a paused comparison took the disk again.");
+        queue.LeaveWork(comparing);
+        queue.CompleteWork(comparing);
+        Finish(queue, other);
     }
 
     private static TurnStatus State(OperationQueue queue, OperationId id) => queue.Snapshot().Turns.Single(turn => turn.Turn == id);

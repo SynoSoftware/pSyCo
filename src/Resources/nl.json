@@ -710,6 +710,7 @@
     "paused": "{0} gepauzeerd",
     "queued": "{0} in wachtrij",
     "waiting_for_folder_access": "Wachten op toegang tot map",
+    "not_answering": "{0} reageert niet",
     "waiting_for_answer": "Wachten op je antwoord",
     "could_not_finish": "{0} kon niet worden voltooid",
     "stopped": "{0} gestopt",

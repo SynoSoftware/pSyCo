@@ -32,6 +32,20 @@ internal static class TreeComparisonChecks
 
     private static async Task CheckFileMatchAsync()
     {
+        // exFAT keeps 10 ms, HFS+ a second and FAT two seconds, and a copy can round the time up or down.
+        var exact = new DateTimeOffset(2025, 3, 1, 12, 0, 3, TimeSpan.Zero).AddTicks(1234567);
+        var second = new DateTimeOffset(2025, 3, 1, 12, 0, 3, TimeSpan.Zero);
+        FileMatch strict = default;
+        var local = new FileMatch() { AllowsHourApart = true };
+        Check(strict.IsSameTime(exact, second.AddMilliseconds(120)) && strict.IsSameTime(exact, second.AddMilliseconds(130)) &&
+              strict.IsSameTime(exact, second) && strict.IsSameTime(exact, second.AddSeconds(1)) && strict.IsSameTime(exact, second.AddSeconds(-1)),
+            "A time that a drive rounded counted as another time.");
+        Check(!strict.IsSameTime(exact, second.AddMilliseconds(123)) && !strict.IsSameTime(exact, second.AddSeconds(2)) &&
+              !strict.IsSameTime(exact, null) && !strict.IsSameTime(exact, second.AddHours(1)),
+            "Another time counted as a rounded one.");
+        Check(local.IsSameTime(exact, second.AddHours(1)) && local.IsSameTime(exact, exact.AddHours(-1)) && !local.IsSameTime(exact, second.AddHours(2)),
+            "A drive that keeps local time was not allowed one hour, or was allowed two.");
+
         var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonMatch-");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try

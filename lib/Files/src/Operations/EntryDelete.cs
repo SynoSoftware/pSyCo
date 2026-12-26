@@ -156,7 +156,8 @@ internal sealed class EntryDelete
 
     private readonly record struct Removal(EntryAccess Access, bool PreserveAttributes = false);
 
-    private struct Retry(CancellationToken token, bool retryNotEmpty = true)
+    /// <summary>Waits a moment for a program that holds an entry, such as a scanner.</summary>
+    internal struct Retry(CancellationToken token, bool retryNotEmpty = true)
     {
         private const int LimitMilliseconds = 200;
         private long? _started;

@@ -25,8 +25,9 @@ internal readonly record struct EntryIdentity(ulong Volume, ulong Low, ulong Hig
 
 internal enum VolumePath : uint { Dos = 0, Guid = 1, Nt = 2 }
 /// <param name="Unbuffered">Reads past the Windows file cache. Buffers, offsets and lengths must then be sector-aligned.</param>
+/// <param name="WriteThrough">A rename through the handle is on the disk when it returns.</param>
 internal readonly record struct EntryOpenOptions(bool Follow = false, FileShare? Share = null, bool IgnoreCase = false,
-    bool Unbuffered = false);
+    bool Unbuffered = false, bool WriteThrough = false);
 internal readonly record struct DirectoryViewAccess(EntryAccess Rights, bool IgnoreCase = false);
 
 internal abstract record EntryOpen
@@ -144,6 +145,8 @@ internal sealed partial class EntryHandle : IDisposable
                     options |= SynchronousIo;
                 if (open.Unbuffered)
                     options |= NoIntermediateBuffering;
+                if (open.WriteThrough)
+                    options |= WriteThrough;
                 var share = (uint)(open.Share ?? ShareAll);
                 var status = create
                     ? NtCreateFile(&child, (uint)access, &attributes, &io, null, (uint)(created & settable | FileAttributes.Normal),
@@ -234,6 +237,10 @@ internal sealed partial class EntryHandle : IDisposable
     internal bool HasSingleLink() =>
         Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;
 
+    /// <summary>The space that the volume gets back when this name of the file is deleted; 0 when the query fails.</summary>
+    internal ulong ReadFreedBytes() => Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 &&
+        info is { NumberOfLinks: 1, AllocationSize: > 0 } ? (ulong)info.AllocationSize : 0;
+
     /// <summary>The volume's logical sector size, which an unbuffered read's offsets and lengths must be multiples of.</summary>
     internal int ReadSectorSize(out uint bytes)
     {
@@ -266,14 +273,15 @@ internal sealed partial class EntryHandle : IDisposable
     }
 
     /// <summary>Whether a file of this size can exist on the volume: FAT and FAT32 keep a size in 32 bits.</summary>
-    internal unsafe bool CanHoldFile(ulong size)
+    internal bool CanHoldFile(ulong size) => size <= uint.MaxValue || !IsOnFat();
+
+    /// <summary>Whether the volume is FAT or FAT32; false for another one, and when Windows does not say.</summary>
+    internal unsafe bool IsOnFat()
     {
-        if (size <= uint.MaxValue)
-            return true;
         const int nameLength = 32;
         var name = stackalloc char[nameLength];
-        return GetVolumeInformationByHandleW(_handle, null, 0, null, null, null, name, nameLength) == 0 ||
-            new string(name).ToUpperInvariant() is not ("FAT" or "FAT32");
+        return GetVolumeInformationByHandleW(_handle, null, 0, null, null, null, name, nameLength) != 0 &&
+            new string(name).ToUpperInvariant() is "FAT" or "FAT32";
     }
 
     internal static int ReadBorrowedIdentity(nint handle, out EntryIdentity identity)
@@ -570,17 +578,20 @@ internal sealed partial class EntryHandle : IDisposable
 
     /// <param name="replace">Replace a file that has the name. A folder or a read-only file is never replaced.</param>
     /// <param name="replaceOpenFile">Also replace a file that another handle holds open, where the volume allows it.</param>
-    internal int Rename(EntryHandle parent, string name, bool replace = false, bool replaceOpenFile = false)
+    /// <param name="replaceReadOnly">With <paramref name="replaceOpenFile"/>: also replace a read-only file, where the volume
+    /// allows it.</param>
+    internal int Rename(EntryHandle parent, string name, bool replace = false, bool replaceOpenFile = false, bool replaceReadOnly = false)
     {
         const int fileRenameInformation = 10;
         const int fileRenameInformationEx = 65;
         const uint replaceIfExists = 0x1;
         const uint posixSemantics = 0x2;
+        const uint ignoreReadOnly = 0x40;
         if (!replaceOpenFile)
             return Rename(parent, name, fileRenameInformation, replace ? replaceIfExists : 0);
-        var error = Rename(parent, name, fileRenameInformationEx, replaceIfExists | posixSemantics);
+        var error = Rename(parent, name, fileRenameInformationEx, replaceIfExists | posixSemantics | (replaceReadOnly ? ignoreReadOnly : 0));
         // A volume without the extended rename, such as FAT, refuses its class.
-        return error is InvalidParameter or NotSupported ? Rename(parent, name, fileRenameInformation, replaceIfExists) : error;
+        return error is InvalidFunction or InvalidParameter or NotSupported ? Rename(parent, name, fileRenameInformation, replaceIfExists) : error;
     }
 
     private unsafe int Rename(EntryHandle parent, string name, int informationClass, uint flags)
