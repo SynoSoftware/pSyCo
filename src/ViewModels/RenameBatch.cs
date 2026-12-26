@@ -55,67 +55,44 @@ internal sealed class RenamePlan
         }
     }
 
-    /// <summary>The rows the rule reads: each entry as it is on disk, with the name that earlier steps gave it.</summary>
-    internal static ImmutableArray<RenameRow> Sources(ImmutableArray<RenameItem> items, ImmutableDictionary<RenameItem, string> steps) =>
-        ImmutableArray.CreateRange(items, item => steps.TryGetValue(item, out var step) ? item.Row with { Step = step } : item.Row);
+    /// <summary>The rows the rule reads: each entry as it is on disk, with the name that earlier steps gave it and the name
+    /// that the person typed. An entry whose typed name is not valid keeps its name, so no other row can take it.</summary>
+    internal static ImmutableArray<RenameRow> Sources(ImmutableArray<RenameItem> items, ImmutableDictionary<RenameItem, string> steps,
+        ImmutableDictionary<RenameItem, string> edits) =>
+        ImmutableArray.CreateRange(items, item => item.Row with
+        {
+            Step = steps.GetValueOrDefault(item),
+            Typed = edits.TryGetValue(item, out var typed) ? RenameBatch.ReadEdit(typed) ?? item.OldName : null
+        });
 
     /// <summary>
-    /// Joins the engine's preview with the earlier steps and the names the person typed. A row the rule cannot name
-    /// keeps the name of the step before. A typed name passes the checks of a typed name; one that another entry takes
-    /// is numbered by the engine at Rename, which the row says.
+    /// Joins the engine's preview of <see cref="Sources"/> with the earlier steps and the names the person typed. A row
+    /// the rule cannot name keeps the name of the step before.
     /// </summary>
     internal static RenamePlan Build(ImmutableArray<RenameItem> items, ImmutableArray<RenameName> names,
-        ImmutableDictionary<RenameItem, string> steps, ImmutableDictionary<RenameItem, string> edits, RenameNameLookup known,
-        CancellationToken token)
+        ImmutableDictionary<RenameItem, string> steps, ImmutableDictionary<RenameItem, string> edits, CancellationToken token)
     {
         var finals = names.ToBuilder();
-        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var vacated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Dictionary<int, RenameNameError>? kept = null;
-        for (var index = 0; index < items.Length; index++)
-        {
-            var item = items[index];
-            if (finals[index] is RenameName.Invalid { Error: var error } && steps.TryGetValue(item, out var step))
-            {
-                (kept ??= [])[index] = error;
-                finals[index] = Named(item, step);
-            }
-            if (edits.TryGetValue(item, out var typed))
-                finals[index] = RenameBatch.ReadEdit(typed) is { } relative
-                    ? relative == item.OldName ? new RenameName.Unchanged() : (RenameName)new RenameName.Changed(relative)
-                    : new RenameName.Invalid(RenameNameError.InvalidPath);
-            if (finals[index] is RenameName.Changed or RenameName.Numbered)
-                vacated.Add(Path.Join(item.Row.Parent, item.OldName));
-            if (!edits.ContainsKey(item) && TargetOf(finals[index]) is { } target)
-                targets.Add(Path.Join(item.Row.Parent, target));
-        }
-
         var views = ImmutableArray.CreateBuilder<RenameView>(items.Length);
         for (var index = 0; index < items.Length; index++)
         {
             token.ThrowIfCancellationRequested();
             var item = items[index];
-            var name = finals[index];
-            if (edits.ContainsKey(item) && name is RenameName.Changed { RelativePath: var relative })
+            var isTyped = edits.TryGetValue(item, out var typed);
+            RenameNameError? kept = null;
+            if (isTyped && RenameBatch.ReadEdit(typed!) is null)
+                finals[index] = new RenameName.Invalid(RenameNameError.InvalidPath);
+            else if (finals[index] is RenameName.Invalid { Error: var error } && steps.TryGetValue(item, out var step))
             {
-                var path = Path.Join(item.Row.Parent, relative);
-                var inUse = !targets.Add(path) ||
-                    known(Path.GetDirectoryName(path)!, Path.GetFileName(path)) && !vacated.Contains(path);
-                views.Add(inUse
-                    ? new(relative, RenameItemState.Numbered, new RenameNote.TypedInUse())
-                    : new(relative, RenameItemState.Changed, new RenameNote.Typed()));
-                continue;
+                kept = error;
+                finals[index] = Named(item, step);
             }
-            if (kept is not null && kept.TryGetValue(index, out var error) && name is RenameName.Changed { RelativePath: var earlier })
+            views.Add(finals[index] switch
             {
-                views.Add(new(earlier, RenameItemState.Changed, new RenameNote.KeptStep(error)));
-                continue;
-            }
-            views.Add(name switch
-            {
-                RenameName.Changed changed => new(changed.RelativePath, RenameItemState.Changed, new RenameNote.None()),
+                RenameName.Changed changed => new(changed.RelativePath, RenameItemState.Changed,
+                    kept is { } reason ? new RenameNote.KeptStep(reason) : isTyped ? new RenameNote.Typed() : new RenameNote.None()),
                 RenameName.Numbered numbered => new(numbered.RelativePath, RenameItemState.Numbered,
-                    new RenameNote.Numbered(numbered.RequestedPath)),
+                    isTyped ? new RenameNote.TypedInUse() : new RenameNote.Numbered(numbered.RequestedPath)),
                 RenameName.Invalid invalid => new(item.OldName, RenameItemState.Invalid, new RenameNote.Invalid(invalid.Error)),
                 _ => new(item.OldName, RenameItemState.Unchanged, new RenameNote.Unchanged()),
             });
@@ -125,13 +102,6 @@ internal sealed class RenamePlan
 
     private static RenameName Named(RenameItem item, string relative) =>
         relative == item.OldName ? new RenameName.Unchanged() : new RenameName.Changed(relative);
-
-    private static string? TargetOf(RenameName name) => name switch
-    {
-        RenameName.Changed changed => changed.RelativePath,
-        RenameName.Numbered numbered => numbered.RelativePath,
-        _ => null
-    };
 }
 
 /// <summary>What Multi-Rename asks the person.</summary>
@@ -820,9 +790,9 @@ public sealed class RenameBatch : INotifyPropertyChanged
                 Clipboard = clipboard,
                 Variables = _variables,
             };
-            var sources = await Task.Run(() => RenamePlan.Sources(items, steps), token);
+            var sources = await Task.Run(() => RenamePlan.Sources(items, steps, edits), token);
             var names = await rule.PreviewAsync(sources, context, known, token);
-            var plan = await Task.Run(() => RenamePlan.Build(items, names, steps, edits, known, token), token);
+            var plan = await Task.Run(() => RenamePlan.Build(items, names, steps, edits, token), token);
             if (version != _version)
                 return false;
             Show(plan, version);

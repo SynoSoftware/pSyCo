@@ -14,6 +14,12 @@ public readonly record struct RenameRow(string Parent, FolderEntry Entry)
     /// front. The folder and path placeholders still read the entry on disk. A row that the rule cannot name keeps it.
     /// </summary>
     public string? Step { get; init; }
+
+    /// <summary>
+    /// The name that the person typed for the entry, as a valid path below <see cref="Parent"/>; null for the rule's
+    /// name. It is numbered like a rule's name when an earlier row or another entry has it.
+    /// </summary>
+    public string? Typed { get; init; }
 }
 
 public sealed record RenameCounter(long Start = 1, long Step = 1, int? Digits = 1);
@@ -142,7 +148,8 @@ public sealed partial class RenameRule
                     results.Add(new RenameName.Invalid(RenameNameError.InvalidPath));
                     continue;
                 }
-                var name = Name(new(row, new(index, rows.Length, _counter), captured), directory.Path, cancellationToken);
+                var name = row.Typed is { } typed ? Named(row, typed)
+                    : Name(new(row, new(index, rows.Length, _counter), captured), directory.Path, cancellationToken);
                 results.Add(name);
                 if (name is RenameName.Invalid && row.Step is { } step)
                 {
@@ -180,8 +187,11 @@ public sealed partial class RenameRule
         var path = Normalize(directory, string.Concat(input.StepFolders, ((Text.Made)transformed).Value));
         if (path is null)
             return new RenameName.Invalid(RenameNameError.InvalidPath);
-        return path == entry.Name ? new RenameName.Unchanged() : new RenameName.Changed(path);
+        return Named(input.Row, path);
     }
+
+    private static RenameName Named(RenameRow row, string path) =>
+        path == row.Entry.Name ? new RenameName.Unchanged() : new RenameName.Changed(path);
 
     private static string? Normalize(string directory, string made)
     {
