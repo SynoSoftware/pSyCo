@@ -2046,7 +2046,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var preparation = CaptureRename(folders.Source, name, token);
             if (preparation is RenamePreparation.Failed failed)
             {
-                Record(new TransferItem.Edit(Path.Join(folders.Source.Path, name), failed.Outcome), parent);
+                // SourceChanged here means that the folder has no entry of that name. A Move that continues has
+                // nothing left to do for such a selected entry: an earlier run moved it in full.
+                var movedBefore = continues && selected is not null && dispatch.Action == TransferAction.Move &&
+                    failed.Outcome is EntryEditOutcome.SourceChanged;
+                if (!movedBefore)
+                    Record(new TransferItem.Edit(Path.Join(folders.Source.Path, name), failed.Outcome), parent);
                 return;
             }
             Place(folders, ((RenamePreparation.Ready)preparation).Rename, parent, selected, listed);
