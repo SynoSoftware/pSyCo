@@ -182,6 +182,9 @@ static class PreferencesChecks
         Check(commands.Assign(none, search, new Shortcut(VirtualKey.A), replace: true) is ShortcutEdit.Refused &&
             commands.Assign(none, search, new Shortcut(VirtualKey.E, VirtualKeyModifiers.Windows), replace: true) is ShortcutEdit.Refused,
             "A key that a panel or Windows owns was not refused.");
+        Check(commands.Assign(none, newFolder, new Shortcut(VirtualKey.F10), replace: true)
+            is ShortcutEdit.Refused { Reason: ShortcutRefusal.PageKey },
+            "A key that a page takes first was given to a command, which would not run there.");
         var folderBack = Find(commands, CommandId.FolderBack);
         var altLeft = new Shortcut(VirtualKey.Left, VirtualKeyModifiers.Menu);
         Check(commands.Assign(CommandTable.Remove(none, folderBack, altLeft), folderBack, altLeft, replace: false)

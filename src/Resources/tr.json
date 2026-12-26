@@ -2150,6 +2150,7 @@
     "refused_escape": "Esc menüleri ve iletişim kutularını kapatır.",
     "refused_panel": "Paneller ve metin kutuları bu tuşu kullanır.",
     "refused_alt_letter": "Alt ile bir harf menüleri açar."
+    "refused_page": "Bir sayfa bu tuşu kendi komutu için kullanır.",
   },
   "problems": {
     "reasons": "Nedenler",

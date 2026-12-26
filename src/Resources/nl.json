@@ -2150,6 +2150,7 @@
     "refused_escape": "Esc sluit menu's en dialoogvensters.",
     "refused_panel": "Panelen en tekstvakken gebruiken deze toets.",
     "refused_alt_letter": "Alt met een letter opent de menu's."
+    "refused_page": "Een pagina gebruikt deze toets voor een eigen opdracht.",
   },
   "problems": {
     "reasons": "Redenen",

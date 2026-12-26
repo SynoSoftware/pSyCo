@@ -2150,6 +2150,7 @@
     "refused_escape": "Esc closes menus and dialogs.",
     "refused_panel": "Panels and text boxes use this key.",
     "refused_alt_letter": "Alt with a letter opens the menus."
+    "refused_page": "A page uses this key for its own command.",
   },
   "problems": {
     "reasons": "Reasons",

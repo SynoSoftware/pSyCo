@@ -122,9 +122,9 @@ internal sealed class SeparateTree(Folders folders, Func<bool> showHiddenFiles) 
             return;
         if (!string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase) || _includesHidden != showHiddenFiles())
             _ = Work.ObserveAsync(RevealAsync(folder));
-        // CanCompare: the listing is complete and shows the folder, not results.
-        else if (_folderNode is { } node && source is { Archive: null, Filter: null, CanCompare: true })
-            Tree?.Update(node, source.Rows.Where(row => row.Entry.IsDirectory).Select(row => row.Name));
+        // The comparison's rows are the complete listing of the folder, with the folders that a mask filter hides.
+        else if (_folderNode is { } node && source is { Archive: null, Filter: null } && source.CaptureComparison() is { } listing)
+            Tree?.Update(node, listing.Visible.Where(row => row.Entry.IsDirectory).Select(row => row.Name));
     }
 
     private async Task RevealAsync(string folder)

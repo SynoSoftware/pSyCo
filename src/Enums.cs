@@ -569,13 +569,14 @@ internal enum GlobalShortcutState
     Refused
 }
 
-/// <summary>Why no command can have a key: Windows, a panel, a text box or the menus own it.</summary>
+/// <summary>Why no command can have a key: Windows, a panel, a text box, the menus or a page own it.</summary>
 internal enum ShortcutRefusal
 {
     WindowsKey,
     Escape,
     PanelKey,
-    AltLetter
+    AltLetter,
+    PageKey
 }
 
 /// <summary>Why the clipboard's text gives Verify from clipboard no checksum.</summary>

@@ -2150,6 +2150,7 @@
     "refused_escape": "Esc cierra los menús y los cuadros de diálogo.",
     "refused_panel": "Los paneles y los cuadros de texto usan esta tecla.",
     "refused_alt_letter": "Alt con una letra abre los menús."
+    "refused_page": "Una página usa esta tecla para su propio comando.",
   },
   "problems": {
     "reasons": "Motivos",

@@ -1469,6 +1469,7 @@ public sealed class Tab(Engine engine, string path, ImmutableArray<string> recen
         var previous = _visit;
         var visit = new Visit(view);
         _visit = visit;
+        _unwatched = null;
         previous?.Measurement?.Cancel();
         previous?.Stop.Cancel();
 

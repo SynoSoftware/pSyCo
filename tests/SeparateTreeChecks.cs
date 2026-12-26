@@ -110,6 +110,12 @@ static class SeparateTreeChecks
             Check(tree.Find(Path.Join(renamed, "inner")) is not null, "A folder created from the tree did not show in it.");
 
             Check(await tab.NavigateAsync(root.FullName).WaitAsync(token), "The fixture's root did not open.");
+            await WaitUntilAsync(() => SamePath(separate.Selected?.Path, root.FullName), token);
+            tab.SetMaskFilter(NameMask.Parse(@"*.*|new\"));
+            Check(tab.Rows.All(static row => row.Name != "new") && tree.Find(renamed) is not null,
+                "A mask filter that hides a folder in the panel took the folder out of the tree.");
+            tab.SetMaskFilter(null);
+
             tab.SetMarksAndFocus([], tab.Rows.Single(static row => row.Name == "new"));
             string? deleted = null;
             var model = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null),
@@ -136,6 +142,8 @@ static class SeparateTreeChecks
             Check(model.Commands.Resolve(new(VirtualKey.F2), editingText: false) is { Id: CommandId.Rename } &&
                 model.Commands.Resolve(new(VirtualKey.F2), editingText: false, target) is null,
                 "A command without an act for the tree's folder acted on the panel's cursor while the tree had the keyboard.");
+            Check(model.Commands.Resolve(new(VirtualKey.Left, VirtualKeyModifiers.Control), editingText: false, target) is null,
+                "Ctrl+Left in the folder tree showed the panel's folder instead of leaving the panels alone.");
         }
         finally
         {
