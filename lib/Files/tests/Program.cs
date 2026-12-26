@@ -1740,12 +1740,12 @@ static async Task CheckMoveSelectionAsync()
         var report = await move.Completion.WaitAsync(deadline.Token);
         Check(report is { Stopped: false, PreparationFailure: null, Details.Length: 6,
                 Counts: { Completed: 2, AlreadyCurrent: 1, Skipped: 1 } } &&
-            report.Details[0] is TransferItem.Edit { Outcome: EntryEditOutcome.SourceChanged } &&
-            report.Details[1] is TransferItem.Kept { AlreadyCurrent: true } &&
-            report.Details[2] is TransferItem.Conflict { Reason: TransferConflict.DifferentKind } &&
-            report.Details[3] is TransferItem.Folder { Completed: true, SourceRemoved: true } &&
-            report.Details[4] is TransferItem.Edit { Outcome: EntryEditOutcome.Applied } &&
-            report.Details[5] is TransferItem.Kept { AlreadyCurrent: false },
+            report.Details[0] is TransferItem.Kept { AlreadyCurrent: false } &&
+            report.Details[1] is TransferItem.Edit { Outcome: EntryEditOutcome.SourceChanged } &&
+            report.Details[2] is TransferItem.Kept { AlreadyCurrent: true } &&
+            report.Details[3] is TransferItem.Conflict { Reason: TransferConflict.DifferentKind } &&
+            report.Details[4] is TransferItem.Folder { Completed: true, SourceRemoved: true } &&
+            report.Details[5] is TransferItem.Edit { Outcome: EntryEditOutcome.Applied },
             "Move failed to separate conflicts and retained sources from a successful placement.");
         Check(File.Exists(Path.Join(from, "current.txt")) && File.Exists(Path.Join(from, "mismatch")) &&
             !Directory.Exists(Path.Join(from, "folder")) && !File.Exists(Path.Join(from, "free.txt")) &&
@@ -3251,7 +3251,7 @@ static async Task CheckPartialCopyRecoveryAsync()
         File.WriteAllBytes(output, [6]);
         Check(stale.Answer(question.Questions.Keys.Single(), TransferDecision.Replace), "The resumed copy rejected Replace.");
         var refused = await stale.Completion.WaitAsync(deadline.Token);
-        Check(refused.Details is [TransferItem.Kept { AlreadyCurrent: true }, TransferItem.Edit { Outcome: EntryEditOutcome.DestinationChanged }] &&
+        Check(refused.Details is [TransferItem.Edit { Outcome: EntryEditOutcome.DestinationChanged }, TransferItem.Kept { AlreadyCurrent: true }] &&
               File.ReadAllBytes(output).SequenceEqual(new byte[] { 6 }), "Continue changed a replacement destination.");
         File.Delete(output);
         File.Move(parked, output);

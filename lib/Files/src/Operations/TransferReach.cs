@@ -87,6 +87,9 @@ internal sealed class TransferReach
     /// <summary>For the checks: replaces the minute in which Windows can still have data of a copy to write.</summary>
     internal static TimeSpan? UnwrittenFor { private get; set; }
 
+    /// <summary>For the checks: shortens the waits for a drive.</summary>
+    internal static double WaitScale { private get; set; } = 1;
+
     /// <summary>A drive or share went away, so the transfer hands out no more work.</summary>
     internal bool IsLost => _isLost;
 
@@ -154,11 +157,11 @@ internal sealed class TransferReach
         var started = Stopwatch.GetTimestamp();
         for (var pause = FirstPause; ; pause = pause * 2 < LongestPause ? pause * 2 : LongestPause)
         {
-            await Task.Delay(pause, token).ConfigureAwait(false);
+            await Task.Delay(pause * WaitScale, token).ConfigureAwait(false);
             // Windows can take a minute to say that a server does not answer, and neither Stop nor the name waits for that.
             var looks = _locations.Select(static location => Task.Run(location.IsThere)).ToArray();
             var all = Task.WhenAll(looks);
-            var quiet = Quiet - Stopwatch.GetElapsedTime(started);
+            var quiet = Quiet * WaitScale - Stopwatch.GetElapsedTime(started);
             if (quiet > TimeSpan.Zero)
                 await Task.WhenAny(all, Task.Delay(quiet, token)).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -167,7 +170,7 @@ internal sealed class TransferReach
             await all.WaitAsync(token).ConfigureAwait(false);
             if (looks.All(static look => look.Result))
                 break;
-            if (Stopwatch.GetElapsedTime(started) >= Quiet)
+            if (Stopwatch.GetElapsedTime(started) >= Quiet * WaitScale)
                 Publish();
 
             void Publish()

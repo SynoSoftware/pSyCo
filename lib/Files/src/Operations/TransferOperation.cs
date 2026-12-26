@@ -1234,6 +1234,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private readonly List<Package> _again = [];
         private bool _settling;
         private bool _hasSettledCopies;
+        // Files that the crew is done with and that stay open for the walk.
+        private int _openFiles;
         private TransferStallWatch.CopyFile? _copied;
         // The destination folders that keep the source folders' paths, held until every copy into them settles.
         private readonly List<EntryHandle> _keptFolders = [];
@@ -1261,6 +1263,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         // An ended folder holds its handles open until every file before it is settled, so this bounds what piles up behind
         // one slow file.
         private const int MostPending = 2048;
+        // So does a file whose name is in use. A server limits how many one computer holds open.
+        private const int MostOpenFiles = 1024;
         private const int PackageFiles = 256;
         private const long PackageBytes = 8L << 20;
         // From here on, one listing of the destination folder costs less than a look at each name in it.
@@ -1358,6 +1362,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return new([], false, Counts: dispatch.Progress.ReadProgress().Progress.Counts) { Lost = lost };
             if (_full is { } full && !stopped)
                 NoteUnplaced(full);
+            OrderDetails();
             foreach (var file in _deferred.Values)
                 _details.Add(file.Conflict);
             foreach (var file in _held)
@@ -1694,6 +1699,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 await WaitForCopiesAsync(all: false).ConfigureAwait(false);
                 if (!await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
                     return false;
+                if (settlesFirst)
+                    folder.ListAgain();
                 settlesFirst = false;
                 var path = folder.Folders.Source.Path;
                 TransferItem? result;
@@ -1727,7 +1734,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     // The crew removed files while the listing ran, so it is read once more for files that it skipped.
                     if (!failed && folder.RemovesWhileListing)
                     {
-                        folder.RemovesWhileListing = false;
                         settlesFirst = true;
                         continue;
                     }
@@ -1779,7 +1785,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (!all && dispatch.Crew is { } crew)
                 await crew.WaitForRoomAsync().ConfigureAwait(false);
             while (_pending.First?.Value is Pending.Copies { Package.Done: { IsCompleted: false } copying } &&
-                (all || _pending.Count >= MostPending))
+                (all || _pending.Count >= MostPending || Volatile.Read(ref _openFiles) >= MostOpenFiles))
                 await copying.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             return true;
         }
@@ -1838,11 +1844,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 _settling = true;
                 try
                 {
+                    // First every copy, because the turn cannot end while one still works.
+                    foreach (var copies in _pending.OfType<Pending.Copies>())
+                        await copies.Package.Done.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                     while (_pending.First?.Value is { } next)
                     {
                         _pending.RemoveFirst();
-                        if (next is Pending.Copies copies)
-                            await copies.Package.Done.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                         Apply(next, stopping: true);
                     }
                 }
@@ -1872,7 +1879,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     var folders = end.Folder.Folders;
                     using var watching = dispatch.Stall?.Begin(new(folders.Source.Path, folders.TargetPath));
-                    EndFolder(end.Folder, end.Failure ?? (end.Folder.Deferred is null ? Finish(end.Folder) : null));
+                    TransferItem? ended;
+                    try
+                    {
+                        ended = end.Failure ?? (end.Folder.Deferred is null ? Finish(end.Folder) : null);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        ended = end.Folder.Report(completed: false);
+                    }
+                    EndFolder(end.Folder, ended);
                     break;
                 }
             }
@@ -2203,7 +2219,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     captures.TryGetValue(index, out var identity) ? identity : null;
                 var selected = new SelectedRoot(index, entry.Identity, captured, destinationName);
                 if (!TryHandOver(folders, entry, parent: null, selected))
+                {
+                    // The files before a folder do not wait until all of it is walked.
+                    if (entry.IsDirectory)
+                        GiveOut(folders);
                     Place(folders, entry.Name, parent: null, selected, listed: entry.Attributes, size: entry.Size);
+                }
                 return true;
             }
             finally
@@ -2955,6 +2976,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     CopyFile(file, turn);
                     if (TrySettle(file))
                         package.Files[index] = null;
+                    else if (file.Result is TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
+                        file.Capture!.Close();
+                    else if (file.Capture is not null)
+                    {
+                        file.IsLeftOpen = true;
+                        Interlocked.Increment(ref _openFiles);
+                    }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -2973,7 +3001,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             try
             {
                 if (file.Capture is null && !Open(file))
+                {
+                    if (file.Result is { } refused)
+                        Reach?.Loses(refused);
                     return;
+                }
                 if (file.IsNameTaken)
                 {
                     file.Result = new TransferItem.Edit(file.SourcePath, new EntryEditOutcome.NameInUse(file.Target.Path));
@@ -3108,6 +3140,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var names = folders.Names!;
             var placed = false;
             var retained = false;
+            if (file.IsLeftOpen)
+            {
+                file.IsLeftOpen = false;
+                Interlocked.Decrement(ref _openFiles);
+            }
             try
             {
                 if (file.IsForWalk && !stopping && !EndsEarly)
@@ -3122,7 +3159,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     // The file did not get its turn. A file in a folder is part of the folder that is listed.
                     if (!stopping && file.Parent is null && dispatch.ReportSelectedRoots && _full is { } full)
-                        NoteLeft(new TransferItem.Edit(file.SourcePath, full), file.Size);
+                        NoteUnreached(file.SourcePath, full, file.Size);
                     return;
                 }
                 if (!file.WasTried)
@@ -3568,7 +3605,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var copied = _copied;
             _copied = null;
             if (_pending.Count != 0 && !_settling)
+            {
                 _pending.AddLast(new Pending.Outcome(item, folder, bytes, copied));
+                // The folder can be listed again before the outcome settles.
+                if (dispatch.Action == TransferAction.Move)
+                    folder?.SkipOnRestart(item.Source);
+            }
             else
                 RecordSettled(item, folder, bytes, copied);
         }
@@ -3627,7 +3669,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         _details.Add(item);
                     // Another try of the folder does what the full disk kept from it.
                     if (reportRoot && _full is { } full && item is TransferItem.Folder { Completed: false })
-                        NoteLeft(new TransferItem.Edit(item.Source, full), size: null);
+                        NoteUnreached(item.Source, full, size: null);
                     else
                         NoteLeft(item, bytes);
                     if (copied is not null)
@@ -3649,6 +3691,34 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             _unreached.Add(source);
             NoteLeft(new TransferItem.Edit(source, full), size);
+        }
+
+        /// <summary>Puts the results in the order of the selection, because the crew's files settle after what the walk does itself.</summary>
+        private void OrderDetails()
+        {
+            if (!dispatch.ReportSelectedRoots || _selection is not { } selection || _details.Count < 2)
+                return;
+            var places = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var source in selection.Sources)
+            {
+                var entries = ((TransferSource.Selection)source.Request).Entries;
+                for (var index = 0; index < entries.Length; index++)
+                    places.TryAdd(Path.Join(source.Parent.Path, entries[index].Name), source.FirstIndex + index);
+            }
+            TransferItem[] ordered = [.. _details.OrderBy(item => PlaceOf(item.Source))];
+            _details.Clear();
+            _details.AddRange(ordered);
+
+            // An entry below a selected folder stands with the folder.
+            int PlaceOf(string? path)
+            {
+                for (; path is not null; path = Path.GetDirectoryName(path))
+                {
+                    if (places.TryGetValue(path, out var place))
+                        return place;
+                }
+                return int.MaxValue;
+            }
         }
 
         /// <summary>Lists the selected entries that the full disk kept the walk from.</summary>
@@ -3801,6 +3871,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal bool WasTried { get; set; }
         /// <summary>The entry is not a plain file any more, or an earlier run left a part of it.</summary>
         internal bool IsForWalk { get; set; }
+        internal bool IsLeftOpen { get; set; }
 
         internal string SourcePath => Path.Join(Folders.Source.Path, Name);
         internal TransferFileSource Source => new(Folders.Source, Capture!, Entry);
@@ -3827,6 +3898,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private readonly DirectoryScan _scan = folders.OpenListing();
         private HashSet<string>? _retained;
         private volatile bool _removedChild;
+        private bool _hasNewEntry;
 
         internal Folders Folders { get; } = folders;
         internal PreparedRename Capture { get; } = capture;
@@ -3846,18 +3918,31 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (await _scan.MoveNextAsync(token).ConfigureAwait(false))
                 {
                     var entry = _scan.Current;
-                    if (_retained?.Contains(entry.Name) != true)
-                        return entry;
-                    continue;
+                    if (_retained?.Contains(entry.Name) == true)
+                        continue;
+                    _hasNewEntry = true;
+                    return entry;
                 }
 
-                if (!_removedChild)
+                if (!_removedChild || RemovesWhileListing)
                     return null;
-
-                // A directory cursor can skip siblings after a child is removed.
-                _removedChild = false;
-                _scan.Restart();
+                // While copies go on removing files, each further listing could be cut the same way.
+                if (!_hasNewEntry)
+                {
+                    RemovesWhileListing = true;
+                    return null;
+                }
+                ListAgain();
             }
+        }
+
+        /// <summary>Starts the listing again, because a directory cursor can skip siblings after a child is removed.</summary>
+        internal void ListAgain()
+        {
+            RemovesWhileListing = false;
+            _removedChild = false;
+            _hasNewEntry = false;
+            _scan.Restart();
         }
 
         /// <summary>The crew removes sources before the folder is listed to its end.</summary>

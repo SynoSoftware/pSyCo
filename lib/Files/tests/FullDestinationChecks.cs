@@ -42,6 +42,9 @@ internal static class FullDestinationChecks
                       DestinationFailure: { Needed: null, Free: null } failure } && failure.Path == to &&
                   report.Details.Length is > 0 and < FileCount && Directory.GetFiles(to).Length == 0,
                 "A Copy tried every file on a full disk, or did not say why it ended.");
+            var tried = report.Details.Select(static item => item.Source).ToArray();
+            Check(!report.IsCoveredBy(new EntryPaths(tried)) && report.IsCoveredBy(new EntryPaths(names.Select(name => Path.Join(from, name)).ToArray())),
+                "A retry of the files that a full disk refused ends the record of the files that got no turn.");
         }
         finally
         {

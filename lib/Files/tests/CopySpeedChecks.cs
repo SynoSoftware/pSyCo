@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Syno.Files;
 
 /// <summary>How many files a copy moves at once on each kind of drive, and that no file is lost while many are on the way.</summary>
@@ -180,6 +182,56 @@ internal static class CopySpeedChecks
     }
 
     // A listing can skip files when others are removed meanwhile, and a Move of this many files removes while it lists.
+    // A folder that cannot be read is met once, however often the Move lists its parent. Stop leaves the drives free.
+    private static async Task CheckMoveThatDoesNotFinishAsync(string from, string to, CancellationToken token)
+    {
+        var operations = new FileOperations();
+        var tree = Directory.CreateDirectory(Path.Join(from, "partly"));
+        for (var index = 0; index < 5000; index++)
+            File.WriteAllBytes(Path.Join(tree.FullName, $"file{index:D4}.bin"), [1]);
+        var closed = tree.CreateSubdirectory("later closed");
+        var security = closed.GetAccessControl();
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        security.AddAccessRule(deny);
+        closed.SetAccessControl(security);
+        try
+        {
+            var report = await Move("partly").Completion.WaitAsync(token);
+            Check(report is { Stopped: false, Counts.Completed: 5000 } && report.Details.Count(static item => item.HasFailed) == 1 &&
+                  Directory.GetDirectories(Path.Join(to, "partly")).Length <= 1 && tree.GetFiles().Length == 0,
+                $"A Move met a folder that it cannot read more than once: {report.Counts}, {Directory.GetDirectories(Path.Join(to, "partly")).Length} folders.");
+        }
+        finally
+        {
+            security.RemoveAccessRule(deny);
+            closed.SetAccessControl(security);
+        }
+
+        const int folders = 60;
+        const int files = 40;
+        tree = Directory.CreateDirectory(Path.Join(from, "stopped"));
+        for (var folder = 0; folder < folders; folder++)
+        {
+            var parent = tree.CreateSubdirectory($"folder{folder:D2}").FullName;
+            for (var index = 0; index < files; index++)
+                File.WriteAllBytes(Path.Join(parent, $"file{index:D2}.bin"), [2]);
+        }
+        foreach (var least in new[] { 1, 400, 1200 })
+        {
+            var run = Move("stopped");
+            while (run.ReadProgress() is { Ended: false } progress && progress.Progress.Counts.Completed < least)
+                await run.WaitForProgressAsync(progress, token);
+            await run.StopAsync();
+            await run.Completion.WaitAsync(token);
+        }
+        var last = await Move("stopped").Completion.WaitAsync(token);
+        Check(!last.Stopped && !Directory.Exists(tree.FullName) && Directory.GetFiles(Path.Join(to, "stopped"), "*", SearchOption.AllDirectories).Length == folders * files,
+            $"A Move after three that were stopped did not finish: {last.Counts}.");
+
+        TransferRun Move(string name) => operations.StartMove(new(from, to,
+            [new FolderEntry(name, FileAttributes.Directory, Size: null, Modified: null)], ExistingFiles.UpdateNewer), token);
+    }
+
     private static async Task CheckMoveBetweenVolumesAsync()
     {
         const int count = 4600;
@@ -218,6 +270,8 @@ internal static class CopySpeedChecks
                   File.ReadAllText(Path.Join(old.FullName, "deep", "inner.txt")) == "inner",
                 $"A Move of many files to another volume left files behind or lost one: {report.Counts}, {moved.Length} files.");
             Console.WriteLine($"PASS: a Move of {count} files to another volume moves each once, in {Stopwatch.GetElapsedTime(started).TotalSeconds:F1} s.");
+            await CheckMoveThatDoesNotFinishAsync(from.FullName, to.FullName, deadline.Token);
+            Console.WriteLine("PASS: a Move to another volume meets a folder that it cannot read once, and Stop leaves the drives to the next one.");
         }
         finally
         {

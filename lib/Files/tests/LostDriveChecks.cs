@@ -10,6 +10,7 @@ internal static class LostDriveChecks
     {
         var root = Directory.CreateTempSubdirectory("pSyCo-Lost-");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        TransferReach.WaitScale = 0.1;
         try
         {
             foreach (var policy in new[] { ExistingFiles.UpdateNewer, ExistingFiles.Ask, ExistingFiles.Skip, ExistingFiles.KeepBoth })
@@ -30,6 +31,7 @@ internal static class LostDriveChecks
             TransferReach.IsReached = null;
             TransferReach.KeepsFolders = null;
             TransferReach.UnwrittenFor = null;
+            TransferReach.WaitScale = 1;
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: a Copy waits for a drive that went away and then finishes, and copies again what the drive can have lost. " +
