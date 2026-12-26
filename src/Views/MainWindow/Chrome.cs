@@ -80,7 +80,7 @@ public sealed partial class MainWindow
             (int)Math.Ceiling(bounds.Bottom * scale) - top);
     }
 
-    // Filled as it opens, as TinyTorrent2's language button is, so it always shows the current names and choice.
+    // Filled as it opens, so it always shows the current names and choice.
     private void OnLanguageFlyoutOpening(object? sender, object args) => FillLanguageItems(LanguageFlyout.Items);
 
     // The theme setting owns the theme, so the button's choice is saved and Settings shows it.

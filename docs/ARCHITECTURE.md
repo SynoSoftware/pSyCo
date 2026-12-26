@@ -130,16 +130,14 @@ Their API follows these rules:
 - **One failed step never drops other work.** A worker completion, a
   delivery or one operation's step that throws is logged and ends only that
   step; its owner records a failed outcome for it, so none of its state stays
-  in progress, and the rest of its batch runs. In TinyTorrent2 one throw ended the
-  engine without its Exit save and left probes and queries stuck
-  (`torrent-control-audit.md` C2, fixed in `b6c300c`).
+  in progress, and the rest of its batch runs. Without this rule, one throw can
+  end the engine without its Exit save and leave probes and queries stuck.
 - **Close is ordered and bounded.** The engine saves each running operation's
   recovery record before the operation changes a file (goz DESIGN
   "Interrupted operations"), so close never waits to write one. Engine close
   refuses new work, requests every stop and returns a task that ends when its
   threads end; the caller waits for it off the UI thread. Exit ends within 10
-  seconds of the person's choice, as in TinyTorrent2 (`docs/contracts/engine/lifetime.md`,
-  "Exit ends within 10 seconds"): at 10 seconds the process ends, whatever
+  seconds of the person's choice: at 10 seconds the process ends, whatever
   still runs. Engine threads are background threads, so a thread stuck in a
   call to a share that does not answer never keeps the process alive.
 - **Native calls** follow .NET's
@@ -149,7 +147,7 @@ Their API follows these rules:
   unpaired surrogates that NTFS allows; path, display text and shell command
   text stay distinct types.
 
-gozler-ui and TinyTorrent2 restructured their engine boundaries several times.
+gozler-ui restructured its engine boundary several times.
 These rules keep what those changes established:
 
 - **A range-read list reads an engine-held result set.** The engine keeps a
@@ -177,9 +175,8 @@ These rules keep what those changes established:
 - **A location that does not answer stops only its own work** (goz
   `docs/plans/locations-that-do-not-answer.md`, which is not yet in goz
   DESIGN.md, so these rules are written out here). A location is the drive
-  or server a path really reaches, through links, `subst` and mapped letters
-  (TinyTorrent2 `docs/contracts/engine/files.md`, "Where a folder really
-  is"); the engine finds it without opening through a link.
+  or server a path really reaches, through links, `subst` and mapped letters;
+  the engine finds it without opening through a link.
   - Only an operation that moves holds a disk. One whose byte and item
     counts have not changed for 3 seconds holds none, so the next operation
     on that disk starts. When it moves again, it finishes its current file
@@ -190,9 +187,7 @@ These rules keep what those changes established:
     went away, such as a network name that no longer exists, marks it at
     once. A location answers only when the open of its root returns
     success, access denied or a sharing violation, because a person may
-    have rights only in a folder below the root (TinyTorrent2
-    `torrent-control-audit.md`, the fork's root check, for access denied;
-    the sharing violation is a lead decision, 2026-11-01). The root is opened
+    have rights only in a folder below the root (lead decision, 2026-11-01). The root is opened
     through the path as written: through its letter, including a `subst` or
     mapped letter, and through its links. An open that returns any other
     error means the location went away, and the location
@@ -202,13 +197,10 @@ These rules keep what those changes established:
     stays watched while none of its operations runs. The open of a link that
     exists but cannot be followed, such as a junction to a removed drive,
     means that the link's target does not answer; the engine never walks past
-    the link to its parent, which answers (TinyTorrent2
-    `torrent-control-audit.md` R-b, the `AbsentLink` check).
-  - **A missing entry is missing only while its location answers**
-    (TinyTorrent2 `docs/contracts/engine.md`, `d8c33be`, `12b99cf`,
-    `235594a`). Windows reports a drive or share that does not answer, and a
+    the link to its parent, which answers.
+  - **A missing entry is missing only while its location answers.** Windows reports a drive or share that does not answer, and a
     link whose target is gone, with the same codes as a missing file, and
-    with many other codes: TinyTorrent2's `DiskSpace.cs` and `12b99cf` list
+    with many other codes:
     2, 3, 15, 21, 53, 55, 64, 67, 121, 240, 1006, 1167, 1231, 1232, 1235 and
     2250. So no code alone decides. A failed call asks its location again,
     after the failure: only when the location answers is the error the
@@ -222,8 +214,7 @@ These rules keep what those changes established:
     (owner ruling, 2026-11-01). The entries that need a location that does
     not answer or went away are set aside, and the operation goes on with
     its other entries; a Delete whose entries lie on several locations, such
-    as one from a search list, does each location's part on its own thread
-    (TinyTorrent2 `235594a`). Only when no remaining entry can run does the
+    as one from a search list, does each location's part on its own thread. Only when no remaining entry can run does the
     operation become SetAside, as the operation state type says.
     Every other operation, in both lanes, runs as usual. The status item
     names the location, such as "Waiting for \\\\nas\\media", and the report
@@ -237,9 +228,7 @@ These rules keep what those changes established:
     entry whose hung call has not returned waits for that call alone,
     because both would write the same file. One the person paused stays
     paused.
-  - **A resume happens once by itself; it never loops** (TinyTorrent2
-    `05b67fe`, and the torrent-control audit's invariant I9: every failure
-    ends, it never loops). Progress is counted per location's part of the
+  - **A resume happens once by itself; it never loops.** Progress is counted per location's part of the
     operation, because the operation's entries elsewhere keep adding bytes.
     When that part fails again after its location's root open succeeded,
     and before the part got further (more bytes or items done), the engine
@@ -249,8 +238,7 @@ These rules keep what those changes established:
     with "network name deleted" is not retried every 30 seconds without
     end. Time does not decide, because Windows can take minutes to report
     an error from a share that hangs.
-  - **A recovery record names each end's volume, not only its letter**
-    (TinyTorrent2 `13-disk-discovery-plan.md`, "Missing torrent files").
+  - **A recovery record names each end's volume, not only its letter.**
     Continue checks that each path still reaches the volume, by its GUID, or
     the server it reached when saved. When another volume now holds the
     letter, such as another USB drive, the operation waits for its own
@@ -272,14 +260,12 @@ These rules keep what those changes established:
   Sequences that take locks stay inside one engine call (`4f670e2`).
 - **Last-known state is shown at once and marked as not yet confirmed.** An
   unavailable location is "unavailable", not an empty listing. Work that
-  changes files waits for confirmed state (TinyTorrent2
-  `library-cache-plan.md`).
+  changes files waits for confirmed state.
 - **Operations report bytes and per-item completion,** so progress never shows
-  a dash while work runs (TinyTorrent2 `payload-move-plan.md`, `0d6e588`).
+  a dash while work runs.
 - **Requests have identities and can be cancelled from the first version.** A
-  streaming result keeps only its latest value for each key. TinyTorrent2's
-  pipe first waited for each reply before the next request
-  (`communication-plan.md`, `536c662`).
+  streaming result keeps only its latest value for each key. A request
+  never waits for the reply to an earlier one.
 
 Stage 1 settles the concrete engine API with the first operation slice.
 
@@ -342,13 +328,12 @@ or the filesystem, leaving gozlerd's shared result-snapshot slots to Search.
 
 [Product scope](../PRODUCT.md) owns what each region must do.
 
-The repository root corresponds to TinyTorrent2's product app folder.
 Use a single WinUI project in `src/` and app checks in `tests/`.
 The [application folders](#application-folders) define the placement of
 pSyCo code.
 The structure of gozler-ui's window comes from goz `docs/DESIGN.md`: Main
 window, Commander mode's window, The key bar and File transfers. The checked
-revisions are TinyTorrent2 `446b3f2` and goz `e1b5b8b`; the queue, result
+revision is goz `e1b5b8b`; the queue, result
 snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 
 ### Projects
@@ -360,7 +345,7 @@ snapshot, taken-entry and running-window rules were read at goz `dfd65c0`.
 | Settings | `lib/Settings/src` | `Syno.Settings`, the settings presentation library | WinUI, Glyphs |
 | SettingsSample, SettingsChecks | `lib/Settings/sample`, `lib/Settings/tests` | Settings development host and model checks | Settings |
 | TableView | `lib/TableView/src`, a submodule of the TableView repository | The only table control | WinUI |
-| Glyphs | TinyTorrent2 `lib/Glyphs/src` | Names for the glyphs of Windows' icon font | WinUI |
+| Glyphs | `lib/Glyphs/src` | Names for the glyphs of Windows' icon font | WinUI |
 | Files | `lib/Files/src` | `Syno.Files`: file operations, the queue, recovery, listings, watching, viewer reads, content comparison and archives ([engine libraries](#engine-libraries)) | Index, .NET, SharpCompress; Windows through P/Invoke |
 | FilesChecks | `lib/Files/tests` | Checks of `Syno.Files` on real temporary folders, written from goz `docs/DESIGN.md`, and the speed measurements against goz `docs/BENCHMARKS.md` | Files |
 | Index | `lib/Index/src` | `Syno.Index`: the gozlerd client, its query parser and pipe protocol | .NET |
@@ -388,11 +373,11 @@ To take a TableView change:
 2. In `lib/TableView`, run `git fetch` and `git checkout <commit>`.
 3. Commit the moved pin here with the changes that need it.
 
-Glyphs is a project reference through `ComponentsRoot`, as in the Settings
-library. It owns the Segoe icon vocabulary and its platform fallback.
-`ComponentsRoot` names TinyTorrent2's working tree, which can hold another
-session's uncommitted changes. So each stage's completion evidence records the
-TinyTorrent2 commit it built against and whether `lib/Glyphs` was clean.
+Glyphs owns the Segoe icon vocabulary and its platform fallback. It holds only
+the icons that this repository uses.
+
+**pSyCo does not depend on TinyTorrent2** (owner ruling, 2026-12-26). The only
+source that the two products share is TableView, which has its own repository.
 
 `pSyCo.sln` gains the product project. `Build.ps1` stays the one
 build entry point and gains the product build and launch.
@@ -481,7 +466,7 @@ label and preserve its accessible name.
 
 | Region | WinUI composition |
 | --- | --- |
-| Title bar | A copy of TinyTorrent2's caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01; TinyTorrent2 `app/src/Shell/MainWindow.xaml` `Caption` and `MainWindow/Chrome.cs` at `666f861`). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, the title bar search (`Views.TitleSearchBox`) centred in the window, and at the right the language button and then the theme button that switches between Light and Dark, as TinyTorrent2's `SwitchTheme` does, and the Administrator button while elevated. The language button is TinyTorrent2's `LanguageButton`: it shows the tag of the language the text is in, such as EN or NL, in caption text, and its menu, filled as it opens, lists the language choices with the person's choice checked ([Language](#language)). The caption buttons use pSyCo's caption button style, and the drag region leaves out the Back button, the menus, the search and both buttons. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme, as TinyTorrent2's `UpdateColors` does. The search has the widths of TinyTorrent2's caption search. It finds commands and folders, and hands a text to the Search page; in a window too narrow for it, a button shows it in place of the menus. TinyTorrent2's page picker is not copied. |
+| Title bar | Its own caption, not WinUI's `TitleBar` control (owner ruling, 2026-11-01). The window extends its content into the title bar with the tall height, and a `Grid` in the window's first row is the caption, with inset columns from `AppWindow.TitleBar` and drag rectangles around its controls. It holds the Back button, the menus, the title bar search (`Views.TitleSearchBox`) centred in the window, and at the right the language button and then the theme button that switches between Light and Dark, and the Administrator button while elevated. The language button shows the tag of the language the text is in, such as EN or NL, in caption text, and its menu, filled as it opens, lists the language choices with the person's choice checked ([Language](#language)). The caption buttons use pSyCo's caption button style, and the drag region leaves out the Back button, the menus, the search and both buttons. Windows draws the minimize, maximize and close buttons, with transparent backgrounds and the preferred theme set from the window's actual theme. The search finds commands and folders, and hands a text to the Search page; in a window too narrow for it, a button shows it in place of the menus. |
 | Pages | One `Grid` row. Each page is one `UserControl`, created when it first shows and then kept loaded, so returning keeps focus, scroll and selection. A hidden page's owners are inactive ([publication and activity](#publication-and-activity)). |
 | Panel path row | A `DropDownButton` with a `MenuFlyout` for drives and recent folders, and an `AutoSuggestBox` for the editable path and its completion. |
 | Panel listing | `Syno.TableView` `Table`, bound to the active tab's rows. An archive folder uses the same table. |
@@ -489,23 +474,23 @@ label and preserve its accessible name.
 | Between panels | A vertical splitter. Its position is saved. |
 | Quick View | `Ctrl+Q` replaces the other panel's listing with the inspector and the A18 preview. Closing it shows the other panel again. |
 | Folder tabs | Each Commander panel owns its own tab strip above its path row (A07). The other pages have no tabs. |
-| Left pane | A copy of TinyTorrent2's Filters pane (`app/src/Shell/MainWindow.xaml` `FiltersPane`: a `controls:Pane` docked left, 196 px, with a header, a full-width first action and a close button). A page puts its own controls in it, so the left side looks and behaves the same on every page (owner direction, 2026-12-05). Search shows its filters there, as TinyTorrent2 does: Clear filters, then one row per filter with its count. Multi-Rename shows its rename rules there, with Reset as the first action, in a 320 px pane, because a mask field and its Insert button do not fit in 196 px. The Commander page has no left pane: its two panels use the width. |
-| Inspector | A copy of TinyTorrent2's `InspectorPane`: below a page's table behind a horizontal splitter, with remembered visibility and height. Search shows it below the results; on the Commander page, Quick View shows it in place of the other panel. |
+| Left pane | A `controls:Pane` docked left, 196 px, with a header, a full-width first action and a close button. A page puts its own controls in it, so the left side looks and behaves the same on every page (owner direction, 2026-12-05). Search shows its filters there: Clear filters, then one row per filter with its count. Multi-Rename shows its rename rules there, with Reset as the first action, in a 320 px pane, because a mask field and its Insert button do not fit in 196 px. The Commander page has no left pane: its two panels use the width. |
+| Inspector | A pane below a page's table behind a horizontal splitter, with remembered visibility and height. Search shows it below the results; on the Commander page, Quick View shows it in place of the other panel. |
 | Command line | An editor with the working folder as its visible label (PRODUCT.md, Command line behavior). |
 | Key bar | Buttons that invoke the command table's commands. They show its icon, key and availability. A22 shows it on the Commander page and the Search page. |
 | Multi-Rename page | The left pane holds the rename rules: name and extension masks, search and replace, case and counter. The table of old and new names fills the rest of the page, and its command row is below it. |
 | Status bar | One item per operation and per `Services.Work` task, in a stable order, with a label, a stock `ProgressBar` and its own Stop button. One `DropDownButton`, such as "3 operations", shows while any operation exists. Its menu lists every operation, including items that do not fit in the bar, and opens File operations. Collapse the bar when there is no status to report. |
-| Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point, as TinyTorrent2's `Shared.Dialog` and `Interact` do. |
+| Dialogs | `ContentDialog`, one at a time, through one `MainWindow` entry point. |
 | Viewer and comparison windows | One `Window` per viewer or comparison, with its own state, commands and placement (B17, B23). |
 
-Page navigation follows TinyTorrent2's `Shell.Navigation`:
+Page navigation follows these rules:
 
 - Opening a page that is already in the history returns to that entry and
   drops the entries after it, so no page appears twice. Opening the Commander
   page clears the history. Commander, then Search, then Settings goes back to
   Search, then to Commander.
 - Back is the title bar's Back button, `Alt+Left` on a secondary page and the
-  mouse back button. As in TinyTorrent2, the Back button shows only while the
+  mouse back button. The Back button shows only while the
   history has an entry to return to, so it is hidden on the Commander page. On the
   Commander page `Alt+Left` is folder history (A04).
 - Every secondary page has a menu item that shows its key, because the menu
@@ -514,20 +499,15 @@ Page navigation follows TinyTorrent2's `Shell.Navigation`:
 
 Regions use native WinUI controls and theme resources. A custom control needs
 a demonstrated gap; gozler-ui's Win32 painting approvals do not carry over.
-The window uses the same base material, theme dictionaries and title-bar
-treatment as TinyTorrent2, so the two products look related. Light, Dark and
-High Contrast each have explicit resources. WinUI does not size a window to
+Light, Dark and High Contrast each have explicit resources. WinUI does not size a window to
 its content, so the first window gets an explicit size of at least the
 measured minimum. gozler-ui calculates its Commander minimum at about 833 DIP
 wide in English; that figure is not measured. After the first start, the
 window uses its saved placement.
 
-TinyTorrent2's pane, splitter and menu behavior are references for the approved
-window direction. Start the prototype with stock WinUI controls and the existing
+Start the prototype with stock WinUI controls and the existing
 shared components. Keep each pane's state with its presentation owner and build
-menus from `CommandTable`. If an approved surface needs a control both apps
-use, identify its shared source owner before taking the dependency. Extracting
-and migrating a shared control requires coordinated changes to TinyTorrent2.
+menus from `CommandTable`.
 
 ### Tables
 
@@ -540,7 +520,7 @@ product:
   top even where both folders hold an entry of the same name.
 - `Selection(items, current)`, in which `Current` is separate from the
   selected items. The table owns interactive selection; the tab accepts or
-  refuses it, as TinyTorrent2's `MainViewModel.Select` does.
+  refuses it.
 - `ItemInvoked` for Enter and double-click, and `ItemContextRequested` for the
   host's context menu.
 - `Layout` for column order, visibility and sort, and `Placeholder` for the
@@ -576,8 +556,7 @@ repository, so there is still one table implementation.
 
 ### Delivery to the window
 
-TinyTorrent2 talks to its engine through a named pipe, so only its delivery
-pattern applies here, not its transport. `Services.Engine` keeps the latest
+`Services.Engine` keeps the latest
 delivery of each kind, queues at most one apply on the `DispatcherQueue`, and
 discards a delivery whose sequence is not newer than the last one applied.
 Terminal operation states are never coalesced away, as the
@@ -586,7 +565,7 @@ Terminal operation states are never coalesced away, as the
 ### Presentation owners
 
 WinUI uses MVVM with `INotifyPropertyChanged` and `ICommand` directly, without
-an MVVM framework, as in TinyTorrent2. View models own presentation state and
+an MVVM framework. View models own presentation state and
 requests. Views keep native controls, focus, scrolling and window lifetime.
 
 | Owner | Owns |
@@ -663,8 +642,7 @@ CommandId in snake_case>`.
 - **A change of language changes every caption at once, and nothing else.** XAML
   keeps a fixed caption at its element as
   `{x:Bind Catalogue.Text.Get('menu', 'file'), Mode=OneWay}`, where `Catalogue`
-  is the view's member that returns `Catalogue.Shared`, as TinyTorrent2's
-  `Model.Text` does. On `Strings.Changed`, `Catalogue` announces `Text`, so x:Bind
+  is the view's member that returns `Catalogue.Shared`. On `Strings.Changed`, `Catalogue` announces `Text`, so x:Bind
   reads again only the bindings whose path holds it. Text that code builds, such
   as menus made in code, text that depends on state and a tooltip with a
   shortcut, is set in the view's one `ApplyText` method, which also runs on
@@ -777,8 +755,7 @@ record.
 
 ### Keyboard input
 
-A key goes to the first of these that owns it. The order follows TinyTorrent2's
-input precedence (`docs/contracts/ui.md`, Keyboard and accessibility):
+A key goes to the first of these that owns it:
 
 1. An open popup, flyout or menu, or a text composition in progress.
 2. A focused text editor: the path box, the command line, the search box or a
@@ -854,11 +831,9 @@ Total Commander's FTP keys, such as Ctrl+F, are free.
 ### Publication and activity
 
 **Owner ruling, 2026-11-01:** an owner publishes its accepted state, and each
-consumer decides its own work. TinyTorrent2 commit `6c6f57b` corrected the
-opposite design. There, `MainViewModel.Select` called the inspector's `Show`,
-`RefreshScope` and `Refresh`, so a selection loaded and reset the inspector, a
-closed inspector still did work, and one pane had two lifetimes for Torrents
-and Library.
+consumer decides its own work. In the opposite design, the selection calls the
+inspector. Then each selection loads and resets the inspector, and a closed
+inspector still does work.
 
 - A publisher, such as a selection, listing or operation owner, commits its
   accepted state and raises its change notification. It names no consumer and
@@ -910,14 +885,14 @@ because XAML owns rendering.
 | Rule | What went wrong in gozler-ui |
 | --- | --- |
 | **Nothing on the UI thread waits.** No file, registry, shell, clipboard, pipe or service call, no `Thread.Sleep`, and no `.Wait()`, `.Result` or `GetAwaiter().GetResult()` on the UI thread. | Five filed waits froze the window: drive labels every 2 seconds, a folder check after each key, the shell calls of Open, Explore and Properties, the save of `ui.json`, and clipboard retries (#140–#144). |
-| **One owner for UI background work,** `Services.Work`, following TinyTorrent2's `Shared.BackgroundWork` and `CancellableWork`. It runs a task off the UI thread, marks a task slow after one shared threshold, and delivers only while the task's window is open. A newer request cancels interest in the older one of the same purpose and never waits for it. Feature owners keep their request identity and cancellation; the engine keeps its scheduler. | About 19 places in 12 files started threads, each with its own rules for cancelling, waking the window and exit. |
+| **One owner for UI background work,** `Services.Work`. It runs a task off the UI thread, marks a task slow after one shared threshold, and delivers only while the task's window is open. A newer request cancels interest in the older one of the same purpose and never waits for it. Feature owners keep their request identity and cancellation; the engine keeps its scheduler. | About 19 places in 12 files started threads, each with its own rules for cancelling, waking the window and exit. |
 | **A call that has not returned holds nothing that other work needs.** Work that can hang on a location, such as a share, a drive or a prompt, is separated by location, not only by purpose. The person sees the named cause, such as "Waiting for \\\\nas", and unrelated work continues. | Work slots were "per purpose, not per location", and a cancelled call kept its slot until Windows returned. One hung share blocked the next Open, the panel's next read and the free-space read (goz `locations-that-do-not-answer.md`, `7e3ccba`). |
 | **A derived fact about a large collection is computed once by its owner, off the UI thread, and carried in the snapshot.** A view model does not recompute it in a getter, a timer or a refresh. | The window recomputed an operation's common source folder from every source on each update until `dd13c78` moved it into the operation snapshot. |
 | **A suspected cost is measured before it is fixed.** | Most suspected waits in goz `window-responsiveness.md` were cheap when timed; "Each fix below was built only because its cost was measured" (`f6a8e7e`). |
 | **A pass over many items has a bound.** A pass over a selection, a listing, a search page or an operation's sources runs inline up to one shared size, and otherwise as a `Services.Work` task over a snapshot. | A 60 ms pass over 100,000 rows on the UI thread, and about 300,000 messages for one whole-selection deselect. |
-| **Features own their state; the shell composes.** A new feature adds its own owner and view. `MainWindow` and `MainViewModel` gain only the line that composes it. Another owner reads a fact from its owner, never from a copy. | `main_window.rs` and `main_window/panels.rs` grew to 7,900 lines, `model.rs` to 3,700 and `panel.rs` to 4,050, because every feature added to them. TinyTorrent2 needed `1faab3f` (90 files, +6,741/−5,745) to give Settings, Close and Exit, toasts and engine start-up one owner each. |
+| **Features own their state; the shell composes.** A new feature adds its own owner and view. `MainWindow` and `MainViewModel` gain only the line that composes it. Another owner reads a fact from its owner, never from a copy. | `main_window.rs` and `main_window/panels.rs` grew to 7,900 lines, `model.rs` to 3,700 and `panel.rs` to 4,050, because every feature added to them. |
 | **A lifecycle belongs to its owner, not to each caller.** A task or subscription receives its cancellation and release from its owner when it is created. Correct behavior never depends on a call that each caller must remember to make. | Every group of goz background tasks forwarded `tick`, `take_retired` and `close_delivery` by hand; a forgotten call compiled, and the task never timed out (goz `maintainability.md`). |
-| **A state is a type, not a flag or a stand-in value.** `null` means "not received yet"; an enum holds states that exclude each other. | TinyTorrent2 `7eb19cc` (71 files) replaced flags and `0` or `""` stand-ins with enums and `null`. gozler-ui `0e82a1f` replaced an `Option` and an empty string in the inspector's captions with an enum. |
+| **A state is a type, not a flag or a stand-in value.** `null` means "not received yet"; an enum holds states that exclude each other. | gozler-ui `0e82a1f` replaced an `Option` and an empty string in the inspector's captions with an enum. |
 | **A notification names the fact that changed.** Captions, availability and visibility are derived from facts by their owner, not set by another handler. `PropertyChanged` is raised only when a value changed. | One `Change` result had 23 overlapping arms. `Status` refreshed the status bar, the locations, the message and both panels, and also acted. |
 | **The control owns selection, focus, scroll, caret, typed text and column widths and order.** A view model changes them only as an explicit effect, such as focusing an entry after navigation or emptying the text for Clear, never during a refresh. | A refresh that set these values undid a column drag, or showed old rows for a new search with the same total. |
 | **After every `await`, and in every handler of an event that our own set raised, check that the result still belongs to the current request** (its generation or owner identity) before applying it. | A control set dispatched a newer update before the outer one resumed, so old effects undid newer state. |
@@ -925,7 +900,7 @@ because XAML owns rendering.
 | **A dialog started by an engine event or a reply waits behind the open dialog,** through the one dialog entry point. | Dialogs that replies opened ran before older replies were applied (window rule 13). WinUI also throws when a second `ContentDialog` opens. |
 | **Exit hides the window, stops deliveries, requests cancellation and lets essential writes finish off the UI thread, within the 10-second bound of [engine libraries](#engine-libraries).** | Exit joined threads that waited for a dead share or a permission prompt. |
 | **A page, a Settings section or a viewer window is created when it first shows.** | Opening Settings took 325 ms and the main window 627 ms before first show, until `32cfeb4` created pages and the File operations window on first use. |
-| **Page and pane state is model state.** The shown page, the navigation history and the Search inspector pane's open state and height live in `ViewModels.MainViewModel`, not in a control. What covers the side opposite the active panel (nothing, Quick View or the folder tree) is one state in `ViewModels.Commander`, because covering a side changes which tab is active and `Commander` owns that rule. | TinyTorrent2's Search page kept its own splitter, height and maximized state, and the maximized state lived in the `Pane` control (`15-workspace-shell-study.md`, `43ae7bc`). |
+| **Page and pane state is model state.** The shown page, the navigation history and the Search inspector pane's open state and height live in `ViewModels.MainViewModel`, not in a control. What covers the side opposite the active panel (nothing, Quick View or the folder tree) is one state in `ViewModels.Commander`, because covering a side changes which tab is active and `Commander` owns that rule. | A page that keeps its own splitter, height and maximized state, or leaves one of them in the pane's control, gives one fact several owners. This is a design rule, not a gozler-ui defect. |
 
 The plan's main finding was that nothing enforced these rules. Here they are
 enforced from the first commit of the product:
@@ -944,9 +919,8 @@ enforced from the first commit of the product:
 
 ### Operations in the window
 
-Both earlier products restructured how an operation's lifecycle meets the
-presentation: gozler-ui in `3b307e5` (+2,892/−1,178) and `8ec9f8c`, and
-TinyTorrent2 in `11be2e8`. These rules follow from those changes.
+gozler-ui restructured how an operation's lifecycle meets the presentation in
+`3b307e5` (+2,892/−1,178) and `8ec9f8c`. These rules follow from those changes.
 
 - **The engine's operation state is the authority.** Presentation keeps a
   snapshot for rendering, never a second operation state machine. The UI
@@ -955,8 +929,7 @@ TinyTorrent2 in `11be2e8`. These rules follow from those changes.
 - **A row is never flagged for an operation.** A panel's rows are its listing
   minus the entries that waiting and running operations have taken. An entry
   is released when the first complete listing after the operation's end is
-  applied. TinyTorrent2's `deleted` flag had 44 reads in 12 files, and one
-  reader forgot it (`14-removed-torrents-plan.md`).
+  applied. With a flag, every reader of a row must remember to check it.
 - **The Search page shows a taken entry struck through at once** and keeps
   gozlerd's count and positions, because gozlerd renumbers its results when
   it applies the change. At an operation's end it shows again the entries
@@ -1346,7 +1319,7 @@ The stop protocol follows goz `docs/DESIGN.md`'s copy cancellation and
 unfinished-output rules: a stopped copy removes only its own unfinished file,
 and an interrupted copy resumes inside the file. A Move across volumes also
 flushes each copied file to disk before it deletes that file's source
-(TinyTorrent2 `a484e66`, lead decision, 2026-11-01). Without the flush, a
+(lead decision, 2026-11-01). Without the flush, a
 power loss can keep the source's deletion and lose the copy's data, which
 was still in the cache. This departs from goz, whose D10 flushes no normal
 copy and whose Move does not flush either; a Copy here keeps goz's rule,
@@ -1355,8 +1328,7 @@ small files.
 
 ## Dependency and release contract
 
-Follow TinyTorrent2's installer approach, documented in its `installer/README.md`:
-an unpackaged desktop application delivered as a per-user Inno Setup `.exe`
+pSyCo is an unpackaged desktop application, delivered as a per-user Inno Setup `.exe`
 installer through GitHub Releases. The installer checks the required .NET and
 Windows App Runtime versions and obtains missing prerequisites. Installer
 generation and publication are separate actions.
@@ -1372,9 +1344,8 @@ the shared source revisions, architecture and checksums in release metadata.
 Load a native library only from the controlled installation directory; do not
 search PATH or the current folder for a substitute.
 
-Plan a root `Release.cmd` entry point and `installer/Build.ps1`, following
-TinyTorrent's build, publish, validation, optional signing and installer staging
-flow.
+Plan a root `Release.cmd` entry point and `installer/Build.ps1`, which
+build, publish, validate, optionally sign and stage the installer.
 Use pSyCo's own identity and operation-safe upgrade/shutdown behavior.
 The installer carries the application and its in-process libraries, with no
 additional engine executable or service. These release tools are not implemented

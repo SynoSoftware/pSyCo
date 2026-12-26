@@ -10,7 +10,7 @@ using Windows.System;
 namespace Kit.Controls;
 
 /// <summary>
-/// A copy of TinyTorrent2's splitter: a grip between two parts of a page that the mouse drags and the arrow keys move.
+/// A grip between two parts of a page that the mouse drags and the arrow keys move.
 /// <see cref="Value"/> is the size of the part after the splitter, so dragging or pressing towards the start of the
 /// layout grows it.
 /// </summary>

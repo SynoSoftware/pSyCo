@@ -17,7 +17,7 @@
       <StaticResource x:Key="AccentButtonBackgroundDisabled" ResourceKey="ControlFillColorDisabledBrush" />
       <StaticResource x:Key="AccentButtonForegroundDisabled" ResourceKey="TextFillColorDisabledBrush" />
       <StaticResource x:Key="AccentButtonBorderBrushDisabled" ResourceKey="ControlStrokeColorDefaultBrush" />
-      <!-- A filled warning icon is yellow with a dark mark, as in TinyTorrent2: WinUI's caution colour is brown in Light. -->
+      <!-- A filled warning icon is yellow with a dark mark: WinUI's caution colour is brown in Light. -->
       <SolidColorBrush x:Key="WarningIconBrush" Color="#FCE100" />
       <SolidColorBrush x:Key="WarningMarkBrush" Color="#E4000000" />
     </ResourceDictionary>
@@ -62,8 +62,7 @@
   <x:Double x:Key="SurfaceIconSize">24</x:Double>
 
   <!-- A control in a settings row has the width of its kind, so the right edge
-       is straight: every text box one width, every combo box another. Both
-       are TinyTorrent2's. -->
+       is straight: every text box one width, every combo box another. -->
   <x:Double x:Key="SettingsTextBoxWidth">160</x:Double>
   <x:Double x:Key="SettingsComboBoxWidth">260</x:Double>
 
@@ -451,7 +450,7 @@
                 VerticalAlignment="Center"
               />
               <!-- A second ContentPresenter here failed layout with
-                   E_INVALIDARG in TinyTorrent2; a ContentControl does not. -->
+                   E_INVALIDARG; a ContentControl does not. -->
               <ContentControl
                 Grid.Column="1"
                 Content="{TemplateBinding Action}"

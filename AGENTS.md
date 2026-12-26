@@ -20,14 +20,15 @@ reading. One responsibility has one authority and one implementation.
 - Before changing settings, dialogs or their declarations, read the
   [Settings component contract](lib/Settings/docs/contract.md). Its
   [plan](docs/plans/settings-component.md) owns the current component trial.
+- Before you write or change the release notes in `docs/WHATS-NEW.md`, read
+  [What's new](docs/WRITING.md#whats-new).
 
 `docs/plans`, `docs/research`, `docs/specs` and the Total Commander command
 list are on the owner's machine only. Git ignores them, so never add them to a
 commit, and never link to them from a document that Git holds, except here.
 
 These are the active project documents. The separate goz checkout, a clone of
-[gozler](https://github.com/SynoSoftware/gozler) in `3rdParty/goz` of the
-TinyTorrent2 folder beside this repository, holds gozler-ui. Its
+[gozler](https://github.com/SynoSoftware/gozler), holds gozler-ui. Its
 `docs/DESIGN.md`, `docs/research` and `docs/BENCHMARKS.md` are the engine's
 specification, and its Rust code is a reference for edge cases. Its Win32
 control rules, Rust build workflow, daemon policies and product defaults do
@@ -125,9 +126,8 @@ canonical domain and platform vocabulary, with clarity at the use site first.
 - Review callers and literal consumers before renaming persisted keys, resource
   names or public contracts. Naming rules do not authorize unrelated renaming.
 
-These principles adapt TinyTorrent2's coding and naming guidance. The
-[application folders](docs/ARCHITECTURE.md#application-folders) govern app enum
-placement.
+The [application folders](docs/ARCHITECTURE.md#application-folders) govern app
+enum placement.
 
 ## Verification and reporting
 
@@ -155,8 +155,7 @@ completion rather than fixed sleeps. Owner-only environment checks do not block
 a stage.
 
 When the owner asks for a build of the current settings component, run
-`pwsh ./Build.ps1 -ComponentsRoot <TinyTorrent2 checkout>`; add `-Launch` for UI
-verification. This builds the sample and runs its model checks. It is not yet
+`pwsh ./Build.ps1`; add `-Launch` for UI verification. This builds the sample and runs its model checks. It is not yet
 a build of the complete file manager. When the owner asks for a run of the app,
 save screenshots of the changed UI states for review. Report actual results and
 remaining checks accurately.

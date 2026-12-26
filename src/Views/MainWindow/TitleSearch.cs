@@ -8,7 +8,6 @@ namespace Syno.SyCo.Views;
 // The title bar search: its place in the caption, and what its choices do.
 public sealed partial class MainWindow
 {
-    // TinyTorrent2's caption search has the same widths.
     private const double SearchMinWidth = 200;
     private const double SearchMaxWidth = 320;
     private const double SearchMargin = 8;

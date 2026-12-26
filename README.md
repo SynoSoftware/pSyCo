@@ -12,11 +12,6 @@ drives.
 
 It is written in C# with WinUI 3, and it is free and open source.
 
-> [!IMPORTANT]
-> pSyCo is in development. There is no installer or release yet, so you
-> [build it from source](#build-from-source). Keep a backup of files that
-> matter to you.
-
 ## What it does
 
 ### Browse
@@ -107,30 +102,25 @@ and the Windows App Development CLI:
 winget install Microsoft.WinAppCli
 ```
 
-pSyCo shares its icon library with
-[TinyTorrent2](https://github.com/SynoSoftware/TinyTorrent2), so clone the two
-repositories next to each other:
+Clone the repository with its submodule:
 
 ```powershell
 git clone --recurse-submodules https://github.com/SynoSoftware/pSyCo.git
-git clone https://github.com/SynoSoftware/TinyTorrent2.git
 cd pSyCo
 ```
 
 Then build the solution, run its checks and start pSyCo:
 
 ```powershell
-pwsh ./Build.ps1 -ComponentsRoot ../TinyTorrent2 -LaunchCommander
+pwsh ./Build.ps1 -LaunchCommander
 ```
 
 Leave out `-LaunchCommander` to build and run the checks only.
 
 ### Visual Studio
 
-1. Copy `Directory.Build.local.props.example` to `Directory.Build.local.props`
-   and set `ComponentsRoot` to the full path of your TinyTorrent2 folder.
-2. Open `pSyCo.sln` and select **Debug** and **x64**.
-3. Set **pSyCo** as the startup project and run it.
+Open `pSyCo.sln`, select **Debug** and **x64**, set **pSyCo** as the startup
+project and run it.
 
 ## Source code
 
@@ -140,6 +130,7 @@ Leave out `-LaunchCommander` to build and run the checks only.
 | [`lib/Files`](lib/Files) | The file engine: operations, folder listings, archives, viewer and comparison |
 | [`lib/Index`](lib/Index) | The client for the Gozler index service |
 | [`lib/Settings`](lib/Settings) | The settings pages component, with a sample app |
+| [`lib/Glyphs`](lib/Glyphs) | Names for the icons in Windows' icon font |
 | `lib/TableView` | The table control, a submodule of [TableView](https://github.com/SynoSoftware/TableView) |
 | [`tests`](tests) | Checks of the app. Each library has its own checks beside it. |
 | [`prototypes`](prototypes) | HTML sketches of the screens |

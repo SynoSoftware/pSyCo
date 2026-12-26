@@ -18,11 +18,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Resources\*.json" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
-  <ItemGroup Condition="'$(ComponentsRoot)' != ''">
-    <ProjectReference Include="$(ComponentsRoot)\lib\Glyphs\src\Glyphs.csproj" />
+  <ItemGroup>
+    <ProjectReference Include="..\..\Glyphs\src\Glyphs.csproj" />
   </ItemGroup>
-  <Target Name="RequireComponents" BeforeTargets="PrepareForBuild"
-          Condition="!Exists('$(ComponentsRoot)\lib\Glyphs\src\Glyphs.csproj')">
-    <Error Text="Set ComponentsRoot to the TinyTorrent2 checkout; see lib/Settings/README.md." />
-  </Target>
 </Project>

@@ -12,5 +12,4 @@
 *.user
 *.suo
 /artifacts/
-/Directory.Build.local.props
 **/bin-fl/

@@ -1,7 +1,6 @@
 # Syno.Settings
 
-A reusable WinUI 3 settings presentation library, developed in pSyCo
-before possible adoption by TinyTorrent2. The
+A reusable WinUI 3 settings presentation library, developed in pSyCo. The
 [contract](docs/contract.md) owns the common language and presentation rules.
 
 ## Run the sample
@@ -9,15 +8,11 @@ before possible adoption by TinyTorrent2. The
 From the repository root:
 
 ```powershell
-pwsh ./Build.ps1 -ComponentsRoot ../TinyTorrent2 -Launch
+pwsh ./Build.ps1 -Launch
 ```
 
 TableView is this repository's own pinned copy in `lib/TableView`, which the
-script fetches when the folder is empty. `ComponentsRoot` names the sibling
-TinyTorrent2 checkout with Glyphs. Pass the same checkout the solution
-references for command-line builds.
-The projects contain no machine-specific default or copied implementation.
-Command-line build outputs go into this workspace's ignored `artifacts/` directory.
+script fetches when the folder is empty. Command-line build outputs go into this workspace's ignored `artifacts/` directory.
 The sample is a development host, not an additional shipped engine executable.
 
 The sample's host stores its own demonstration preferences at
@@ -33,22 +28,12 @@ set **SettingsSample** as the startup project, and use its unpackaged launch
 profile. Debug/Release configurations also include ARM64; x64 is the verified
 development target.
 
-The solution lists TableView and Glyphs under Shared components. It expects the
-TinyTorrent2 checkout beside this checkout, because it includes the original
-Glyphs project from there. Visual Studio builds Glyphs in TinyTorrent2's own
-ignored `artifacts/` directory and TableView in `lib/TableView/artifacts/`; this
-solution's projects build into its own `artifacts/`.
+The solution lists TableView and Glyphs under Shared components. Visual Studio
+builds TableView in `lib/TableView/artifacts/`; the other projects build into
+this repository's own `artifacts/`.
 
-The matching dependency path is already configured on this machine in ignored
-`Directory.Build.local.props`. On another checkout, copy
-`Directory.Build.local.props.example` to that filename and set `ComponentsRoot`
-to that sibling TinyTorrent2 checkout. This supplies the same property as the build
-script's argument without committing a developer's absolute path.
-
-`Build.ps1` builds the solution and runs the Settings and Presentation checks. Its explicit
-`ComponentsRoot` argument must identify the same checkout as the solution's
-Glyphs project. It directs all command-line outputs into this workspace.
-Visual Studio builds the solution after the local dependency path is configured.
+`Build.ps1` builds the solution and runs its checks. It directs all
+command-line outputs into this workspace.
 
 ## Declare content
 
@@ -86,8 +71,8 @@ the production file-manager engine are outside this component trial.
 The model checks compile the exact non-UI source files, with no duplicate model
 implementation and no running application/service requirement.
 
-TinyTorrent's expander and category motion are copied with their matching
-template/clipping. Advanced mode updates visibility in place and preserves the
+The expander and category motion depend on their matching template and
+clipping. Advanced mode updates visibility in place and preserves the
 existing controls. With a freshly launched sample (Advanced mode off), run
 `pwsh ./lib/Settings/tests/Advanced.ps1 -AppPid <sample PID>` from the repository
 root. This bounded WinApp UI check activates the footer through Enter, verifies
@@ -102,5 +87,4 @@ Settings owns presentation and commit mechanics; the host supplies typed domain
 values, actual validation, commands, localization and persistence. TableView
 retains table authority. Consumers use source project references and ship the
 compiled libraries/resources with their application installer; separate package
-publication is not required. TinyTorrent migration remains a separate step after
-the sample satisfies the contract; no TinyTorrent source was changed for this trial.
+publication is not required.

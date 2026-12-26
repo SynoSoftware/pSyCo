@@ -1,5 +1,4 @@
 param(
-    [Parameter(Mandatory)] [string] $ComponentsRoot,
     [switch] $Launch,
     [switch] $LaunchCommander,
     [string] $DataDirectory
@@ -8,10 +7,6 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Launch -and $LaunchCommander) { throw 'Choose either -Launch or -LaunchCommander.' }
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
-$components = (Resolve-Path -LiteralPath $ComponentsRoot).Path
-if (-not (Test-Path -LiteralPath (Join-Path $components 'lib\Glyphs\src\Glyphs.csproj'))) {
-    throw 'ComponentsRoot must name the TinyTorrent2 checkout containing Glyphs.'
-}
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'lib\TableView\src\TableView.csproj'))) {
     git -C $PSScriptRoot submodule update --init -- lib/TableView
     if ($LASTEXITCODE -ne 0) { throw 'Git could not fetch the pinned TableView copy into lib\TableView.' }
@@ -24,7 +19,7 @@ $presentationChecks = Join-Path $PSScriptRoot 'tests\PresentationChecks.csproj'
 $filesChecks = Join-Path $PSScriptRoot 'lib\Files\tests\FilesChecks.csproj'
 $indexChecks = Join-Path $PSScriptRoot 'lib\Index\tests\IndexChecks.csproj'
 $artifacts = Join-Path $PSScriptRoot 'artifacts'
-$properties = @("-p:ComponentsRoot=$components", "-p:ArtifactsPath=$artifacts", '-p:Platform=x64')
+$properties = @("-p:ArtifactsPath=$artifacts", '-p:Platform=x64')
 
 dotnet build $solution @properties -c Debug --nologo -v minimal
 if ($LASTEXITCODE -ne 0) { throw 'Solution build failed.' }
@@ -40,7 +35,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Index checks failed.' }
 if ($Launch -or $LaunchCommander) {
     $project = if ($LaunchCommander) { $commander } else { $settingsSample }
     $arguments = @('run', $project, '--no-build', '--no-restore', '--arch', 'x64',
-        '-p', "ComponentsRoot=$components", '-p', "ArtifactsPath=$artifacts", '--detach', '--json')
+        '-p', "ArtifactsPath=$artifacts", '--detach', '--json')
     if ($DataDirectory) { $arguments += @('--args', ('--data-dir "' + $DataDirectory + '"')) }
     winapp @arguments
     if ($LASTEXITCODE -ne 0) { throw "Launch failed for $project." }

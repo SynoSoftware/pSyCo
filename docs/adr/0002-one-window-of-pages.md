@@ -13,7 +13,7 @@ so two windows never compete for one recovery record.
 - Separate tool windows, as in Total Commander: rejected by the owner.
 - Extra main windows in one process, as an earlier version of this design
   planned: rejected, "I want no extra windows".
-- A picker between peer pages, as in TinyTorrent2: dropped, because the
+- A picker between peer pages: dropped, because the
   Commander page is the only main page.
 
 ## Consequences

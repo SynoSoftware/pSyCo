@@ -7,8 +7,7 @@ rules. Hosts own meaning, validation, storage and domain operations.
 
 ## Purpose
 
-`Syno.Settings` is a reusable WinUI 3 library, developed here before possible
-adoption by TinyTorrent2. Like `Syno.TableView`, it owns a consistent interaction
+`Syno.Settings` is a reusable WinUI 3 library, developed here. Like `Syno.TableView`, it owns a consistent interaction
 and visual language without owning application data. It is a presentation
 library in the application process, not the shared Rust file-operation engine.
 
@@ -39,8 +38,8 @@ submits the coherent proposal through the owner; Cancel discards it. A settings
 file or generic form is not the owner of measurement/scheduling logic.
 
 The owner explicitly requires individual application of ordinary settings.
-There is no page-wide Apply/Save/Cancel or dirty-page confirmation. This adopts
-TinyTorrent's intentional interaction design; it is not a claim that WinUI's
+There is no page-wide Apply/Save/Cancel or dirty-page confirmation. This is an
+intentional interaction design; it is not a claim that WinUI's
 type system enforces one commit policy for every application.
 
 ## Ownership and authoring locations
@@ -93,7 +92,7 @@ Use native NavigationView semantics. Category icons occupy the native icon
 slot at 24 DIPs and retain accessible names in the compact rail. Category
 selection keeps a stable content viewport; it does not reset unrelated work.
 
-Use TinyTorrent's overview: artwork beside the category title/context, with up
+Use this overview: artwork beside the category title/context, with up
 to two current facts aligned alongside when space permits. A distinct page
 heading above that overview is optional, not a repeated category name. Artwork is
 required even when context text is absent. Optional subject/context must say
@@ -104,13 +103,12 @@ perform no I/O or new query while rendering.
 Share measured wide, facts-below and stacked-facts layouts. Decide from actual
 available space and text, not a page-specific breakpoint. Hide an absent slot
 without leaving a blank line or empty column. Do not manufacture facts to fill
-two slots. Allowing zero to two facts is an intentional generalization of
-TinyTorrent's two-fact categories.
+two slots. A category can have zero, one or two facts.
 
 The host selects one settings-search entry point. A global search can consume
 the component's index/reveal contract; otherwise the component presents its own
-search. Do not show both for the same task. TinyTorrent's title-bar search and
-workspace-return navigation are host integrations, not hard-coded torrent rules.
+search. Do not show both for the same task. A title-bar search and
+workspace-return navigation belong to the host, not to this library.
 
 ### Text roles and wording
 
@@ -143,7 +141,7 @@ prove that a paraphrase is useful or that the chosen grouping matches a task.
 
 ### Icons, geometry and states
 
-Use TinyTorrent2's shared Glyphs library for subject and action icons. The
+Use this repository's Glyphs library for subject and action icons. The
 catalog supplies semantic `Segoe` glyphs. The renderer owns font,
 size, alignment, color and automation treatment. Category color artwork/icon
 assets need an appropriate high-contrast fallback in the complete component.
@@ -167,13 +165,13 @@ an action column only for related actions. Icons center on the whole text block
 and do not enlarge the container. Cards retain native themed fill, stroke and
 rounding; nested rows use separators rather than nested card borders.
 
-Preserve TinyTorrent's expander code and matching template together: animate
+Keep the expander code and its matching template together: animate
 the clipped drawer's height for 260 ms opening (cubic ease out) and 220 ms closing
 (cubic ease in/out), including interruption, content remeasurement, unload and
 the system animation preference. The header stays centered while a collapsed
 summary disappears. A stock or Toolkit expander is not proof of equivalent motion.
 
-Category changes use TinyTorrent's shared `Motion.Enter` implementation: a
+Category changes use one transition: a
 250 ms cubic ease-out horizontal slide, forward or backward according to the
 category order. Clip at the page host so moving content stays outside the
 navigation pane. Preserve interrupted-transition cleanup and respect the
@@ -190,7 +188,7 @@ mode is a separate discoverability policy: hide deliberate tuning/diagnostics,
 retain their values and include them in search. A custom workflow may have
 state-specific content; that does not authorize each field to hide its siblings.
 
-Advanced mode changes visibility in place, as TinyTorrent does. Keep the
+Advanced mode changes visibility in place. Keep the
 category overview, existing editors, workflow controls and expanders mounted;
 do not clear/rebuild the page or restart page-entry motion. Preserve input,
 expansion and view state. Hide a group's heading with its body, and show row
@@ -274,7 +272,7 @@ Speed testing in particular requires a real measurement owner, confirmed current
 values and a separate proposal. Starting/stopping a test, applying its result
 and leaving the page are distinct actions. Charts and sample data are not
 declarative preferences. The prototype demonstrates the rich-content seam with
-the actual TinyTorrent TableView; it implements no speed measurement engine.
+the actual `Syno.TableView`; it implements no speed measurement engine.
 
 The complete workflow shell provides these roles consistently for an inline
 task or a dedicated child page:
@@ -304,8 +302,7 @@ TableView remains authoritative for table behavior. The sample references the
 repository's pinned copy in `lib/TableView`.
 Consumers build shared source projects and include their assemblies, resources, assets and licenses in their application release, under
 the [release contract](../../../docs/ARCHITECTURE.md#dependency-and-release-contract).
-Separate component package publication is not required. Migrating TinyTorrent
-remains separate work, not implied by a local source reference.
+Separate component package publication is not required.
 
 ## Enforcement and acceptance
 
