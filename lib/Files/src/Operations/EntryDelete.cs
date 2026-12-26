@@ -26,26 +26,34 @@ internal sealed class EntryDelete
     private static readonly DeleteOutcome Changed = new DeleteOutcome.Changed();
     private volatile bool _useClassic;
 
-    internal DeleteOutcome Remove(EntryHandle parent, FolderEntry child, EntryIdentity? expected = null,
+    /// <summary>Deletes a child. A child that another program holds is not waited for.</summary>
+    /// <param name="busy">The child that another program holds, for <see cref="TryRemoveOpened"/>; otherwise null. The caller
+    /// closes it. While it is open, a later occupant of the name stays untouched.</param>
+    internal DeleteOutcome Remove(EntryHandle parent, FolderEntry child, out EntryHandle? busy,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var retry = new Retry(cancellationToken);
+        busy = null;
         var access = Access(child.Attributes);
         var opened = parent.OpenChild(child.Name, access);
-        if (opened is EntryOpen.Failed failure && IsBusy(failure.WindowsError))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (parent.OpenChild(child.Name, EntryAccess.Inspect) is EntryOpen.Opened captured)
-            {
-                // Hold this entry across retries so a later occupant of the name stays untouched.
-                using var held = captured.Entry;
-                opened = Reopen(held, access, opened, ref retry);
-                return Apply(opened, new Removal(access), expected, ref retry);
-            }
-        }
+        if (opened is EntryOpen.Failed failure && IsBusy(failure.WindowsError) &&
+            parent.OpenChild(child.Name, EntryAccess.Inspect) is EntryOpen.Opened captured)
+            busy = captured.Entry;
 
-        return Apply(opened, new Removal(access), expected, ref retry);
+        var retry = new Retry(cancellationToken);
+        return Apply(opened, new Removal(access), ref retry);
+    }
+
+    /// <summary>Deletes an opened entry. An entry that another program holds is not waited for.</summary>
+    internal DeleteOutcome TryRemoveOpened(EntryHandle entry, FileAttributes attributes, out bool isBusy,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var access = Access(attributes);
+        var opened = entry.Reopen(access);
+        isBusy = opened is EntryOpen.Failed failure && IsBusy(failure.WindowsError);
+        var retry = new Retry(cancellationToken);
+        return Apply(opened, new Removal(access), ref retry);
     }
 
     /// <summary>Whether another program holds the entry in a way that refuses this use of it.</summary>
@@ -60,7 +68,7 @@ internal sealed class EntryDelete
         var retry = new Retry(cancellationToken, retryNotEmpty: removal != OpenedRemoval.EmptyAncestor);
         var access = Access(attributes);
         var opened = Reopen(entry, access, entry.Reopen(access), ref retry);
-        var outcome = Apply(opened, new Removal(access, PreserveAttributes: removal != OpenedRemoval.Ordinary), expected: null, ref retry);
+        var outcome = Apply(opened, new Removal(access, PreserveAttributes: removal != OpenedRemoval.Ordinary), ref retry);
         return removal == OpenedRemoval.EmptyAncestor && outcome is DeleteOutcome.Failed { WindowsError: DirectoryNotEmpty }
             ? Changed : outcome;
     }
@@ -75,21 +83,12 @@ internal sealed class EntryDelete
         return opened;
     }
 
-    private DeleteOutcome Apply(EntryOpen opened, Removal removal, EntryIdentity? expected, ref Retry retry)
+    private DeleteOutcome Apply(EntryOpen opened, Removal removal, ref Retry retry)
     {
         if (opened is EntryOpen.Failed failure)
             return new DeleteOutcome.Failed(failure.WindowsError);
 
         using var entry = ((EntryOpen.Opened)opened).Entry;
-        if (expected is EntryIdentity identity)
-        {
-            var error = entry.ReadIdentity(out var actual);
-            if (error != 0)
-                return new DeleteOutcome.Failed(error);
-            if (actual != identity)
-                return Changed;
-        }
-
         return ApplyDisposition(entry, removal, ref retry);
     }
 

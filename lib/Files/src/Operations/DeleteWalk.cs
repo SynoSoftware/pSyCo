@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 
 namespace Syno.Files;
 
+/// <param name="Path">The entry's full path. <see cref="DeleteWalk"/> itself names an entry below the folder that holds its roots.</param>
 public sealed record DeleteIssue(string Path, DeleteOutcome Outcome)
 {
     /// <summary>The Delete emptied this folder and could not remove the folder itself.</summary>
@@ -26,15 +28,13 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
 
     internal DeleteReport From(ImmutableArray<SourceFolder> sources)
     {
-        // The issues of one opened folder are named below it.
-        var folder = sources is [var only] ? only.Folder.Path : string.Empty;
         var folders = sources.Select(static source => Path.TrimEndingDirectorySeparator(source.Folder.Path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return this with
         {
             Sources = sources,
-            Blocked = [.. Issues.Select(issue => issue.Outcome is DeleteOutcome.Failed failed && Path.Combine(folder, issue.Path) is var path &&
-                IsBelowSource(path) && BlockedEntry.From(path, path, failed.WindowsError) is { } blocked
+            Blocked = [.. Issues.Select(issue => issue.Outcome is DeleteOutcome.Failed failed && IsBelowSource(issue.Path) &&
+                BlockedEntry.From(issue.Path, issue.Path, failed.WindowsError) is { } blocked
                     ? blocked with { IsEmptied = issue.IsEmptied } : (BlockedEntry?)null).OfType<BlockedEntry>()]
         };
 
@@ -161,8 +161,17 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
 
             if (released.Count != 0)
             {
-                var branches = new Roots(ReleasedRoots(), Released: ReleaseBranches(released, parents, issues, cancellationToken));
-                await RemoveReadyAsync(branches).ConfigureAwait(false);
+                ImmutableArray<ReleasedBranch> branches;
+                try
+                {
+                    branches = ReleaseBranches(released, parents, issues, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The report still names what the earlier batches removed and refused.
+                    break;
+                }
+                await RemoveReadyAsync(new Roots(ReleasedRoots(), Released: branches)).ConfigureAwait(false);
                 continue;
             }
 
@@ -274,6 +283,7 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
         for (var index = 0; index < workers.Length; index++)
             workers[index] = Task.Run(run.WorkAsync);
         await Task.WhenAll(workers).ConfigureAwait(false);
+        await run.RetryHeldAsync().ConfigureAwait(false);
         return run.Report();
     }
 
@@ -282,6 +292,8 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
     {
         private readonly Channel<Job> _queue = Channel.CreateBounded<Job>(walk._workers);
         private readonly ConcurrentQueue<DeleteIssue> _issues = new();
+        private readonly ConcurrentQueue<HeldFile> _held = new();
+        private long _heldAt;
         private int _outstanding;
         private ExceptionDispatchInfo? _fault;
 
@@ -526,8 +538,10 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
             {
                 foreach (var file in batch.Files)
                 {
-                    var outcome = walk._delete.Remove(folder.View, file, cancellationToken: stop.Token);
-                    if (outcome is DeleteOutcome.Accepted)
+                    var outcome = walk._delete.Remove(folder.View, file, out var busy, stop.Token);
+                    if (busy is not null)
+                        SetAside(folder, busy, file);
+                    else if (outcome is DeleteOutcome.Accepted)
                         deleted = deleted.Add(file);
                     else
                         Record(outcome, folder, file);
@@ -539,6 +553,82 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
                 Publish(deleted);
                 Release(folder, keep: !finished);
             }
+        }
+
+        /// <summary>Leaves a file that another program holds to <see cref="RetryHeldAsync"/>, which closes it.</summary>
+        private void SetAside(Folder? folder, EntryHandle entry, FolderEntry row)
+        {
+            folder?.AddChild();
+            Volatile.Write(ref _heldAt, Stopwatch.GetTimestamp());
+            _held.Enqueue(new(folder, entry, row));
+        }
+
+        /// <summary>Tries the files that another program held again, after all other entries. The files wait together until
+        /// 200 ms have passed since the last refusal, so many held files cost no more than one.</summary>
+        /// <remarks>Runs after the workers have ended.</remarks>
+        internal async Task RetryHeldAsync()
+        {
+            const int limitMilliseconds = 200;
+            const int pauseMilliseconds = 20;
+            try
+            {
+                while (!_held.IsEmpty)
+                {
+                    var isLastTry = Stopwatch.GetElapsedTime(_heldAt).TotalMilliseconds >= limitMilliseconds;
+                    for (var left = _held.Count; left > 0; left--)
+                    {
+                        if (walk._operation is { } work &&
+                            !await work.Queue.EnterWorkAsync(work.Turn, stop.Token).ConfigureAwait(false))
+                        {
+                            stop.Cancel();
+                            return;
+                        }
+                        try
+                        {
+                            RetryHeld(isLastTry);
+                        }
+                        finally
+                        {
+                            if (walk._operation is { } held)
+                                held.Queue.LeaveWork(held.Turn);
+                        }
+                    }
+                    if (!_held.IsEmpty)
+                        await Task.Delay(pauseMilliseconds, stop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+            }
+            catch (Exception error)
+            {
+                Fail(error);
+            }
+            finally
+            {
+                while (_held.TryDequeue(out var file))
+                {
+                    file.Entry.Dispose();
+                    Release(file.Folder, keep: true);
+                }
+            }
+        }
+
+        private void RetryHeld(bool isLastTry)
+        {
+            if (!_held.TryPeek(out var file))
+                return;
+            var outcome = walk._delete.TryRemoveOpened(file.Entry, file.Row.Attributes, out var isBusy, stop.Token);
+            _held.TryDequeue(out _);
+            if (isBusy && !isLastTry)
+            {
+                _held.Enqueue(file);
+                return;
+            }
+            // Classic disposition removes the name only when the last handle closes, and the folder must be empty by then.
+            file.Entry.Dispose();
+            Record(outcome, file.Folder, file.Row);
+            Release(file.Folder, keep: false);
         }
 
         private Folder? Open(Tree tree)
@@ -574,9 +664,19 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
 
                 if (!tag.IsDirectory || tag.IsNameSurrogate)
                 {
-                    var outcome = tree is SplitTree or CleanupTree || tree.Path is not null ? new DeleteOutcome.Changed()
-                        : walk._delete.RemoveOpened(entry, tag.Attributes, stop.Token);
-                    Record(outcome, tree.Parent, row);
+                    if (tree is SplitTree or CleanupTree || tree.Path is not null)
+                    {
+                        Record(new DeleteOutcome.Changed(), tree.Parent, row);
+                        return null;
+                    }
+                    var outcome = walk._delete.TryRemoveOpened(entry, tag.Attributes, out var isBusy, stop.Token);
+                    if (isBusy)
+                    {
+                        SetAside(tree.Parent, entry, row with { Attributes = tag.Attributes });
+                        transferred = true;
+                    }
+                    else
+                        Record(outcome, tree.Parent, row);
                     return null;
                 }
                 if (tree.Path is { } path && walk.Unfinished?.Entries.IsEmptied(path) == true)
@@ -733,6 +833,9 @@ internal sealed class DeleteWalk(int workers, OperationWork? operation = null, G
     private sealed record CleanupTree(Folder? Parent, ReleasedBranch.Ancestor Branch)
         : Tree(Parent, Branch.Row, new DeleteRoot(Branch.Row, Branch.Identity));
     private sealed record Batch(Folder Folder, List<FolderEntry> Files) : Job(Folder);
+
+    /// <summary>A file that another program holds. It keeps its folder, as a queued child does.</summary>
+    private sealed record HeldFile(Folder? Folder, EntryHandle Entry, FolderEntry Row);
 
     private sealed class HeldFolder(DeleteRoot root)
     {

@@ -210,9 +210,10 @@ static async Task CheckDeleteAdmissionAsync()
         var mixed = await pending.Completion.WaitAsync(deadline.Token);
         Check(mixed is { Stopped: false, Items: 3, Bytes: 3, Issues.Count: 3 } &&
               pending.ReadProgress() is { Ended: true, Progress: { Items: 3, Bytes: 3, EstimatedItems: 6 } } &&
-              mixed.Issues.Any(issue => issue.Path == missing.Name && issue.Outcome is DeleteOutcome.Failed { WindowsError: 2 }) &&
-              mixed.Issues.Any(issue => issue.Path == name && issue.Outcome is DeleteOutcome.Changed) &&
-              mixed.Issues.Any(issue => issue.Path == legacy.Name && issue.Outcome is DeleteOutcome.Changed) &&
+              mixed.Issues.Any(issue => issue.Path == Path.Join(root.FullName, missing.Name) &&
+                  issue.Outcome is DeleteOutcome.Failed { WindowsError: 2 }) &&
+              mixed.Issues.Any(issue => issue.Path == path && issue.Outcome is DeleteOutcome.Changed) &&
+              mixed.Issues.Any(issue => issue.Path == legacyPath && issue.Outcome is DeleteOutcome.Changed) &&
               siblings.All(sibling => !File.Exists(Path.Combine(root.FullName, sibling.Name))) &&
               File.ReadAllBytes(path).SequenceEqual(new byte[] { 2 }) && File.Exists(original) &&
               File.ReadAllBytes(legacyPath).SequenceEqual(new byte[] { 5 }),
@@ -316,6 +317,27 @@ static async Task CheckDeleteWalkAsync()
         Check(finished is { Stopped: false, Items: 3, Bytes: 2, Issues.Count: 0 } &&
               !Directory.Exists(selected.FullName) && File.Exists(kept),
             "The walk did not remove the newly available child before removing its empty ancestors.");
+
+        held.Create();
+        var busy = Enumerable.Range(0, 40).Select(index => Path.Join(held.FullName, $"busy{index}.bin")).ToArray();
+        foreach (var file in busy)
+            File.WriteAllBytes(file, [1]);
+        var readers = busy.Select(File.OpenRead).ToArray();
+        try
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var waited = await Start(new DeleteWalk(workers: 1)).Completion;
+            Check(waited is { Stopped: false, Items: 0 } && waited.Issues.Count == busy.Length && Directory.Exists(held.FullName) &&
+                  System.Diagnostics.Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(4),
+                "Files that another program holds did not wait for their release together.");
+        }
+        finally
+        {
+            foreach (var reader in readers)
+                reader.Dispose();
+        }
+        Check(await Start(walk).Completion is { Stopped: false, Issues.Count: 0 } && !Directory.Exists(selected.FullName),
+            "A held file kept its folder open after the Delete.");
 
         held.Create();
         var branch = held.CreateSubdirectory("branch");
@@ -1221,38 +1243,33 @@ static void CheckEntryDelete()
         File.WriteAllText(replacement, "other data");
         var original = Path.Combine(relocated, name);
         File.SetAttributes(original, FileAttributes.ReadOnly);
-        Check(delete.Remove(parent, new(name, FileAttributes.ReadOnly, null, null)) is DeleteOutcome.Accepted &&
+        Check(delete.Remove(parent, new(name, FileAttributes.ReadOnly, null, null), out _) is DeleteOutcome.Accepted &&
               !File.Exists(original) && File.ReadAllText(replacement) == "other data",
             "A renamed parent redirected deletion to the replacement directory, or the read-only file stayed.");
 
-        File.WriteAllText(original, "first entry");
-        using var first = ((EntryOpen.Opened)parent.OpenChild(name, EntryAccess.Inspect)).Entry;
-        Check(first.ReadIdentity(out var identity) == 0, "Could not capture the entry identity.");
-        var renamed = Path.Combine(relocated, "renamed.txt");
-        File.Move(original, renamed);
         File.WriteAllText(original, "second entry");
         var child = new FolderEntry(name, FileAttributes.Normal, null, null);
-        Check(delete.Remove(parent, child, identity) is DeleteOutcome.Changed &&
-              File.ReadAllText(original) == "second entry" && File.ReadAllText(renamed) == "first entry",
-            "A file replaced after identity capture was deleted.");
-
         using (var reader = File.OpenRead(original))
         {
+            var locked = delete.Remove(parent, child, out var busy);
+            using var captured = busy;
+            Check(locked is DeleteOutcome.Failed { WindowsError: 32 } && captured is not null &&
+                  delete.TryRemoveOpened(captured, child.Attributes, out var isBusy) is DeleteOutcome.Failed { WindowsError: 32 } && isBusy,
+                "Delete did not hand back a file that another program holds.");
             var start = System.Diagnostics.Stopwatch.GetTimestamp();
-            var locked = delete.Remove(parent, child);
-            Check(locked is DeleteOutcome.Failed { WindowsError: 32 } &&
+            Check(delete.RemoveOpened(captured!, child.Attributes, CancellationToken.None) is DeleteOutcome.Failed { WindowsError: 32 } &&
                   System.Diagnostics.Stopwatch.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(150) &&
                   File.Exists(original), "Delete did not give a sharing violation its retry window.");
         }
 
-        Check(delete.Remove(parent, new(@"..\selected\data.txt", FileAttributes.Normal, null, null)) is DeleteOutcome.Failed &&
+        Check(delete.Remove(parent, new(@"..\selected\data.txt", FileAttributes.Normal, null, null), out _) is DeleteOutcome.Failed &&
               File.ReadAllText(replacement) == "other data", "A child name could address an entry outside its parent.");
 
         using var stop = new CancellationTokenSource();
         stop.Cancel();
         try
         {
-            delete.Remove(parent, child, cancellationToken: stop.Token);
+            delete.Remove(parent, child, out _, stop.Token);
             throw new InvalidOperationException("Delete started after cancellation was requested.");
         }
         catch (OperationCanceledException error) when (error.CancellationToken == stop.Token)
@@ -1264,7 +1281,7 @@ static void CheckEntryDelete()
         try
         {
             Directory.CreateSymbolicLink(link, selected);
-            Check(delete.Remove(parent, new("link", FileAttributes.Directory | FileAttributes.ReparsePoint, null, null))
+            Check(delete.Remove(parent, new("link", FileAttributes.Directory | FileAttributes.ReparsePoint, null, null), out _)
                   is DeleteOutcome.Accepted && !Directory.Exists(link) && File.ReadAllText(replacement) == "other data",
                 "Deleting a directory link touched its target or left the link in place.");
         }
@@ -1278,7 +1295,7 @@ static void CheckEntryDelete()
         root.Delete(recursive: true);
     }
 
-    Console.WriteLine("PASS: handle-relative deletion, read-only entries, identity checks, and cancellation before dispatch.");
+    Console.WriteLine("PASS: handle-relative deletion, read-only entries, held files, and cancellation before dispatch.");
 }
 
 static void CheckFileCopy()
@@ -3504,7 +3521,8 @@ static async Task CheckHeldDeleteRecoveryAsync()
         var report = await continued.Completion.WaitAsync(deadline.Token);
         Check(report is { Stopped: false, Items: 4, Issues.Count: 2 } &&
               report.Issues.All(static issue => issue.Outcome is DeleteOutcome.KeptForTransfer) &&
-              report.Issues.Select(static issue => issue.Path).ToHashSet().SetEquals([held.Row.Name, Path.Join(nested.Name, heldChild.Row.Name)]) &&
+              report.Issues.Select(static issue => issue.Path).ToHashSet().SetEquals(
+                  [Path.Join(source, held.Row.Name), Path.Join(nested.FullName, heldChild.Row.Name)]) &&
               !File.Exists(Path.Join(source, written.Row.Name)) && File.Exists(Path.Join(source, held.Row.Name)) &&
               !File.Exists(Path.Join(nested.FullName, writtenChild.Row.Name)) && File.Exists(Path.Join(nested.FullName, heldChild.Row.Name)),
             "Dismiss did not release the written entries and preserve sources with no read proof.");

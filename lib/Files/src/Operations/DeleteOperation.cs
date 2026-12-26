@@ -50,7 +50,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             {
                 if (cancellationToken.IsCancellationRequested)
                     break;
-                if (folder.Entries.IsDefaultOrEmpty || Prepare(folder, folders.Length > 1) is not { } ready)
+                if (folder.Entries.IsDefaultOrEmpty || Prepare(folder) is not { } ready)
                     continue;
                 prepared.Add(ready);
                 opened.Add(folder);
@@ -94,7 +94,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 folder.Dispose();
         }
 
-        PreparedFolder? Prepare(SourceFolder source, bool several)
+        PreparedFolder? Prepare(SourceFolder source)
         {
             var parentPath = source.Folder.Path;
             var opened = EntryHandle.OpenParent(parentPath);
@@ -143,7 +143,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                         continue;
 
                     var count = roots.Count;
-                    var path = several ? Path.Join(parentPath, row.Name) : row.Name;
+                    var path = Path.Join(parentPath, row.Name);
                     if (row.Identity is not { } listed)
                         Capture(parent, row, path, roots, issues);
                     else if (recovery is null && review is null)
@@ -373,8 +373,11 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 }
 
                 if (folders is [var only])
-                    return await Walk(only).RemoveAsync(only.Parent.Handle,
+                {
+                    var removed = await Walk(only).RemoveAsync(only.Parent.Handle,
                         restored ?? review?.Bind(only.Roots, stop) ?? new DeleteWork(only.Roots), operation, stop).ConfigureAwait(false);
+                    return removed with { Issues = [.. IssuesOf(only, removed)] };
+                }
 
                 List<DeleteIssue> issues = [];
                 var stopped = false;
@@ -382,14 +385,16 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 {
                     var report = await Walk(folder).RemoveAsync(folder.Parent.Handle, new DeleteWork(folder.Roots), operation, stop)
                         .ConfigureAwait(false);
-                    foreach (var issue in report.Issues)
-                        issues.Add(issue with { Path = Path.Join(folder.Parent.Path, issue.Path) });
+                    issues.AddRange(IssuesOf(folder, report));
                     stopped = report.Stopped;
                     if (stopped)
                         break;
                 }
                 var counts = operation.ReadProgress().Progress;
                 return new DeleteReport(counts.Items, counts.Bytes, stopped || stop.IsCancellationRequested, issues.AsReadOnly());
+
+                static IEnumerable<DeleteIssue> IssuesOf(PreparedFolder folder, DeleteReport report) =>
+                    report.Issues.Select(issue => issue with { Path = Path.Join(folder.Parent.Path, issue.Path) });
 
                 DeleteWalk Walk(PreparedFolder folder) => new(workers, work, folder.Volume.VolumeGuid, continues)
                 {
