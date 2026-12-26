@@ -1074,7 +1074,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var error = child.ReadTransferEntry(name, out var entry, out var tag);
             if (error != 0)
                 throw new Win32Exception(error);
-            if (Names?.CanReplace != true || !FileTransfer.IsFileOrLink(tag))
+            if (Names?.CanReplace != true && !UnfinishedFile.HasMark(entry) || !FileTransfer.IsFileOrLink(tag))
                 return entry;
             error = child.ReadIdentity(out var identity);
             if (error != 0)
@@ -2438,7 +2438,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 ? folders.Target.Identity.FileId : null;
             var replacement = placement switch
             {
-                Placement.Replace existing => new FileReplacement(existing.Existing, folders.IgnoresCase, reportFolder),
+                Placement.Replace existing => new FileReplacement(existing.Existing, folders.IgnoresCase, reportFolder)
+                {
+                    IsLeftover = existing.IsLeftover
+                },
                 Placement.Current { Existing: { } existing } when continues =>
                     new FileReplacement(existing, folders.IgnoresCase, reportFolder),
                 _ => (FileReplacement?)null
@@ -2446,7 +2449,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var protectedAttributes = replacement?.ProtectedAttributes ?? 0;
             var needsAnswer = policy == ExistingFiles.Ask || protectedAttributes != 0;
             // A leftover is not the person's file, and it got its attributes from the source, so nothing is left to ask.
-            if (leftover is not null && replacement is { } own && own.Observed.Identity == leftover)
+            if (replacement is { IsLeftover: true } own)
             {
                 replacement = own with { ApprovedAttributes = protectedAttributes };
                 needsAnswer = false;

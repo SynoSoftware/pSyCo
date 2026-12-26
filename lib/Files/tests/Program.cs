@@ -25,6 +25,7 @@ if (OperatingSystem.IsWindows())
     await CopiedFolderChecks.RunAsync();
     await LinkChecks.RunAsync();
     await FullDestinationChecks.RunAsync();
+    await UnfinishedFileChecks.RunAsync();
     await HolderChecks.RunAsync();
     await RetryChecks.RunAsync();
     await CheckParallelCopyAsync();

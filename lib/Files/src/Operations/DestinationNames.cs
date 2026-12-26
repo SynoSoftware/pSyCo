@@ -47,7 +47,11 @@ internal abstract record Placement
 
     internal record Create(string Name) : Placement;
     internal sealed record Numbered(string Name, int Number, long Version, string RequestedName) : Create(Name);
-    internal sealed record Replace(TransferEntry Existing) : Placement;
+    internal sealed record Replace(TransferEntry Existing) : Placement
+    {
+        /// <summary>The existing file is what an earlier copy left, so nobody has to be asked about it.</summary>
+        internal bool IsLeftover { get; init; }
+    }
     /// <summary>A Sync reads both files: the existing one is current only when their bytes match.</summary>
     internal sealed record Compare(TransferEntry Existing) : Placement;
     internal sealed record Merge(string Name) : Placement;
@@ -169,11 +173,13 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 {
                     if (existing.Kind == TransferKind.Folder)
                         return new Placement.Merge(existing.Name);
-                    if (leftover is not null && existing.Identity == leftover)
+                    var isUnfinished = UnfinishedFile.IsUnfinished(source, existing);
+                    // A Sync counts the files that its comparison listed otherwise, so it decides about an unfinished one itself.
+                    if (leftover is not null && existing.Identity == leftover || isUnfinished && Sync is null)
                     {
                         if (ReservesNames)
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
-                        return new Placement.Replace(existing);
+                        return new Placement.Replace(existing) { IsLeftover = true };
                     }
                     if (policy == ExistingFiles.Skip)
                         return Skip;
@@ -223,7 +229,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
             return sync.Decide(source, existing, ignoreCase: !IsCaseSensitive) switch
             {
                 SyncVerdict.Current => Current,
-                SyncVerdict.Replace => new Placement.Replace(existing),
+                SyncVerdict.Replace => new Placement.Replace(existing) { IsLeftover = UnfinishedFile.IsUnfinished(source, existing) },
                 _ => new Placement.Compare(existing)
             };
         // A metadata match can complete a Copy. A Move still keeps its source.
@@ -308,7 +314,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                     lock (_gate)
                     {
                         if (_names.TryAdd(candidate, new Reservation(++_nextClaim, kind)))
-                            return new Placement.Replace(observed);
+                            return new Placement.Replace(observed) { IsLeftover = true };
                     }
                 }
                 if (verifyExisting && MetadataMatches(source, observed))

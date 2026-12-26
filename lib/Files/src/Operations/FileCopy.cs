@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -187,7 +188,7 @@ internal static partial class FileCopy
                 transferred(new(0, message->Bytes.InitialFileSize));
         }
         if (progress.Activity.Token.IsCancellationRequested)
-            return progress.Activity.Closing.IsCancellationRequested && progress.Verification?.KeepOnExit() == true
+            return progress.Activity.Closing.IsCancellationRequested && progress.Verification?.KeepOnExit(message) == true
                 ? KeepPartialCopy : CancelCopy;
         return progress.Verification?.Check(message) ?? ContinueCopy;
     }
@@ -200,17 +201,20 @@ internal static partial class FileCopy
 
     private sealed class Verification(EntryIdentity source, CopyDestination destination, bool flushWrites) : IDisposable
     {
+        private readonly long _started = Stopwatch.GetTimestamp();
         private FileCopyOutcome.Verified? _output;
         private int _openStreams;
+        private bool _isMarked;
 
         internal FileCopyOutcome? Failure { get; private set; }
         internal EntryIdentity? Interrupted { get; private set; }
 
-        internal bool KeepOnExit()
+        internal unsafe bool KeepOnExit(CopyMessage* message)
         {
             if (_output is null || Failure is not null)
                 return false;
 
+            Mark(message);
             Interrupted = _output.Identity;
             return true;
         }
@@ -234,6 +238,8 @@ internal static partial class FileCopy
                 return CancelCopy;
             if (message->Type == CopyMessageType.ChunkFinished && ChunkFinished?.Invoke(destination.Name) is { } hresult and not 0)
                 Failure = new FileCopyOutcome.Failed(hresult);
+            if (Stopwatch.GetElapsedTime(_started) >= UnfinishedFile.MarkAfter)
+                Mark(message);
             Failure ??= message->Type switch
             {
                 CopyMessageType.StreamStarted => Start(message->Source, message->Destination, message->Bytes.InitialStreamSize),
@@ -241,6 +247,17 @@ internal static partial class FileCopy
                 _ => null
             };
             return Failure is null ? ContinueCopy : CancelCopy;
+        }
+
+        /// <summary>Gives the output the date of an unfinished file. Windows keeps a date that is set through the handle
+        /// it writes with, and CopyFile2 sets the source's date when the data is whole. A drive that refuses the date
+        /// only leaves an interrupted copy harder to know.</summary>
+        private unsafe void Mark(CopyMessage* message)
+        {
+            if (_isMarked || message->Type != CopyMessageType.ChunkFinished)
+                return;
+            _isMarked = true;
+            EntryHandle.WriteBorrowedLastWriteTime(message->Destination, UnfinishedFile.Mark);
         }
 
         private FileCopyOutcome? Start(nint from, nint to, ulong size)

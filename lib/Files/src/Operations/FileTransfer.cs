@@ -35,6 +35,9 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
     internal FileAttributes ProtectedAttributes => (Observed.Tag?.Attributes ?? 0) & FileOperations.ProtectedAttributes;
     internal FileAttributes ApprovedAttributes { get; init; }
 
+    /// <summary>The existing file is what an earlier copy left, so a failure in the middle of the new copy loses nothing.</summary>
+    internal bool IsLeftover { get; init; }
+
     internal bool CanApprove(EntryIdentity source) => Observed.Identity is { } identity && identity != source &&
         Observed.Tag is { } tag &&
         (Observed.Link is not null || FileTransfer.IsOrdinaryFile(tag) && Observed is { Size: not null, Modified: not null });
@@ -44,26 +47,45 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
     internal EntryEditOutcome? Remove(TransferFileDestination destination, EntryIdentity source, EntryDelete delete,
         CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (Open(destination, source, out var opened) is { } refusal)
+            return refusal;
+        using var entry = opened;
+        return delete.RemoveCheckedFile(entry!, token) switch
+        {
+            DeleteOutcome.Accepted => null,
+            DeleteOutcome.Failed refused => new EntryEditOutcome.Refused(destination.Path, refused.WindowsError),
+            _ => new EntryEditOutcome.DestinationChanged(destination.Path)
+        };
+    }
+
+    /// <returns>Null when the file is still the one that was inspected, and no program keeps it from being replaced.</returns>
+    internal EntryEditOutcome? Check(TransferFileDestination destination, EntryIdentity source)
+    {
+        var refusal = Open(destination, source, out var entry);
+        entry?.Dispose();
+        return refusal;
+    }
+
+    private EntryEditOutcome? Open(TransferFileDestination destination, EntryIdentity source, out EntryHandle? entry)
+    {
+        entry = null;
         var path = destination.Path;
         if (!CanReplace(source))
             return new EntryEditOutcome.DestinationChanged(path);
-
-        token.ThrowIfCancellationRequested();
         var opened = destination.Parent.Handle.OpenChild(destination.Name, EntryAccess.Delete,
             new(Share: FileShare.Read, IgnoreCase: IgnoreCase));
         if (opened is EntryOpen.Failed failure)
             return failure.WindowsError is 2 or 3 ? new EntryEditOutcome.DestinationChanged(path)
                 : new EntryEditOutcome.Refused(path, failure.WindowsError);
-
-        using var entry = ((EntryOpen.Opened)opened).Entry;
-        if (Verify(entry, destination) is { } refusal)
-            return refusal;
-        return delete.RemoveCheckedFile(entry, token) switch
+        var existing = ((EntryOpen.Opened)opened).Entry;
+        if (Verify(existing, destination) is { } refusal)
         {
-            DeleteOutcome.Accepted => null,
-            DeleteOutcome.Failed refused => new EntryEditOutcome.Refused(path, refused.WindowsError),
-            _ => new EntryEditOutcome.DestinationChanged(path)
-        };
+            existing.Dispose();
+            return refusal;
+        }
+        entry = existing;
+        return null;
     }
 
     internal EntryEditOutcome? Verify(EntryHandle entry, TransferFileDestination destination)
@@ -84,6 +106,9 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
 internal sealed class FileTransfer(TransferAction action, EntryDelete delete, CopyActivity activity, bool continues)
 {
     private const int RecoveryBlockSize = 128 * 1024;
+    private const int AccessDenied = unchecked((int)0x80070005);
+    private const int HandleDiskFull = unchecked((int)0x80070027);
+    private const int DiskFull = unchecked((int)0x80070070);
 
     private const int ReadBackBlockSize = 1 << 20;
     // The memory page size, which a sector of most disks fits in. A disk with larger sectors gives its own size.
@@ -225,9 +250,14 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             // The copy checks this too, but only after the existing file is gone.
             if (source.Entry.Size is > 0 and var size && !destination.Parent.Handle.CanHoldFile((ulong)size))
                 return new TransferItem.Edit(from, new EntryEditOutcome.CopyFailed(to, FileCopy.FileTooLarge));
-            if (continues && !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
+            var isBeside = source.Entry.Size >= UnfinishedFile.BesideFrom && !existing.IsLeftover;
+            // Without the mark, a large file that begins like the source can be the person's own older version.
+            if (continues && !isBeside && !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
                 TryResume(source, destination, existing) is { } resumed)
                 return resumed;
+            if (isBeside && UnfinishedFile.PartName(destination.Name) is { } partName &&
+                ReplaceBeside(source, destination, existing, destination with { Name = partName }, path) is { } replaced)
+                return replaced;
             var read = source.Parent.Handle.OpenChild(source.Entry.Name, EntryAccess.ReadData, new(Share: FileShare.Read));
             if (read is EntryOpen.Failed failed)
                 return new TransferItem.Edit(from, new EntryEditOutcome.Refused(from, failed.WindowsError));
@@ -247,7 +277,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             copy = Copy(source, destination, path);
         if (copy is FileCopyOutcome.Interrupted interrupted)
             return new TransferItem.InterruptedOutput(from, interrupted.Output,
-                interrupted.Failure is { } reason ? Describe(reason) : null);
+                interrupted.Failure is { } reason ? Outcome(reason) : null);
         if (copy is FileCopyOutcome.Verified verified)
         {
             using (verified)
@@ -264,19 +294,187 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             }
         }
 
-        return new TransferItem.Edit(from, Describe(copy));
+        return new TransferItem.Edit(from, Outcome(copy));
 
-        EntryEditOutcome Describe(FileCopyOutcome failed)
+        EntryEditOutcome Outcome(FileCopyOutcome failed)
         {
-            EntryEditOutcome failure = failed switch
-            {
-                FileCopyOutcome.SourceChanged => new EntryEditOutcome.SourceChanged(from),
-                FileCopyOutcome.NameInUse => new EntryEditOutcome.NameInUse(to),
-                FileCopyOutcome.Failed error => new EntryEditOutcome.CopyFailed(to, error.HResult),
-                _ => new EntryEditOutcome.UnresolvedPath(to)
-            };
+            var failure = Describe(failed, from, to);
             return replacement.HasValue ? new EntryEditOutcome.ReplacementIncomplete(to, failure) : failure;
         }
+    }
+
+    private static EntryEditOutcome Describe(FileCopyOutcome failed, string from, string to) => failed switch
+    {
+        FileCopyOutcome.SourceChanged => new EntryEditOutcome.SourceChanged(from),
+        FileCopyOutcome.NameInUse => new EntryEditOutcome.NameInUse(to),
+        FileCopyOutcome.Failed error => new EntryEditOutcome.CopyFailed(to, error.HResult),
+        _ => new EntryEditOutcome.UnresolvedPath(to)
+    };
+
+    /// <summary>Replaces a large file by a copy that is written beside it and takes its name once it is whole, so a copy
+    /// that ends early leaves the old file as it was.</summary>
+    /// <returns>Null when the disk has room for the new file only once the old one is gone.</returns>
+    private TransferItem? ReplaceBeside(TransferFileSource source, TransferFileDestination destination, FileReplacement existing,
+        TransferFileDestination part, string path)
+    {
+        var from = source.Path;
+        // A file that another program keeps would refuse the whole copy only after it is written.
+        if (existing.Check(destination, source.Capture.Identity) is { } kept)
+            return new TransferItem.Edit(from, kept);
+
+        EntryEditOutcome? failure;
+        if (continues && ResumePart(source, part, path, out var output) is { } resumed)
+        {
+            failure = resumed switch
+            {
+                TransferItem.Edit { Outcome: EntryEditOutcome.Applied } => null,
+                TransferItem.Edit edit => edit.Outcome,
+                TransferItem.InterruptedOutput { Failure: EntryEditOutcome.ReplacementIncomplete incomplete } => incomplete.Failure,
+                _ => new EntryEditOutcome.UnresolvedPath(part.Path)
+            };
+            return failure is null ? Finish(output) : Discard(failure);
+        }
+
+        var copy = Copy(source, part, path);
+        // Windows denies access to a hidden or read-only file at the name instead of saying that the name is in use.
+        if (copy is FileCopyOutcome.NameInUse or FileCopyOutcome.Failed { HResult: AccessDenied })
+        {
+            switch (RemovePart(part, activity.Token))
+            {
+                case null:
+                    copy = Copy(source, part, path);
+                    break;
+                case EntryEditOutcome.Refused { WindowsError: not (2 or 3) } refused:
+                    return new TransferItem.Edit(from, refused);
+            }
+        }
+        if (copy is FileCopyOutcome.Verified verified)
+        {
+            using (verified)
+                return Finish(verified.Identity);
+        }
+        var interrupted = copy as FileCopyOutcome.Interrupted;
+        if (interrupted is { Failure: null })
+            return Discard(new EntryEditOutcome.Interrupted(destination.Path));
+        var failed = interrupted?.Failure ?? copy;
+        var result = Discard(Describe(failed, from, destination.Path));
+        return failed is FileCopyOutcome.Failed { HResult: DiskFull or HandleDiskFull } &&
+            OperationVolume.ReadFreeBytes(destination.Parent.Path) is { } free &&
+            free + (ulong)existing.Observed.Size.GetValueOrDefault() >= (ulong)source.Entry.Size.GetValueOrDefault() ? null : result;
+
+        TransferItem Finish(EntryIdentity identity)
+        {
+            // A copy that differs stays for the person to check, beside the old file.
+            if (Verifies && ReadBack(source, part, identity) is { } unverified)
+                return unverified is EntryEditOutcome.CopyDiffers ? new TransferItem.Edit(from, unverified) : Discard(unverified);
+            try
+            {
+                if (TakeName(source, destination, existing, part, ref identity) is { } refusal)
+                    return refusal is EntryEditOutcome.ReplacementIncomplete ? new TransferItem.Edit(from, refusal) : Discard(refusal);
+            }
+            catch (OperationCanceledException)
+            {
+                return Discard(new EntryEditOutcome.Interrupted(destination.Path));
+            }
+            if (existing is { ReportFolder: { } folderId, Observed.Identity: { } before })
+                RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, identity));
+            return action == TransferAction.Move ? Commit(source, destination, identity, delete)
+                : new TransferItem.Edit(from, new EntryEditOutcome.Applied(destination.Path));
+        }
+
+        // At Exit the part stays, because Continue goes on with it.
+        TransferItem Discard(EntryEditOutcome reason)
+        {
+            if (!activity.Closing.IsCancellationRequested)
+                RemovePart(part, CancellationToken.None);
+            return new TransferItem.Edit(from, reason);
+        }
+    }
+
+    /// <summary>Gives the whole copy the name of the file that it replaces.</summary>
+    /// <param name="output">The copy's identity, which a drive without file IDs changes with the name.</param>
+    /// <returns>Null when the copy has the name; ReplacementIncomplete when the old file is gone and the copy must stay.</returns>
+    private EntryEditOutcome? TakeName(TransferFileSource source, TransferFileDestination destination, FileReplacement existing,
+        TransferFileDestination part, ref EntryIdentity output)
+    {
+        var parent = destination.Parent.Handle;
+        var opened = parent.OpenChild(part.Name, EntryAccess.Delete);
+        if (opened is EntryOpen.Failed failure)
+            return new EntryEditOutcome.Refused(part.Path, failure.WindowsError);
+        using var whole = ((EntryOpen.Opened)opened).Entry;
+        var error = whole.ReadIdentity(out var identity);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(part.Path, error);
+        if (identity != output)
+            return new EntryEditOutcome.DestinationChanged(part.Path);
+
+        activity.Token.ThrowIfCancellationRequested();
+        // A rename never replaces a read-only file, so one that the person agreed to replace is removed first.
+        var isReadOnly = (existing.ProtectedAttributes & FileAttributes.ReadOnly) != 0;
+        var refusal = isReadOnly ? existing.Remove(destination, source.Capture.Identity, delete, activity.Token)
+            : existing.Check(destination, source.Capture.Identity);
+        if (refusal is not null)
+            return refusal;
+        error = whole.Rename(parent, destination.Name, replace: !isReadOnly, replaceOpenFile: !isReadOnly);
+        if (error != 0)
+        {
+            var refused = new EntryEditOutcome.Refused(isReadOnly ? part.Path : destination.Path, error);
+            return isReadOnly ? new EntryEditOutcome.ReplacementIncomplete(destination.Path, refused) : refused;
+        }
+        if (whole.ReadIdentity(out identity) == 0)
+            output = identity;
+        return null;
+    }
+
+    /// <returns>Null when the part is gone; otherwise why it stays.</returns>
+    private EntryEditOutcome? RemovePart(TransferFileDestination part, CancellationToken token)
+    {
+        var opened = part.Parent.Handle.OpenChild(part.Name, EntryAccess.Inspect);
+        if (opened is EntryOpen.Failed failure)
+            return new EntryEditOutcome.Refused(part.Path, failure.WindowsError);
+        using var entry = ((EntryOpen.Opened)opened).Entry;
+        var error = entry.ReadTag(out var tag);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(part.Path, error);
+        if (!IsOrdinaryFile(tag))
+            return new EntryEditOutcome.NameInUse(part.Path);
+        return delete.RemoveOpened(entry, tag.Attributes, token) switch
+        {
+            DeleteOutcome.Accepted => null,
+            DeleteOutcome.Failed refused => new EntryEditOutcome.Refused(part.Path, refused.WindowsError),
+            _ => new EntryEditOutcome.DestinationChanged(part.Path)
+        };
+    }
+
+    /// <summary>Finishes the part that an interrupted run left.</summary>
+    /// <returns>Applied when the part is whole; null when there is none, or its bytes cannot be used.</returns>
+    private TransferItem? ResumePart(TransferFileSource source, TransferFileDestination part, string path, out EntryIdentity output)
+    {
+        output = default;
+        if (path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) ||
+            Observe(part, ignoreCase: false, out var observed) is not null)
+            return null;
+        output = observed.Observed.Identity!.Value;
+        return TryResume(source, part, observed, ownsOutput: true, isPart: true);
+    }
+
+    /// <summary>Reads an output that an earlier run left.</summary>
+    /// <returns>Null when it was read; otherwise why not.</returns>
+    private static EntryEditOutcome? Observe(TransferFileDestination target, bool ignoreCase, out FileReplacement observed)
+    {
+        observed = default;
+        var opened = target.Parent.Handle.OpenChild(target.Name, EntryAccess.Inspect, new(IgnoreCase: ignoreCase));
+        if (opened is EntryOpen.Failed failure)
+            return new EntryEditOutcome.Refused(target.Path, failure.WindowsError);
+        using var existing = ((EntryOpen.Opened)opened).Entry;
+        var error = existing.ReadIdentity(out var identity);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(target.Path, error);
+        error = existing.ReadTransferEntry(target.Name, out var entry, out var tag);
+        if (error != 0)
+            return new EntryEditOutcome.Refused(target.Path, error);
+        observed = new(entry with { Identity = identity, Tag = tag }, ignoreCase) { IsLeftover = true };
+        return null;
     }
 
     /// <summary>Makes a link that leads where the source link leads, without following either link, and for a Move
@@ -306,25 +504,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         bool ignoreCase, bool decidesElsewhere)
     {
         activity.Token.ThrowIfCancellationRequested();
-        var opened = target.Parent.Handle.OpenChild(target.Name, EntryAccess.Inspect, new(IgnoreCase: ignoreCase));
-        if (opened is EntryOpen.Failed { WindowsError: 2 or 3 })
-            return null;
-        if (opened is EntryOpen.Failed failure)
-            return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, failure.WindowsError));
-
-        FileReplacement observed;
-        using (var existing = ((EntryOpen.Opened)opened).Entry)
-        {
-            var error = existing.ReadIdentity(out var current);
-            if (error != 0)
-                return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, error));
-            if (current != identity)
-                return new TransferItem.Edit(source.Path, new EntryEditOutcome.DestinationChanged(target.Path));
-            error = existing.ReadTransferEntry(target.Name, out var entry, out var tag);
-            if (error != 0)
-                return new TransferItem.Edit(source.Path, new EntryEditOutcome.Refused(target.Path, error));
-            observed = new(entry with { Identity = identity, Tag = tag }, ignoreCase);
-        }
+        if (Observe(target, ignoreCase, out var observed) is { } unread)
+            return unread is EntryEditOutcome.Refused { WindowsError: 2 or 3 } ? null : new TransferItem.Edit(source.Path, unread);
+        if (observed.Observed.Identity != identity)
+            return new TransferItem.Edit(source.Path, new EntryEditOutcome.DestinationChanged(target.Path));
 
         if (source.Capture.Captured.ReadResolvedPath() is { } path &&
             !path.StartsWith(WindowsPath.ExtendedUnc, StringComparison.OrdinalIgnoreCase) &&
@@ -333,8 +516,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         return decidesElsewhere ? null : new TransferItem.Conflict(source.Path, target.Path, TransferConflict.UnverifiedContent);
     }
 
+    /// <param name="isPart">The output still has to take the name of the file that it replaces, so it is only made whole.</param>
     private TransferItem? TryResume(TransferFileSource source, TransferFileDestination target, FileReplacement replacement,
-        bool ownsOutput = false)
+        bool ownsOutput = false, bool isPart = false)
     {
         if (replacement.ProtectedAttributes != 0 || !replacement.CanReplace(source.Capture.Identity) || source.Entry.Size is not long size ||
             replacement.Observed.Size is not long existingSize || (!ownsOutput && (size == 0 || existingSize == 0)) ||
@@ -363,7 +547,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         using (var output = writable.Entry)
         {
             written = WriteResumed(source, target, replacement, original, output, size, existingSize, ownsOutput);
-            if (written is not TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
+            if (isPart || written is not TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
                 return written;
             // Without a read-back, a Move removes its source while the output is still held against writers.
             if (!Verifies)
@@ -404,7 +588,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         if ((offset == 0 && !ownsOutput) || !output.HasSingleLink())
             return null;
         activity.Transferred?.Invoke(new(0, (ulong)size, (ulong)offset));
-        if (moving && offset == size && existingSize == size)
+        if (moving && !replacement.IsLeftover && offset == size && existingSize == size)
             return new TransferItem.Kept(source.Path, AlreadyCurrent: true);
 
         token.ThrowIfCancellationRequested();
@@ -463,6 +647,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     {
         if (offset == size)
             return true;
+        // A write through this handle no longer changes a date that was set through it.
+        output.WriteLastWriteTime(UnfinishedFile.Mark);
         var start = offset;
         var rented = ArrayPool<byte>.Shared.Rent(RecoveryBlockSize);
         try

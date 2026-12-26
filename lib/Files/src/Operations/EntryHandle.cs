@@ -225,6 +225,12 @@ internal sealed partial class EntryHandle : IDisposable
 
     internal static int FlushBorrowed(nint handle) => FlushFileBuffers(handle) == 0 ? Marshal.GetLastPInvokeError() : 0;
 
+    internal static int WriteBorrowedLastWriteTime(nint handle, DateTimeOffset time)
+    {
+        using var borrowed = new EntryHandle(new SafeFileHandle(handle, ownsHandle: false));
+        return borrowed.WriteLastWriteTime(time);
+    }
+
     internal bool HasSingleLink() =>
         Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;
 
