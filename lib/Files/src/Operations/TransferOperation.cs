@@ -192,6 +192,13 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     public string? Unreachable { get; internal init; }
     /// <summary>The approved cleanup once the source transfer has finished.</summary>
     public MirrorCleanupProgress? MirrorCleanup { get; internal init; }
+
+    /// <summary>The start of a run that goes on after a lost drive. It meets every entry again that is still at the source,
+    /// so only what a Move took from there stays counted.</summary>
+    internal TransferProgress GoOn(bool isMove) => new(isMove ? new(Counts.Completed) : default, BytesTransferred, Estimate)
+    {
+        BytesSettled = isMove ? Math.Min(BytesSettled, BytesTransferred) : 0
+    };
 }
 
 /// <remarks>Details include selected roots and descendants that need attention.</remarks>
@@ -384,7 +391,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             if (report.RecoveryId is { } id)
                 report = await RunSavedAsync(id, kind, operation, answers, stop, reach: reach).ConfigureAwait(false);
-            else if (await WaitUntilBackAsync(reach, operation, stop).ConfigureAwait(false))
+            else if (await WaitUntilBackAsync(reach, kind, operation, stop).ConfigureAwait(false))
                 report = await start().ConfigureAwait(false);
             else
                 return report with { Stopped = true, Lost = null };
@@ -393,15 +400,14 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     }
 
     /// <returns>False when the operation stops first.</returns>
-    private static async Task<bool> WaitUntilBackAsync(TransferReach reach, Operation<TransferProgress, TransferReport> operation,
+    private static async Task<bool> WaitUntilBackAsync(TransferReach reach, FileOperationKind kind, Operation<TransferProgress, TransferReport> operation,
         CancellationToken stop)
     {
         try
         {
             await reach.WaitAsync(name => operation.Update(name, static (progress, missing) => progress with { Unreachable = missing }), stop)
                 .ConfigureAwait(false);
-            // The next run finds again what this one had done, so it counts from the start.
-            operation.Update(0, static (_, _) => default);
+            operation.Update(kind == FileOperationKind.Move, static (progress, isMove) => progress.GoOn(isMove));
             return true;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -428,7 +434,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var restored = (OperationRecovery.Saved.Transfer)saved.Intent;
             var from = restored.DescribeSource();
             started?.Invoke(from);
-            if (reach is not null && !await WaitUntilBackAsync(reach, operation, stop).ConfigureAwait(false))
+            if (reach is not null && !await WaitUntilBackAsync(reach, kind, operation, stop).ConfigureAwait(false))
                 return saved.Finish(new TransferReport([], true, Counts: operation.ReadProgress().Progress.Counts));
             var request = new TransferRequest(from, new TransferDestination.Root(restored.Destination.Path), restored.Policy,
                 kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy);
@@ -437,9 +443,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 DestinationName = restored.DestinationName
             });
-            var report = await RunAsync(request, operation, answers, stop, outputs, consent, saved, waitsForDrives: consent is null)
-                .ConfigureAwait(false);
-            return saved.Finish(report);
+            while (true)
+            {
+                var report = await RunAsync(request, operation, answers, stop, outputs, consent, saved, waitsForDrives: consent is null,
+                    lost: reach).ConfigureAwait(false);
+                // The drive can go away again before the run has opened its folders.
+                if (reach is null || report.PreparationFailure is null || reach.IsThere())
+                    return saved.Finish(report);
+                if (!await WaitUntilBackAsync(reach, kind, operation, stop).ConfigureAwait(false))
+                    return saved.Finish(new TransferReport([], true, Counts: operation.ReadProgress().Progress.Counts));
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
@@ -468,7 +481,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
     private async Task<TransferReport> RunAsync(TransferRequest request, Operation<TransferProgress, TransferReport> progress,
         TransferAnswers answers, CancellationToken token, MirrorOutputs? outputs = null, MirrorConsent? consent = null,
-        OperationRecovery.Lease? restored = null, bool waitsForDrives = false)
+        OperationRecovery.Lease? restored = null, bool waitsForDrives = false, TransferReach? lost = null)
     {
         var (from, targetPath, _, action) = request;
         var sync = from is TransferSource.Folder;
@@ -770,7 +783,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     DestinationKeepsLocalTime = to.KeepsLocalTime,
                     // Without a record, a run that lost its drive could not go on.
                     Reach = waitsForDrives && recording is not null
-                        ? new(sources.Select(static part => (part.Parent.Path, part.Identity)).Append((destination.Path, destinationId))) : null,
+                        ? TransferReach.Open(sources.Select(static part => (part.Parent, part.Identity)).Append((destination, destinationId)), lost) : null,
+                    Lost = lost,
                     // The slowest pair of a source volume and the destination decides how many files move at once.
                     CopyWorkers = action == TransferAction.Copy ? sources.Min(part => OperationVolume.CopyWorkers(part.Volume!, to)) : 1
                 };
@@ -865,6 +879,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             Verifies = request.Source.Verifies,
             AllowsHourApart = allowsHourApart,
             Reach = transfer.Reach,
+            Lost = transfer.Lost,
             Unfinished = request.Unfinished,
             SelectedNames = request.SelectedNames,
             // Without a rule or a list, Sync keeps its plain size and date decision.
@@ -883,7 +898,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         // inside a selected folder, has no total: the progress then shows amounts without a percent.
         var retriesInside = request.Unfinished is { Entries: var left } && sources.Any(part =>
             ((TransferSource.Selection)part.Request).Entries.Any(entry => left.IsAbove(Path.Join(part.Request.Path, entry.Name))));
-        if (work.HasValue && filter is not { ExcludesFolders: true } && !retriesInside)
+        // A run that goes on after a lost drive keeps the total of the whole transfer.
+        if (work.HasValue && filter is not { ExcludesFolders: true } && !retriesInside && transfer.Lost is null)
             progress.UpdateInBackground(EstimateAsync, static (current, estimate) => current with { Estimate = estimate }, token);
         try
         {
@@ -1019,6 +1035,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal int CopyWorkers { get; init; } = 1;
         internal bool DestinationKeepsLocalTime { get; init; }
         internal TransferReach? Reach { get; init; }
+        /// <summary>The drives of the run before this one, which one of them ended; null for a first run.</summary>
+        internal TransferReach? Lost { get; init; }
     }
 
     /// <summary>One source folder of a transfer, held open from preparation until the transfer ends.</summary>
@@ -1157,6 +1175,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var error = child.ReadTransferEntry(name, out var entry, out var tag);
             if (error != 0)
                 throw new Win32Exception(error);
+            if (Names?.WholeBefore is not null)
+                entry = entry with { Created = child.ReadCreationTime() };
             if (Names?.CanReplace != true && !UnfinishedFile.HasMark(entry) || !FileTransfer.IsFileOrLink(tag))
                 return entry;
             error = child.ReadIdentity(out var identity);
@@ -1181,8 +1201,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         // Copies handed to workers and the results after them, in walk order: a result is recorded only after
         // every copy dispatched before it, so the report keeps the order of a copy that moves one file at a time.
         private readonly Queue<Pending> _pending = new();
-        // The bytes of the copies that the workers have not finished.
-        private long _queuedBytes;
         private bool _settling;
         private SemaphoreSlim? _copySlots;
         private TransferStallWatch.CopyFile? _copied;
@@ -1202,6 +1220,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal bool AllowsHourApart { get; init; }
         /// <summary>Null for a run that cannot wait for a drive that went away.</summary>
         internal TransferReach? Reach { get; init; }
+        /// <summary>The drives of the run that this one goes on for, because one of them went away.</summary>
+        internal TransferReach? Lost { get; init; }
         internal SyncPlan? Sync { get; init; }
         internal UnfinishedTransfer? Unfinished { get; init; }
         internal required SelectedNames SelectedNames { get; init; }
@@ -1297,7 +1317,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal TransferReport Report(bool stopped)
         {
             if (Reach is { IsLost: true } lost && !stopped)
-                return new([], false, Counts: dispatch.Progress.ReadProgress().Progress.Counts) { Lost = lost };
+            {
+                var counts = dispatch.Progress.ReadProgress().Progress.Counts;
+                lost.AlreadyCurrent = counts.AlreadyCurrent;
+                return new([], false, Counts: counts) { Lost = lost };
+            }
             if (_full is { } full && !stopped)
                 NoteUnplaced(full);
             foreach (var file in _deferred.Values)
@@ -2252,7 +2276,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
 
                 var names = NamesFor(folders);
-                if (Unfinished?.Copies.GetValueOrDefault(source) is { Output: { } output } copied)
+                if ((Lost?.Copies ?? Unfinished?.Copies)?.GetValueOrDefault(source) is { Output: { } output } copied)
                 {
                     Record(FinishCopied(folders, new(folders.Source, capture, entry), copied, output), parent, entry.Size);
                     return;
@@ -2263,8 +2287,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         TransferConflict.AmbiguousName), parent);
                     return;
                 }
-                if (continues && recoveryRecord?.Intent is OperationRecovery.Saved.Transfer { Fragments: { } fragments } &&
-                    fragments.TryGetValue(new(folders.Target.SourceParent, name, capture.Identity), out var fragment))
+                if (continues && FragmentOf(folders, capture) is { } fragment)
                 {
                     if (copying && !capturedMetadata && (error = capture.ReadTransferEntry(out entry, out tag)) != 0)
                     {
@@ -2465,7 +2488,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     Sync = folders.Sync,
                     Match = new() { AllowsHourApart = AllowsHourApart },
-                    ReplacesLeftovers = Unfinished is { Leftovers.Count: > 0 }
+                    ReplacesLeftovers = Lost is not null || Unfinished is { Leftovers.Count: > 0 },
+                    WholeBefore = Lost?.WholeBefore
                 };
                 if (tables is not null)
                     names = tables.GetOrAdd(folders.Target.Identity, names);
@@ -2491,6 +2515,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return false;
             }
             var leftover = Unfinished is not null && Unfinished.Leftovers.TryGetValue(source, out var left) ? left : (EntryIdentity?)null;
+            // The file that was being copied when the drive went away.
+            if (Lost is not null && FragmentOf(folders, capture) is { } cut)
+                leftover = cut.Identity;
             var placement = names.Reserve(entry, destinationName, takesNumber, folders.Read, continues, leftover);
             if (parent is null && dispatch.ReportSelectedRoots)
                 NoteName(folders, source, destinationName, placement);
@@ -2556,7 +2583,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 // which reads the file on Continue when only Ignore date calls it current. A link's rule compared all of it.
                 Placement.Current { Existing: not null } current when continues && entry.Link is null =>
                     FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
-                        new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, ActivityFor(BeginCopy(name))),
+                        new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, names.Match,
+                        ActivityFor(BeginCopy(name))),
                 Placement.Current => new TransferItem.Kept(source, AlreadyCurrent: true),
                 Placement.Skip skip => new TransferItem.Kept(source, AlreadyCurrent: false)
                 {
@@ -2603,8 +2631,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var (work, stall, source, target) = (dispatch.Work, dispatch.Stall, copy.Source, copy.Target);
             var locations = new TransferLocations(copy.Folders.Source.Path, copy.Folders.Target.Parent.Path);
             copy.Folders.Listing?.ReadAhead();
-            var bytes = source.Entry.Size.GetValueOrDefault();
-            Interlocked.Add(ref _queuedBytes, bytes);
             copy.Result = Task.Run(async () =>
             {
                 await slots.WaitAsync(token).ConfigureAwait(false);
@@ -2630,7 +2656,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         finally
                         {
                             copy.File?.End();
-                            Interlocked.Add(ref _queuedBytes, -bytes);
                         }
                     }
                     finally
@@ -2686,7 +2711,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
                 placed = true;
                 if (!stopping && SetAside(item, copy.Folders, capture, copy.Tag, copy.Parent, new Placement.Create(copy.Target.Name)))
+                {
+                    file?.Withdraw();
+                    file = null;
                     return;
+                }
                 RecordOutput(item, capture.Identity, copy.Tag, source.Entry);
                 RecordSettled(item, copy.Parent, source.Entry.Size, file);
                 file = null;
@@ -2809,7 +2838,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>Lets the operation pause in the middle of a large file.</summary>
         private void Rest()
         {
-            if (dispatch.Work is not { } work || work.Queue.RestAsync(work.Turn) is not { IsCompleted: false } resting)
+            if (dispatch.Work is not { } work || work.Queue.RestAsync(work.Turn, token) is not { IsCompleted: false } resting)
                 return;
             resting.AsTask().GetAwaiter().GetResult();
             dispatch.Stall?.Resume();
@@ -2817,10 +2846,14 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private FileTransfer FilesFor(TransferStallWatch.CopyFile? file) => new(dispatch.Action, _delete, ActivityFor(file), continues)
         {
-            QueuedBytes = (ulong)Interlocked.Read(ref _queuedBytes),
             RecordReplacement = dispatch.ReportSelectedRoots ? RecordReplacement : null,
             Verifies = Verifies
         };
+
+        /// <returns>The output that an earlier run left unfinished for the entry; null when its record names none.</returns>
+        private OperationRecovery.FragmentEntry? FragmentOf(Folders folders, PreparedRename capture) =>
+            recoveryRecord?.Intent is OperationRecovery.Saved.Transfer { Fragments: { } fragments } &&
+            fragments.TryGetValue(new(folders.Target.SourceParent, capture.Name, capture.Identity), out var fragment) ? fragment : null;
 
         private TransferItem? ResumeFragment(Folders folders, TransferFileSource source, OperationRecovery.FragmentEntry fragment)
         {
@@ -2833,9 +2866,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
             var file = BeginCopy(source.Entry.Name);
             folders.Listing?.ReadAhead();
-            // A Sync's plan reads a cut-off file it cannot resume and replaces it, as it does without a fragment.
+            // A Sync's plan reads a cut-off file it cannot resume and replaces it, as it does without a fragment. After a lost
+            // drive the file is copied again.
             var result = FilesFor(file).ResumeFragment(source, target, fragment.Identity, folders.IgnoresCase,
-                decidesElsewhere: folders.Sync is not null);
+                decidesElsewhere: folders.Sync is not null || Lost is not null);
             if (result is null)
             {
                 names.ReleaseClaim(claim);
@@ -3071,6 +3105,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             // A file that the drive took with it is not a failed one. It stays in its folder for the next run.
             if (Reach?.Loses(item) == true)
             {
+                if (item is TransferItem.Copied { Output: not null } unremoved)
+                    Reach.Copies[item.Source] = unremoved;
                 if (copied is not null)
                     Count(default, 0, copied);
                 folder?.Retain(item.Source, skipOnRestart: false);
@@ -3099,7 +3135,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         folder?.RecordRemoval();
                     return;
                 case TransferItem.Kept { AlreadyCurrent: true }:
-                    Count(new(AlreadyCurrent: 1), bytes, copied);
+                    // Of the files that are found done after a lost drive, the lost run found some, and copied the others.
+                    Count(!moving && Lost is { } earlier && --earlier.AlreadyCurrent < 0 ? new(Completed: 1) : new(AlreadyCurrent: 1), bytes, copied);
                     if (moving)
                         folder?.Retain(item.Source, skipOnRestart: true);
                     return;

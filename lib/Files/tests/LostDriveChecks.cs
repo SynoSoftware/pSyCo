@@ -12,7 +12,14 @@ internal static class LostDriveChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
-            await CheckGoesOnAsync(root.CreateSubdirectory("back").FullName, deadline.Token);
+            foreach (var policy in new[] { ExistingFiles.UpdateNewer, ExistingFiles.Ask, ExistingFiles.Skip, ExistingFiles.KeepBoth })
+            {
+                // The files of the first run count as written once, and once as possibly cut.
+                TransferReach.UnwrittenFor = TimeSpan.FromMinutes(-1);
+                await CheckGoesOnAsync(root.CreateSubdirectory("written-" + policy).FullName, policy, deadline.Token);
+                TransferReach.UnwrittenFor = null;
+                await CheckGoesOnAsync(root.CreateSubdirectory("back-" + policy).FullName, policy, deadline.Token);
+            }
             await CheckStopAsync(root.CreateSubdirectory("stop").FullName, deadline.Token);
             await CheckBrokenFileAsync(root.CreateSubdirectory("file").FullName, deadline.Token);
         }
@@ -20,15 +27,18 @@ internal static class LostDriveChecks
         {
             FileCopy.ChunkFinished = null;
             TransferReach.IsReached = null;
+            TransferReach.UnwrittenFor = null;
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: a Copy waits for a drive that went away and then finishes, Stop ends the wait, and one file that " +
             "cannot be written on a drive that is there still fails.");
     }
 
-    private static async Task CheckGoesOnAsync(string root, CancellationToken token)
+    private static async Task CheckGoesOnAsync(string root, ExistingFiles policy, CancellationToken token)
     {
         var (from, to, names, operations) = await PrepareAsync(root, token);
+        // A download has a second stream, so its copy cannot be compared by its data alone.
+        File.WriteAllText(Path.Join(from, names[0]) + ":Zone.Identifier", "[ZoneTransfer]");
         var isThere = true;
         var written = 0;
         FileCopy.ChunkFinished = _ =>
@@ -38,10 +48,14 @@ internal static class LostDriveChecks
             return Volatile.Read(ref isThere) ? 0 : NotReady;
         };
         TransferReach.IsReached = _ => Volatile.Read(ref isThere);
-        var run = operations.StartCopy(Select(from, to, names), token);
+        var run = operations.StartCopy(Select(from, to, names, policy), token);
         string? missing = null;
+        var transferred = 0UL;
+        var neverFell = true;
         while (run.ReadProgress() is { Ended: false } progress)
         {
+            neverFell &= progress.Progress.BytesTransferred >= transferred;
+            transferred = progress.Progress.BytesTransferred;
             if (progress.Progress.Unreachable is { } name)
             {
                 missing = name;
@@ -50,9 +64,9 @@ internal static class LostDriveChecks
             await run.WaitForProgressAsync(progress, token);
         }
         var report = await run.Completion;
-        Check(report is { Stopped: false, RecoveryId: null, Counts: var counts } && !report.Details.Any(static item => item.HasFailed) &&
-              counts.Completed + counts.AlreadyCurrent == FileCount && Directory.GetFiles(to).Length == FileCount,
-            $"A Copy did not finish after its drive came back: {report}.");
+        Check(report is { Stopped: false, RecoveryId: null, Counts: { Completed: FileCount, AlreadyCurrent: 0, Skipped: 0 } } &&
+              !report.Details.Any(static item => item.HasFailed) && Directory.GetFiles(to).Length == FileCount && neverFell,
+            $"A Copy under {policy} did not finish after its drive came back: {report}.");
         Check(missing == Path.TrimEndingDirectorySeparator(Path.GetPathRoot(to)!) && run.ReadProgress().Progress.Unreachable is null,
             $"The Copy did not say which drive it waits for ({missing}).");
         Check((await operations.ReadInterruptedOperationsAsync(token)).Operations.Length == 0, "The finished Copy left a record to continue.");
@@ -94,8 +108,8 @@ internal static class LostDriveChecks
         return (from, to, names, (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations);
     }
 
-    private static TransferSelection Select(string from, string to, string[] names) => new(from, to,
-        [.. names.Select(static name => new FolderEntry(name, FileAttributes.Normal, 3, null))], ExistingFiles.UpdateChanged);
+    private static TransferSelection Select(string from, string to, string[] names, ExistingFiles policy = ExistingFiles.UpdateChanged) =>
+        new(from, to, [.. names.Select(static name => new FolderEntry(name, FileAttributes.Normal, 3, null))], policy);
 
     private static void Check(bool condition, string message)
     {

@@ -40,6 +40,8 @@ internal static class TreeComparisonChecks
         Check(strict.IsSameTime(exact, second.AddMilliseconds(120)) && strict.IsSameTime(exact, second.AddMilliseconds(130)) &&
               strict.IsSameTime(exact, second) && strict.IsSameTime(exact, second.AddSeconds(1)) && strict.IsSameTime(exact, second.AddSeconds(-1)),
             "A time that a drive rounded counted as another time.");
+        Check(strict.IsSameTime(second.AddMilliseconds(120), exact) && strict.IsSameTime(second.AddSeconds(1), exact),
+            "A time that the source's drive rounded counted as another time.");
         Check(!strict.IsSameTime(exact, second.AddMilliseconds(123)) && !strict.IsSameTime(exact, second.AddSeconds(2)) &&
               !strict.IsSameTime(exact, null) && !strict.IsSameTime(exact, second.AddHours(1)),
             "Another time counted as a rounded one.");

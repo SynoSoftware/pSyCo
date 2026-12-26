@@ -102,7 +102,7 @@ internal static class RetryChecks
             [new("folder", FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer), token);
         var report = await copy.Completion.WaitAsync(token);
         var kept = copy.ReadProgress().Progress.Failures;
-        Check(report.Counts is { Completed: 2, Skipped: 3 } && File.ReadAllText(Path.Join(to, "older.txt")) == "source" &&
+        Check(report.Counts is { Completed: 1, Skipped: 3 } && File.ReadAllText(Path.Join(to, "older.txt")) == "source" &&
               File.ReadAllText(Path.Join(to, "newer.txt")) == "destination" && kept.Count == 3 && kept.All(static item => item.Kept is not null && !item.CanRetry) &&
               Find("newer.txt") is { Reason: TransferFailureReason.KeptNewer } newer && newer.Kept!.Path == Path.Join(to, "newer.txt") &&
               Find("same.txt").Reason == TransferFailureReason.KeptSameDate,
