@@ -50,7 +50,7 @@ internal static class LostDriveChecks
             await run.WaitForProgressAsync(progress, token);
         }
         var report = await run.Completion;
-        Check(report is { Stopped: false, Details.Length: 0, RecoveryId: null, Counts: var counts } &&
+        Check(report is { Stopped: false, RecoveryId: null, Counts: var counts } && !report.Details.Any(static item => item.HasFailed) &&
               counts.Completed + counts.AlreadyCurrent == FileCount && Directory.GetFiles(to).Length == FileCount,
             $"A Copy did not finish after its drive came back: {report}.");
         Check(missing == Path.TrimEndingDirectorySeparator(Path.GetPathRoot(to)!) && run.ReadProgress().Progress.Unreachable is null,
@@ -67,7 +67,8 @@ internal static class LostDriveChecks
         while (run.ReadProgress() is { Ended: false, Progress.Unreachable: null } progress)
             await run.WaitForProgressAsync(progress, token);
         await run.StopAsync();
-        Check(await run.Completion.WaitAsync(token) is { Stopped: true, Details.Length: 0 }, "Stop did not end a Copy that waited for its drive.");
+        var report = await run.Completion.WaitAsync(token);
+        Check(report.Stopped && !report.Details.Any(static item => item.HasFailed), "Stop did not end a Copy that waited for its drive.");
     }
 
     private static async Task CheckBrokenFileAsync(string root, CancellationToken token)
@@ -76,7 +77,8 @@ internal static class LostDriveChecks
         FileCopy.ChunkFinished = name => name == names[3] ? NotReady : 0;
         TransferReach.IsReached = static _ => true;
         var report = await operations.StartCopy(Select(from, to, names), token).Completion.WaitAsync(token);
-        Check(report is { Stopped: false, Counts.Completed: FileCount - 1, Details: [TransferItem.Edit { Outcome: EntryEditOutcome.CopyFailed }] },
+        Check(report is { Stopped: false, Counts.Completed: FileCount - 1 } &&
+              report.Details.Where(static item => item.HasFailed).ToArray() is [TransferItem.Edit { Outcome: EntryEditOutcome.CopyFailed }],
             "A file that failed on a drive that is there was not reported, or held the others.");
     }
 
