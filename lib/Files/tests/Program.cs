@@ -26,6 +26,7 @@ if (OperatingSystem.IsWindows())
     await LinkChecks.RunAsync();
     await FullDestinationChecks.RunAsync();
     await UnfinishedFileChecks.RunAsync();
+    await LostDriveChecks.RunAsync();
     await HolderChecks.RunAsync();
     await RetryChecks.RunAsync();
     await CheckParallelCopyAsync();

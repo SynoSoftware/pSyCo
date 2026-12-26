@@ -710,6 +710,7 @@
     "paused": "{0} paused",
     "queued": "{0} queued",
     "waiting_for_folder_access": "Waiting for folder access",
+    "not_answering": "{0} isn't answering",
     "waiting_for_answer": "Waiting for your answer",
     "could_not_finish": "{0} could not finish",
     "stopped": "{0} stopped",

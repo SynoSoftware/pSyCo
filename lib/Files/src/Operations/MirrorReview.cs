@@ -296,6 +296,16 @@ internal sealed class MirrorReview : IDisposable
                 return true;
         }
 
+        // The Mirror writes a large file beside the one that it replaces while this review runs, and renames it at any moment.
+        if (source is null && !listed.IsDirectory && UnfinishedFile.WholeName(name) is { } whole)
+        {
+            _readsSource = true;
+            using var replacing = FindSource(folder, whole);
+            _readsSource = false;
+            if (replacing is not null)
+                return true;
+        }
+
         using var destination = Open(folder.Listing.Directory.OpenChild(name, EntryAccess.Inspect), path);
         var tag = ReadTag(destination, path);
         if (tag != listed)

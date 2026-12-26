@@ -710,6 +710,7 @@
     "paused": "{0}: en pausa",
     "queued": "{0}: en cola",
     "waiting_for_folder_access": "Esperando el acceso a la carpeta",
+    "not_answering": "{0} no responde",
     "waiting_for_answer": "Esperando tu respuesta",
     "could_not_finish": "{0}: no se pudo terminar",
     "stopped": "{0}: detenido",

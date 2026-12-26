@@ -29,7 +29,15 @@ internal static class UnfinishedFile
     internal static bool HasMark(TransferEntry entry) =>
         entry.Modified is { } modified && (modified - Mark).Duration() is { Ticks: 0 or TimeSpan.TicksPerHour };
 
+    /// <summary>Whether a copy of the source can have the mark. A source without a date gives none back, so its whole copy
+    /// would keep the mark.</summary>
+    internal static bool CanMark(DateTimeOffset? modified) => modified is { } time && time.ToFileTime() != 0;
+
     /// <summary>The name that a copy has beside <paramref name="name"/> until it is whole; null when it would be too long.
     /// No other program makes a file of this name, so one that is there is what an interrupted copy left.</summary>
     internal static string? PartName(string name) => name.Length + PartSuffix.Length <= LongestName ? name + PartSuffix : null;
+
+    /// <summary>The name that the copy called <paramref name="name"/> gets once it is whole; null when it is no such copy.</summary>
+    internal static string? WholeName(string name) => name.Length > PartSuffix.Length && name.EndsWith(PartSuffix, StringComparison.Ordinal)
+        ? name[..^PartSuffix.Length] : null;
 }

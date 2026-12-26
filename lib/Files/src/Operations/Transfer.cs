@@ -188,6 +188,18 @@ internal sealed class TransferAnswers
         }
     }
 
+    /// <summary>Takes back the questions of a run whose drive went away, and the answers that it did not apply.</summary>
+    internal void Withdraw<TProgress, TReport>(Operation<TProgress, TReport> operation) where TProgress : struct, IQuestionProgress<TProgress>
+    {
+        lock (_gate)
+        {
+            Publish(operation, ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty);
+            while (_answers.Reader.TryRead(out _))
+            {
+            }
+        }
+    }
+
     internal void Close<TProgress, TReport>(Operation<TProgress, TReport> operation) where TProgress : struct, IQuestionProgress<TProgress>
     {
         lock (_gate)

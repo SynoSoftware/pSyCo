@@ -45,9 +45,11 @@ internal abstract record FileCopyOutcome
 
 internal readonly record struct CopyDestination(string Name, EntryHandle Parent);
 internal readonly record struct CopyBytes(ulong Written, ulong Total, ulong Reused = 0);
+/// <param name="Rest">Runs between two blocks of a file that is read or written here, and waits while the operation is
+/// paused.</param>
 /// <param name="Verified">Receives the bytes of the file read back and compared so far, from 0 when the read-back starts.</param>
 internal readonly record struct CopyActivity(CancellationToken Token, Action<CopyBytes>? Transferred = null, Action? Progressed = null,
-    CancellationToken Closing = default, Action<ulong>? Verified = null);
+    CancellationToken Closing = default, Action<ulong>? Verified = null, Action? Rest = null);
 internal readonly record struct CopyPlan(CopyMode Mode, bool FlushWrites = false);
 
 internal static partial class FileCopy
@@ -85,7 +87,7 @@ internal static partial class FileCopy
             return new FileCopyOutcome.InvalidPath(destination.Name);
         if (destination.Parent.ReadResolvedPath() is not { } parent)
             return new FileCopyOutcome.Unverified();
-        using var verification = new Verification(source.Identity, destination, plan.FlushWrites);
+        using var verification = new Verification(source, destination, plan.FlushWrites);
         return Create(source.Path, Path.Join(parent, destination.Name), plan.Mode, new Progress(activity, verification));
     }
 
@@ -112,7 +114,8 @@ internal static partial class FileCopy
         _ => new FileCopyOutcome.Failed(hresult)
     };
 
-    internal readonly record struct CapturedCopy(string Path, EntryIdentity Identity);
+    /// <param name="Modified">The source's date; without it, an output that is cut gets no mark.</param>
+    internal readonly record struct CapturedCopy(string Path, EntryIdentity Identity, DateTimeOffset? Modified = null);
 
     private static unsafe FileCopyOutcome Create(string source, string destination, CopyMode mode, Progress progress)
     {
@@ -199,7 +202,7 @@ internal static partial class FileCopy
 
     private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
 
-    private sealed class Verification(EntryIdentity source, CopyDestination destination, bool flushWrites) : IDisposable
+    private sealed class Verification(CapturedCopy source, CopyDestination destination, bool flushWrites) : IDisposable
     {
         private readonly long _started = Stopwatch.GetTimestamp();
         private FileCopyOutcome.Verified? _output;
@@ -250,11 +253,12 @@ internal static partial class FileCopy
         }
 
         /// <summary>Gives the output the date of an unfinished file. Windows keeps a date that is set through the handle
-        /// it writes with, and CopyFile2 sets the source's date when the data is whole. A drive that refuses the date
-        /// only leaves an interrupted copy harder to know.</summary>
+        /// it writes with, and CopyFile2 sets the source's date when the data is whole. So only the main stream, which is
+        /// the first, gives the mark. A drive that refuses the date only leaves an interrupted copy harder to know.</summary>
         private unsafe void Mark(CopyMessage* message)
         {
-            if (_isMarked || message->Type != CopyMessageType.ChunkFinished)
+            if (_isMarked || message->Type != CopyMessageType.ChunkFinished || message->StreamNumber != 1 ||
+                !UnfinishedFile.CanMark(source.Modified))
                 return;
             _isMarked = true;
             EntryHandle.WriteBorrowedLastWriteTime(message->Destination, UnfinishedFile.Mark);
@@ -268,7 +272,7 @@ internal static partial class FileCopy
             var error = EntryHandle.ReadBorrowedIdentity(from, out var actualSource);
             if (error != 0)
                 return WindowsFailure(error);
-            if (source != actualSource)
+            if (source.Identity != actualSource)
                 return new FileCopyOutcome.SourceChanged();
 
             error = EntryHandle.ReadBorrowedIdentity(to, out var actualOutput);
@@ -301,6 +305,9 @@ internal static partial class FileCopy
                 return new FileCopyOutcome.Unverified();
             if (flushWrites)
             {
+                // A Move deletes the source next, so the disk must not hold the only copy under the date of an unfinished one.
+                if (_isMarked)
+                    EntryHandle.WriteBorrowedLastWriteTime(destinationHandle, source.Modified!.Value);
                 var error = EntryHandle.FlushBorrowed(destinationHandle);
                 if (error != 0)
                     return WindowsFailure(error);

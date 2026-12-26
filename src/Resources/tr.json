@@ -710,6 +710,7 @@
     "paused": "Duraklatıldı: {0}",
     "queued": "Kuyrukta: {0}",
     "waiting_for_folder_access": "Klasör erişimi bekleniyor",
+    "not_answering": "{0} yanıt vermiyor",
     "waiting_for_answer": "Yanıtınız bekleniyor",
     "could_not_finish": "Bitirilemedi: {0}",
     "stopped": "Durduruldu: {0}",

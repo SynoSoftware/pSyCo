@@ -134,7 +134,7 @@ internal sealed class TreeComparison : IDisposable
         _sourceRoot = roots.Source.Path;
         _destinationRoot = roots.Destination.Path;
         _listSame = listSame;
-        _match = match;
+        _match = match with { AllowsHourApart = roots.AreHourApart };
         _counting = counting;
         _frames.Push(new PairFrame(roots.Source.Handle, roots.Destination.Handle, string.Empty));
     }

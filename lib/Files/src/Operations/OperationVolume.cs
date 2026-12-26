@@ -46,6 +46,9 @@ internal sealed partial class OperationVolume
     internal ImmutableArray<DeviceId> Devices { get; }
     internal StorageClass Storage { get; }
 
+    /// <summary>The volume is a FAT drive of this PC, which keeps local time. A server that shares one translates the times.</summary>
+    internal bool KeepsLocalTime { get; private init; }
+
     /// <summary>How many files a copy between the two volumes moves at once: goz's Automatic values, except
     /// that a share copies one file at a time, so the transfer's stall watch can set a hung share aside.</summary>
     internal static int CopyWorkers(OperationVolume from, OperationVolume to) =>
@@ -67,7 +70,10 @@ internal sealed partial class OperationVolume
         {
             var root = location.Path[..location.RootLength].ToUpperInvariant();
             using var volume = EntryHandle.OpenVolume(root);
-            return new OperationVolume(new(root), QueryDisks(volume), location.Volume, QueryStorage(volume));
+            return new OperationVolume(new(root), QueryDisks(volume), location.Volume, QueryStorage(volume))
+            {
+                KeepsLocalTime = entry.IsOnFat()
+            };
         }
 
         if (entry.ReadFinalPath(VolumePath.Dos) is { } dosPath)
