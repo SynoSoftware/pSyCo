@@ -137,12 +137,12 @@ internal sealed partial class Operations
             {
                 DeleteActivity { Report: { } report } => new DeleteActivity(session.FinishDelete(report, items, token))
                 {
-                    Source = ended.Source, Finishes = items.Length
+                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length
                 },
                 TransferActivity { Report: { } report } move => new TransferActivity(session.FinishMove(report, items, token),
                     FileOperationKind.Move, move.Target)
                 {
-                    Source = ended.Source, Finishes = items.Length,
+                    Source = ended.Source, Subject = ended.Subject, Finishes = items.Length,
                     Earlier = move, TakenOverEntries = [.. items.Select(static item => item.Entry)]
                 },
                 _ => throw new InvalidOperationException("Only a Delete or a Move leaves items to finish.")

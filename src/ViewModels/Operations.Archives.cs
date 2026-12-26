@@ -111,7 +111,8 @@ internal sealed partial class Operations
                     observe(await Task.Run(() => new ExtractActivity(session.StartExtract(started, token),
                         SourceFolder.CommonFolder(started.Select(static selection => selection.Destination)))
                     {
-                        Source = SourceFolder.CommonFolder(started.Select(static selection => selection.Archive.Path))
+                        Source = SourceFolder.CommonFolder(started.Select(static selection => selection.Archive.Path)),
+                        Subject = new OperationSubject(Path.GetFileName(started[0].Archive.Path), started.Length - 1)
                     }, token));
                 }
                 if (problems.Count != 0 && !token.IsCancellationRequested)
@@ -148,8 +149,10 @@ internal sealed partial class Operations
                         problems.Add(opened.Problem);
                         continue;
                     }
-                    observe(await Task.Run(() => new ArchiveTestActivity(session.StartTestArchive(archive, token)) { Source = path },
-                        token));
+                    observe(await Task.Run(() => new ArchiveTestActivity(session.StartTestArchive(archive, token))
+                    {
+                        Source = path, Subject = OperationSubject.OfPath(path)
+                    }, token));
                 }
                 if (problems.Count != 0 && !token.IsCancellationRequested)
                     await showFailure(problems.Count == 1 ? problems[0]
@@ -192,7 +195,7 @@ internal sealed partial class Operations
                 var selection = new ExtractSelection(archive, folder, prompt.Entries, destination, options.Policy) { Mask = options.Mask };
                 observe(await Task.Run(() => new ExtractActivity(session.StartExtract([selection], token), destination)
                 {
-                    Source = archive.Path
+                    Source = archive.Path, Subject = OperationSubject.OfPath(archive.Path)
                 }, token));
             };
         });
@@ -239,7 +242,7 @@ internal sealed partial class Operations
                 }
                 observe(await Task.Run(() => new PackActivity(session.StartCreateArchive(creations, token), separate ? folder : target)
                 {
-                    Source = source.Path
+                    Source = source.Path, Subject = OperationSubject.Of(entries)
                 }, token));
             };
         });

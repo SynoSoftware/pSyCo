@@ -7,9 +7,62 @@ namespace Syno.SyCo.ViewModels;
 internal readonly record struct OperationAmount(ProgressUnit Unit, UInt128 Done, UInt128 Total)
 {
     internal double Fraction => (double)Done / (double)Total;
+    /// <summary>Nothing of the total is left. An operation can still work then, because its total is an estimate.</summary>
+    internal bool IsWhole => Done == Total;
 
+    /// <summary>The amount done of a known total; null while the total is unknown. Done never passes the total.</summary>
     internal static OperationAmount? Read(ProgressUnit unit, UInt128 done, UInt128 total) =>
-        done < total ? new(unit, done, total) : null;
+        total == 0 ? null : new(unit, done < total ? done : total, total);
+
+    /// <summary>
+    /// The amount of several operations together. Null for no amounts, and when one amount is unknown or the amounts
+    /// count in different units: bytes and items do not add up, and an unknown total leaves no whole percent.
+    /// </summary>
+    internal static OperationAmount? Sum(IEnumerable<OperationAmount?> amounts)
+    {
+        UInt128 done = 0;
+        UInt128 total = 0;
+        ProgressUnit? unit = null;
+        foreach (var amount in amounts)
+        {
+            if (amount is not { } known || unit is { } current && current != known.Unit)
+                return null;
+            unit = known.Unit;
+            done += known.Done;
+            total += known.Total;
+        }
+
+        return unit is { } counted ? new OperationAmount(counted, done, total) : null;
+    }
+}
+
+/// <summary>How fast an operation works, in the unit that it measures: bytes for a transfer, items for a delete.</summary>
+internal readonly record struct OperationSpeed(ProgressUnit Unit, double PerSecond);
+
+/// <summary>What an operation works on: the name of its first entry, and how many more entries it takes.</summary>
+internal readonly record struct OperationSubject(string Name, int More)
+{
+    internal static OperationSubject? Of(ImmutableArray<FolderEntry> entries) =>
+        entries.IsDefaultOrEmpty ? null : new(entries[0].Name, entries.Length - 1);
+
+    internal static OperationSubject? Of(ImmutableArray<SourceFolder> sources)
+    {
+        string? first = null;
+        var count = 0;
+        foreach (var source in sources)
+        {
+            first ??= source.Entries.IsDefaultOrEmpty ? null : source.Entries[0].Name;
+            count += source.Entries.IsDefault ? 0 : source.Entries.Length;
+        }
+        return first is null ? null : new(first, count - 1);
+    }
+
+    /// <summary>
+    /// One folder or one archive that the operation works on, named by the last part of its path. A drive has no name,
+    /// so its path stands for it.
+    /// </summary>
+    internal static OperationSubject OfPath(string path) =>
+        new(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path, 0);
 }
 
 internal abstract class OperationActivity(FileOperationKind kind, OperationId id, Func<Task> stop) : INotifyPropertyChanged
@@ -18,12 +71,15 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     private string _message = string.Empty;
     private string? _messageLanguage;
     private OperationState _endedState;
+    private OperationAmount? _endedAmount;
     private int _takenOver;
 
     internal FileOperationKind Kind { get; } = kind;
     internal OperationId Id { get; } = id;
     /// <summary>The folder the operation reads, or null where its starter did not name it.</summary>
     internal string? Source { get; init; }
+    /// <summary>What the operation works on, or null where its starter did not name it.</summary>
+    internal OperationSubject? Subject { get; init; }
     internal virtual string? Destination => null;
     internal bool HasProgress => ProgressText is not null;
     internal bool HasEnded { get; private set; }
@@ -45,8 +101,36 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal int? Finishes { get; init; }
     /// <summary>How many items the ended operation did and how many it could not do.</summary>
     internal virtual (long Done, long Failed) Settled => default;
-    internal OperationAmount? Overall => HasEnded ? null : Amount;
+    /// <summary>The amount for a progress bar: known only while the operation has not ended and something is left.</summary>
+    internal OperationAmount? Overall => !HasEnded && Amount is { IsWhole: false } amount ? amount : null;
     internal double? OverallFraction => Overall?.Fraction;
+    /// <summary>
+    /// What the operation reached of its total, for a sum over several operations. Unlike <see cref="Overall"/> it
+    /// stays known when nothing is left and after the end, where it is the engine's last count: the items that failed
+    /// are not done. Null while no total is known.
+    /// </summary>
+    internal OperationAmount? Reached => HasEnded ? _endedAmount : Amount;
+    /// <summary>The work's word, such as "Copying".</summary>
+    internal string Verb => Running;
+    /// <summary>How fast the operation works now; null while it stands still, and for a kind that measures no speed.</summary>
+    internal virtual OperationSpeed? Speed => null;
+    /// <summary>How many items the operation could not do so far, while it runs.</summary>
+    internal virtual int FailedSoFar => 0;
+    /// <summary>
+    /// The time that the rest takes at the present speed. Null while the amount or the speed is unknown, and where they
+    /// count different things, as for a Sync, which counts items and measures bytes.
+    /// </summary>
+    internal TimeSpan? TimeLeft => Overall is { } amount && Speed is { PerSecond: > 0 } speed && speed.Unit == amount.Unit
+        ? OperationText.TimeLeft((double)(amount.Total - amount.Done) / speed.PerSecond) : null;
+    /// <summary>The operation waits for an interrupted transfer, until the person continues or dismisses that one.</summary>
+    internal bool WaitsForInterrupted => Turn is { Mode: TurnMode.WaitingForTransfer, BlockingRecovery: not null };
+    /// <summary>What a waiting operation waits for, in the words of the status line.</summary>
+    internal string WaitingText => Turn switch
+    {
+        _ when WaitsForInterrupted => Strings.Get("operations", "waiting_for_interrupted_transfer"),
+        { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
+        _ => Strings.Get("operations", "waiting_for_folder_access")
+    };
     /// <summary>
     /// The status line, worded from the state, the progress and the report. It is worded once when they change, for
     /// every reader, and again on the first read after the language changed, so no reader depends on the order in
@@ -183,11 +267,15 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     protected void End()
     {
         var amount = Overall;
+        // The last progress is published before the end, so this is the engine's final count.
+        var reached = Amount;
         HasEnded = true;
         ReportLines = OperationText.Report(this);
         InUse = Blocked is { IsEmpty: false } blocked ? new(blocked) : null;
         var ended = ReadEndedState();
         _endedState = ended == OperationState.Finished && ReportLines.Count != 0 ? OperationState.Issues : ended;
+        // An operation that finished without a report line did all there was, also where its estimate was higher.
+        _endedAmount = _endedState == OperationState.Finished && reached is { } all ? all with { Done = all.Total } : reached;
         var wasQueued = Turn is not null;
         Turn = null;
         PublishMessage();
@@ -261,13 +349,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         var name = OperationText.Name(Kind);
         var state = State switch
         {
-            OperationState.Waiting => Turn switch
-            {
-                { Mode: TurnMode.WaitingForTransfer, BlockingRecovery: not null } =>
-                    Strings.Get("operations", "waiting_for_interrupted_transfer"),
-                { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
-                _ => Strings.Get("operations", "waiting_for_folder_access")
-            },
+            OperationState.Waiting => WaitingText,
             OperationState.Stopping => Strings.Format("operations", "stopping", name),
             OperationState.Paused => Strings.Format("operations", "paused", name),
             OperationState.Queued => Strings.Format("operations", "queued", name),
@@ -318,10 +400,10 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
             if (Progress.Items == 0)
                 return null;
             var count = Strings.Format("operations", "removed", Progress.Items);
-            return _rate.PerSecond is { } rate
-                ? OperationText.Join(count, Strings.Format("operations", "items_per_second", rate)) : count;
+            return Speed is { } speed ? OperationText.Join(count, OperationText.Speed(speed)) : count;
         }
     }
+    internal override OperationSpeed? Speed => _rate.PerSecond is { } rate ? new(ProgressUnit.Items, rate) : null;
     protected override string Outcome
     {
         get
@@ -452,7 +534,7 @@ internal sealed class AttributeActivity(Operation<AttributeProgress, AttributeRe
             if (Progress.Items == 0)
                 return null;
             var count = Strings.Format("operations", "changed", Progress.Items);
-            return Amount is { } amount
+            return Overall is { } amount
                 ? OperationText.Join(count, Strings.Format("status", "percent", Math.Floor(amount.Fraction * 100))) : count;
         }
     }
@@ -650,7 +732,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, CancellationToken token) =>
         new(session.Retry(operation, items, token), Kind, Target)
         {
-            Source = Source, Finishes = items.Count, Earlier = this, TakenOverEntries = [.. items.Select(static item => item.Source)]
+            Source = Source, Subject = Subject, Finishes = items.Count, Earlier = this,
+            TakenOverEntries = [.. items.Select(static item => item.Source)]
         };
 
     /// <summary>The failed items among the entries that <see cref="LetGo"/> gave away. An answered question has not failed. It
@@ -707,13 +790,13 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
                 ({ } name, null) => name,
                 _ => count
             };
-            if (_rate.PerSecond is not { } rate)
+            if (Speed is not { } speed)
                 return work;
-
-            var speed = Strings.Format("operations", "per_second", ByteSize.Format(rate));
-            return work is null ? speed : OperationText.Join(work, speed);
+            return work is null ? OperationText.Speed(speed) : OperationText.Join(work, OperationText.Speed(speed));
         }
     }
+    internal override OperationSpeed? Speed => _rate.PerSecond is { } rate ? new(ProgressUnit.Bytes, rate) : null;
+    internal override int FailedSoFar => Failures.Count;
     protected override string Outcome
     {
         get

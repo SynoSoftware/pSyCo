@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using Syno.Files;
@@ -21,10 +22,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private readonly Func<InterruptedOperation, Task<bool>> _confirmDelete;
     private readonly Dictionary<OperationActivity, OperationRow> _rows = [];
     private readonly OperationCommand[] _commands;
-    private double? _transfersFraction;
-    private double? _deletesFraction;
+    private readonly QueueLines _transferLines = new();
+    private readonly QueueLines _deleteLines = new();
     private IReadOnlyList<OperationRow> _selection = [];
-    private OperationCounts _counts;
     private bool _isAttached;
 
     /// <param name="shell">The window's model, whose visible page decides whether the lanes observe.</param>
@@ -55,14 +55,14 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public bool ShowsTransfers => OpenLane == OperationLane.Transfers;
     public bool ShowsDeletes => OpenLane == OperationLane.Deletes;
     /// <summary>A tab's words: the lane's name, and how far its queue is while it works, such as "Transfers · 10%".</summary>
-    public string TransfersLabel => TabLabel("transfers", _transfersFraction);
-    public string DeletesLabel => TabLabel("deletes", _deletesFraction);
+    public string TransfersLabel => TabLabel(Strings.Get("operations", "transfers"), _transferLines.Working);
+    public string DeletesLabel => TabLabel(Strings.Get("operations", "deletes"), _deleteLines.Working);
+    /// <summary>The lines under the tabs: what the open lane's queue does now.</summary>
+    public QueueLines Now => OpenLane == OperationLane.Deletes ? _deleteLines : _transferLines;
     public ObservableCollection<InterruptedRow> Interrupted { get; } = [];
     public ObservableCollection<MirrorPrompt> MirrorQuestions { get; } = [];
     public bool HasInterrupted => Interrupted.Count != 0;
     public bool HasMirrorQuestions => MirrorQuestions.Count != 0;
-    /// <summary>The counts beside the page title, such as "2 running · 1 waiting · 3 questions".</summary>
-    public string Summary => OperationText.Summary(_counts);
     public OperationDetail Detail { get; }
 
     public OperationCommand Pause { get; }
@@ -82,6 +82,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     /// <summary>Raised before Clear removes rows, so the view can apply the removal at once.</summary>
     internal event Action<IReadOnlyList<OperationRow>>? Clearing;
+
+    /// <summary>
+    /// Raised with the rows of a lane whose place in the queue, state, progress or speed changed. A sorted table reads
+    /// their sort keys again; a table in the queue's own order needs nothing.
+    /// </summary>
+    internal event Action<OperationLane, IReadOnlyList<OperationRow>>? SortKeysChanged;
 
     /// <summary>The lanes observe the operations, because the File operations page is the window's visible page.</summary>
     internal bool IsAttached => _isAttached;
@@ -110,6 +116,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _operations.Items.CollectionChanged += OnItemsChanged;
         foreach (var row in _rows.Values)
             row.Activity.PropertyChanged += OnActivityChanged;
+        // Nobody saw whether a queue came to rest while the page was away. So its lines go, and what its ended
+        // operations did counts no more: the queue's percent is then of the operations that have not ended.
+        _transferLines.Clear();
+        _deleteLines.Clear();
+        foreach (var row in _rows.Values)
+            row.LeaveQueue();
         ReadItems();
         PublishInterrupted();
         Detail.Read(property: null);
@@ -138,7 +150,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
             row.RefreshText();
         foreach (var prompt in MirrorQuestions)
             prompt.RefreshText();
-        Notify(nameof(Summary));
+        PublishProgress();
         Notify(nameof(TransfersLabel));
         Notify(nameof(DeletesLabel));
         Detail.RefreshText();
@@ -159,6 +171,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Notify(nameof(OpenLane));
         Notify(nameof(ShowsTransfers));
         Notify(nameof(ShowsDeletes));
+        Notify(nameof(Now));
     }
 
     /// <summary>
@@ -175,6 +188,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _selection = rows;
         Detail.Show(rows is [var single] ? single : null);
         RefreshCommands();
+        // With several operations at work, the lines show the selected one.
+        PublishProgress(lane);
     }
 
     internal void Continue(InterruptedRow row) =>
@@ -205,10 +220,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
             return;
 
         var property = change.PropertyName;
-        if (property == nameof(OperationActivity.OverallFraction))
+        if (property == nameof(OperationActivity.Overall))
         {
-            row.ReadDone();
-            PublishTabs();
+            row.ReadProgress();
+            Publish(row);
         }
         else if (property == nameof(OperationActivity.State))
         {
@@ -216,14 +231,26 @@ public sealed class OperationLanes : INotifyPropertyChanged
             {
                 PublishLanes();
                 RefreshCommands();
-                PublishSummary();
+                SortKeysChanged?.Invoke(row.Lane, [row]);
             }
         }
+        // The status line holds the speed, so it changes whenever the speed does.
+        else if (property == nameof(OperationActivity.Message))
+        {
+            row.ReadSpeed();
+            Publish(row);
+        }
+        else if (property == nameof(TransferActivity.CurrentFile))
+            PublishProgress(row.Lane);
         else if (property == nameof(OperationActivity.CanAct))
             RefreshCommands();
-        else if (property is nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion))
+        // The Status says whether the operation works, what it waits for, how many items failed and how many ask.
+        else if (property is nameof(OperationActivity.IsAdvancing) or nameof(OperationActivity.Turn)
+                 or nameof(TransferActivity.Questions) or nameof(TransferActivity.MirrorQuestion)
+                 or nameof(TransferActivity.Failures))
         {
-            PublishSummary();
+            row.ReadStatus();
+            Publish(row);
             if (property == nameof(TransferActivity.MirrorQuestion))
                 PublishMirrorQuestions();
         }
@@ -241,7 +268,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
             if (_rows.TryGetValue(activity, out var row))
             {
                 row.ReadState();
-                row.ReadDone();
+                row.ReadProgress();
+                row.ReadSpeed();
                 continue;
             }
             _rows.Add(activity, new OperationRow(activity));
@@ -263,11 +291,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
         PublishLanes();
         PublishMirrorQuestions();
-        PublishSummary();
         RefreshCommands();
     }
 
     // Queued operations in the engine's turn order, then operations without a turn, then ended ones, each in start order.
+    // A row's number is its place among the operations of its lane that have a turn.
     private void PublishLanes()
     {
         var turns = _operations.Queue.Turns;
@@ -292,38 +320,46 @@ public sealed class OperationLanes : INotifyPropertyChanged
             Deletes = deletes;
             Notify(nameof(Deletes));
         }
-        PublishTabs();
+        Number(transfers, OperationLane.Transfers);
+        Number(deletes, OperationLane.Deletes);
+        PublishProgress();
+
+        void Number(OperationRow[] lane, OperationLane which)
+        {
+            List<OperationRow>? moved = null;
+            var place = 0;
+            foreach (var row in lane)
+            {
+                if (row.ReadPlace(positions.ContainsKey(row.Activity.Id) ? ++place : null))
+                    (moved ??= []).Add(row);
+            }
+            if (moved is not null)
+                SortKeysChanged?.Invoke(which, moved);
+        }
     }
 
-    // The progress arrives ten times a second for each operation, so a tab's words are announced only when its whole
-    // percent changed.
-    private void PublishTabs()
+    // A row's values changed: its lane's lines read them, and a sorted table places the row again.
+    private void Publish(OperationRow row)
     {
-        ForgetEnded(Transfers);
-        ForgetEnded(Deletes);
-        if (TakeFraction(ref _transfersFraction, QueueFraction(Transfers)))
-            Notify(nameof(TransfersLabel));
-        if (TakeFraction(ref _deletesFraction, QueueFraction(Deletes)))
-            Notify(nameof(DeletesLabel));
+        PublishProgress(row.Lane);
+        SortKeysChanged?.Invoke(row.Lane, [row]);
+    }
 
-        static bool TakeFraction(ref double? shown, double? fraction)
-        {
-            if (WholePercent(shown) == WholePercent(fraction))
-                return false;
-            shown = fraction;
-            return true;
-        }
+    private void PublishProgress()
+    {
+        PublishProgress(OperationLane.Transfers);
+        PublishProgress(OperationLane.Deletes);
+    }
 
-        static double? WholePercent(double? fraction) => fraction is { } value ? Math.Floor(value * 100) : null;
-
-        // A lane that stands still counts its next operations from zero.
-        static void ForgetEnded(IReadOnlyList<OperationRow> lane)
-        {
-            if (Works(lane))
-                return;
-            foreach (var row in lane)
-                row.LeaveQueue();
-        }
+    // Reads a lane's lines and its tab's percent again. The progress arrives ten times a second for each operation,
+    // so the tab's words are announced only when its whole percent changed.
+    private void PublishProgress(OperationLane lane)
+    {
+        var (rows, lines, label) = lane == OperationLane.Deletes
+            ? (Deletes, _deleteLines, nameof(DeletesLabel)) : (Transfers, _transferLines, nameof(TransfersLabel));
+        var selected = _selection is [var single] && single.Lane == lane ? single : null;
+        if (lines.Read(rows, selected, Count(rows, lane)))
+            Notify(label);
     }
 
     private static bool Works(IReadOnlyList<OperationRow> lane)
@@ -336,40 +372,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
         return false;
     }
 
-    private static string TabLabel(string name, double? fraction) => fraction is { } value
-        ? OperationText.Join(Strings.Get("operations", name), OperationText.Percent(value))
-        : Strings.Get("operations", name);
+    private static string TabLabel(string name, double? fraction) =>
+        fraction is { } value ? OperationText.Join(name, OperationText.Percent(value)) : name;
 
-    /// <summary>
-    /// How far a lane's queue is: the amounts of its operations that have not ended, together with what the ended ones
-    /// did since the lane last stood still. Without the ended ones the percent would fall back when one operation of
-    /// several ends. Amounts in bytes count when an operation has one; otherwise the counts of items do. Null while
-    /// the lane stands still or no amount is known.
-    /// </summary>
-    private static double? QueueFraction(IReadOnlyList<OperationRow> lane)
-    {
-        if (!Works(lane))
-            return null;
-
-        UInt128 bytesDone = 0, bytesTotal = 0, itemsDone = 0, itemsTotal = 0;
-        foreach (var row in lane)
-        {
-            if (row.QueueAmount is not { } amount)
-                continue;
-            if (amount.Unit == ProgressUnit.Bytes)
-            {
-                bytesDone += amount.Done;
-                bytesTotal += amount.Total;
-            }
-            else
-            {
-                itemsDone += amount.Done;
-                itemsTotal += amount.Total;
-            }
-        }
-        return bytesTotal != 0 ? (double)bytesDone / (double)bytesTotal
-            : itemsTotal != 0 ? (double)itemsDone / (double)itemsTotal : null;
-    }
+    /// <summary>The widest words of a lane's tab: its name with "100%". The view keeps that width for the tab.</summary>
+    internal static string WidestLabel(OperationLane lane) => TabLabel(
+        lane == OperationLane.Deletes ? Strings.Get("operations", "deletes") : Strings.Get("operations", "transfers"), 1);
 
     // The tab that opens with the page: Transfers while a Mirror asks, otherwise the lane that works. When both work
     // or neither does, the tab that was open stays, unless it is empty and the other one is not.
@@ -394,7 +402,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Reconcile(Interrupted, wanted);
         if (hadAny != HasInterrupted)
             Notify(nameof(HasInterrupted));
-        PublishSummary();
+        PublishProgress();
     }
 
     private void PublishMirrorQuestions()
@@ -433,14 +441,18 @@ public sealed class OperationLanes : INotifyPropertyChanged
         }
     }
 
-    private void PublishSummary()
+    // The counts that lead a lane's lines. An interrupted delete counts for Deletes, every other kind for Transfers.
+    private OperationCounts Count(IReadOnlyList<OperationRow> rows, OperationLane lane)
     {
-        int running = 0, waiting = 0, paused = 0, questions = 0;
-        foreach (var row in _rows.Values)
+        int running = 0, waiting = 0, paused = 0, questions = 0, interrupted = 0;
+        foreach (var row in rows)
         {
             switch (row.State)
             {
+                // An operation that asks about some files and copies the others runs. One that only waits for
+                // the answer counts with the questions alone.
                 case OperationState.Running:
+                case OperationState.Question when row.Activity.IsAdvancing:
                     running++;
                     break;
                 case OperationState.Preparing or OperationState.Queued or OperationState.Waiting:
@@ -452,12 +464,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
             }
             questions += row.Activity.QuestionCount;
         }
-
-        var counts = new OperationCounts(running, waiting, paused, questions, Interrupted.Count);
-        if (counts == _counts)
-            return;
-        _counts = counts;
-        Notify(nameof(Summary));
+        foreach (var row in Interrupted)
+        {
+            if ((row.Operation.Kind == FileOperationKind.Delete) == (lane == OperationLane.Deletes))
+                interrupted++;
+        }
+        return new OperationCounts(running, waiting, paused, questions, interrupted);
     }
 
     private void RefreshCommands()
@@ -569,43 +581,104 @@ public sealed class OperationCommand(Action execute, Func<bool> canExecute) : IC
 /// <summary>One operation in a lane, for its whole life. Its values change in place.</summary>
 public sealed class OperationRow : INotifyPropertyChanged
 {
-    private static readonly PropertyChangedEventArgs StateChanged = new(nameof(State));
-    private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
-    private static readonly PropertyChangedEventArgs DoneChanged = new(nameof(Done));
+    private static readonly PropertyChangedEventArgs PositionChanged = new(nameof(Position));
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
+    private static readonly PropertyChangedEventArgs StateChanged = new(nameof(State));
+    private static readonly PropertyChangedEventArgs HasFailuresChanged = new(nameof(HasFailures));
+    private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
+    private static readonly PropertyChangedEventArgs ItemsChanged = new(nameof(Items));
+    private static readonly PropertyChangedEventArgs LeftChanged = new(nameof(Left));
+    private static readonly PropertyChangedEventArgs SpeedChanged = new(nameof(Speed));
+    private static readonly PropertyChangedEventArgs TimeLeftChanged = new(nameof(TimeLeft));
 
-    private OperationAmount? _lastAmount;
-    private OperationAmount? _settled;
+    private bool _hasLeftQueue;
+    private int _place;
+    private int _statusOrder;
+    private double _itemsDone = double.NaN;
+    private double _amountLeft = double.NaN;
+    private double _speedNow = double.NaN;
+    private double _secondsLeft = double.NaN;
+    private string _statusText = string.Empty;
+    private string _items = OperationText.None;
+    private string _left = string.Empty;
+    private string _speed = string.Empty;
+    private string _timeLeft = string.Empty;
 
     internal OperationRow(OperationActivity activity)
     {
         Activity = activity;
         State = activity.State;
-        _lastAmount = activity.Overall;
-        Done = ReadDoneText();
+        // The page did not see an operation work that had ended before its row was made.
+        _hasLeftQueue = activity.HasEnded;
+        Title = OperationText.Title(activity);
+        ReadTexts();
     }
 
     internal OperationActivity Activity { get; }
     internal OperationLane Lane => Activity.Kind == FileOperationKind.Delete ? OperationLane.Deletes : OperationLane.Transfers;
-    public string Title => OperationText.Title(Activity.Kind, Activity.Source, Activity.Destination);
+    public FileOperationKind Kind => Activity.Kind;
+    /// <summary>
+    /// The operation's place in its lane's queue, from 1; null for an operation without a turn. One number holds it,
+    /// because the table reads it on a worker thread when it sorts.
+    /// </summary>
+    internal int? Place => _place == 0 ? null : _place;
+    public string Position => Place is { } place ? place.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
+    /// <summary>
+    /// The operation's word and what it works on, such as "Copy Projects". The row keeps the text, because the table
+    /// reads it on a worker thread when it sorts.
+    /// </summary>
+    public string Title { get; private set; }
+    public string From => Activity.Source ?? OperationText.None;
+    public string To => Activity.Destination ?? OperationText.None;
     public OperationState State { get; private set; }
-    public string StatusText => OperationText.Word(State);
-    /// <summary>The overall percentage, or a dash while the total is unknown or the operation has ended.</summary>
-    public string Done { get; private set; }
+    /// <summary>Items failed while the operation runs. Its Status then has the warning icon.</summary>
+    public bool HasFailures { get; private set; }
+    /// <summary>The state's word with the percent and the counts, such as "Copying 25% · 3 failed".</summary>
+    public string StatusText => _statusText;
+    /// <summary>A delete's items: how many are gone, of how many. A dash while the total is unknown.</summary>
+    public string Items => _items;
+    /// <summary>The amount that is left; empty while it is unknown and after the end.</summary>
+    public string Left => _left;
+    public string Speed => _speed;
+    public string TimeLeft => _timeLeft;
 
     /// <summary>
-    /// What the operation adds to its lane's progress: its amount while it has not ended, and afterwards what it had
-    /// done, until the lane stands still and <see cref="LeaveQueue"/> runs. Null while no amount is known.
+    /// What the operation adds to its lane's progress: what it reached of its total, also after it ended, until
+    /// <see cref="LeaveQueue"/> runs. Null while no total is known.
     /// </summary>
-    internal OperationAmount? QueueAmount => Activity.HasEnded ? _settled : Activity.Overall;
+    internal OperationAmount? QueueAmount => _hasLeftQueue ? null : Activity.Reached;
+
+    /// <summary>
+    /// The values that the table sorts by. Each is one number that the row writes on the UI thread, because the table
+    /// reads it on a worker thread; an unknown value is null and sorts last.
+    /// </summary>
+    internal int StatusOrder => _statusOrder;
+    internal double? ItemsDone => Known(_itemsDone);
+    internal double? AmountLeft => Known(_amountLeft);
+    internal double? SpeedNow => Known(_speedNow);
+    internal double? SecondsLeft => Known(_secondsLeft);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     // The table and UI Automation read a row's name from it.
     public override string ToString() => Title;
 
-    /// <summary>The lane stands still, so the next operations of the lane count from zero.</summary>
-    internal void LeaveQueue() => _settled = null;
+    /// <summary>
+    /// An ended operation counts no more in its lane's progress: the lane stands still, or the page was away and did
+    /// not see whether it stood still. The next operations of the lane count from zero.
+    /// </summary>
+    internal void LeaveQueue() => _hasLeftQueue |= Activity.HasEnded;
+
+    /// <summary>Takes the row's place in its lane's queue. Returns whether it changed.</summary>
+    internal bool ReadPlace(int? place)
+    {
+        var value = place ?? 0;
+        if (value == _place)
+            return false;
+        _place = value;
+        PropertyChanged?.Invoke(this, PositionChanged);
+        return true;
+    }
 
     /// <summary>Takes the activity's state. Returns whether it changed.</summary>
     internal bool ReadState()
@@ -614,39 +687,340 @@ public sealed class OperationRow : INotifyPropertyChanged
         if (state == State)
             return false;
         State = state;
-        if (Activity.HasEnded && _lastAmount is { } last)
-        {
-            // An ended operation has no amount any more. One that finished did all of its last known total.
-            _settled = state == OperationState.Finished ? last with { Done = last.Total } : last;
-            _lastAmount = null;
-        }
         PropertyChanged?.Invoke(this, StateChanged);
-        PropertyChanged?.Invoke(this, StatusTextChanged);
+        ReadTexts();
         return true;
     }
 
-    /// <summary>Announces the row's text and its report's again, after the language changed.</summary>
+    /// <summary>Takes what changes with the amount: the percent in Status, the items, the amount left and the time left.</summary>
+    internal void ReadProgress()
+    {
+        // An ended operation's texts are read once, when its state changes, because its counts come from its whole report.
+        if (!Activity.HasEnded)
+            ReadTexts();
+    }
+
+    /// <summary>Takes the speed and the time left.</summary>
+    internal void ReadSpeed()
+    {
+        var speed = Activity.Speed;
+        var time = Activity.TimeLeft;
+        _speedNow = speed?.PerSecond ?? double.NaN;
+        _secondsLeft = time?.TotalSeconds ?? double.NaN;
+        Set(ref _speed, speed is { } known ? OperationText.Speed(known) : string.Empty, SpeedChanged);
+        Set(ref _timeLeft, time is { } left ? OperationText.Duration(left) : string.Empty, TimeLeftChanged);
+    }
+
+    /// <summary>
+    /// Takes the Status of an operation that has not ended, after it started or stopped to work or the number of its
+    /// failed items or questions changed. An ended operation's Status counts its whole report, so
+    /// <see cref="ReadState"/> words it once.
+    /// </summary>
+    internal void ReadStatus()
+    {
+        if (!Activity.HasEnded)
+            WordStatus();
+    }
+
+    private void WordStatus()
+    {
+        // States sort in the order of the enum, and operations in one state by their percent.
+        _statusOrder = (int)State * 101 + (int)((Activity.OverallFraction ?? 0) * 100);
+        Set(ref _statusText, OperationText.Status(Activity), StatusTextChanged);
+        var hasFailures = !Activity.HasEnded && Activity.FailedSoFar != 0;
+        if (hasFailures == HasFailures)
+            return;
+        HasFailures = hasFailures;
+        PropertyChanged?.Invoke(this, HasFailuresChanged);
+    }
+
+    /// <summary>Words the row again after the language changed, and its report's lines.</summary>
     internal void RefreshText()
     {
+        Title = OperationText.Title(Activity);
         PropertyChanged?.Invoke(this, TitleChanged);
-        PropertyChanged?.Invoke(this, StatusTextChanged);
-        ReadDone();
+        PropertyChanged?.Invoke(this, PositionChanged);
+        ReadTexts();
         foreach (var line in Activity.ReportLines)
             line.RefreshText();
     }
 
-    internal void ReadDone()
+    private void ReadTexts()
     {
-        if (Activity.Overall is { } amount)
-            _lastAmount = amount;
-        var done = ReadDoneText();
-        if (done == Done)
-            return;
-        Done = done;
-        PropertyChanged?.Invoke(this, DoneChanged);
+        WordStatus();
+        ReadSpeed();
+        var amount = Activity.Overall;
+        // Only the Deletes table shows Items, and an ended transfer would count its whole report for them.
+        if (Lane == OperationLane.Deletes)
+        {
+            var (done, total) = OperationText.ItemsOf(Activity);
+            _itemsDone = total == 0 ? double.NaN : done;
+            Set(ref _items, total == 0 ? OperationText.None : Strings.Format("operations", "done_of_total", done, total),
+                ItemsChanged);
+        }
+        _amountLeft = amount is { } known ? (double)(known.Total - known.Done) : double.NaN;
+        Set(ref _left, amount switch
+        {
+            { Unit: ProgressUnit.Bytes } bytes => ByteSize.Format((double)(bytes.Total - bytes.Done)),
+            { } items => Strings.FormatCount("panel", "items", (long)(items.Total - items.Done)),
+            null => string.Empty
+        }, LeftChanged);
     }
 
-    private string ReadDoneText() => Activity.OverallFraction is { } fraction ? OperationText.Percent(fraction) : OperationText.None;
+    private static double? Known(double value) => double.IsNaN(value) ? null : value;
+
+    private void Set(ref string field, string value, PropertyChangedEventArgs change)
+    {
+        if (field == value)
+            return;
+        field = value;
+        PropertyChanged?.Invoke(this, change);
+    }
+}
+
+/// <summary>One line under the tabs: a name, a bar with its percent, an amount, and the speed with the time left.</summary>
+public sealed class ProgressLine : INotifyPropertyChanged
+{
+    private string _name = string.Empty;
+    private bool _hasBar;
+    private double _fraction;
+    private string _percent = string.Empty;
+    private string _amount = string.Empty;
+    private string _end = string.Empty;
+    private string _brief = string.Empty;
+
+    public string Name { get => _name; private set => Set(ref _name, value); }
+    /// <summary>False while no amount is known; the bar's place then stays empty.</summary>
+    public bool HasBar { get => _hasBar; private set => Set(ref _hasBar, value); }
+    public double Fraction { get => _fraction; private set => Set(ref _fraction, value); }
+    public string Percent { get => _percent; private set => Set(ref _percent, value); }
+    /// <summary>How much is done of the total, such as "1.2 GiB of 2.6 GiB" or "37 of 120 items".</summary>
+    public string Amount { get => _amount; private set => Set(ref _amount, value); }
+    /// <summary>The speed and the time left, such as "59.4 MiB/s · 2 min left".</summary>
+    public string End { get => _end; private set => Set(ref _end, value); }
+    /// <summary>
+    /// What a narrow window shows in the place of <see cref="End"/>: the time left, or the speed while no time is known.
+    /// </summary>
+    public string Brief { get => _brief; private set => Set(ref _brief, value); }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Show(string name, OperationAmount? amount, string speed = "", string left = "")
+    {
+        Name = name;
+        HasBar = amount is not null;
+        Fraction = amount?.Fraction ?? 0;
+        Percent = amount is { } known ? OperationText.Percent(known.Fraction) : string.Empty;
+        Amount = amount is { } done ? OperationText.Amount(done) : string.Empty;
+        End = speed.Length == 0 ? left : left.Length == 0 ? speed : OperationText.Join(speed, left);
+        Brief = left.Length != 0 ? left : speed;
+    }
+
+    internal void Clear() => Show(string.Empty, null);
+
+    private void Set<T>(ref T field, T value, [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return;
+        field = value;
+        PropertyChanged?.Invoke(this, new(property));
+    }
+}
+
+/// <summary>
+/// What a lane's queue does now, in the lines under the tabs: the queue, the operation that works, and the file of a
+/// transfer. The lines stay when the queue comes to rest, so nothing moves under the pointer. They go when the page
+/// comes into view again.
+/// </summary>
+public sealed class QueueLines : INotifyPropertyChanged
+{
+    private OperationRow? _shown;
+    private OperationAmount? _final;
+    private bool _isShown;
+    private bool _rests;
+
+    public ProgressLine Queue { get; } = new();
+    public ProgressLine Operation { get; } = new();
+    public ProgressLine File { get; } = new();
+
+    /// <summary>The lane's queue worked since the page came into view.</summary>
+    public bool IsShown
+    {
+        get => _isShown;
+        private set
+        {
+            if (_isShown == value)
+                return;
+            _isShown = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsShown)));
+        }
+    }
+
+    /// <summary>How far the queue is while it works, for its tab; null while it stands still or no amount is known.</summary>
+    internal double? Working { get; private set; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Clear()
+    {
+        IsShown = false;
+        _shown = null;
+        _final = null;
+        _rests = false;
+        Queue.Clear();
+        Operation.Clear();
+        File.Clear();
+    }
+
+    /// <summary>Reads the lines from the lane's rows.</summary>
+    /// <param name="selected">The one selected row of the lane, or null.</param>
+    /// <returns>Whether the whole percent for the lane's tab changed.</returns>
+    internal bool Read(IReadOnlyList<OperationRow> rows, OperationRow? selected, OperationCounts counts)
+    {
+        var works = false;
+        foreach (var row in rows)
+            works |= !row.Activity.HasEnded;
+
+        double? working = null;
+        if (works)
+        {
+            _rests = false;
+            var amount = ReadQueue(rows, counts);
+            working = amount?.Fraction;
+            ReadOperation(rows, selected);
+            IsShown = true;
+        }
+        else
+        {
+            if (IsShown)
+                Rest(rows, counts);
+            _rests = true;
+            // A lane that stands still counts its next operations from zero.
+            foreach (var row in rows)
+                row.LeaveQueue();
+        }
+
+        var changed = WholePercent(Working) != WholePercent(working);
+        Working = working;
+        return changed;
+
+        static double? WholePercent(double? fraction) => fraction is { } value ? Math.Floor(value * 100) : null;
+    }
+
+    /// <summary>
+    /// How far the queue is: the amounts of its operations that have not ended, together with what the ended ones did
+    /// since the lane last stood still. Without the ended ones the percent would fall back when one operation of
+    /// several ends. What an operation left undone stays in the total, so a queue with a stopped operation or with
+    /// failed items rests under 100%. The queue has no amount while one of its operations has no known total or they
+    /// count in different units, an ended one included, because bytes and items do not add up; the operation's own
+    /// line shows its percent then.
+    /// </summary>
+    private static OperationAmount? QueueAmount(IReadOnlyList<OperationRow> rows) => OperationAmount.Sum(Counted(rows));
+
+    // An ended operation that has no amount, or that left the queue, adds nothing; one that still runs counts also
+    // while its total is unknown.
+    private static IEnumerable<OperationAmount?> Counted(IReadOnlyList<OperationRow> rows)
+    {
+        foreach (var row in rows)
+        {
+            var amount = row.QueueAmount;
+            if (amount is not null || !row.Activity.HasEnded)
+                yield return amount;
+        }
+    }
+
+    private OperationAmount? ReadQueue(IReadOnlyList<OperationRow> rows, OperationCounts counts)
+    {
+        var name = OperationText.Summary(counts);
+        if (QueueAmount(rows) is not { } amount)
+        {
+            Queue.Show(name, null);
+            return null;
+        }
+
+        // The speeds add up. The time left is of the operations that have not ended: nobody does what a stopped one
+        // left. It is known only while each of them can go on by itself and counts in the queue's unit: one that waits
+        // for the person or for a drive would make the time a guess.
+        double speed = 0;
+        UInt128 left = 0;
+        var isTimeKnown = true;
+        foreach (var row in rows)
+        {
+            var activity = row.Activity;
+            if (activity.HasEnded)
+                continue;
+            if (activity.Speed is { } own && own.Unit == amount.Unit)
+                speed += own.PerSecond;
+            if (activity.Overall is { } part && part.Unit == amount.Unit)
+                left += part.Total - part.Done;
+            else
+                isTimeKnown = false;
+            isTimeKnown &= row.State is not (OperationState.Paused or OperationState.Waiting) &&
+                (row.State != OperationState.Question || activity.IsAdvancing);
+        }
+        var time = isTimeKnown && speed > 0 ? OperationText.TimeLeft((double)left / speed) : null;
+        Queue.Show(name, amount, speed > 0 ? OperationText.Speed(new(amount.Unit, speed)) : string.Empty,
+            time is { } known ? OperationText.Left(known) : string.Empty);
+        return amount;
+    }
+
+    // With several operations at work, the selected one shows; otherwise the first. One that does not work never
+    // shows, so a click on a waiting or an ended row changes nothing in the lines.
+    private void ReadOperation(IReadOnlyList<OperationRow> rows, OperationRow? selected)
+    {
+        var shown = selected is { Activity.IsAdvancing: true } ? selected : null;
+        if (shown is null)
+        {
+            foreach (var row in rows)
+            {
+                if (row.Activity.IsAdvancing)
+                {
+                    shown = row;
+                    break;
+                }
+            }
+        }
+        if (shown is null)
+        {
+            Operation.Clear();
+            File.Clear();
+            return;
+        }
+
+        _shown = shown;
+        var activity = shown.Activity;
+        Operation.Show(OperationText.Doing(activity), activity.Overall,
+            activity.Speed is { } speed ? OperationText.Speed(speed) : string.Empty,
+            activity.TimeLeft is { } time ? OperationText.Left(time) : string.Empty);
+
+        if ((activity as TransferActivity)?.CurrentFile is not { } file)
+        {
+            File.Clear();
+            return;
+        }
+        var name = file.BytesVerified is null ? file.Name : Strings.Format("operations", "verifying_file", file.Name);
+        var ready = file.BytesVerified ?? file.BytesReady;
+        if (file.TotalBytes is { } total && ready < total)
+            File.Show(name, new OperationAmount(ProgressUnit.Bytes, ready, total));
+        else
+            File.Show(name, null);
+    }
+
+    // The queue came to rest. Its line says what it came to, and the operation's line names the operation that showed
+    // last, without a bar.
+    private void Rest(IReadOnlyList<OperationRow> rows, OperationCounts counts)
+    {
+        // The ended operations hold their amounts until LeaveQueue, so the first rest reads what the queue came to.
+        if (!_rests)
+            _final = QueueAmount(rows);
+        var name = OperationText.Summary(counts);
+        Queue.Show(name.Length != 0 ? name : Strings.Get("operations", "queue_finished"), _final);
+        if (_shown is { } last)
+            Operation.Show(OperationText.Did(last.Activity), null);
+        else
+            Operation.Clear();
+        File.Clear();
+    }
 }
 
 /// <summary>
@@ -658,12 +1032,6 @@ public sealed class OperationDetail : INotifyPropertyChanged
     private string _message = OperationText.None;
     private string _from = OperationText.None;
     private string _to = OperationText.None;
-    private double _fraction;
-    private bool _isIndeterminate;
-    private string _percent = OperationText.None;
-    private string _amount = OperationText.None;
-    private string _file = OperationText.None;
-    private string _filePercent = OperationText.None;
     private bool _hasQuestions;
     private IReadOnlyList<ReportLine> _report = [];
 
@@ -675,13 +1043,6 @@ public sealed class OperationDetail : INotifyPropertyChanged
     public string Message { get => _message; private set => Set(ref _message, value); }
     public string From { get => _from; private set => Set(ref _from, value); }
     public string To { get => _to; private set => Set(ref _to, value); }
-    public double Fraction { get => _fraction; private set => Set(ref _fraction, value); }
-    public bool IsIndeterminate { get => _isIndeterminate; private set => Set(ref _isIndeterminate, value); }
-    public string Percent { get => _percent; private set => Set(ref _percent, value); }
-    /// <summary>How much is done of the total, such as "1.2 GiB of 2.6 GiB" or "37 of 120 items".</summary>
-    public string Amount { get => _amount; private set => Set(ref _amount, value); }
-    public string File { get => _file; private set => Set(ref _file, value); }
-    public string FilePercent { get => _filePercent; private set => Set(ref _filePercent, value); }
 
     /// <summary>Whether the operation asks about files. The Problems page takes the answers.</summary>
     public bool HasQuestions { get => _hasQuestions; private set => Set(ref _hasQuestions, value); }
@@ -721,41 +1082,12 @@ public sealed class OperationDetail : INotifyPropertyChanged
         }
         if (property is null or nameof(OperationActivity.Message))
             Message = activity?.Message ?? OperationText.None;
-        if (property is null or nameof(OperationActivity.Overall) or nameof(OperationActivity.IsAdvancing) or nameof(OperationActivity.Action))
-            ReadOverall(activity);
-        if (property is null or nameof(TransferActivity.CurrentFile))
-            ReadFile(activity as TransferActivity);
         if (property is null or nameof(TransferActivity.Questions) or nameof(OperationActivity.Action))
             HasQuestions = activity is { Questions.IsEmpty: false };
         if (property is null or nameof(OperationActivity.Action))
             Report = activity?.ReportLines ?? [];
         if (property is null or nameof(OperationActivity.InUse) or nameof(OperationActivity.Action))
             Unlock.Show(activity);
-    }
-
-    private void ReadOverall(OperationActivity? activity)
-    {
-        var amount = activity?.Overall;
-        Fraction = amount?.Fraction ?? (Row?.State == OperationState.Finished ? 1 : 0);
-        IsIndeterminate = amount is null && activity is { IsAdvancing: true };
-        Percent = amount is { } known ? OperationText.Percent(known.Fraction) : OperationText.None;
-        Amount = amount switch
-        {
-            { Unit: ProgressUnit.Bytes } bytes => Strings.Format("operations", "bytes_of_total",
-                ByteSize.Format((double)bytes.Done), ByteSize.Format((double)bytes.Total)),
-            { } items => Strings.Format("operations", "items_of_total", items.Done, items.Total),
-            null => OperationText.None
-        };
-    }
-
-    private void ReadFile(TransferActivity? transfer)
-    {
-        var file = transfer?.CurrentFile;
-        File = file?.Name ?? OperationText.None;
-        FilePercent = file is { BytesVerified: { } verified, TotalBytes: { } size and > 0 }
-            ? OperationText.Percent(Math.Min(1, (double)verified / size))
-            : file is { TotalBytes: { } total and > 0 } current
-            ? OperationText.Percent((double)current.BytesReady / total) : OperationText.None;
     }
 
     private bool Set<T>(ref T field, T value, [System.Runtime.CompilerServices.CallerMemberName] string property = "")
@@ -894,6 +1226,123 @@ internal static class OperationText
     internal static string ArchiveProgress(int files, long bytes) =>
         Join(Strings.Format("operations", "files_progress", files), ByteSize.Format(bytes));
 
+    /// <summary>How much is done of the total, such as "1.2 GiB of 2.6 GiB" or "37 of 120 items".</summary>
+    internal static string Amount(OperationAmount amount) => amount.Unit == ProgressUnit.Bytes
+        ? Strings.Format("operations", "bytes_of_total", ByteSize.Format((double)amount.Done), ByteSize.Format((double)amount.Total))
+        : Strings.Format("operations", "items_of_total", amount.Done, amount.Total);
+
+    internal static string Speed(OperationSpeed speed) => speed.Unit == ProgressUnit.Bytes
+        ? Strings.Format("operations", "per_second", ByteSize.Format(speed.PerSecond))
+        : Strings.Format("operations", "items_per_second", speed.PerSecond);
+
+    /// <summary>
+    /// The time that an amount takes at a speed. Null from a hundred days on: a speed that small is a pause, not an
+    /// estimate, and a far larger number does not fit a <see cref="TimeSpan"/>.
+    /// </summary>
+    internal static TimeSpan? TimeLeft(double seconds) => seconds < 100 * 24 * 3600d ? TimeSpan.FromSeconds(seconds) : null;
+
+    /// <summary>A time in its largest unit, rounded up: "7 s", "9 min", "1 h 12 min".</summary>
+    internal static string Duration(TimeSpan time)
+    {
+        var seconds = Math.Ceiling(time.TotalSeconds);
+        if (seconds < 60)
+            return Strings.Format("operations", "seconds", seconds);
+        var minutes = Math.Ceiling(seconds / 60);
+        return minutes < 60 ? Strings.Format("operations", "minutes", minutes)
+            : Strings.Format("operations", "hours_minutes", Math.Floor(minutes / 60), minutes % 60);
+    }
+
+    /// <summary>The time left in a line under the tabs: "9 min left".</summary>
+    internal static string Left(TimeSpan time) => Strings.Format("operations", "time_left_of", Duration(time));
+
+    /// <summary>
+    /// A row's Operation: the operation's word and what it works on, "Copy Projects" or "Delete bin and 3 more". Where
+    /// the operation's starter named nothing to work on, the folders say which operation it is: "Copy to D:\Backup".
+    /// </summary>
+    internal static string Title(OperationActivity activity) => activity.Subject is { } subject
+        ? WithSubject(Name(activity.Kind), subject) : Title(activity.Kind, activity.Source, activity.Destination);
+
+    /// <summary>What an operation does now, in its line under the tabs: "Copying Projects to D:\Backup".</summary>
+    internal static string Doing(OperationActivity activity) =>
+        WithPlace(activity.Subject is { } subject ? WithSubject(activity.Verb, subject) : activity.Verb, activity);
+
+    /// <summary>The same for an operation that ended: "Copy Projects to D:\Backup".</summary>
+    internal static string Did(OperationActivity activity) => activity.Subject is { } subject
+        ? WithPlace(WithSubject(Name(activity.Kind), subject), activity) : Title(activity);
+
+    private static string WithSubject(string word, OperationSubject subject) => subject.More == 0
+        ? Strings.Format("operations", "title_item", word, subject.Name)
+        : Strings.Format("operations", "title_items", word, subject.Name, subject.More);
+
+    // Where the operation works: its destination, or else its source. A Test's source is the archive that the text
+    // already names, so its place is the archive's folder.
+    private static string WithPlace(string text, OperationActivity activity)
+    {
+        if (activity.Destination is { } destination)
+            return Strings.Format("operations", "title_to", text, destination);
+        var place = activity.Kind == FileOperationKind.Test ? Path.GetDirectoryName(activity.Source) : activity.Source;
+        return place is { Length: > 0 } ? Strings.Format("operations", "title_in", text, place) : text;
+    }
+
+    /// <summary>
+    /// A row's Status: the state's word with the percent, then how many items failed or ask. It never holds a name, so
+    /// its column keeps one width and a long name cannot push the columns after it out of the table.
+    /// </summary>
+    internal static string Status(OperationActivity activity)
+    {
+        if (activity.HasEnded)
+            return EndedStatus(activity);
+
+        var text = activity.State switch
+        {
+            // The status line says this wait with what the person can do; that sentence is too long for a cell.
+            OperationState.Waiting when activity.WaitsForInterrupted => Strings.Get("operations", "waiting_for_interrupted"),
+            OperationState.Waiting => activity.WaitingText,
+            OperationState.Question when !activity.IsAdvancing => Strings.Get("operations", "waiting_for_answer"),
+            OperationState.Running or OperationState.Question => WithPercent(activity.Verb),
+            OperationState.Paused => WithPercent(Word(OperationState.Paused)),
+            var state => Word(state)
+        };
+        if (activity.FailedSoFar is var failed and not 0)
+            text = Join(text, Strings.Format("operations", "count_failed", failed));
+        if (activity.IsAdvancing && activity.QuestionCount is var questions and not 0)
+            text = Join(text, Strings.FormatCount("operations", "summary_questions", questions));
+        return text;
+
+        string WithPercent(string word) => activity.OverallFraction is { } fraction
+            ? Strings.Format("operations", "word_percent", word, Percent(fraction)) : word;
+    }
+
+    // Done, Stopped or Failed, with how many items failed and how many a rule kept. An operation that finished with
+    // such items says the counts alone, as its icon already says that it needs attention.
+    private static string EndedStatus(OperationActivity activity)
+    {
+        string? counts = null;
+        if (activity.Settled.Failed is var failed and not 0)
+            counts = Strings.Format("operations", "count_failed", failed);
+        if (activity is TransferActivity { Report.Counts.Skipped: var kept and not 0 })
+        {
+            var text = Strings.Format("operations", "count_kept", kept);
+            counts = counts is null ? text : Join(counts, text);
+        }
+        if (counts is null && activity.State == OperationState.Issues)
+            counts = Strings.Format("operations", "need_attention", activity.ReportLines.Count);
+        return activity.State switch
+        {
+            OperationState.Finished or OperationState.Issues => counts ?? Word(OperationState.Finished),
+            var state => counts is null ? Word(state) : Join(Word(state), counts)
+        };
+    }
+
+    /// <summary>A delete's items: how many are gone, of how many. The total is 0 while it is unknown.</summary>
+    internal static (double Done, double Total) ItemsOf(OperationActivity activity)
+    {
+        if (!activity.HasEnded)
+            return activity.Overall is { Unit: ProgressUnit.Items } amount ? ((double)amount.Done, (double)amount.Total) : default;
+        var (done, failed) = activity.Settled;
+        return (done, done + failed);
+    }
+
     internal static string Title(FileOperationKind kind, string? source, string? destination) => kind switch
     {
         FileOperationKind.Sync or FileOperationKind.Mirror when source is not null && destination is not null =>
@@ -937,7 +1386,7 @@ internal static class OperationText
         _ => Strings.Get("operations", "state_failed")
     };
 
-    /// <summary>The counts beside the page title, each only when it is not 0.</summary>
+    /// <summary>The counts that lead a lane's lines, each only when it is not 0.</summary>
     internal static string Summary(OperationCounts counts)
     {
         string? text = null;

@@ -192,22 +192,8 @@ internal sealed record OperationFolders(OperationActivity Activity, ImmutableArr
 
 internal readonly record struct TaskbarProgress(double? Fraction)
 {
-    internal static TaskbarProgress? Combine(IEnumerable<OperationAmount?> amounts)
-    {
-        UInt128 done = 0;
-        UInt128 total = 0;
-        ProgressUnit? unit = null;
-        foreach (var amount in amounts)
-        {
-            if (amount is not { } known || unit is { } current && current != known.Unit)
-                return new TaskbarProgress(null);
-            unit = known.Unit;
-            done += known.Done;
-            total += known.Total;
-        }
-
-        return unit.HasValue ? new TaskbarProgress((double)done / (double)total) : null;
-    }
+    internal static TaskbarProgress? Combine(IEnumerable<OperationAmount?> amounts) =>
+        amounts.Any() ? new TaskbarProgress(OperationAmount.Sum(amounts)?.Fraction) : null;
 }
 
 internal sealed partial class Operations(Commander commander, Task<OpenedFileOperations> opening,
@@ -289,7 +275,10 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 return null;
             var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartChangeAttributes(selection.Sources, change, token), token);
-            return new AttributeActivity(operation) { Source = selection.Folder.Path };
+            return new AttributeActivity(operation)
+            {
+                Source = selection.Folder.Path, Subject = OperationSubject.Of(selection.Sources)
+            };
         });
     }
 
@@ -302,7 +291,10 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 return null;
             var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartCreateChecksums(request, token), token);
-            return new ChecksumCreateActivity(operation) { Source = selection.Folder.Path };
+            return new ChecksumCreateActivity(operation)
+            {
+                Source = selection.Folder.Path, Subject = OperationSubject.Of(selection.Sources)
+            };
         });
 
     /// <summary>
@@ -323,7 +315,12 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             }
             var session = (await RestoreSessionAsync()).Operations;
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
-            var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
+            var activity = new ChecksumVerifyActivity(operation)
+            {
+                Source = selection.Folder.Path,
+                Subject = sources[0] is ChecksumSource.Listed first
+                    ? new OperationSubject(Path.GetFileName(first.ChecksumFile), sources.Length - 1) : null
+            };
             show(activity, sources is [ChecksumSource.Listed only] ? Path.GetFileName(only.ChecksumFile)
                 : Strings.Format("operations", "checksum_files", sources.Length));
             return activity;
@@ -354,7 +351,10 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             ImmutableArray<ChecksumSource> sources =
                 [new ChecksumSource.Typed(Path.Join(selection.Sources[0].Folder.Path, file.Name), checksum.Value, checksum.Kinds)];
             var operation = await Task.Run(() => session.StartVerifyChecksums(sources, token), token);
-            var activity = new ChecksumVerifyActivity(operation) { Source = selection.Folder.Path };
+            var activity = new ChecksumVerifyActivity(operation)
+            {
+                Source = selection.Folder.Path, Subject = new OperationSubject(file.Name, 0)
+            };
             show(activity, file.Name, checksum.Value);
             return activity;
         });
@@ -588,7 +588,10 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         if (await StartAsync(session => new TransferActivity(request.Mirror
                     ? session.StartMirror(request.Source, request.Destination, request.Compared, token)
                     : session.StartSync(request.Source, request.Destination, request.Compared, token),
-                kind, new TransferDestination.Typed(request.Destination)) { Source = request.Source.Path })
+                kind, new TransferDestination.Typed(request.Destination))
+            {
+                Source = request.Source.Path, Subject = OperationSubject.OfPath(request.Source.Path)
+            })
             is not var (activity, session))
             return false;
         _ = Work.ObserveAsync(ObserveAsync(activity, session, [request.Source], token));
@@ -730,7 +733,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var sources = selection.Folders;
         var activity = new DeleteActivity(session.StartDelete(sources, token))
         {
-            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),
+            Subject = OperationSubject.Of(sources)
         };
         return [Started(activity, sources, filter: null)];
     }
@@ -773,7 +777,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var operation = kind == FileOperationKind.Copy ? session.StartCopy(selection, token) : session.StartMove(selection, token);
         var activity = new TransferActivity(operation, kind, target)
         {
-            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+            Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),
+            Subject = OperationSubject.Of(sources)
         };
         return (new OperationFolders(activity, [.. sources.Select(static source => source.Folder)]), skipped);
     }
@@ -962,7 +967,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             DeleteChoice.Delete => operations.StartDelete(selection.Folder, selection.Entries, token),
             _ => throw new InvalidOperationException("The Delete choice is unavailable.")
         }, token);
-        return new DeleteActivity(operation) { Source = selection.Folder.Path };
+        return new DeleteActivity(operation) { Source = selection.Folder.Path, Subject = OperationSubject.Of(selection.Entries) };
     }
 
     private async Task<OperationActivity?> PrepareTransferAsync(Selection selection, FileOperationKind kind,
@@ -1009,7 +1014,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 : session.StartMove(transfer, token);
             return new TransferActivity(operation, prompt.Kind, destination)
             {
-                Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path))
+                Source = SourceFolder.CommonFolder(sources.Select(static source => source.Folder.Path)),
+                Subject = OperationSubject.Of(sources)
             };
         }
 
@@ -1020,11 +1026,11 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         {
             TransferOptions.Sync => new(session.StartSync(source, destination, token), FileOperationKind.Sync, destination)
             {
-                Source = source.Path
+                Source = source.Path, Subject = OperationSubject.OfPath(source.Path)
             },
             TransferOptions.Mirror => new(session.StartMirror(source, destination, token), FileOperationKind.Mirror, destination)
             {
-                Source = source.Path
+                Source = source.Path, Subject = OperationSubject.OfPath(source.Path)
             },
             _ => throw new ArgumentOutOfRangeException(nameof(choice))
         };
@@ -1086,15 +1092,21 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 if (record.Kind == FileOperationKind.Extract)
                     return new ExtractActivity(session.ContinueExtract(record, password, token), record.Destination ?? string.Empty)
                     {
-                        Source = record.Source
+                        Source = record.Source, Subject = OperationSubject.OfPath(record.Source)
                     };
                 if (record.Kind == FileOperationKind.Delete)
                     return new DeleteActivity(session.ContinueDelete(record, token)) { Source = record.Source };
                 if (record.Kind == FileOperationKind.Rename)
                     return new RenameActivity(session.ContinueRename(record, token)) { Source = record.Source };
                 var destination = record.Destination ?? throw new InvalidDataException("The transfer has no destination.");
+                // The record of a Copy or a Move holds the folder of its entries, not their names.
                 return new TransferActivity(session.ContinueTransfer(record, token), record.Kind,
-                    new TransferDestination.Typed(destination)) { Source = record.Source };
+                    new TransferDestination.Typed(destination))
+                {
+                    Source = record.Source,
+                    Subject = record.Kind is FileOperationKind.Sync or FileOperationKind.Mirror
+                        ? OperationSubject.OfPath(record.Source) : null
+                };
             }, token);
             if (token.IsCancellationRequested)
                 return;
