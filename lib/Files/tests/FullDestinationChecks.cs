@@ -19,6 +19,7 @@ internal static class FullDestinationChecks
                 File.WriteAllBytes(Path.Join(from, name), [1, 2, 3]);
             await CheckFullAsync(from, names, root.CreateSubdirectory("full").FullName, deadline.Token);
             await CheckFullFolderAsync(from, root.CreateSubdirectory("folder").FullName, deadline.Token);
+            await CheckFullFolderWithHeldFileAsync(from, names[0], root.CreateSubdirectory("held").FullName, deadline.Token);
             await CheckTooLargeAsync(from, names, root.CreateSubdirectory("large").FullName, deadline.Token);
         }
         finally
@@ -72,29 +73,52 @@ internal static class FullDestinationChecks
         }
     }
 
+    // The folder waits for the file in use, so its end does not say that other files got no turn.
+    private static async Task CheckFullFolderWithHeldFileAsync(string from, string held, string to, CancellationToken token)
+    {
+        FileCopy.ChunkFinished = static _ => DiskFull;
+        try
+        {
+            using var user = new FileStream(Path.Join(from, held), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            var report = await new FileOperations().StartCopy(new(Path.GetDirectoryName(from)!, to,
+                [new FolderEntry(Path.GetFileName(from), FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer), token)
+                .Completion.WaitAsync(token);
+            var tried = report.Details.OfType<TransferItem.Edit>().Select(static item => item.Source).ToArray();
+            Check(report.DestinationFailure is not null && tried.Length < FileCount && !report.IsCoveredBy(new EntryPaths(tried)) &&
+                  report.IsCoveredBy(new EntryPaths((string[])[from])),
+                "A retry of the files that a full disk refused ends the record of a folder with files that got no turn.");
+        }
+        finally
+        {
+            FileCopy.ChunkFinished = null;
+        }
+    }
+
     // The listing claims sizes that no disk has room for. The first copies wait until the operation has the total.
     private static async Task CheckTooLargeAsync(string from, string[] names, string to, CancellationToken token)
     {
         var fresh = Directory.CreateDirectory(Path.Join(to, "fresh")).FullName;
-        var report = await CopyAsync(fresh);
+        var report = await CopyAsync(fresh, names);
         Check(report is { Stopped: false, DestinationFailure: { Needed: { } needed, Free: { } free } } && needed > free &&
               !File.Exists(Path.Join(fresh, names[^1])),
             "A Copy whose total is larger than the free space went on.");
 
         var existing = Directory.CreateDirectory(Path.Join(to, "existing")).FullName;
-        File.WriteAllBytes(Path.Join(existing, names[^1]), [9]);
-        report = await CopyAsync(existing);
-        Check(report is { Stopped: false, DestinationFailure: null, Counts.Completed: FileCount },
+        // The disk writes each of these before the next one.
+        string[] few = [.. names.Take(10)];
+        File.WriteAllBytes(Path.Join(existing, few[^1]), [9]);
+        report = await CopyAsync(existing, few);
+        Check(report is { Stopped: false, DestinationFailure: null } && report.Counts.Completed == few.Length,
             "A Copy that replaces a file was refused for its total, although replacing can need no more space.");
 
-        async Task<TransferReport> CopyAsync(string destination)
+        async Task<TransferReport> CopyAsync(string destination, string[] files)
         {
             TransferRun? run = null;
             FileTransfer.ReadBackStarting = _ => SpinWait.SpinUntil(() => token.IsCancellationRequested ||
                 Volatile.Read(ref run)?.ReadProgress().Progress.Estimate is not null);
             try
             {
-                Volatile.Write(ref run, new FileOperations().StartCopy(Select(from, destination, names, size: 1L << 50) with
+                Volatile.Write(ref run, new FileOperations().StartCopy(Select(from, destination, files, size: 1L << 50) with
                 {
                     Verify = true
                 }, token));

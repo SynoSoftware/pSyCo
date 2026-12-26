@@ -434,8 +434,8 @@ internal sealed class MirrorReview : IDisposable
 
         internal void Add(FolderEntry row, EntryTag tag)
         {
-            if (!Listed.TryAdd(row.Name, (row, tag)))
-                throw new InvalidDataException($"The destination lists {row.Name} twice.");
+            // A drive that does not list by name can give a file twice while the copy replaces files in the folder.
+            Listed[row.Name] = (row, tag);
             if (!tag.IsDirectory && UnfinishedFile.WholeName(row.Name) is { } whole)
                 (Parts ??= new(Listed.Comparer))[whole] = row.Name;
         }

@@ -11,9 +11,10 @@ internal sealed partial class TransferOperation
 
     /// <summary>Reads what a Copy or Move costs before it starts: one listing of the destination folder, and one question to the
     /// index for the selected folders.</summary>
-    /// <param name="ahead">The bytes that the transfers before this one will still write to a volume.</param>
+    /// <param name="replaced">The waiting transfer that this one would replace; null for a new one.</param>
+    /// <param name="ahead">The bytes that the other transfers will still write to a volume.</param>
     internal async Task<TransferFacts> ReadFactsAsync(TransferSource from, TransferDestination target, TransferAction action,
-        Func<OperationVolume, ulong> ahead, CancellationToken token)
+        OperationId? replaced, Func<OperationVolume, ulong> ahead, CancellationToken token)
     {
         TransferSource.Selection[] selections = [.. from.Parts.Cast<TransferSource.Selection>()];
         List<(TransferSource.Selection Selection, EditParent Parent, EntryIdentity Identity, OperationVolume Volume)> sources = [];
@@ -58,11 +59,22 @@ internal sealed partial class TransferOperation
             var keepsFolders = from.KeptFoldersBase is not null;
             var existing = missing.Count != 0 ? new Dictionary<string, TransferEntry>(StringComparer.OrdinalIgnoreCase)
                 : keepsFolders ? null : ListExisting(into, token);
-            var taken = new HashSet<string>(existing?.Comparer ?? StringComparer.OrdinalIgnoreCase);
+            var taken = new Dictionary<string, TransferKind>(existing?.Comparer ?? StringComparer.OrdinalIgnoreCase);
+            var intoPath = UsedFiles.PathOf(into.Handle, into.Path);
+            // The transfer itself can give each of its files a number then, whatever its name.
+            var staysInFolder = missing.Count == 0 && sources.Exists(source => source.Identity == intoId);
             var entries = ImmutableArray.CreateBuilder<EntryCost>();
             List<(EntryCost Cost, string Name, bool Merges)> folders = [];
-            foreach (var (selection, parent, id, volume) in sources)
+            foreach (var selection in selections)
             {
+                var opening = sources.FindIndex(source => ReferenceEquals(source.Selection, selection));
+                if (opening < 0)
+                {
+                    entries.AddRange(selection.Taken.Select(entry => Unread(selection, entry)));
+                    continue;
+                }
+                var (_, parent, id, volume) = sources[opening];
+                var sourcePath = UsedFiles.PathOf(parent.Handle, parent.Path);
                 var match = new FileMatch { AllowsHourApart = volume.KeepsLocalTime != to.KeepsLocalTime };
                 var isSameVolume = id.Volume == intoId.Volume;
                 var mayTakeLess = into.Handle.CanStoreSmaller(isSameVolume);
@@ -82,7 +94,7 @@ internal sealed partial class TransferOperation
                     // A listing from the index does not tell a link from another reparse point.
                     var isKindKnown = entry.IsLink || (entry.Attributes & FileAttributes.ReparsePoint) == 0;
                     var isFolder = kind == TransferKind.Folder;
-                    var sharesName = !keepsFolders && !(isFolder && found is { Kind: TransferKind.Folder }) && !taken.Add(name);
+                    var sharesName = !keepsFolders && !taken.TryAdd(name, kind);
                     var cost = new EntryCost
                     {
                         Folder = selection.Path,
@@ -95,10 +107,12 @@ internal sealed partial class TransferOperation
                             _ => ExistingKind.Link
                         },
                         ExistingSize = found is { Kind: TransferKind.File, Size: var size } ? size : null,
-                        IsNumbered = sharesName || staysHome,
+                        IsNumbered = sharesName || staysHome && action == TransferAction.Copy,
+                        IsInOwnFolder = staysHome,
+                        IsInsideItself = isFolder && UsedFiles.IsAtOrBelow(intoPath, Path.Join(sourcePath, entry.Name)),
                         IsRenamed = action == TransferAction.Move && isSameVolume,
                         MayTakeLess = mayTakeLess,
-                        IsDifferentKind = isKindKnown && found is { } other && other.Kind != kind,
+                        IsDifferentKind = isKindKnown && (found is { } other && other.Kind != kind || sharesName && taken[name] != kind),
                         // A link takes no room that counts.
                         Files = new() { IsComplete = entry.IsLink }
                     };
@@ -118,8 +132,9 @@ internal sealed partial class TransferOperation
             {
                 Drive = ReadDrive(into, to, ahead(to)),
                 Volume = to.Id,
-                WaitsFor = action == TransferAction.Move && sources.TrueForAll(source => source.Identity.Volume == intoId.Volume) ? null
-                    : queue.FindBlocker(OperationVolume.HeldBy(sources.Select(static source => source.Volume), to), Use(into, missing, newName))
+                // A Move within one volume only waits in the queue when it creates its destination.
+                WaitsFor = action == TransferAction.Move && missing.Count == 0 && sources.TrueForAll(source => source.Identity.Volume == intoId.Volume)
+                    ? null : queue.FindBlocker(OperationVolume.HeldBy(sources.Select(static source => source.Volume), to), Use(into, missing, newName, staysInFolder), replaced)
             };
         }
         finally
@@ -128,19 +143,22 @@ internal sealed partial class TransferOperation
                 source.Parent.Handle.Dispose();
         }
 
-        TransferFacts Unavailable(EntryEditOutcome reason) => new([.. selections.SelectMany(static selection => selection.Taken.Select(entry =>
-            new EntryCost
-            {
-                Folder = selection.Path,
-                Entry = entry,
-                Files = entry.IsDirectory ? new() : CompareFile(entry, isUnknown: true, existing: null, default)
-            }))]) { Refusal = reason };
+        TransferFacts Unavailable(EntryEditOutcome reason) =>
+            new([.. selections.SelectMany(static selection => selection.Taken.Select(entry => Unread(selection, entry)))]) { Refusal = reason };
 
-        UsedFiles Use(EditParent folder, Stack<string> missing, string? newName)
+        // An entry whose folder or destination was not read.
+        static EntryCost Unread(TransferSource.Selection selection, FolderEntry entry) => new()
+        {
+            Folder = selection.Path,
+            Entry = entry,
+            Files = entry.IsDirectory ? new() : CompareFile(entry, isUnknown: true, existing: null, default)
+        };
+
+        UsedFiles Use(EditParent folder, Stack<string> missing, string? newName, bool takesNumbers)
         {
             var parts = sources.Select(static source => (UsedFiles.PathOf(source.Parent.Handle, source.Parent.Path),
                 (IEnumerable<string>?)source.Selection.Entries.Select(static entry => entry.Name)));
-            IEnumerable<string>? written = missing.Count != 0 ? [missing.Peek()] : from.KeptFoldersBase is not null ? null
+            IEnumerable<string>? written = missing.Count != 0 ? [missing.Peek()] : takesNumbers || from.KeptFoldersBase is not null ? null
                 : newName is not null ? [newName] : sources.SelectMany(static source => source.Selection.Entries.Select(static entry => entry.Name));
             return UsedFiles.OfTransfer(parts, action, UsedFiles.PathOf(folder.Handle, folder.Path), written);
         }
@@ -185,6 +203,9 @@ internal sealed partial class TransferOperation
             return none with { Blocked = files };
         if (entry.Modified is null || found.Modified is null)
             return none with { Unknown = files };
+        // Every rule finishes what an earlier copy left, and nothing of the person's is replaced.
+        if (UnfinishedFile.IsUnfinished(new(entry.Name, TransferKind.File, entry.Size, entry.Modified), found))
+            return none with { Missing = files };
         if (match.IsSameTime(entry.Modified, found.Modified))
             return entry.Size == found.Size ? none with { Same = files } : none with { Resized = files };
         return found.Modified < entry.Modified ? none with { Older = files } : none with { Newer = files };

@@ -76,8 +76,8 @@ internal sealed partial class TransferOperation
     private static async Task<TransferReport> RemoveMirrorExtrasAsync(PreparedTransfer transfer,
         MirrorReviewOutcome.Available review, MirrorOutputs outputs, TransferReport report, OperationWork work, CancellationToken token)
     {
-        using var cleanup = new MirrorCleanup(review, outputs, transfer.Recovery);
         using var stall = new TransferStallWatch(work, TimeProvider.System);
+        using var cleanup = new MirrorCleanup(review, outputs, transfer.Recovery, stall.Progressed);
         var refusals = ImmutableArray.CreateBuilder<EntryEditOutcome>();
         var verified = false;
         var progress = new MirrorCleanupProgress(review.Tally.Files + review.Tally.Folders);

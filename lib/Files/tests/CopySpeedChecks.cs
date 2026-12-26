@@ -13,7 +13,89 @@ internal static class CopySpeedChecks
         CheckNumbers();
         CheckSearch();
         await CheckCrewAsync();
+        await CheckSelectedFilesAsync();
         await CheckMoveBetweenVolumesAsync();
+    }
+
+    private static async Task CheckSelectedFilesAsync()
+    {
+        const int count = 300;
+        var root = Directory.CreateTempSubdirectory("pSyCo-Selected-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var most = TransferOperation.MostOpenFiles;
+        try
+        {
+            var from = root.CreateSubdirectory("from").FullName;
+            var to = root.CreateSubdirectory("to").FullName;
+            for (var index = 0; index < count; index++)
+            {
+                File.WriteAllText(Path.Join(from, $"{index}.txt"), "old");
+                File.Copy(Path.Join(from, $"{index}.txt"), Path.Join(to, $"{index}.txt"));
+            }
+            FolderEntry[] selected = [.. new DirectoryInfo(from).GetFiles()
+                .Select(static file => new FolderEntry(file.Name, file.Attributes, file.Length, file.LastWriteTimeUtc))];
+
+            // Another copy brings new versions between the click and the start of this one.
+            foreach (var path in Directory.GetFiles(from))
+            {
+                File.WriteAllText(path, "newer");
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(1));
+            }
+            var report = await CopyAsync(ExistingFiles.UpdateNewer);
+            Check(report.Counts.Completed == count && Directory.GetFiles(to).All(static path => File.ReadAllText(path) == "newer"),
+                $"A Copy kept old files by rows that were read at the selection: {report.Counts}.");
+
+            // The crew closes every file whose name is taken, and the walk decides about it once, not again and again.
+            TransferOperation.MostOpenFiles = 0;
+            report = await CopyAsync(ExistingFiles.KeepBoth);
+            Check(report.Counts.Completed == count && Directory.GetFiles(to).Length == 2 * count,
+                $"A Copy lost files whose names are taken: {report.Counts}.");
+
+            await CheckContinuedMoveAsync(root, deadline.Token);
+
+            async Task<TransferReport> CopyAsync(ExistingFiles policy) => await new FileOperations()
+                .StartCopy(new(from, to, [.. selected], policy), deadline.Token).Completion.WaitAsync(deadline.Token);
+        }
+        finally
+        {
+            TransferOperation.MostOpenFiles = most;
+            root.Delete(recursive: true);
+        }
+        Console.WriteLine("PASS: selected files are judged as they are when the copy starts, and none is lost when too many are open.");
+    }
+
+    /// <summary>A Move that goes on finds another file under a selected name. Its report names the file, also when too many are open.</summary>
+    private static async Task CheckContinuedMoveAsync(DirectoryInfo root, CancellationToken token)
+    {
+        var from = root.CreateSubdirectory("moved").FullName;
+        var to = root.CreateSubdirectory("arrived").FullName;
+        var storage = Path.Join(root.FullName, "recovery");
+        var changed = Path.Join(from, "changed.txt");
+        File.WriteAllText(Path.Join(from, "first.txt"), "first");
+        File.WriteAllText(changed, "old");
+        File.WriteAllText(Path.Join(to, "changed.txt"), "there");
+        await using var listing = await new Folders(index: null).RefreshAsync(from, token);
+        FolderEntry[] rows = [.. listing.ReadPage(0, FolderListing.PageLimit).Rows.ToArray().Select(static row => row.Entry).Where(static entry => !entry.IsDirectory)];
+        var session = (await FileOperations.OpenAsync(storage, cancellationToken: token)).Operations;
+        var move = session.StartMove(new(from, to, [.. rows], ExistingFiles.Ask), token);
+        while (move.ReadProgress() is { Progress: not { Counts.Completed: 1, Questions.Count: 1 }, Ended: false } seen)
+            await move.WaitForProgressAsync(seen, token);
+        Check(await session.ShutdownAsync().WaitAsync(token), "Exit did not settle a Move that asks.");
+
+        // A program that saves writes a new file and gives it the old name.
+        File.WriteAllText(changed + ".new", "new");
+        File.Move(changed + ".new", changed, overwrite: true);
+        var reopened = await FileOperations.OpenAsync(storage, cancellationToken: token);
+        try
+        {
+            var report = await reopened.Operations.ContinueTransfer(reopened.Interrupted.Operations.Single(), token).Completion.WaitAsync(token);
+            Check(File.Exists(changed) && report.Details.Any(item => item is TransferItem.Edit { HasFailed: true } && item.Source == changed),
+                $"A Move that went on did not say that it left a file: {string.Join("; ", report.Details)}.");
+        }
+        finally
+        {
+            await reopened.Operations.ShutdownAsync();
+        }
     }
 
     private static OperationVolume Drive(StorageClass storage, string? device = null) =>

@@ -159,6 +159,9 @@ public readonly record struct TransferFileProgress(string Name, ulong BytesReady
     /// <summary>The bytes read back and compared so far, once the copy is written and its read-back has started;
     /// null before that and when the transfer does not verify.</summary>
     public ulong? BytesVerified { get; init; }
+    /// <summary>What the copy takes of the drive: the whole file as soon as its size is known, because Windows gives it that size
+    /// at the start.</summary>
+    internal ulong BytesTaken => Math.Max(TotalBytes ?? 0, BytesReady);
 }
 
 /// <remarks>BytesTransferred counts newly written bytes reported by the copy, including unfinished copies.</remarks>
@@ -175,6 +178,8 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     /// <summary>The ready bytes of every copy that has started and is not settled yet,
     /// including the verified prefix of a continued file.</summary>
     public ulong BytesInFlight { get; internal init; }
+    /// <summary>The <see cref="TransferFileProgress.BytesTaken"/> of the same copies.</summary>
+    internal ulong BytesTaken { get; init; }
     /// <summary>True when each copy is read back and compared; the read-back is as much work as the copy.</summary>
     public bool Verifies { get; internal init; }
     /// <summary>The bytes the read-back has finished with: those read back and compared, and the settled bytes of every
@@ -296,6 +301,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
     private static readonly TimeSpan EstimateTimeout = TimeSpan.FromSeconds(3);
     private readonly DriveNumbers _driveNumbers = new();
+
+    /// <summary>The most files whose names are in use that the crew leaves open for the walk. A server limits how many one
+    /// computer holds open.</summary>
+    internal static int MostOpenFiles { get; set; } = 1024;
 
     internal event Action<Operation<TransferProgress, TransferReport>, TransferScope>? ScopeCaptured;
 
@@ -1186,6 +1195,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>The destination folder was there before, so its listing answers for the files that it has already.</summary>
         internal bool ListsTarget { get; set; }
         internal Dictionary<string, TransferEntry>? TargetRows { get; set; }
+        /// <summary>The source folder as it is now, for selected entries, whose rows are as old as the selection.</summary>
+        internal Dictionary<string, FolderEntry>? SourceRows { get; set; }
         /// <summary>The small files of the folder that the walk collects for the crew.</summary>
         internal Package? Package { get; set; }
 
@@ -1259,7 +1270,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private volatile EntryEditOutcome.DestinationFull? _full;
         private volatile Shortage? _shortage;
         private bool _metExisting;
-        private readonly ImmutableArray<string>.Builder _unreached = ImmutableArray.CreateBuilder<string>();
+        private readonly HashSet<string> _unreachedPaths = new(StringComparer.Ordinal);
         internal required string Destination { get; init; }
         internal FileHints? Hints { get; init; }
         internal NameMask? Filter { get; init; }
@@ -1278,8 +1289,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         // An ended folder holds its handles open until every file before it is settled, so this bounds what piles up behind
         // one slow file.
         private const int MostPending = 2048;
-        // So does a file whose name is in use. A server limits how many one computer holds open.
-        private const int MostOpenFiles = 1024;
         private const int PackageFiles = 256;
         private const long PackageBytes = 8L << 20;
         // From here on, one listing of the destination folder costs less than a look at each name in it.
@@ -1377,7 +1386,6 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return new([], false, Counts: dispatch.Progress.ReadProgress().Progress.Counts) { Lost = lost };
             if (_full is { } full && !stopped)
                 NoteUnplaced(full);
-            OrderDetails();
             foreach (var file in _deferred.Values)
                 _details.Add(file.Conflict);
             foreach (var file in _held)
@@ -1390,10 +1398,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
             foreach (var folder in _deferredFolders)
                 _details.Add(folder.Report(completed: false));
+            OrderDetails();
             return new(_details.ToImmutable(), stopped, Counts: dispatch.Progress.ReadProgress().Progress.Counts)
             {
                 DestinationFailure = _full,
-                Unreached = _unreached.ToImmutable(),
+                Unreached = [.. _unreachedPaths],
                 Replacements = _replacements,
                 ChangedAfterComparison = Sync?.Changed ?? 0,
                 LeftSourceAfterComparison = Sync?.LeftSource ?? 0
@@ -2271,8 +2280,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         /// <param name="listed">The entry's attributes as the listing or the selection gives them; null when unknown.</param>
         /// <param name="size">The size as the listing or the selection gives it; null when unknown.</param>
+        /// <param name="isNameTaken">A copy under the name was refused already, so none is tried again.</param>
         private void Place(Folders folders, string name, FolderTransfer? parent, SelectedRoot? selected = null,
-            FileAttributes? listed = null, long? size = null)
+            FileAttributes? listed = null, long? size = null, bool isNameTaken = false)
         {
             folders.Sync?.NoteSeen(name);
             var preparation = CaptureRename(folders.Source, name, token);
@@ -2286,11 +2296,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     Record(new TransferItem.Edit(Path.Join(folders.Source.Path, name), failed.Outcome), parent);
                 return;
             }
-            Place(folders, ((RenamePreparation.Ready)preparation).Rename, parent, selected, listed, size);
+            Place(folders, ((RenamePreparation.Ready)preparation).Rename, parent, selected, listed, size, isNameTaken);
         }
 
         private void Place(Folders folders, PreparedRename capture, FolderTransfer? parent, SelectedRoot? selected = null,
-            FileAttributes? listed = null, long? size = null)
+            FileAttributes? listed = null, long? size = null, bool isNameTaken = false)
         {
             var name = capture.Name;
             var source = Path.Join(folders.Source.Path, name);
@@ -2419,7 +2429,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 // The attempt saves the recovery record first, so it waits until the record exists:
                 // a name in use would otherwise leave a record of an operation that changed nothing.
                 // A Sync goes straight to the destination's file when its comparison listed one there.
-                if (!takesNumber && FileTransfer.IsOrdinaryFile(tag) && recoveryRecord is null or { IsWritten: true } &&
+                if (!isNameTaken && !takesNumber && FileTransfer.IsOrdinaryFile(tag) && recoveryRecord is null or { IsWritten: true } &&
                     folders.Sync?.ExpectsNoDestination(name, ignoreCase: !names.IsCaseSensitive) != false)
                 {
                     var claim = names.ReservesNames ? names.TryClaim(destinationName, entry.Kind) : null;
@@ -2822,7 +2832,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private bool LeavesIdle(Folders folders, FolderEntry entry)
         {
             if (!entry.IsDirectory || folders.Sync is not { } sync || !folders.HasTarget ||
-                !sync.IsIdle(entry.Name, ignoreCase: !NamesFor(folders).IsCaseSensitive))
+                !sync.IsIdle(entry.Name, ignoreCase: !NamesFor(folders).IsCaseSensitive) ||
+                FindListed(folders, NamesFor(folders), entry.Name)?.Kind != (entry.IsLink ? TransferKind.FolderLink : TransferKind.Folder))
                 return false;
             sync.NoteSeen(entry.Name);
             return true;
@@ -2871,6 +2882,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var file = TransferEntry.From(entry, new EntryTag(entry.Attributes, 0));
             if (names.ReservesNames && names.IsReserved(targetName) || !names.StaysAsListed(file, listed))
                 return false;
+            if (selected is { } root)
+            {
+                if (ReadCurrent(folders, root, entry.Name) is not { } current)
+                    return false;
+                entry = current;
+                file = TransferEntry.From(entry, new EntryTag(entry.Attributes, 0));
+                if (!names.StaysAsListed(file, listed))
+                    return false;
+            }
             var source = Path.Join(folders.Source.Path, entry.Name);
             var placement = names.Reserve(file, targetName, read: _ => listed);
             folders.Sync?.NoteSeen(entry.Name);
@@ -2881,6 +2901,37 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             outputs?.NoteUnchanged();
             Record(KeptBy(placement, folders, source, file), parent, entry.Size);
             return true;
+        }
+
+        /// <summary>Finds a selected file in a listing of its folder, which is read once. An operation before this one can have
+        /// changed the file after the person selected it.</summary>
+        /// <returns>Null when the walk must look at the entry itself.</returns>
+        private FolderEntry? ReadCurrent(Folders folders, SelectedRoot root, string name)
+        {
+            if (folders.SourceRows is not { } rows)
+            {
+                folders.SourceRows = rows = new(StringComparer.Ordinal);
+                if (EntryHandle.OpenParent(folders.Source.Path, EntryAccess.List) is EntryOpen.Opened opened)
+                {
+                    using var folder = opened.Entry;
+                    using var scan = new DirectoryScan(folder, folders.SourceVolume);
+                    try
+                    {
+                        while (scan.MoveNext())
+                        {
+                            token.ThrowIfCancellationRequested();
+                            dispatch.Stall?.Progressed();
+                            rows[scan.Current.Name] = scan.Current;
+                        }
+                    }
+                    catch (Exception failure) when (failure is Win32Exception or InvalidDataException)
+                    {
+                        rows.Clear();
+                    }
+                }
+            }
+            return rows.TryGetValue(name, out var row) && (row.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0 &&
+                (root.Listed is null || row.Identity is null || row.Identity == root.Listed) ? row : null;
         }
 
         private static TransferItem.Kept KeptBy(Placement placement, Folders folders, string source, TransferEntry entry) => placement switch
@@ -2993,8 +3044,20 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         package.Files[index] = null;
                     else if (file.Result is TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
                         file.Capture!.Close();
-                    else if (file.Capture is not null)
+                    else if (file.Capture is { } capture)
                     {
+                        if (Volatile.Read(ref _openFiles) >= MostOpenFiles && file.Replacement is null &&
+                            file.Result is TransferItem.Edit { Leftover: null } refused && !IsHeld(refused))
+                        {
+                            capture.Close();
+                            file.Capture = null;
+                            // Nothing was written, so the walk can open the file again to decide about the one that has its name.
+                            if (MayBeCollision(refused, file.Folders.Target, file.TargetName))
+                                (file.Result, file.IsForWalk, file.IsRefusedName) = (null, true, true);
+                            else
+                                (file.WasTried, file.IsClosedEarly) = (false, true);
+                            continue;
+                        }
                         file.IsLeftOpen = true;
                         Interlocked.Increment(ref _openFiles);
                     }
@@ -3167,14 +3230,22 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     Release();
                     folders.SourceNames?.Remove(file.Name);
                     retained = true;
-                    Place(folders, capture!, file.Parent, file.Selected, file.Tag.Attributes, file.Size);
+                    if (capture is null)
+                        Place(folders, file.Name, file.Parent, file.Selected, listed: null, file.Size, file.IsRefusedName);
+                    else
+                        Place(folders, capture, file.Parent, file.Selected, file.Tag.Attributes, file.Size);
                     return;
                 }
                 if (file.Result is not { } done)
                 {
-                    // The file did not get its turn. A file in a folder is part of the folder that is listed.
-                    if (!stopping && file.Parent is null && dispatch.ReportSelectedRoots && _full is { } full)
-                        NoteUnreached(file.SourcePath, full, file.Size);
+                    // The file did not get its turn. A file in a folder is part of the selected folder, which is listed for it.
+                    if (!stopping && dispatch.ReportSelectedRoots && _full is { } full)
+                    {
+                        var top = file.Parent;
+                        while (top?.Parent is { } above)
+                            top = above;
+                        NoteUnreached(top?.Source.Path ?? file.SourcePath, full, top is null ? file.Size : null);
+                    }
                     return;
                 }
                 if (!file.WasTried)
@@ -3182,7 +3253,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     Release();
                     // A Move that goes on has nothing left to do for a selected file that an earlier run moved.
                     if (!(continues && file.Selected is not null && dispatch.Action == TransferAction.Move &&
-                        done is TransferItem.Edit { Outcome: EntryEditOutcome.SourceChanged }) || capture is not null)
+                        done is TransferItem.Edit { Outcome: EntryEditOutcome.SourceChanged }) || capture is not null || file.IsClosedEarly)
                         RecordSettled(done, file.Parent, file.Size, progress);
                     progress = null;
                     return;
@@ -3704,7 +3775,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         private void NoteUnreached(string source, EntryEditOutcome full, long? size)
         {
-            _unreached.Add(source);
+            if (!_unreachedPaths.Add(source))
+                return;
             NoteLeft(new TransferItem.Edit(source, full), size);
         }
 
@@ -3785,13 +3857,14 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             var settling = Math.Max(known, ready);
             // The read-back finishes with the rest of the settled bytes, so its amount ends equal to BytesSettled.
             var verified = Verifies ? settling - Math.Min(settling, copied?.Progress.BytesVerified ?? 0) : 0;
-            dispatch.Progress.Update(new Settled(counts, settling, ready, verified, copied), static (progress, change) =>
+            dispatch.Progress.Update(new Settled(counts, settling, ready, copied?.Progress.BytesTaken ?? 0, verified, copied), static (progress, change) =>
             {
                 var settled = progress with
                 {
                     Counts = progress.Counts.Add(change.Counts),
                     BytesSettled = progress.BytesSettled + Math.Min(ulong.MaxValue - progress.BytesSettled, change.Bytes),
                     BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, change.Ready),
+                    BytesTaken = progress.BytesTaken - Math.Min(progress.BytesTaken, change.Taken),
                     BytesVerified = progress.BytesVerified + Math.Min(ulong.MaxValue - progress.BytesVerified, change.Verified)
                 };
                 return change.Copied is not null && ReferenceEquals(progress.CurrentCopy, change.Copied)
@@ -3799,7 +3872,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             });
         }
 
-        private readonly record struct Settled(TransferCounts Counts, ulong Bytes, ulong Ready, ulong Verified,
+        private readonly record struct Settled(TransferCounts Counts, ulong Bytes, ulong Ready, ulong Taken, ulong Verified,
             TransferStallWatch.CopyFile? Copied);
 
         private abstract record Pending
@@ -3884,8 +3957,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal TransferItem? Result { get; set; }
         /// <summary>Whether the copy was tried, so <see cref="Result"/> is what the copy gave.</summary>
         internal bool WasTried { get; set; }
+        /// <summary>The source was there and refused; only the number of open files closed it.</summary>
+        internal bool IsClosedEarly { get; set; }
         /// <summary>The entry is not a plain file any more, or an earlier run left a part of it.</summary>
         internal bool IsForWalk { get; set; }
+        /// <summary>The copy found its name taken, and its source was closed because too many were open.</summary>
+        internal bool IsRefusedName { get; set; }
         internal bool IsLeftOpen { get; set; }
 
         internal string SourcePath => Path.Join(Folders.Source.Path, Name);

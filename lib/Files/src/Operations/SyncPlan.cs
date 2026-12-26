@@ -195,10 +195,11 @@ internal sealed class SyncFolder
     internal bool ExpectsNoDestination(string name, bool ignoreCase) =>
         _state != ListState.Listed || Find(name, ignoreCase) is { Difference: TreeDifference.SourceOnly };
 
-    /// <summary>Whether the comparison found nothing to copy at the name, nor below it, so the run leaves it out.</summary>
+    /// <summary>Whether the comparison found nothing to copy at the name, nor below it, so the run leaves out a folder that both
+    /// sides have. A folder that one side lacked then is not idle: it came later.</summary>
     internal bool IsIdle(string name, bool ignoreCase) =>
         _state == ListState.Listed && !_listed!.Entries.IsAmbiguous(name, ignoreCase) && !_listed.Folders.IsAmbiguous(name, ignoreCase) &&
-        Find(name, ignoreCase) is null or { Difference: TreeDifference.Same or TreeDifference.DestinationOnly } &&
+        Find(name, ignoreCase) is null or { Difference: TreeDifference.Same } &&
         _listed.Folders.Find(name, ignoreCase)?.HoldsWork != true;
 
     /// <summary>Whether <see cref="Decide"/> calls the existing file current without a look at its content, and counts nothing.</summary>

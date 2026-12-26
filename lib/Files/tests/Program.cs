@@ -876,11 +876,14 @@ static async Task CheckNestedReviewedDeleteAsync()
         var waiting = await WaitForTransferAsync(resumed, static progress => progress.Questions.Count == 1, deadline.Token);
         Check(resumed.Answer(waiting.Questions.Keys.Single(), TransferDecision.KeepBoth), "Could not resolve the resumed conflict.");
         // The resumed Copy reports fresh.bin as already current, which does not prove a read, so the Delete keeps it.
-        Check(await continued.Completion.WaitAsync(deadline.Token) is
-                  { Stopped: false, Items: 1, Issues: [{ Outcome: DeleteOutcome.KeptForTransfer } kept] } &&
-              kept.Path == Path.Join(from.Name, "fresh.bin") && !File.Exists(held) &&
+        var copied = await resumed.Completion.WaitAsync(deadline.Token);
+        var removed = await continued.Completion.WaitAsync(deadline.Token);
+        Check(removed is { Stopped: false, Items: 1, Issues: [{ Outcome: DeleteOutcome.KeptForTransfer } kept] } &&
+              kept.Path == Path.Join(from.FullName, "fresh.bin") && !File.Exists(held) &&
               File.ReadAllBytes(Path.Join(to, "held (2).bin")) is [1, 2],
-            "Continue did not remove the copied child, or removed a source the resumed Copy did not read.");
+            "Continue did not remove the copied child, or removed a source the resumed Copy did not read. " +
+            $"The Copy: {string.Join("; ", copied.Details)}. The Delete: {removed.Items} items, {removed.Failure}, " +
+            string.Join("; ", removed.Issues));
     }
     finally
     {
@@ -2753,6 +2756,29 @@ static async Task CheckMirrorCleanupAsync()
                   File.Exists(newlyProtected) && File.Exists(lateChild),
                 "Mirror did not distinguish the reviewed protected file from changed or unreviewed entries.");
         }
+
+        // Stop comes while several extras are deleted at once.
+        for (var index = 0; index < 100; index++)
+            File.WriteAllBytes(Path.Join(to.FullName, $"many{index:D2}.bin"), [1]);
+        File.Delete(Path.Join(from.FullName, "now-shared.bin"));
+        using (var many = await operations.ReviewMirrorAsync(from.FullName, to.FullName, deadline.Token).WaitAsync(deadline.Token)
+                   as MirrorReviewOutcome.Available ?? throw new InvalidOperationException("Expected a second Mirror review."))
+        using (var stopping = new CancellationTokenSource())
+        using (var stopped = new MirrorCleanup(many, outputs, progressed: () =>
+               {
+                   if (Directory.GetFiles(to.FullName, "many*").Length < 100)
+                       stopping.Cancel();
+               }))
+        {
+            Verify(stopped, deadline.Token);
+            var removed = 0;
+            while (!stopping.IsCancellationRequested && stopped.RemoveNext(stopping.Token) is MirrorCleanupStep.Entries entries)
+                removed += entries.Outcomes.Count(static outcome => outcome is EntryEditOutcome.Applied { Path: var path } && path.Contains("many"));
+            var left = Directory.GetFiles(to.FullName, "many*").Length;
+            Check(left < 100 && removed == 100 - left, $"A stopped Mirror cleanup lost its results: {removed} removed, {left} left.");
+        }
+        File.WriteAllBytes(Path.Join(from.FullName, "now-shared.bin"), [1]);
+        File.WriteAllBytes(nowShared, [1]);
 
         using var stale = new MirrorCleanup(review, outputs);
         Verify(stale, deadline.Token);

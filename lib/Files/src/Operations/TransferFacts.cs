@@ -44,7 +44,9 @@ public enum NoFit
     /// <summary>The drive's file system holds no file of this size.</summary>
     FileTooLarge,
     /// <summary>A folder there has the name of the file, or a file that of the folder.</summary>
-    DifferentKind
+    DifferentKind,
+    /// <summary>The destination is the folder itself, or lies below it.</summary>
+    InsideItself
 }
 
 /// <summary>What has a selected entry's name at the destination.</summary>
@@ -61,6 +63,9 @@ public sealed class EntryCost
     public long? ExistingSize { get; internal init; }
     /// <summary>The copy gets a number under every rule that writes it: it goes into its own folder, or another selected entry has its name.</summary>
     public bool IsNumbered { get; internal init; }
+    /// <summary>It goes into its own folder. Such a copy is written under every rule.</summary>
+    internal bool IsInOwnFolder { get; init; }
+    internal bool IsInsideItself { get; init; }
     /// <summary>A Move within one volume writes no data.</summary>
     internal bool IsRenamed { get; init; }
     /// <summary>The volume can share the blocks of a file, or compresses it, so a copy can take less than its size.</summary>
@@ -88,10 +93,14 @@ public sealed class EntryCost
     /// <summary>What the drive loses: the bytes written less those of the files that they replace.</summary>
     public KnownAmount Uses(ExistingFiles rule)
     {
-        if (IsDifferentKind || IsNumbered && rule == ExistingFiles.Skip)
+        if (IsDifferentKind || IsInsideItself)
             return KnownAmount.Exactly(0);
+        // Under Skip the first entry of the name wins. Only two folders become one, with the files that neither has yet.
+        if (IsNumbered && !IsInOwnFolder && rule == ExistingFiles.Skip)
+            return Entry.IsDirectory && !IsRenamed ? new(0, Size.Exact) : KnownAmount.Exactly(0);
         var written = Files.Missing.Bytes;
-        var freed = 0UL;
+        // What an unfinished copy of the file holds already.
+        var freed = Files.Missing.ExistingBytes;
         foreach (var (isReplaced, files) in ByClass(rule))
         {
             if (isReplaced || rule == ExistingFiles.KeepBoth)
@@ -131,7 +140,9 @@ public sealed class EntryCost
 /// <summary>The drive or share that a transfer writes to. Each part that Windows does not tell is null.</summary>
 /// <param name="Name">As the person knows it, such as "F:" or "\\nas\media".</param>
 /// <param name="Free">What the person can still write there.</param>
-/// <param name="Room">The free space less what the transfers that run or wait will still write there.</param>
+/// <param name="Room">The free space less what the transfers that run or wait will still write there, by their
+/// <see cref="TransferSelection.Claim"/>. One without a claim, such as a continued or repeated one, takes nothing: its total also
+/// counts what the destination already has, so the room would look smaller than it is.</param>
 /// <param name="LargestFile">The size of the largest file that it holds; null also when it has no limit.</param>
 public sealed record TransferDrive(string Name, ulong? Size, ulong? Free, ulong? Room, ulong? LargestFile);
 
@@ -175,7 +186,8 @@ public sealed record TransferFacts(ImmutableArray<EntryCost> Entries)
             var uses = entry.Uses(rule);
             // Replaced files give their room back only when the bytes written are known.
             var needs = uses.Exact ?? Math.Max(uses.Least, 0);
-            NoFit? refusal = entry.IsDifferentKind ? NoFit.DifferentKind
+            NoFit? refusal = entry.IsInsideItself ? NoFit.InsideItself
+                : entry.IsDifferentKind ? NoFit.DifferentKind
                 : !entry.Entry.IsDirectory && entry.Entry.Size is { } size && Drive?.LargestFile is { } most && (ulong)size > most &&
                     uses != KnownAmount.Exactly(0) ? NoFit.FileTooLarge
                 : needs > room ? NoFit.NoSpace : null;

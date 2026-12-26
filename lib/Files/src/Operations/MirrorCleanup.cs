@@ -17,8 +17,9 @@ internal abstract record MirrorCleanupStep
 /// <summary>Consumes one approved review after the operation verifies its required output.</summary>
 /// <remarks>An extra is deleted when it still has the kind, size and date of the review and the source has no entry of its
 /// name. Its identity is not asked, because the comparison calls files the same by size and date too.</remarks>
+/// <param name="progressed">Runs after each extra, also on several threads at once.</param>
 internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, MirrorOutputs outputs,
-    OperationRecovery.Lease? recovery = null) : IDisposable
+    OperationRecovery.Lease? recovery = null, Action? progressed = null) : IDisposable
 {
     private const int FileNotFound = 2;
     private const int MostAtOnce = 256;
@@ -39,7 +40,8 @@ internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, Mirror
     internal bool VerifyNext(CancellationToken token) => _check.MoveNext(token);
     internal EntryEditOutcome? VerificationFailure => _check.Failure;
 
-    /// <summary>Deletes the next extra files of one folder, or its next extra folder.</summary>
+    /// <summary>Deletes the next extra files of one folder, or its next extra folder. When it is stopped, it gives the outcomes
+    /// of the entries that it had tried.</summary>
     internal MirrorCleanupStep RemoveNext(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -75,18 +77,29 @@ internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, Mirror
         var outcomes = new EntryEditOutcome?[_files.Count];
         if (outcomes.Length == 1 || _threads == 1)
         {
-            for (var index = 0; index < outcomes.Length && !token.IsCancellationRequested; index++)
-                outcomes[index] = Remove(_files[index], token);
+            for (var index = 0; index < outcomes.Length; index++)
+                Try(index);
         }
         else
         {
-            Parallel.For(0, outcomes.Length, new ParallelOptions { MaxDegreeOfParallelism = _threads }, index =>
-            {
-                if (!token.IsCancellationRequested)
-                    outcomes[index] = Remove(_files[index], token);
-            });
+            Parallel.For(0, outcomes.Length, new ParallelOptions { MaxDegreeOfParallelism = _threads }, Try);
         }
         return new MirrorCleanupStep.Entries([.. outcomes.OfType<EntryEditOutcome>()]);
+
+        void Try(int index)
+        {
+            if (token.IsCancellationRequested)
+                return;
+            try
+            {
+                outcomes[index] = Remove(_files[index], token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return;
+            }
+            progressed?.Invoke();
+        }
     }
 
     private static string FolderOf(MirrorEntry entry) => Path.GetDirectoryName(entry.RelativePath)!;

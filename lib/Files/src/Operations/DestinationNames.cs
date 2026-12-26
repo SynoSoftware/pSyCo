@@ -242,12 +242,13 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     {
         if (Sync is { } sync)
             return sync.StaysAsListed(source, existing, ignoreCase: !IsCaseSensitive);
+        if (UnfinishedFile.IsUnfinished(source, existing))
+            return false;
         return policy switch
         {
             ExistingFiles.Skip => true,
             ExistingFiles.UpdateChanged => Match.MetadataMatches(source, existing),
-            ExistingFiles.UpdateNewer => Match.MetadataMatches(source, existing) ||
-                !UnfinishedFile.IsUnfinished(source, existing) && KeepsNewer(source, existing, out _),
+            ExistingFiles.UpdateNewer => Match.MetadataMatches(source, existing) || KeepsNewer(source, existing, out _),
             _ => false
         };
     }

@@ -88,6 +88,9 @@ internal static class TransferFactsChecks
         var home = await ReadAsync(from, new TransferDestination.Folder(from), token, Rows(from));
         Check(home.Entries.All(static cost => cost.IsNumbered && cost.Replaces(ExistingFiles.UpdateChanged).All.Exact == 0),
             "A copy into its own folder seemed to replace the files themselves.");
+        Check(home.Entries.Single(static cost => cost.Entry.Name == "new.txt").Uses(ExistingFiles.Skip).Least >= 0 &&
+              home.Entries.Single(static cost => cost.Entry.Name == "new.txt").Uses(ExistingFiles.Skip).Most == 10,
+            "Skip seemed to write nothing for a copy into its own folder.");
 
         var moved = await new FileOperations().ReadTransferFactsAsync(new(from, to, Rows(from), ExistingFiles.UpdateNewer), FileOperationKind.Move, token);
         Check(moved.Entries.Single(static cost => cost.Entry.Name == "new.txt").Uses(ExistingFiles.UpdateNewer).Exact == 0,
@@ -96,6 +99,11 @@ internal static class TransferFactsChecks
 
     private static async Task CheckDestinationsAsync(DirectoryInfo root, CancellationToken token)
     {
+        var album = root.CreateSubdirectory("album");
+        var inside = await ReadAsync(root.FullName, new TransferDestination.Folder(album.CreateSubdirectory("deep").FullName), token,
+            [new FolderEntry(album.Name, album.Attributes, null, null)]);
+        Check(inside.Fit(ExistingFiles.UpdateNewer, static _ => true) is [NoFit.InsideItself], "A folder seemed to fit inside itself.");
+
         var from = root.CreateSubdirectory("single").FullName;
         Write(from, "a.txt", 3, DateTime.UtcNow);
         var missing = await ReadAsync(from, new TransferDestination.Folder(Path.Join(root.FullName, "none", "deep")), token, Rows(from));
@@ -128,12 +136,30 @@ internal static class TransferFactsChecks
             await queue.WaitForChangeAsync(snapshot.Sequence, token);
 
         var facts = await operations.ReadTransferFactsAsync(selection, FileOperationKind.Copy, token);
-        Check(facts.WaitsFor == occupying && facts.Drive is { Free: { } free, Room: { } room } && room == (free > claimed ? free - claimed : 0),
-            "The room did not leave out what an accepted copy will still write, or the facts did not name the operation that goes first.");
+        Check(facts.WaitsFor == first.Id && facts.Drive is { Free: { } free, Room: { } room } && room == (free > claimed ? free - claimed : 0),
+            "The room did not leave out what an accepted copy will still write, or the facts did not name the copy that writes the same files first.");
+        var elsewhere = selection with { Destination = new TransferDestination.Folder(root.CreateSubdirectory("elsewhere").FullName) };
+        facts = await operations.ReadTransferFactsAsync(elsewhere, FileOperationKind.Copy, token);
+        Check(facts.WaitsFor == occupying, "The facts did not name the operation that has the drive.");
         Check(queue.Report(queue.Observe(occupying)!.Value.Status.Grant!.Value, WorkerUpdate.Finished), "Could not release the slot.");
         await first.Completion.WaitAsync(token);
         facts = await operations.ReadTransferFactsAsync(selection, FileOperationKind.Copy, token);
         Check(facts is { WaitsFor: null, Drive: { } drive } && drive.Room == drive.Free, "A copy that ended still held its room or its drive.");
+
+        // Halfway, only what is left counts, and the copy that would be replaced counts nothing.
+        Write(from, "b.bin", 1000, DateTime.UtcNow);
+        System.IO.File.Delete(Path.Join(to, "a.bin"));
+        Write(to, "b.bin", 10, DateTime.UtcNow.AddDays(-1));
+        operations = new();
+        selection = new(from, to, Rows(from), ExistingFiles.Ask);
+        var asking = operations.StartCopy(selection with { Claim = new(volume.Id, 2000, 2000) }, token);
+        while (asking.ReadProgress() is { Progress: not { Counts.Completed: 1, Questions.Count: 1 }, Ended: false } seen)
+            await asking.WaitForProgressAsync(seen, token);
+        facts = await operations.ReadTransferFactsAsync(elsewhere, FileOperationKind.Copy, token);
+        var replacing = await operations.ReadTransferFactsAsync(elsewhere, FileOperationKind.Copy, token, asking.Id);
+        await asking.StopAsync();
+        Check(facts.Drive is { Free: { } now, Room: { } left } && now - left == 1000 && replacing.Drive is { } whole && whole.Room == whole.Free,
+            "The room is not less by exactly what a copy still has to write, or the copy that is replaced still holds its own.");
     }
 
     private static Task<TransferFacts> ReadAsync(string from, TransferDestination to, CancellationToken token, ImmutableArray<FolderEntry> rows) =>

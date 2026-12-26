@@ -104,7 +104,7 @@ internal sealed class TransferStallWatch : IDisposable
             _timer.Dispose();
     }
 
-    private readonly record struct CopyChange(CopyFile File, ulong Ready, ulong Written);
+    private readonly record struct CopyChange(CopyFile File, ulong Ready, ulong Taken, ulong Written);
     private readonly record struct VerifyChange(CopyFile File, ulong Added);
 
     /// <summary>The progress of one file's copy; several copies can run at once.</summary>
@@ -147,7 +147,11 @@ internal sealed class TransferStallWatch : IDisposable
         /// <summary>Takes back the bytes that were ready, because another attempt does the file from its start.</summary>
         internal void Withdraw() => _watch._progress?.Update(this, static (progress, file) =>
         {
-            var left = progress with { BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, file.Progress.BytesReady) };
+            var left = progress with
+            {
+                BytesInFlight = progress.BytesInFlight - Math.Min(progress.BytesInFlight, file.Progress.BytesReady),
+                BytesTaken = progress.BytesTaken - Math.Min(progress.BytesTaken, file.Progress.BytesTaken)
+            };
             return ReferenceEquals(progress.CurrentCopy, file) ? left with { CurrentCopy = null, CurrentFile = null } : left;
         });
 
@@ -165,11 +169,12 @@ internal sealed class TransferStallWatch : IDisposable
             Progress = previous with { BytesReady = ready, TotalBytes = bytes.Total };
             if (Progress == previous && added == 0)
                 return;
-            _watch._progress?.Update(new CopyChange(this, ready - previous.BytesReady, added), static (progress, change) =>
+            _watch._progress?.Update(new CopyChange(this, ready - previous.BytesReady, Progress.BytesTaken - previous.BytesTaken, added), static (progress, change) =>
                 progress with
                 {
                     BytesTransferred = progress.BytesTransferred + change.Written,
                     BytesInFlight = progress.BytesInFlight + change.Ready,
+                    BytesTaken = progress.BytesTaken + change.Taken,
                     CurrentFile = ReferenceEquals(progress.CurrentCopy, change.File) ? change.File.Progress : progress.CurrentFile
                 });
         }

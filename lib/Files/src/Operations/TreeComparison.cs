@@ -272,7 +272,7 @@ internal sealed class TreeComparison : IDisposable
             }
             if (!_frames.TryPeek(out var frame))
                 return false;
-            if (Read(frame))
+            if (Read(frame, progressed, token))
                 continue;
             _frames.Pop();
             frame.Dispose();
@@ -292,11 +292,11 @@ internal sealed class TreeComparison : IDisposable
     };
 
     /// <returns>False when the frame has no more entries or could not be read further.</returns>
-    private bool Read(Frame frame)
+    private bool Read(Frame frame, Action progressed, CancellationToken token)
     {
         try
         {
-            return frame is PairFrame pair ? ReadPair(pair) : ReadCount((CountFrame)frame);
+            return frame is PairFrame pair ? ReadPair(pair, progressed, token) : ReadCount((CountFrame)frame);
         }
         catch (Exception error) when (error is Win32Exception or InvalidDataException or OverflowException)
         {
@@ -313,7 +313,7 @@ internal sealed class TreeComparison : IDisposable
         }
     }
 
-    private bool ReadPair(PairFrame pair)
+    private bool ReadPair(PairFrame pair, Action progressed, CancellationToken token)
     {
         switch (pair.Phase)
         {
@@ -338,7 +338,7 @@ internal sealed class TreeComparison : IDisposable
                 }
                 return true;
             case PairPhase.Source:
-                if (!pair.MoveSource(out var row))
+                if (!pair.MoveSource(out var row, progressed, token))
                 {
                     // The count needs only the names that both folders have.
                     if (_counting)
@@ -805,6 +805,7 @@ internal sealed class TreeComparison : IDisposable
         internal Dictionary<string, Listed>.ValueCollection.Enumerator Remaining;
         private volatile bool _isDisposed;
         private Task<List<Listed>>? _sourceRows;
+        private int _rowsRead;
         private int _nextRow;
 
         internal override bool ReadsSource => Phase == PairPhase.Source;
@@ -822,14 +823,27 @@ internal sealed class TreeComparison : IDisposable
         {
             var rows = new List<Listed>();
             while (!_isDisposed && Source.MoveNext())
+            {
                 rows.Add(new(Source.Current, Source.Tag));
+                Volatile.Write(ref _rowsRead, rows.Count);
+            }
             return rows;
         });
 
-        internal bool MoveSource(out Listed row)
+        internal bool MoveSource(out Listed row, Action progressed, CancellationToken token)
         {
+            const int waitMilliseconds = 250;
             if (_sourceRows is { } listing)
             {
+                var read = 0;
+                while (!listing.IsCompleted && Task.WaitAny([listing], waitMilliseconds, token) < 0)
+                {
+                    if (Volatile.Read(ref _rowsRead) is var now && now != read)
+                    {
+                        read = now;
+                        progressed();
+                    }
+                }
                 var rows = listing.GetAwaiter().GetResult();
                 row = _nextRow < rows.Count ? rows[_nextRow] : default;
                 return _nextRow++ < rows.Count;

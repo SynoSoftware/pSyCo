@@ -10,6 +10,10 @@ internal sealed class UsedFiles
     internal static string PathOf(EntryHandle folder, string path) =>
         (folder.ReadResolvedPath() ?? path).TrimEnd(Path.DirectorySeparatorChar);
 
+    /// <param name="path">A path of <see cref="PathOf"/>, like <paramref name="folder"/>.</param>
+    internal static bool IsAtOrBelow(string path, string folder) => path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
+        (path.Length == folder.Length || path[folder.Length] == Path.DirectorySeparatorChar);
+
     /// <summary>The files of a Copy or Move.</summary>
     /// <param name="sources">Each source folder with the entries that go; null for all of it.</param>
     /// <param name="written">The names that the transfer writes in <paramref name="destination"/>; null when it can write any.</param>

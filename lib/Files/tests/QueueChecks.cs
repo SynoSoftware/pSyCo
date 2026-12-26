@@ -427,6 +427,84 @@ internal static class QueueChecks
         Finish(queue, read);
         Check(State(queue, fill).Mode == TurnMode.Running && State(queue, between).Mode == TurnMode.Running, "The copies that made room did not go on.");
 
+        // The copy that made room goes on first when the one that was put first waits, through a third, for it.
+        queue = new();
+        var occupying = queue.Enqueue(OperationLane.Transfers, [B]);
+        fill = queue.Enqueue(OperationLane.Transfers, [B], files: Change(@"C:\a", "x"));
+        Check(queue.SetPaused(fill, true), "Could not pause a waiting copy.");
+        var started = queue.Enqueue(OperationLane.Transfers, [A], files: Read(@"C:\a\x"));
+        read = queue.Enqueue(OperationLane.Transfers, [A], files: Read(@"C:\a\x"));
+        Check(State(queue, started).Mode == TurnMode.Running && queue.MoveBefore(read, started) && queue.SetPaused(fill, false) &&
+              queue.Report(Grant(queue, started), WorkerUpdate.Quiet), "The fixture of three copies did not start.");
+        Finish(queue, occupying);
+        Check(State(queue, started).Mode == TurnMode.Running, "Three copies waited for each other.");
+        Check(State(queue, fill) is { Mode: TurnMode.Waiting, WaitsFor: var reader } && reader == started,
+            "A copy changed files that one which had started still read.");
+        Finish(queue, started);
+        Check(State(queue, fill).Mode == TurnMode.Running, "The copy between did not follow the one that read its files.");
+        Finish(queue, fill);
+        Check(State(queue, read).Mode == TurnMode.Running, "The copy that was put first did not follow the one whose files it reads.");
+
+        // A folder is half filled while the copy that fills it makes room for another one, so its reader still waits.
+        queue = new();
+        occupying = queue.Enqueue(OperationLane.Transfers, [B]);
+        read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        Check(queue.SetPaused(read, true), "Could not pause a waiting copy.");
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        Check(queue.SetPaused(read, false), "Could not resume a waiting copy.");
+        var favoured = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(queue.MoveBefore(favoured, fill) && queue.Report(Grant(queue, fill), WorkerUpdate.Quiet), "The fixture of a copy that makes room failed.");
+        Finish(queue, occupying);
+        Check(State(queue, read) is { Mode: TurnMode.Waiting, WaitsFor: var filler } && filler == fill && State(queue, favoured).Mode == TurnMode.Running,
+            "A copy read a folder that is half filled.");
+        Finish(queue, favoured);
+        Finish(queue, fill);
+        Check(State(queue, read).Mode == TurnMode.Running, "The copy that waited for the whole folder did not start.");
+
+        // A copy that started and was paused must not go on in a folder that another copy filled meanwhile.
+        queue = new();
+        read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        Check(queue.SetPaused(read, true) && queue.Report(Grant(queue, read), WorkerUpdate.Quiet), "Could not pause a running copy.");
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        Check(State(queue, fill).Mode == TurnMode.Running && queue.SetPaused(read, false) &&
+              State(queue, read) is { Mode: TurnMode.Yielded, WaitsFor: var changing } && changing == fill,
+            "A resumed copy read a folder while another copy filled it.");
+        // The copy that fills the folder makes room, and its files stay half done.
+        favoured = queue.Enqueue(OperationLane.Transfers, [A]);
+        Check(queue.MoveBefore(favoured, fill) && queue.Report(Grant(queue, fill), WorkerUpdate.Quiet) &&
+              State(queue, favoured).Mode == TurnMode.Running && State(queue, read).Mode == TurnMode.Yielded,
+            "A resumed copy read a folder that another copy had filled in part.");
+        Finish(queue, favoured);
+        Check(State(queue, fill).Mode == TurnMode.Running && State(queue, read).Mode == TurnMode.Yielded, "Two copies that had started waited for each other.");
+        Finish(queue, fill);
+        Check(State(queue, read).Mode == TurnMode.Running, "A resumed copy did not go on after the one that used its files.");
+
+        // The person put a copy before others while it could not start; that does not put it before a copy that starts later.
+        queue = new();
+        occupying = queue.Enqueue(OperationLane.Transfers, [B]);
+        var third = queue.Enqueue(OperationLane.Transfers, [B]);
+        read = queue.Enqueue(OperationLane.Transfers, [B], files: Read(@"C:\a\x"));
+        Check(queue.MoveBefore(read, third) && queue.SetPaused(read, true), "Could not order and pause a waiting copy.");
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        Check(queue.SetPaused(read, false), "Could not resume a waiting copy.");
+        Finish(queue, occupying);
+        Check(State(queue, read) is { Mode: TurnMode.Waiting, WaitsFor: var later } && later == fill && State(queue, third).Mode == TurnMode.Running,
+            "A copy that once was moved up read a folder that is half filled.");
+
+        // The place of a waiting copy: only what stands before it, or runs, makes the one that replaces it wait.
+        queue = new();
+        queue.Enqueue(OperationLane.Transfers, [A]);
+        fill = queue.Enqueue(OperationLane.Transfers, [A], files: Change(@"C:\a", "x"));
+        queue.Enqueue(OperationLane.Transfers, [A], files: Read(@"C:\a\x"));
+        Check(queue.FindBlocker([B], Change(@"C:\a", "x"), replaced: fill) is null && queue.FindBlocker([B], Change(@"C:\a", "x")) == fill,
+            "A changed copy was told to wait for itself or for one behind it.");
+
+        // A copy that waits holds no drive, so a new one that shares only the drive with it starts at once.
+        queue = new();
+        queue.Enqueue(OperationLane.Transfers, [A]);
+        queue.Enqueue(OperationLane.Transfers, [A, B]);
+        Check(queue.FindBlocker([B], Read(@"C:\b")) is null, "A new copy was told to wait for one that itself waits.");
+
         static UsedFiles Read(string folder, params string[] names)
         {
             var files = new UsedFiles();

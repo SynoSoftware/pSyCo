@@ -85,6 +85,7 @@ static class PreferencesChecks
             {
               "theme": "Dark",
               "transfersPerDevice": 2,
+              "deletesPerDevice": 3,
               "verifyCopies": "two",
               "later": { "kept": true },
               "shortcuts": { "LaterCommand": ["Ctrl+F9"], "Rename": ["F9", "Nonsense+F2"] }
@@ -104,7 +105,8 @@ static class PreferencesChecks
         var saved = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
         Check(saved["later"]?["kept"]?.GetValue<bool>() == true &&
             saved["shortcuts"]?["LaterCommand"]?[0]?.GetValue<string>() == "Ctrl+F9" &&
-            saved["theme"]?.GetValue<string>() == "Dark" && saved["verifyCopies"]?.GetValue<bool>() == true && saved["transfersPerDevice"] is null,
+            saved["theme"]?.GetValue<string>() == "Dark" && saved["verifyCopies"]?.GetValue<bool>() == true && saved["transfersPerDevice"] is null &&
+            saved["deletesPerDevice"] is null,
             "Saving a setting dropped what a later version wrote or another setting.");
     }
 

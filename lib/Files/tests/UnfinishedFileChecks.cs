@@ -15,6 +15,8 @@ internal static class UnfinishedFileChecks
             await CheckMarkAsync(root.CreateSubdirectory("mark").FullName, deadline.Token);
             foreach (var policy in Enum.GetValues<ExistingFiles>())
                 await CheckMarkedFileIsReplacedAsync(root.CreateSubdirectory("policy-" + policy).FullName, policy, deadline.Token);
+            foreach (var policy in Enum.GetValues<ExistingFiles>())
+                await CheckMarkedInListedFolderAsync(root.CreateSubdirectory("listed-" + policy).FullName, policy, deadline.Token);
             await CheckLargeReplaceAsync(root.CreateSubdirectory("large").FullName, deadline.Token);
         }
         finally
@@ -73,6 +75,25 @@ internal static class UnfinishedFileChecks
             Check(report.Counts.Completed == 1 && File.ReadAllText(output) == "whole" && Directory.GetFiles(to).Length == 1,
                 $"{policy} did not replace an unfinished file dated {date:O}.");
         }
+    }
+
+    // So many selected files are judged by the listing of the destination, before any file is opened.
+    private static async Task CheckMarkedInListedFolderAsync(string root, ExistingFiles policy, CancellationToken token)
+    {
+        const int count = 20;
+        var (from, to) = Folders(root);
+        for (var index = 0; index < count; index++)
+        {
+            File.WriteAllText(Path.Join(from, $"{index}.txt"), "whole");
+            File.WriteAllText(Path.Join(to, $"{index}.txt"), "who\0\0");
+            File.SetLastWriteTimeUtc(Path.Join(to, $"{index}.txt"), Mark);
+        }
+        var report = await new FileOperations().StartCopy(new(from, to, [.. new DirectoryInfo(from).GetFiles()
+            .Select(static file => new FolderEntry(file.Name, file.Attributes, file.Length, file.LastWriteTimeUtc))], policy), token)
+            .Completion.WaitAsync(token);
+        Check(report.Counts.Completed == count && Directory.GetFiles(to).Length == count &&
+              Directory.GetFiles(to).All(static path => File.ReadAllText(path) == "whole"),
+            $"{policy} left unfinished files that the listing of the destination showed.");
     }
 
     private static async Task CheckLargeReplaceAsync(string root, CancellationToken token)
