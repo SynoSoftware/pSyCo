@@ -14,6 +14,9 @@ public readonly record struct OperationTurn(OperationId Id, OperationLane Lane, 
 
     /// <summary>The operation that this one waits for: it holds a drive that this one needs, or uses the same files.</summary>
     public OperationId? WaitsFor { get; init; }
+
+    /// <summary>The drives that the operation works on, also one that it does not hold.</summary>
+    public ImmutableArray<DriveUse> Drives { get; init; }
 }
 
 public sealed record OperationQueueSnapshot(long Sequence, ImmutableArray<OperationTurn> Turns);
@@ -491,7 +494,8 @@ public sealed class FileOperations
             {
                 BlockingTransfer = turn.BlockingTransfer,
                 BlockingRecovery = turn.Blocker?.Interrupted,
-                WaitsFor = turn.WaitsFor
+                WaitsFor = turn.WaitsFor,
+                Drives = turn.Drives
             }).ToImmutableArray());
     }
 

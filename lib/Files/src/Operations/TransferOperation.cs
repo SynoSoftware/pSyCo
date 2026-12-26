@@ -568,7 +568,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
             var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id,
-                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]));
+                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]), Drives(anchorVolume));
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -684,6 +684,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 part.Dispose();
                 return sources.Count == 0 ? End() : null;
             }
+
+            ImmutableArray<DriveUse> Drives(OperationVolume destination) =>
+                OperationVolume.UsedBy(sources.Select(static part => part.Volume!), destination);
 
             IEnumerable<DeviceId> Devices(OperationVolume destination) =>
                 OperationVolume.HeldBy(sources.Select(static part => part.Volume!), destination);
@@ -834,7 +837,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         sources.Exists(part => part.Identity == destinationId);
                     var written = writesAnywhere ? null : destinationName is { } single ? [single] : sources.SelectMany(static part => NamesOf(part)!);
                     var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id,
-                        UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written));
+                        UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written), Drives(to));
                     report = await queue.RunAsync(id, ExecuteAsync, stop).ConfigureAwait(false);
                 }
                 return At(destination, newRecord?.Finish(report) ?? report);

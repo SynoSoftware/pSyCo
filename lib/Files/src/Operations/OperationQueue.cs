@@ -17,7 +17,6 @@ internal static class TurnModes
 
 internal enum WorkerUpdate { Quiet, Finished }
 
-internal readonly record struct DeviceId(string Value);
 public readonly record struct OperationId
 {
     private static long _next;
@@ -37,6 +36,7 @@ internal readonly record struct TurnStatus(OperationId Turn, OperationLane Lane,
 
     /// <summary>The operation that this one waits for: it holds a drive that this one needs, or uses the same files.</summary>
     internal OperationId? WaitsFor { get; init; }
+    internal ImmutableArray<DriveUse> Drives { get; init; }
 }
 internal sealed record QueueSnapshot(long Sequence, ImmutableArray<TurnStatus> Turns);
 internal readonly record struct TurnObservation(TurnStatus Status, Task Changed);
@@ -62,7 +62,9 @@ internal sealed class OperationQueue
     /// <param name="devices">The devices that the turn holds while it runs, which <see cref="OperationVolume.HeldBy"/> chooses.</param>
     /// <param name="files">The files that the operation uses. It waits for an earlier one that changes them, or uses what this one
     /// changes; null waits for none.</param>
-    internal OperationId Enqueue(OperationLane lane, IEnumerable<DeviceId> devices, OperationId? operation = null, UsedFiles? files = null)
+    /// <param name="drives">Every drive that the operation works on, for the person to see; null for the devices that it holds.</param>
+    internal OperationId Enqueue(OperationLane lane, IEnumerable<DeviceId> devices, OperationId? operation = null, UsedFiles? files = null,
+        ImmutableArray<DriveUse>? drives = null)
     {
         var distinct = devices.Distinct().ToImmutableArray();
         if (distinct.IsEmpty)
@@ -71,7 +73,10 @@ internal sealed class OperationQueue
         lock (_gate)
         {
             var queue = GetLane(lane);
-            var turn = new Turn(operation ?? OperationId.Create(), lane, distinct) { Files = files };
+            var turn = new Turn(operation ?? OperationId.Create(), lane, distinct)
+            {
+                Files = files, Drives = drives ?? [.. distinct.Select(static device => new DriveUse(device, Reads: false, Writes: false))]
+            };
             if (files is not null)
             {
                 foreach (var other in queue.Order)
@@ -627,6 +632,7 @@ internal sealed class OperationQueue
         internal bool CanOrder => Mode.CanOrder();
         internal bool IsAwaitingAnswer => Mode == TurnMode.SetAside && StalledTransfer is null;
         internal UsedFiles? Files { get; init; }
+        internal ImmutableArray<DriveUse> Drives { get; init; }
         /// <summary>The other turns of the lane that change files which this one uses, or the other way round.</summary>
         internal HashSet<Turn> SharesFiles { get; } = [];
         /// <summary>Grows with each start of a turn in the queue; 0 before the first one.</summary>
@@ -641,7 +647,10 @@ internal sealed class OperationQueue
         internal TurnGrant? Grant { get; private set; }
         private TransferLocations? StalledTransfer { get; set; }
         private TransferBlocker? Blocker { get; set; }
-        internal TurnStatus Status => new(Id, Lane, Mode, IsPaused, Grant, StalledTransfer, Blocker) { WaitsFor = WaitsFor?.Id };
+        internal TurnStatus Status => new(Id, Lane, Mode, IsPaused, Grant, StalledTransfer, Blocker)
+        {
+            WaitsFor = WaitsFor?.Id, Drives = Drives
+        };
 
         internal void WaitForTransfer(TransferBlocker blocker)
         {

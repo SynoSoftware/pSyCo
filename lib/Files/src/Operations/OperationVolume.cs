@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -115,11 +114,34 @@ internal sealed partial class OperationVolume
         }
     }
 
+    /// <summary>The drives that a copy works on, with what it does there.</summary>
+    internal static ImmutableArray<DriveUse> UsedBy(IEnumerable<OperationVolume> sources, OperationVolume destination)
+    {
+        var read = sources.SelectMany(static source => source.Devices).ToHashSet();
+        return [.. read.Union(destination.Devices).Select(device => new DriveUse(device, read.Contains(device), destination.Devices.Contains(device)))];
+    }
+
+    /// <returns>The disks, or the server, behind a drive letter such as "C:". It asks no server.</returns>
+    internal static ImmutableArray<DeviceId> DevicesOf(string letter)
+    {
+        if (MappedShare(letter) is { } share)
+            return share.Devices;
+        using var volume = EntryHandle.OpenVolume(@"\\.\" + letter);
+        return ReadStorage(volume, MostHosts).Devices;
+    }
+
+    /// <summary>Reads what an open disk is.</summary>
+    internal static (StorageClass Storage, bool IsUsb) ReadStorageClass(SafeFileHandle disk)
+    {
+        var storage = QueryStorage(disk, out _, out var isUsb);
+        return (storage, isUsb);
+    }
+
     /// <summary>Reads the disks of a volume and what they are. A virtual disk that is a file counts as the disks that hold the
     /// file, or as a disk of its own when Windows does not name them, as for a file on a share.</summary>
     private static (ImmutableArray<DeviceId> Devices, StorageClass Storage) ReadStorage(SafeFileHandle volume, int hosts)
     {
-        var storage = QueryStorage(volume, out var isVirtual);
+        var storage = QueryStorage(volume, out var isVirtual, out _);
         if (isVirtual && hosts > 0 && ReadHostVolume(volume) is { } host)
         {
             using var holder = EntryHandle.OpenVolume(host);
@@ -187,7 +209,7 @@ internal sealed partial class OperationVolume
 
         var server = path[..serverEnd].ToString().ToUpperInvariant();
         var root = WindowsPath.ExtendedUnc + server + "\\" + share.ToString().ToUpperInvariant();
-        return new OperationVolume(new(root), [new DeviceId("server:" + server)], storage: StorageClass.Share);
+        return new OperationVolume(new(root), [DeviceId.OfServer(server)], storage: StorageClass.Share);
     }
 
     private static unsafe OperationVolume? MappedShare(string drive)
@@ -212,9 +234,9 @@ internal sealed partial class OperationVolume
         return null;
     }
 
-    private static unsafe StorageClass QueryStorage(SafeFileHandle volume, out bool isVirtual)
+    private static unsafe StorageClass QueryStorage(SafeFileHandle volume, out bool isVirtual, out bool isUsb)
     {
-        isVirtual = false;
+        isVirtual = isUsb = false;
         if (volume.IsInvalid)
             return StorageClass.Unknown;
 
@@ -227,6 +249,7 @@ internal sealed partial class OperationVolume
         Span<byte> device = stackalloc byte[40];
         int? bus = Query(query, device) ? BinaryPrimitives.ReadInt32LittleEndian(device[28..]) : null;
         isVirtual = bus is VirtualBus or VirtualFileBus;
+        isUsb = bus == UsbBus;
         if (!knowsSeek)
             return StorageClass.Unknown;
         if (penalty[8] != 0)
@@ -286,7 +309,7 @@ internal sealed partial class OperationVolume
             var extent = bytes[(ExtentsOffset + index * ExtentSize)..];
             numbers.Add(BinaryPrimitives.ReadUInt32LittleEndian(extent));
         }
-        return numbers.Select(number => new DeviceId("disk:" + number.ToString(CultureInfo.InvariantCulture))).ToImmutableArray();
+        return numbers.Select(number => DeviceId.Disk(number)).ToImmutableArray();
     }
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
