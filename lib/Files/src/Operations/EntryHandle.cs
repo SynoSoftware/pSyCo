@@ -234,6 +234,16 @@ internal sealed partial class EntryHandle : IDisposable
         return borrowed.WriteLastWriteTime(time);
     }
 
+    internal static DateTimeOffset? ReadBorrowedLastWriteTime(nint handle)
+    {
+        using var borrowed = new EntryHandle(new SafeFileHandle(handle, ownsHandle: false));
+        return borrowed.ReadLastWriteTime();
+    }
+
+    /// <returns>Null when the file has no date, or does not say it.</returns>
+    internal DateTimeOffset? ReadLastWriteTime() => Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info) == 0 &&
+        info.LastWriteTime != 0 ? LastWriteTime(info.LastWriteTime) : null;
+
     internal bool HasSingleLink() =>
         Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && info.NumberOfLinks == 1 && info.DeletePending == 0;
 

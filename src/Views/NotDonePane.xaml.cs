@@ -43,6 +43,8 @@ public sealed partial class NotDonePane : UserControl
             (InUseColumn, ProblemReason.InUse),
             (AccessDeniedColumn, ProblemReason.AccessDenied),
             (ExistsColumn, ProblemReason.Exists),
+            (KeptNewerColumn, ProblemReason.KeptNewer),
+            (KeptSameDateColumn, ProblemReason.KeptSameDate),
             (UnreadableColumn, ProblemReason.Unreadable),
             (TooLargeColumn, ProblemReason.TooLarge),
             (NotFoundColumn, ProblemReason.NotFound),
@@ -152,6 +154,8 @@ public sealed partial class NotDonePane : UserControl
         InUseColumn.DisplayName = Strings.Get("problems", "column_in_use");
         AccessDeniedColumn.DisplayName = Strings.Get("problems", "column_denied");
         ExistsColumn.DisplayName = Strings.Get("problems", "column_exists");
+        KeptNewerColumn.DisplayName = Strings.Get("problems", "column_kept_newer");
+        KeptSameDateColumn.DisplayName = Strings.Get("problems", "column_kept_same_date");
         UnreadableColumn.DisplayName = Strings.Get("problems", "column_unreadable");
         TooLargeColumn.DisplayName = Strings.Get("problems", "column_too_large");
         NotFoundColumn.DisplayName = Strings.Get("problems", "column_not_found");

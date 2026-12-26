@@ -257,8 +257,8 @@ public sealed partial class MainWindow : Window
 
     private void CompareProblem(Problem problem)
     {
-        if (problem.Question is { } question)
-            _ = Work.ObserveAsync(CompareAsync(new CompareTargets.Pair(question.Source, question.Destination)));
+        if (problem.Existing is { } existing)
+            _ = Work.ObserveAsync(CompareAsync(new CompareTargets.Pair(problem.FullPath, existing.Path)));
     }
 
     // Commander shows first, because a hidden panel does not move its cursor to the entry.

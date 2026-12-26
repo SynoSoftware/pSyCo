@@ -55,14 +55,16 @@ internal sealed record ProblemFacts(string Label, ImmutableArray<ProblemPart> Pa
     private static ProblemFacts ReadOne(Problem problem)
     {
         var size = problem.Size is { } known ? ByteSize.Format(known) : Strings.Get("problems", "unknown");
-        if (problem.Question is { } question)
+        if (problem.Existing is { } found)
         {
             return None with
             {
                 Single = problem,
-                Pairs = question.ExistingVersion is { } existing
-                    ? [(Strings.Get("problems", "source"), Describe(question.SourceVersion)), (Strings.Get("problems", "existing"), Describe(existing))]
-                    : [(Strings.Get("problems", "source"), Describe(question.SourceVersion)), (Strings.Get("problems", "existing"), OperationText.Reason(question.Reason))]
+                Pairs =
+                [
+                    (Strings.Get("problems", "source"), Describe(found.Source)),
+                    (Strings.Get("problems", "existing"), found.Existing is { } existing ? Describe(existing) : OperationText.Reason(problem.Question!.Reason))
+                ]
             };
         }
         var cause = problem.Reason == ProblemReason.InUse
@@ -118,6 +120,8 @@ internal sealed record ProblemFacts(string Label, ImmutableArray<ProblemPart> Pa
         ProblemReason.InUse => Strings.Format("problems", "in_use_count", count),
         ProblemReason.AccessDenied => Strings.Format("problems", "denied_count", count),
         ProblemReason.Exists => Strings.Format("problems", "exist_count", count),
+        ProblemReason.KeptNewer => Strings.Format("problems", "kept_newer_count", count),
+        ProblemReason.KeptSameDate => Strings.Format("problems", "kept_same_date_count", count),
         ProblemReason.Unreadable => Strings.Format("problems", "unreadable_count", count),
         ProblemReason.TooLarge => Strings.Format("problems", "too_large_count", count),
         ProblemReason.NotFound => Strings.Format("problems", "not_found_count", count),

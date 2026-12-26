@@ -125,6 +125,20 @@
                         </DataTemplate>
                     </table:Column.CellTemplate>
                 </table:Column>
+                <table:Column x:Name="KeptNewerColumn" Id="kept_newer" Width="96" CanShrink="False" CanGrow="False" CellAlignment="Stretch">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:ProblemFolder">
+                            <views:ProblemCount Reason="KeptNewer" Folder="{x:Bind Mode=OneTime}" />
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
+                <table:Column x:Name="KeptSameDateColumn" Id="kept_same_date" Width="96" CanShrink="False" CanGrow="False" CellAlignment="Stretch">
+                    <table:Column.CellTemplate>
+                        <DataTemplate x:DataType="viewmodels:ProblemFolder">
+                            <views:ProblemCount Reason="KeptSameDate" Folder="{x:Bind Mode=OneTime}" />
+                        </DataTemplate>
+                    </table:Column.CellTemplate>
+                </table:Column>
                 <table:Column x:Name="UnreadableColumn" Id="unreadable" Width="96" CanShrink="False" CanGrow="False" CellAlignment="Stretch">
                     <table:Column.CellTemplate>
                         <DataTemplate x:DataType="viewmodels:ProblemFolder">

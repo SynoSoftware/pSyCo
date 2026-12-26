@@ -191,13 +191,16 @@ public sealed class FileOperations
     /// entries stay as they are.</summary>
     /// <param name="earlier">A run whose <see cref="TransferRun.CanRetry"/> is true.</param>
     /// <param name="items">Items of the run's <see cref="TransferProgress.Failures"/> or of its report.</param>
-    public TransferRun Retry(TransferRun earlier, IReadOnlyCollection<TransferItem> items, CancellationToken cancellationToken = default)
+    /// <param name="existing">What happens to the files that the items meet at the destination; null keeps the rule of the
+    /// earlier run.</param>
+    public TransferRun Retry(TransferRun earlier, IReadOnlyCollection<TransferItem> items, CancellationToken cancellationToken = default,
+        ExistingFiles? existing = null)
     {
         if (earlier.Accepted is not { } request || items.Count == 0)
             throw new ArgumentException("The transfer left no item to try again.", nameof(items));
         string[] sources = [.. items.Select(static item => item.Source)];
         var paths = new EntryPaths(sources);
-        return Finish(request.Narrow(paths), new(paths, items, request.Name)
+        return Finish(request.Narrow(paths) with { Policy = existing ?? request.Policy }, new(paths, items, request.Name)
         {
             TakenOver = () => Release(earlier, sources)
         }, cancellationToken);

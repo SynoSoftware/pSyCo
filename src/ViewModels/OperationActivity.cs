@@ -716,6 +716,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
 {
     private readonly OperationRate _rate = new(TimeProvider.System);
     private readonly HashSet<string> _letGo = new(StringComparer.OrdinalIgnoreCase);
+    private int _failed;
 
     internal TransferProgress Progress { get; private set; }
     internal TransferReport? Report { get; private set; }
@@ -744,8 +745,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal bool CanRetry => operation.CanRetry;
 
     /// <summary>Starts a run that does items of this one again.</summary>
-    internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, CancellationToken token) =>
-        new(session.Retry(operation, items, token), Kind, Target)
+    internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing, CancellationToken token) =>
+        new(session.Retry(operation, items, token, existing), Kind, Target)
         {
             Source = Source, Subject = Subject, Finishes = items.Count, Earlier = this,
             TakenOverEntries = [.. items.Select(static item => item.Source)]
@@ -811,7 +812,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         }
     }
     internal override OperationSpeed? Speed => _rate.PerSecond is { } rate ? new(ProgressUnit.Bytes, rate) : null;
-    internal override int FailedSoFar => Failures.Count;
+    internal override int FailedSoFar => _failed;
     protected override string Outcome
     {
         get
@@ -924,7 +925,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         var mirrorQuestionChanged = previous.MirrorQuestion != progress.MirrorQuestion;
         if (questionsChanged || mirrorQuestionChanged || previous.MirrorCleanup != progress.MirrorCleanup ||
             previous.Counts.Completed != progress.Counts.Completed || previousRate != _rate.PerSecond ||
-            previous.CurrentFile?.Name != progress.CurrentFile?.Name ||
+            previous.CurrentFile?.Name != progress.CurrentFile?.Name || previous.Unreachable != progress.Unreachable ||
             (previous.CurrentFile?.BytesVerified is null) != (progress.CurrentFile?.BytesVerified is null))
             PublishMessage();
         if (fileChanged)
@@ -935,11 +936,32 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         if (mirrorQuestionChanged)
             Notify(nameof(MirrorQuestion));
         if (!ReferenceEquals(previous.Failures, progress.Failures))
+        {
+            CountFailed(previous.Failures);
             Notify(nameof(Failures));
+        }
         if (!ReferenceEquals(previous.Handled, progress.Handled))
             Notify(nameof(Handled));
         Notify(nameof(Progress));
     }
+
+    /// <summary>Counts the new items of the list that failed. The others are files that a rule kept.</summary>
+    private void CountFailed(ImmutableList<TransferFailure> before)
+    {
+        var items = Failures;
+        var counted = before.Count;
+        if (HasRestarted(before, items))
+            (_failed, counted) = (0, 0);
+        for (; counted < items.Count; counted++)
+        {
+            if (items[counted].Kept is null)
+                _failed++;
+        }
+    }
+
+    /// <summary>Whether the list is a new one, because a copy that waited for a drive starts its list again.</summary>
+    internal static bool HasRestarted(ImmutableList<TransferFailure> before, ImmutableList<TransferFailure> items) =>
+        !before.IsEmpty && (items.IsEmpty || !ReferenceEquals(before[0], items[0]));
 
     private OperationAmount? ReadAmount(TransferProgress progress)
     {

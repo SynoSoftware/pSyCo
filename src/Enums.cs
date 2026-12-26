@@ -36,6 +36,8 @@ public enum ProblemReason
     InUse,
     AccessDenied,
     Exists,
+    KeptNewer,
+    KeptSameDate,
     Unreadable,
     TooLarge,
     NotFound,

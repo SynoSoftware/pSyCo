@@ -22,7 +22,7 @@ public sealed record Preferences
     public ComparisonProgram Comparison { get; init; } = new();
 
     /// <summary>The choice the Copy and Move question first shows for files that already exist.</summary>
-    public ExistingFiles ExistingFiles { get; init; } = ExistingFiles.UpdateChanged;
+    public ExistingFiles ExistingFiles { get; init; } = ExistingFiles.UpdateNewer;
 
     /// <summary>
     /// The Copy and Move question first shows Verify on. The question still changes it for one operation, and an
