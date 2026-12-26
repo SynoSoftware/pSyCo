@@ -99,7 +99,7 @@ internal readonly record struct FileReplacement(TransferEntry Observed, bool Ign
         error = entry.ReadTransferEntry(destination.Name, out var current, out var tag);
         if (error != 0)
             return new EntryEditOutcome.Refused(path, error);
-        return (current with { Identity = identity, Tag = tag }) != Observed ? new EntryEditOutcome.DestinationChanged(path) : null;
+        return (current with { Identity = identity, Tag = tag, Created = Observed.Created }) != Observed ? new EntryEditOutcome.DestinationChanged(path) : null;
     }
 }
 
@@ -121,9 +121,6 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     /// <summary>Reads each new copy back from the disk and compares it with the source before the copy counts as done.</summary>
     internal bool Verifies { private get; init; }
 
-    /// <summary>The bytes of the copies that other workers still have to write to the same drive.</summary>
-    internal ulong QueuedBytes { private get; init; }
-
     /// <summary>For the checks: runs with the copy's path after the copy is written and before it is read back.</summary>
     internal static Action<string>? ReadBackStarting { private get; set; }
 
@@ -131,7 +128,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     internal static Action<string>? ContentCompareStarting { private get; set; }
 
     internal static TransferItem CheckCurrent(TransferFileSource source, TransferFileDestination target, bool ignoreCase,
-        CopyActivity activity)
+        FileMatch match, CopyActivity activity)
     {
         var token = activity.Token;
         const EntryAccess access = EntryAccess.ReadData | EntryAccess.Synchronize;
@@ -153,7 +150,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         if (error != 0)
             return new TransferItem.Edit(from, new EntryEditOutcome.Refused(to, error));
         if (!IsOrdinaryFile(tag) || source.Entry.Size is not long size ||
-            existing.Size != size || existing.Modified != source.Entry.Modified)
+            existing.Size != size || !match.IsSameTime(source.Entry.Modified, existing.Modified))
             return new TransferItem.Edit(from, new EntryEditOutcome.DestinationChanged(to));
 
         token.ThrowIfCancellationRequested();
@@ -345,11 +342,11 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             return failure is null ? Finish(output) : Discard(failure, output);
         }
 
-        if (ReadFree() < size + QueuedBytes)
+        if (ReadFree() < size)
         {
             // What an earlier run left can be what fills the disk.
             RemovePart(part, output: null, activity.Token);
-            if (ReadFree() is { } room && room < size + QueuedBytes && FitsInstead(room))
+            if (ReadFree() is { } room && room < size && FitsInstead(room))
                 return null;
         }
 
@@ -362,14 +359,15 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         {
             if (source.Verify(pinned) is { } changed)
                 return new TransferItem.Edit(from, changed);
-            copy = Copy(source, part, path);
+            // The old file goes with the rename, so the new data must be on the disk by then.
+            copy = Copy(source, part, path, flush: true);
             // Windows denies access to a hidden or read-only file at the name instead of saying that the name is in use.
             if (copy is FileCopyOutcome.NameInUse or FileCopyOutcome.Failed { HResult: AccessDenied })
             {
                 switch (RemovePart(part, output: null, activity.Token))
                 {
                     case null:
-                        copy = Copy(source, part, path);
+                        copy = Copy(source, part, path, flush: true);
                         break;
                     case EntryEditOutcome.Refused { WindowsError: not (2 or 3) } refused:
                         return new TransferItem.Edit(from, refused);
@@ -451,8 +449,8 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         TransferFileDestination part, ref EntryIdentity output)
     {
         var parent = destination.Parent.Handle;
-        // A Move deletes the source next, so the new name must be on the disk by then, as the data is.
-        var opened = parent.OpenChild(part.Name, EntryAccess.Delete, new(WriteThrough: action == TransferAction.Move));
+        // The old file is gone with the new name, and a Move deletes the source next, so the name must be on the disk by then.
+        var opened = parent.OpenChild(part.Name, EntryAccess.Delete, new(WriteThrough: true));
         if (opened is EntryOpen.Failed failure)
             return new EntryEditOutcome.Refused(part.Path, failure.WindowsError);
         using var whole = ((EntryOpen.Opened)opened).Entry;
@@ -626,7 +624,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         TransferItem? written;
         using (var output = writable.Entry)
         {
-            written = WriteResumed(source, target, replacement, original, output, size, existingSize, ownsOutput);
+            written = WriteResumed(source, target, replacement, original, output, size, existingSize, ownsOutput, isPart);
             if (isPart || written is not TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
                 return written;
             // Without a read-back, a Move removes its source while the output is still held against writers.
@@ -644,10 +642,10 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     }
 
     /// <summary>Writes the source's bytes after the output's matching prefix and gives the output the source's date.</summary>
-    /// <returns>Applied when the output is complete and, for a Move or a verified copy, flushed; null when it cannot be
+    /// <returns>Applied when the output is complete and, for a Move, a part or a verified copy, flushed; null when it cannot be
     /// resumed; otherwise the outcome to report.</returns>
     private TransferItem? WriteResumed(TransferFileSource source, TransferFileDestination target, FileReplacement replacement,
-        EntryHandle original, EntryHandle output, long size, long existingSize, bool ownsOutput)
+        EntryHandle original, EntryHandle output, long size, long existingSize, bool ownsOutput, bool isPart)
     {
         var moving = action == TransferAction.Move;
         var token = activity.Token;
@@ -683,7 +681,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             if (error != 0)
                 return Incomplete(new EntryEditOutcome.Refused(target.Path, error));
             // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
-            if (moving || Verifies)
+            if (moving || Verifies || isPart)
             {
                 token.ThrowIfCancellationRequested();
                 error = output.FlushToDisk();
@@ -754,9 +752,9 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     }
 
     // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
-    private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path) =>
+    private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path, bool flush = false) =>
         FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
-            new(CopyMode.Buffered, FlushWrites: action == TransferAction.Move || Verifies), activity);
+            new(CopyMode.Buffered, FlushWrites: flush || action == TransferAction.Move || Verifies), activity);
 
     private TransferItem Unverified(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,
         EntryEditOutcome reason)

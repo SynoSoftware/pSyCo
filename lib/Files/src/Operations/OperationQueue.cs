@@ -156,8 +156,8 @@ internal sealed class OperationQueue
     }
 
     /// <summary>Lets a worker in the middle of a file give the disks away while its turn yields, and waits until the turn
-    /// runs again or stops. The worker stays inside its work.</summary>
-    internal async ValueTask RestAsync(OperationId id)
+    /// runs again or stops. The worker stays inside its work, also when <paramref name="cancellationToken"/> ends the wait.</summary>
+    internal async ValueTask RestAsync(OperationId id, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
@@ -183,7 +183,16 @@ internal sealed class OperationQueue
                 }
                 changed = ChangeTask();
             }
-            await changed.ConfigureAwait(false);
+            try
+            {
+                await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_gate)
+                    _turns[id].Workers++;
+                throw;
+            }
         }
     }
 

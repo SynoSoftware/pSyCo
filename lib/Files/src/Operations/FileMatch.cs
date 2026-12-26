@@ -18,10 +18,13 @@ public readonly record struct FileMatch(bool ByContent = false, bool IgnoreDate 
           source.Size == existing.Size && !UnfinishedFile.IsUnfinished(source, existing) &&
           (IgnoreDate || IsSameTime(source.Modified, existing.Modified));
 
-    /// <summary>Whether <paramref name="found"/> is the time of the same file at the destination. An unknown time is no match.</summary>
+    /// <summary>Whether <paramref name="found"/> is the time of the same file at the destination. Either end can be the drive
+    /// that rounded it. An unknown time is no match.</summary>
     internal bool IsSameTime(DateTimeOffset? source, DateTimeOffset? found) => source is { } time && found is { } kept &&
-        (IsKeptAs(time, kept) || AllowsHourApart &&
-            (IsKeptAs(time, kept.AddTicks(TimeSpan.TicksPerHour)) || IsKeptAs(time, kept.AddTicks(-TimeSpan.TicksPerHour))));
+        (IsOneTime(time, kept) || AllowsHourApart &&
+            (IsOneTime(time, kept.AddTicks(TimeSpan.TicksPerHour)) || IsOneTime(time, kept.AddTicks(-TimeSpan.TicksPerHour))));
+
+    private static bool IsOneTime(DateTimeOffset first, DateTimeOffset second) => IsKeptAs(first, second) || IsKeptAs(second, first);
 
     /// <summary>Whether <paramref name="kept"/> is the time itself, or the time rounded down or up to what exFAT, HFS+ or FAT
     /// keeps. The name of the file system does not tell, because a server gives another one for the FAT drive that it shares.</summary>

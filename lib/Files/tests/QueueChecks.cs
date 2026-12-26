@@ -422,6 +422,16 @@ internal static class QueueChecks
         Check(State(queue, comparing).Mode == TurnMode.Running, "Resume did not give the worker its disk back.");
 
         Check(queue.SetPaused(comparing, true), "The turn could not be paused again.");
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+        {
+            resting = queue.RestAsync(comparing, stop.Token).AsTask();
+            stop.Cancel();
+            await resting.ContinueWith(static _ => { }, TaskScheduler.Default).WaitAsync(deadline.Token);
+            Check(resting.IsCanceled, "A cancelled worker went on waiting for its turn.");
+            queue.LeaveWork(comparing);
+        }
+        Check(queue.SetPaused(comparing, false) && await queue.EnterWorkAsync(comparing, deadline.Token) && queue.SetPaused(comparing, true),
+            "The turn did not go on after a cancelled rest.");
         resting = queue.RestAsync(comparing).AsTask();
         var other = queue.Enqueue(OperationLane.Transfers, [A]);
         Check(queue.Stop(comparing), "A paused turn could not stop.");
