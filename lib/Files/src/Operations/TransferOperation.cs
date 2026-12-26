@@ -1168,6 +1168,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal SyncFolder? Sync { get; init; }
         internal Func<string, TransferEntry?> Read { get; }
         internal bool IgnoresCase => Names is { IsCaseSensitive: false };
+        /// <summary>The destination folder was there before, so its listing answers for the files that it has already.</summary>
+        internal bool ListsTarget { get; set; }
+        internal Dictionary<string, TransferEntry>? TargetRows { get; set; }
         /// <summary>The small files of the folder that the walk collects for the crew.</summary>
         internal Package? Package { get; set; }
 
@@ -1260,6 +1263,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         private const int MostPending = 2048;
         private const int PackageFiles = 256;
         private const long PackageBytes = 8L << 20;
+        // From here on, one listing of the destination folder costs less than a look at each name in it.
+        private const int ListsTargetFrom = 16;
         // A Move takes files from a folder only after its listing, so the listing skips none. A larger folder starts sooner.
         private const int MostHeldPackages = 16;
 
@@ -1410,6 +1415,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
                     var selected = new HashSet<string>(StringComparer.Ordinal);
                     var entries = ((TransferSource.Selection)sources[part].Request).Entries;
+                    folders.ListsTarget = entries.Length >= ListsTargetFrom;
                     for (var index = 0; index < entries.Length; index++)
                     {
                         token.ThrowIfCancellationRequested();
@@ -1628,6 +1634,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             using var listing = roots.OpenListing();
             var source = roots.Source.Path;
             roots.Hints = Hints?.Start(source);
+            roots.ListsTarget = true;
             while (await WaitForCopiesAsync(all: false).ConfigureAwait(false) &&
                 await EnterAsync(dispatch.Work, token).ConfigureAwait(false))
             {
@@ -1647,7 +1654,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         return true;
                     }
                     var entry = listing.Current;
-                    if (roots.Hints?.TryVisit(entry.Name) == false)
+                    if (roots.Hints?.TryVisit(entry.Name) == false || LeavesIdle(roots, entry))
                         continue;
                     if (!TryHandOver(roots, entry, parent: null))
                         Place(roots, entry.Name, parent: null, size: entry.Size);
@@ -1710,7 +1717,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                             LeaveOut(child, folder);
                         else if (Unfinished?.Entries.Includes(Path.Join(path, child.Name)) == false)
                             folder.HoldLeftOut(child.Name);
-                        else if (folder.Folders.Hints?.TryVisit(child.Name) != false && !TryHandOver(folder.Folders, child, folder))
+                        else if (folder.Folders.Hints?.TryVisit(child.Name) != false && !LeavesIdle(folder.Folders, child) && !TryHandOver(folder.Folders, child, folder))
                             Place(folder.Folders, child.Name, folder, listed: child.Attributes, size: child.Size);
                         if (EndsEarly)
                             return true;
@@ -2685,12 +2692,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     FileTransfer.CheckCurrent(new(folders.Source, capture, entry),
                         new(folders.Target.Parent, current.Name ?? destinationName), folders.IgnoresCase, names.Match,
                         ActivityFor(BeginCopy(name))),
-                Placement.Current current => new TransferItem.Kept(source, AlreadyCurrent: true) { IsOwn = current.IsOwn },
-                Placement.Skip skip => new TransferItem.Kept(source, AlreadyCurrent: false)
-                {
-                    Existing = skip.Kept is { } kept ? new(Path.Join(destination, kept.Name), new(entry.Size, entry.Modified),
-                        new(kept.Size, kept.Modified), skip.IsSameDate) : null
-                },
+                Placement.Current or Placement.Skip => KeptBy(placement, folders, source, entry),
                 Placement.Replace when replacement is { } update && !needsAnswer =>
                     Replace(folders, new(folders.Source, capture, entry), tag, update),
                 Placement.Replace replace => new TransferItem.Conflict(source, Path.Join(destination, replace.Existing.Name),
@@ -2736,7 +2738,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             if (!CanHandOver(folders) || entry.Size is not { } size || entry.IsLink || !folders.HasTarget || Unfinished is not null ||
                 (entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
-                recoveryRecord is { IsWritten: false } || folders.Target.Identity == folders.Target.SourceParent ||
+                folders.Target.Identity == folders.Target.SourceParent ||
                 selected is { Captured: not null } || selected is { Listed: null } && recoveryRecord is not null ||
                 selected is { Listed: { } identity } && identity.Volume != folders.SourceVolume)
                 return false;
@@ -2748,8 +2750,20 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (Lost?.Copies.ContainsKey(source) == true || selected is not null && IsTakenByAnother(folders, source, targetName))
                 return false;
             var names = NamesFor(folders);
-            if (folders.Sync?.ExpectsNoDestination(entry.Name, ignoreCase: !names.IsCaseSensitive) == false ||
-                folders.SourceNames?.Contains(entry.Name) == true || recoveryRecord?.BeforeChange(token) is not null)
+            if (folders.SourceNames?.Contains(entry.Name) == true)
+                return false;
+            // Another run of the transfer can have written there, and only the drive tells that.
+            var existing = continues || Lost is not null ? null : FindListed(folders, names, targetName);
+            if (existing is { } listed)
+            {
+                if (listed.Tag is not { } tag || !FileTransfer.IsOrdinaryFile(tag))
+                    return false;
+                if (TryKeep(folders, entry, listed, parent, selected, targetName))
+                    return true;
+            }
+            else if (folders.Sync?.ExpectsNoDestination(entry.Name, ignoreCase: !names.IsCaseSensitive) == false)
+                return false;
+            if (recoveryRecord is { IsWritten: false } || recoveryRecord?.BeforeChange(token) is not null)
                 return false;
             NameClaim? claim = null;
             if (names.ReservesNames && (claim = names.TryClaim(targetName, TransferKind.File)) is null)
@@ -2759,9 +2773,90 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             folders.SourceNames?.Add(entry.Name);
             if (selected is not null)
                 TakeName(Path.Join(folders.TargetPath, targetName), source);
-            HandOver(new HandedFile(folders, parent, entry.Name, targetName, size) { Claim = claim, Selected = selected });
+            HandOver(new HandedFile(folders, parent, entry.Name, targetName, size)
+            {
+                Claim = claim,
+                Selected = selected,
+                IsNameTaken = existing is not null
+            });
             return true;
         }
+
+        /// <summary>Leaves out a folder in which the comparison found nothing to copy.</summary>
+        private bool LeavesIdle(Folders folders, FolderEntry entry)
+        {
+            if (!entry.IsDirectory || folders.Sync is not { } sync || !folders.HasTarget ||
+                !sync.IsIdle(entry.Name, ignoreCase: !NamesFor(folders).IsCaseSensitive))
+                return false;
+            sync.NoteSeen(entry.Name);
+            return true;
+        }
+
+        /// <summary>Finds an entry in the listing of the destination folder, which is read once.</summary>
+        /// <returns>Null when the folder has no such entry, or is not listed.</returns>
+        private TransferEntry? FindListed(Folders folders, DestinationNames names, string name)
+        {
+            if (!folders.ListsTarget)
+                return null;
+            if (folders.TargetRows is not { } rows)
+            {
+                if (EntryHandle.OpenParent(folders.Target.Parent.Path, EntryAccess.List) is not EntryOpen.Opened opened)
+                {
+                    folders.ListsTarget = false;
+                    return null;
+                }
+                rows = new(names.IsCaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+                using var folder = opened.Entry;
+                using var scan = new DirectoryScan(folder);
+                try
+                {
+                    while (scan.MoveNext())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        dispatch.Stall?.Progressed();
+                        rows[scan.Current.Name] = TransferEntry.From(scan.Current, scan.Tag) with { Tag = scan.Tag };
+                    }
+                }
+                catch (Exception failure) when (failure is Win32Exception or InvalidDataException)
+                {
+                    folders.ListsTarget = false;
+                    return null;
+                }
+                folders.TargetRows = rows;
+            }
+            return rows.TryGetValue(name, out var row) ? row : null;
+        }
+
+        /// <summary>Records a file whose existing file stays by the rule, without opening either.</summary>
+        private bool TryKeep(Folders folders, FolderEntry entry, TransferEntry listed, FolderTransfer? parent, SelectedRoot? selected,
+            string targetName)
+        {
+            var names = folders.Names!;
+            var file = TransferEntry.From(entry, new EntryTag(entry.Attributes, 0));
+            if (names.ReservesNames && names.IsReserved(targetName) || !names.StaysAsListed(file, listed))
+                return false;
+            var source = Path.Join(folders.Source.Path, entry.Name);
+            var placement = names.Reserve(file, targetName, read: _ => listed);
+            folders.Sync?.NoteSeen(entry.Name);
+            folders.SourceNames?.Add(entry.Name);
+            if (selected is not null && dispatch.ReportSelectedRoots)
+                NoteName(folders, source, targetName, placement);
+            _metExisting = true;
+            outputs?.NoteUnchanged();
+            Record(KeptBy(placement, folders, source, file), parent, entry.Size);
+            return true;
+        }
+
+        private static TransferItem.Kept KeptBy(Placement placement, Folders folders, string source, TransferEntry entry) => placement switch
+        {
+            Placement.Current current => new(source, AlreadyCurrent: true) { IsOwn = current.IsOwn },
+            Placement.Skip skip => new(source, AlreadyCurrent: false)
+            {
+                Existing = skip.Kept is { } kept ? new(Path.Join(folders.Target.Parent.Path, kept.Name), new(entry.Size, entry.Modified),
+                    new(kept.Size, kept.Modified), skip.IsSameDate) : null
+            },
+            _ => throw new InvalidOperationException("The placement keeps no file.")
+        };
 
         private void HandOver(HandedFile file)
         {
@@ -2879,6 +2974,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 if (file.Capture is null && !Open(file))
                     return;
+                if (file.IsNameTaken)
+                {
+                    file.Result = new TransferItem.Edit(file.SourcePath, new EntryEditOutcome.NameInUse(file.Target.Path));
+                    file.WasTried = true;
+                    ReadExisting(file);
+                    return;
+                }
                 file.Progress = dispatch.Stall?.BeginCopy(file.Name);
                 try
                 {
@@ -3309,6 +3411,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     SourceVolume = folders.SourceVolume,
                     Hints = Hints?.Start(sourcePath),
+                    ListsTarget = placement is Placement.Merge,
                     Sync = folders.Sync?.Enter(sourceName, created: placement is Placement.Create, folders.IgnoresCase)
                 }
                 : new Folders(nestedSource, Path.Join(folders.TargetPath, name), capture.Identity, folders.TargetVolume,
@@ -3675,6 +3778,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal string Name { get; } = name;
         internal string TargetName { get; } = targetName;
         internal long Size { get; } = size;
+        /// <summary>The destination folder's listing has the name, so the crew only reads both files for the walk.</summary>
+        internal bool IsNameTaken { get; init; }
         internal NameClaim? Claim { get; init; }
         internal SelectedRoot? Selected { get; init; }
         /// <summary>The file at the destination that gives way; null for a new name.</summary>

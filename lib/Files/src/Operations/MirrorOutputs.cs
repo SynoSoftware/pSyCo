@@ -5,6 +5,7 @@ internal sealed class MirrorOutputs : IDisposable
 {
     private MirrorEntries? _entries;
     private long _recorded;
+    private long _unchanged;
 
     internal TransferRoot Source { get; private set; }
     internal TransferRoot Destination { get; private set; }
@@ -45,13 +46,16 @@ internal sealed class MirrorOutputs : IDisposable
         }
     }
 
+    /// <summary>Counts a file that the listings of both folders show as current, so nothing is left to verify.</summary>
+    internal void NoteUnchanged() => _unchanged++;
+
     internal void Refuse(EntryEditOutcome failure) => Failure ??= failure;
 
     internal void Finish(TransferReport report)
     {
         if (!report.CompletedAll || Failure is not null)
             return;
-        if (_recorded != report.Counts.Completed + report.Counts.AlreadyCurrent)
+        if (_recorded + _unchanged != report.Counts.Completed + report.Counts.AlreadyCurrent)
         {
             Refuse(new EntryEditOutcome.UnresolvedPath(Destination.Path));
             return;

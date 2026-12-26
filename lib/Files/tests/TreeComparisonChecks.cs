@@ -177,6 +177,10 @@ internal static class TreeComparisonChecks
             Write(new(to), "dated.bin", [4, 5], Time.AddHours(1));
             WriteBoth(from, to, "seen.bin", [6], [6], Time);
             WriteBoth(from, to, "late.bin", [7], [7], Time);
+            // A folder without a difference is not read again.
+            Directory.CreateDirectory(Path.Join(from, "same"));
+            Directory.CreateDirectory(Path.Join(to, "same"));
+            WriteBoth(Path.Join(from, "same"), Path.Join(to, "same"), "inner.bin", [1], [1], Time);
             var operations = new FileOperations();
             var match = new FileMatch(ByContent: true, IgnoreDate: true);
             var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);

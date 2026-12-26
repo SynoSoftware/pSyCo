@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.ComponentModel;
 using static Syno.Files.EntryEdits;
 
@@ -7,172 +8,213 @@ internal abstract record MirrorCleanupStep
 {
     private MirrorCleanupStep() { }
 
-    internal sealed record Entry(EntryEditOutcome Outcome) : MirrorCleanupStep;
+    /// <param name="Outcomes">One for each entry that the step tried.</param>
+    internal sealed record Entries(ImmutableArray<EntryEditOutcome> Outcomes) : MirrorCleanupStep;
     internal sealed record RootUnavailable(EntryEditOutcome Outcome) : MirrorCleanupStep;
     internal sealed record Complete : MirrorCleanupStep;
 }
 
 /// <summary>Consumes one approved review after the operation verifies its required output.</summary>
+/// <remarks>An extra is deleted when it still has the kind, size and date of the review and the source has no entry of its
+/// name. Its identity is not asked, because the comparison calls files the same by size and date too.</remarks>
 internal sealed class MirrorCleanup(MirrorReviewOutcome.Available review, MirrorOutputs outputs,
     OperationRecovery.Lease? recovery = null) : IDisposable
 {
     private const int FileNotFound = 2;
+    private const int MostAtOnce = 256;
     private readonly MirrorOutputCheck _check = new(review, outputs);
     private readonly IEnumerator<MirrorEntry> _candidates = review.ReadCandidates().GetEnumerator();
-    private readonly List<EntryHandle> _opened = new();
-    private readonly List<(EntryHandle Parent, string Name)> _path = new();
+    private readonly List<MirrorEntry> _files = [];
     private readonly EntryDelete _delete = new();
+    private bool _hasCandidate;
     private bool _ended;
+    // The folder whose extras are being deleted, open on both sides.
+    private string? _folder;
+    private EntryHandle? _source;
+    private EntryHandle? _destination;
+    private EntryEditOutcome? _refusal;
+    private bool _ignoreCase;
+    private int _threads;
 
     internal bool VerifyNext(CancellationToken token) => _check.MoveNext(token);
     internal EntryEditOutcome? VerificationFailure => _check.Failure;
 
+    /// <summary>Deletes the next extra files of one folder, or its next extra folder.</summary>
     internal MirrorCleanupStep RemoveNext(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!_check.Complete)
             throw new InvalidOperationException("Mirror cleanup requires a completed output check.");
-        if (_ended || !_candidates.MoveNext())
+        if (_ended || !_hasCandidate && !_candidates.MoveNext())
         {
             _ended = true;
             return new MirrorCleanupStep.Complete();
         }
 
+        var folder = FolderOf(_candidates.Current);
+        _files.Clear();
+        do
+        {
+            _files.Add(_candidates.Current);
+            _hasCandidate = _candidates.MoveNext();
+        }
+        // The review names what a folder holds before the folder.
+        while (_hasCandidate && _files.Count < MostAtOnce && !_files[^1].Tag.IsDirectory && !_candidates.Current.Tag.IsDirectory &&
+            FolderOf(_candidates.Current) == folder);
+
+        if (folder != _folder && Enter(folder, token) is { } unavailable)
+        {
+            _ended = true;
+            return new MirrorCleanupStep.RootUnavailable(unavailable);
+        }
+        if (_refusal is { } refusal)
+            return new MirrorCleanupStep.Entries([.. _files.Select(_ => refusal)]);
+        if (recovery?.BeforeChange(token) is { } recoveryFailure)
+            return new MirrorCleanupStep.Entries([recoveryFailure]);
+
+        var outcomes = new EntryEditOutcome?[_files.Count];
+        if (outcomes.Length == 1 || _threads == 1)
+        {
+            for (var index = 0; index < outcomes.Length && !token.IsCancellationRequested; index++)
+                outcomes[index] = Remove(_files[index], token);
+        }
+        else
+        {
+            Parallel.For(0, outcomes.Length, new ParallelOptions { MaxDegreeOfParallelism = _threads }, index =>
+            {
+                if (!token.IsCancellationRequested)
+                    outcomes[index] = Remove(_files[index], token);
+            });
+        }
+        return new MirrorCleanupStep.Entries([.. outcomes.OfType<EntryEditOutcome>()]);
+    }
+
+    private static string FolderOf(MirrorEntry entry) => Path.GetDirectoryName(entry.RelativePath)!;
+
+    /// <summary>Opens a folder of the review on both sides, from the roots, so a root that was replaced is noticed.</summary>
+    /// <returns>Why a root is not there any more. A folder that cannot be entered refuses each extra in it.</returns>
+    private EntryEditOutcome? Enter(string folder, CancellationToken token)
+    {
+        Leave();
         var source = review.Source.Reopen();
         if (source is EditParentOpen.Failed missingSource)
-            return End(missingSource.Outcome);
-        using var from = ((EditParentOpen.Opened)source).Parent.Handle;
-        token.ThrowIfCancellationRequested();
+            return missingSource.Outcome;
+        _source = ((EditParentOpen.Opened)source).Parent.Handle;
         var destination = review.Destination.Reopen();
         if (destination is EditParentOpen.Failed unavailable)
-            return End(unavailable.Outcome);
-        using var to = ((EditParentOpen.Opened)destination).Parent.Handle;
-
+            return unavailable.Outcome;
+        _destination = ((EditParentOpen.Opened)destination).Parent.Handle;
+        if (_threads == 0)
+            _threads = ThreadsFor(OperationVolume.Read(_destination)?.Storage ?? StorageClass.Unknown);
+        _folder = folder;
         try
         {
-            return new MirrorCleanupStep.Entry(Remove(from, to, _candidates.Current, token));
+            _ignoreCase = !_destination.IsCaseSensitiveDirectory();
+            if (folder.Length == 0)
+                return null;
+            foreach (var name in folder.Split(Path.DirectorySeparatorChar))
+            {
+                token.ThrowIfCancellationRequested();
+                _refusal = Descend(ref _source, name, _ignoreCase, isSource: true) ?? Descend(ref _destination, name, ignoreCase: false, isSource: false);
+                if (_refusal is not null)
+                    return null;
+                _ignoreCase = !_destination!.IsCaseSensitiveDirectory();
+            }
         }
-        finally
+        catch (Win32Exception error)
         {
-            for (var index = _opened.Count - 1; index >= 0; index--)
-                _opened[index].Dispose();
-            _opened.Clear();
-            _path.Clear();
+            _refusal = new EntryEditOutcome.Refused(Path.Join(review.Destination.Path, folder), error.NativeErrorCode);
+        }
+        return null;
+
+        EntryEditOutcome? Descend(ref EntryHandle? parent, string name, bool ignoreCase, bool isSource)
+        {
+            if (parent is null)
+                return null;
+            var path = Path.Join(isSource ? review.Source.Path : review.Destination.Path, folder);
+            var opened = parent.OpenChild(name, EntryAccess.Traverse, new(Share: FileShare.ReadWrite, IgnoreCase: ignoreCase));
+            parent.Dispose();
+            parent = (opened as EntryOpen.Opened)?.Entry;
+            if (opened is EntryOpen.Failed failure)
+            {
+                // The source does not have the folder, so it has nothing in it either.
+                return isSource && failure.WindowsError == FileNotFound ? null
+                    : isSource ? new EntryEditOutcome.Refused(path, failure.WindowsError) : DestinationFailure(path, failure.WindowsError);
+            }
+            var error = parent!.ReadTag(out var tag);
+            if (error != 0)
+                return new EntryEditOutcome.Refused(path, error);
+            if (tag.IsDirectory && (tag.Attributes & FileAttributes.ReparsePoint) == 0)
+                return null;
+            return isSource ? new EntryEditOutcome.SourceChanged(path) : new EntryEditOutcome.DestinationChanged(path);
         }
     }
 
-    private MirrorCleanupStep.RootUnavailable End(EntryEditOutcome outcome)
+    // A drive that seeks deletes fastest one by one, and a share answers many requests at once.
+    private static int ThreadsFor(StorageClass storage) => storage switch
     {
-        _ended = true;
-        return new MirrorCleanupStep.RootUnavailable(outcome);
-    }
+        StorageClass.Ssd => Environment.ProcessorCount,
+        StorageClass.Usb => 2,
+        StorageClass.Share => 16,
+        _ => 1
+    };
 
-    private EntryEditOutcome Remove(EntryHandle source, EntryHandle destination, MirrorEntry candidate,
-        CancellationToken token)
+    // Runs on several threads.
+    private EntryEditOutcome Remove(MirrorEntry candidate, CancellationToken token)
     {
         var path = Path.Join(review.Destination.Path, candidate.RelativePath);
-        var remaining = candidate.RelativePath.AsSpan();
-        var separator = remaining.IndexOf(Path.DirectorySeparatorChar);
-        while (separator >= 0)
-        {
-            token.ThrowIfCancellationRequested();
-            var component = remaining[..separator].ToString();
-            _path.Add((destination, component));
-            var opened = destination.OpenChild(component, EntryAccess.Traverse, new(Share: FileShare.ReadWrite));
-            if (opened is EntryOpen.Failed unavailable)
-                return DestinationFailure(path, unavailable.WindowsError);
-            destination = Hold(((EntryOpen.Opened)opened).Entry);
-            var error = destination.ReadTag(out var tag);
-            if (error != 0)
-                return DestinationFailure(path, error);
-            if (!CanTraverse(tag))
-                return new EntryEditOutcome.DestinationChanged(path);
-            remaining = remaining[(separator + 1)..];
-            separator = remaining.IndexOf(Path.DirectorySeparatorChar);
-        }
-
-        token.ThrowIfCancellationRequested();
-        var name = _path.Count == 0 ? candidate.RelativePath : remaining.ToString();
-        _path.Add((destination, name));
-        var target = destination.OpenChild(name, EntryAccess.Delete, new(Share: FileShare.Read));
+        var name = Path.GetFileName(candidate.RelativePath);
+        var target = _destination!.OpenChild(name, EntryAccess.Delete, new(Share: FileShare.Read));
         if (target is EntryOpen.Failed missing)
             return DestinationFailure(path, missing.WindowsError);
         using var entry = ((EntryOpen.Opened)target).Entry;
-        var result = entry.ReadIdentity(out var identity);
-        if (result != 0)
-            return DestinationFailure(path, result);
-        if (identity != candidate.Identity)
+        var error = entry.ReadTag(out var tag);
+        if (error != 0)
+            return DestinationFailure(path, error);
+        if (tag != candidate.Tag)
             return new EntryEditOutcome.DestinationChanged(path);
-        result = entry.ReadTransferEntry(name, out var metadata, out var attributes);
-        if (result != 0)
-            return DestinationFailure(path, result);
-        if (attributes != candidate.Tag || metadata.Size != candidate.Size || metadata.Modified != candidate.Modified)
-            return new EntryEditOutcome.DestinationChanged(path);
-        if (!attributes.IsNameSurrogate && (attributes.Attributes & FileAttributes.ReparsePoint) != 0)
+        if (!tag.IsDirectory)
+        {
+            error = entry.ReadVersion(out var version);
+            if (error != 0)
+                return DestinationFailure(path, error);
+            if (version.Modified != candidate.Modified || !tag.IsNameSurrogate && version.Size != candidate.Size)
+                return new EntryEditOutcome.DestinationChanged(path);
+        }
+        if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0)
             return new EntryEditOutcome.UnsupportedEntry(path);
-        if (CheckSource(source, candidate.RelativePath, token) is { } refusal)
-            return refusal;
-
-        if (recovery?.BeforeChange(token) is { } recoveryFailure)
-            return recoveryFailure;
+        if (_source?.OpenChild(name, EntryAccess.Inspect, new(Share: FileShare.ReadWrite, IgnoreCase: _ignoreCase)) is { } again)
+        {
+            var source = Path.Join(review.Source.Path, candidate.RelativePath);
+            if (again is EntryOpen.Opened existing)
+            {
+                existing.Entry.Dispose();
+                return new EntryEditOutcome.SourceChanged(source);
+            }
+            if (((EntryOpen.Failed)again).WindowsError is var failure and not FileNotFound)
+                return new EntryEditOutcome.Refused(source, failure);
+        }
         return _delete.TryRemoveChecked(entry, token) switch
         {
             DeleteOutcome.Accepted => new EntryEditOutcome.Applied(path),
-            DeleteOutcome.Failed failure => DestinationFailure(path, failure.WindowsError),
+            DeleteOutcome.Failed failed => DestinationFailure(path, failed.WindowsError),
             _ => new EntryEditOutcome.DestinationChanged(path)
         };
     }
 
-    private EntryEditOutcome? CheckSource(EntryHandle source, string relativePath, CancellationToken token)
-    {
-        var path = Path.Join(review.Source.Path, relativePath);
-        for (var index = 0; index < _path.Count; index++)
-        {
-            token.ThrowIfCancellationRequested();
-            var (parent, name) = _path[index];
-            bool ignoreCase;
-            try
-            {
-                ignoreCase = !parent.IsCaseSensitiveDirectory();
-            }
-            catch (Win32Exception error)
-            {
-                return new EntryEditOutcome.Refused(Path.Join(review.Destination.Path, relativePath), error.NativeErrorCode);
-            }
-            var leaf = index == _path.Count - 1;
-            var opened = source.OpenChild(name, leaf ? EntryAccess.Inspect : EntryAccess.Traverse,
-                new(Share: FileShare.ReadWrite, IgnoreCase: ignoreCase));
-            if (opened is EntryOpen.Failed unavailable)
-                return unavailable.WindowsError == FileNotFound ? null : new EntryEditOutcome.Refused(path, unavailable.WindowsError);
-            var existing = ((EntryOpen.Opened)opened).Entry;
-            if (leaf)
-            {
-                existing.Dispose();
-                return new EntryEditOutcome.SourceChanged(path);
-            }
-            source = Hold(existing);
-            var errorCode = source.ReadTag(out var tag);
-            if (errorCode != 0)
-                return new EntryEditOutcome.Refused(path, errorCode);
-            if (!CanTraverse(tag))
-                return new EntryEditOutcome.SourceChanged(path);
-        }
-        return new EntryEditOutcome.SourceChanged(path);
-    }
-
-    private EntryHandle Hold(EntryHandle entry)
-    {
-        _opened.Add(entry);
-        return entry;
-    }
-
-    private static bool CanTraverse(EntryTag tag) => tag.IsDirectory && (tag.Attributes & FileAttributes.ReparsePoint) == 0;
-
     private static EntryEditOutcome DestinationFailure(string path, int error) =>
         error == FileNotFound ? new EntryEditOutcome.DestinationChanged(path) : new EntryEditOutcome.Refused(path, error);
 
+    private void Leave()
+    {
+        _source?.Dispose();
+        _destination?.Dispose();
+        (_folder, _source, _destination, _refusal) = (null, null, null, null);
+    }
+
     public void Dispose()
     {
+        Leave();
         _candidates.Dispose();
         _check.Dispose();
     }

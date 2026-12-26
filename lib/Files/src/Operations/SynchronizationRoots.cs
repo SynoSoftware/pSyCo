@@ -28,6 +28,9 @@ internal sealed class SynchronizationRoots : IDisposable
     /// <summary>One root keeps local time and the other does not.</summary>
     internal bool AreHourApart { get; private init; }
 
+    /// <summary>Both roots are on one disk that seeks, so two listings at once would only move its head.</summary>
+    internal bool ShareSeekingDisk { get; private init; }
+
     /// <summary>Opens both roots, refusing the same folder, a folder inside the other, and a root whose volume is unknown.</summary>
     /// <returns>Null when <paramref name="roots"/> holds both roots.</returns>
     internal static EntryEditOutcome? Open(string source, string destination, out SynchronizationRoots? roots)
@@ -54,7 +57,9 @@ internal sealed class SynchronizationRoots : IDisposable
         }
         roots = new SynchronizationRoots(from, fromId, to, toId, volumes.From!.Devices.Concat(volumes.To!.Devices))
         {
-            AreHourApart = volumes.From.KeepsLocalTime != volumes.To.KeepsLocalTime
+            AreHourApart = volumes.From.KeepsLocalTime != volumes.To.KeepsLocalTime,
+            ShareSeekingDisk = volumes.From.Storage is StorageClass.HardDisk or StorageClass.Unknown &&
+                volumes.From.Devices.Intersect(volumes.To.Devices).Any()
         };
         return null;
     }

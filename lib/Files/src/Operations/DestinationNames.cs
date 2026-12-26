@@ -150,6 +150,12 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         }
     }
 
+    internal bool IsReserved(string name)
+    {
+        lock (_gate)
+            return _names.ContainsKey(name);
+    }
+
     internal void ReleaseClaim(NameClaim claim)
     {
         lock (_gate)
@@ -231,6 +237,27 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
             earlier: earlier);
     }
 
+    /// <summary>Whether the existing file stays, by what the listings of the two folders say, so neither file is opened.</summary>
+    internal bool StaysAsListed(TransferEntry source, TransferEntry existing)
+    {
+        if (Sync is { } sync)
+            return sync.StaysAsListed(source, existing, ignoreCase: !IsCaseSensitive);
+        return policy switch
+        {
+            ExistingFiles.Skip => true,
+            ExistingFiles.UpdateChanged => Match.MetadataMatches(source, existing),
+            ExistingFiles.UpdateNewer => Match.MetadataMatches(source, existing) ||
+                !UnfinishedFile.IsUnfinished(source, existing) && KeepsNewer(source, existing, out _),
+            _ => false
+        };
+    }
+
+    private bool KeepsNewer(TransferEntry source, TransferEntry existing, out bool isSameDate)
+    {
+        isSameDate = Match.IsSameTime(source.Modified, existing.Modified);
+        return isSameDate || source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified;
+    }
+
     private bool IsOwn(TransferEntry existing) => existing.Arrived >= OwnSince;
 
     private TransferEntry? ReadUnreserved(string name, Func<string, TransferEntry?>? read)
@@ -265,12 +292,8 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
         // A metadata match can complete a Copy. A Move still keeps its source.
         if (Match.MetadataMatches(source, existing))
             return Current;
-        if (policy == ExistingFiles.UpdateNewer)
-        {
-            var isSameDate = Match.IsSameTime(source.Modified, existing.Modified);
-            if (isSameDate || source.Modified is null || existing.Modified is null || source.Modified <= existing.Modified)
-                return new Placement.Skip(existing, isSameDate);
-        }
+        if (policy == ExistingFiles.UpdateNewer && KeepsNewer(source, existing, out var isSameDate))
+            return new Placement.Skip(existing, isSameDate);
         return new Placement.Replace(existing);
     }
 

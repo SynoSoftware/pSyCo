@@ -2637,10 +2637,9 @@ static async Task CheckMirrorReviewAsync()
 
         using var branch = ((EntryOpen.Opened)destination.OpenChild("former", EntryAccess.Traverse)).Entry;
         using var retained = ((EntryOpen.Opened)branch.OpenChild("child.bin", EntryAccess.Inspect)).Entry;
-        Check(retained.ReadIdentity(out var identity) == 0 &&
-              retained.ReadTransferEntry("child.bin", out var metadata, out var tag) == 0 &&
-              entries[child] == new MirrorEntry(paths[child], identity, tag, metadata.Size, metadata.Modified),
-            "Mirror review lost the reviewed file's identity or metadata.");
+        Check(retained.ReadTransferEntry("child.bin", out var metadata, out var tag) == 0 &&
+              entries[child] == new MirrorEntry(paths[child], Identity: null, tag, metadata.Size, metadata.Modified),
+            "Mirror review lost the reviewed file's kind, size or date.");
         File.WriteAllBytes(Path.Join(former.FullName, "child.bin"), [0]);
         Check(review.ReadCandidates().SequenceEqual(entries), "Reading the review replaced its captured entries with live data.");
 
@@ -2675,15 +2674,13 @@ static async Task CheckMirrorCleanupAsync()
         var filled = to.CreateSubdirectory("filled");
         var lateChild = Path.Join(filled.FullName, "late.bin");
         var modified = Path.Join(to.FullName, "modified.bin");
-        var replaced = Path.Join(to.FullName, "replaced.bin");
         var nowShared = Path.Join(to.FullName, "now-shared.bin");
         var newlyProtected = Path.Join(to.FullName, "newly-protected.bin");
         protectedFile = Path.Join(to.FullName, "protected.bin");
-        foreach (var file in new[] { modified, replaced, nowShared, newlyProtected, protectedFile })
+        foreach (var file in new[] { modified, nowShared, newlyProtected, protectedFile })
             File.WriteAllBytes(file, [1]);
         const FileAttributes protection = FileAttributes.ReadOnly | FileAttributes.Hidden;
         File.SetAttributes(protectedFile, protection);
-        var timestamp = File.GetLastWriteTimeUtc(replaced);
 
         var operations = new FileOperations();
         var required = from.CreateSubdirectory("required");
@@ -2700,7 +2697,7 @@ static async Task CheckMirrorCleanupAsync()
         var transfer = await operations.StartSync(from.FullName, to.FullName, outputs, deadline.Token)
             .Completion.WaitAsync(deadline.Token);
         Check(outputs.Complete && transfer.Counts is { Completed: 2, AlreadyCurrent: 1 } &&
-              outputs.Read().Count() == 3, "Sync did not retain all required outputs from its ordinary transfer walk.");
+              outputs.Read().Count() == 2, "Sync did not retain exactly the outputs that it wrote.");
 
         var outcome = await operations.ReviewMirrorAsync(from.FullName, to.FullName, deadline.Token).WaitAsync(deadline.Token);
         using var review = outcome as MirrorReviewOutcome.Available
@@ -2719,24 +2716,21 @@ static async Task CheckMirrorCleanupAsync()
         File.Move(heldOutput, requiredOutput);
 
         var heldSource = Path.Join(root.FullName, "held-source.bin");
-        File.Move(currentSource, heldSource);
-        File.Copy(heldSource, currentSource);
-        File.SetLastWriteTimeUtc(currentSource, File.GetLastWriteTimeUtc(heldSource));
+        File.Move(requiredSource, heldSource);
+        File.Copy(heldSource, requiredSource);
+        File.SetLastWriteTimeUtc(requiredSource, File.GetLastWriteTimeUtc(heldSource));
         using (var blocked = new MirrorCleanup(review, outputs))
         {
             Verify(blocked, deadline.Token);
-            Check(blocked.VerificationFailure == new EntryEditOutcome.SourceChanged(currentSource) &&
+            Check(blocked.VerificationFailure == new EntryEditOutcome.SourceChanged(requiredSource) &&
                   Directory.Exists(removable.FullName), "Mirror accepted a replacement source with the original metadata.");
             CheckCleanupRefused(blocked, deadline.Token);
         }
-        File.Delete(currentSource);
-        File.Move(heldSource, currentSource);
+        File.Delete(requiredSource);
+        File.Move(heldSource, requiredSource);
 
         File.WriteAllBytes(lateChild, [2]);
         File.WriteAllBytes(modified, [2, 3]);
-        File.Move(replaced, Path.Join(root.FullName, "original.bin"));
-        File.WriteAllBytes(replaced, [2]);
-        File.SetLastWriteTimeUtc(replaced, timestamp);
         File.WriteAllBytes(Path.Join(from.FullName, "now-shared.bin"), [1]);
         File.SetAttributes(newlyProtected, FileAttributes.System);
 
@@ -2745,13 +2739,12 @@ static async Task CheckMirrorCleanupAsync()
             Verify(cleanup, deadline.Token);
             Check(cleanup.VerificationFailure is null, "Mirror refused the unchanged required outputs.");
             var outcomes = new List<EntryEditOutcome>();
-            while (cleanup.RemoveNext(deadline.Token) is MirrorCleanupStep.Entry entry)
-                outcomes.Add(entry.Outcome);
-            Check(outcomes.Count == 8 && outcomes.Count(entry => entry is EntryEditOutcome.Applied) == 3 &&
+            while (cleanup.RemoveNext(deadline.Token) is MirrorCleanupStep.Entries entries)
+                outcomes.AddRange(entries.Outcomes);
+            Check(outcomes.Count == 7 && outcomes.Count(entry => entry is EntryEditOutcome.Applied) == 3 &&
                   !Directory.Exists(removable.FullName), "Mirror cleanup did not remove an unchanged branch children first.");
-            Check(outcomes.Contains(new EntryEditOutcome.DestinationChanged(modified)) && File.Exists(modified) &&
-                  outcomes.Contains(new EntryEditOutcome.DestinationChanged(replaced)) && File.Exists(replaced),
-                "Mirror cleanup removed a modified or replacement entry.");
+            Check(outcomes.Contains(new EntryEditOutcome.DestinationChanged(modified)) && File.Exists(modified),
+                "Mirror cleanup removed a modified entry.");
             Check(outcomes.Contains(new EntryEditOutcome.SourceChanged(Path.Join(from.FullName, "now-shared.bin"))) &&
                   File.Exists(nowShared), "Mirror cleanup removed an entry that now exists on the source.");
             Check(outcomes.Contains(new EntryEditOutcome.Applied(protectedFile)) && !File.Exists(protectedFile) &&

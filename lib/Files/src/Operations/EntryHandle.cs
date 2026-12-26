@@ -412,25 +412,26 @@ internal sealed partial class EntryHandle : IDisposable
         if (error != 0)
             return error;
 
-        long? size = null;
-        DateTimeOffset? modified = null;
-        if (!tag.IsDirectory)
-        {
-            error = Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO stat);
-            if (error != 0)
-                return error;
-            error = Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO times);
-            if (error != 0)
-                return error;
-
-            size = stat.EndOfFile >= 0 ? stat.EndOfFile : null;
-            modified = LastWriteTime(times.LastWriteTime);
-        }
-        entry = TransferEntry.From(new FolderEntry(name, tag.Attributes, size, modified), tag);
+        var version = default(FileVersion);
+        if (!tag.IsDirectory && (error = ReadVersion(out version)) != 0)
+            return error;
+        entry = TransferEntry.From(new FolderEntry(name, tag.Attributes, version.Size, version.Modified), tag);
         if (!tag.IsNameSurrogate)
             return 0;
         error = ReadLink(out var link);
         entry = entry with { Link = link };
+        return error;
+    }
+
+    internal int ReadVersion(out FileVersion version)
+    {
+        version = default;
+        var error = Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO stat);
+        if (error != 0)
+            return error;
+        error = Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO times);
+        if (error == 0)
+            version = new(stat.EndOfFile >= 0 ? stat.EndOfFile : null, LastWriteTime(times.LastWriteTime));
         return error;
     }
 

@@ -9,6 +9,10 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
     private IEnumerator<MirrorEntry>? _entries;
     private EntryHandle? _source;
     private EntryHandle? _destination;
+    // The folder of the output that was checked last, because the next one is mostly in it too.
+    private string? _folder;
+    private EntryHandle? _sourceFolder;
+    private EntryHandle? _destinationFolder;
 
     internal bool Complete { get; private set; }
     internal EntryEditOutcome? Failure { get; private set; }
@@ -24,14 +28,16 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
                 return false;
             if (!_entries!.MoveNext())
             {
+                Leave();
                 Failure = CheckBinding(review.Source) ?? CheckBinding(review.Destination);
                 Complete = Failure is null;
                 return false;
             }
             var entry = _entries.Current;
             LinkTarget? link = null;
-            Failure = Check(_source!, review.Source, entry, source: true, ignoresDate: false, ref link, token) ??
-                Check(_destination!, review.Destination, entry, source: false, outputs.IgnoresDate, ref link, token);
+            Failure = Enter(entry, token) ??
+                Check(_sourceFolder ?? _source!, review.Source, entry, source: true, ignoresDate: false, ref link) ??
+                Check(_destinationFolder ?? _destination!, review.Destination, entry, source: false, outputs.IgnoresDate, ref link);
             return Failure is null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException)
@@ -89,83 +95,121 @@ internal sealed class MirrorOutputCheck(MirrorReviewOutcome.Available review, Mi
     // The run made or accepted each output by its own rule, so an hour apart needs no look at the volumes here.
     private static readonly FileMatch Match = new() { AllowsHourApart = true };
 
-    /// <param name="link">Where a link leads: read from the source, and required of the destination.</param>
-    private static EntryEditOutcome? Check(EntryHandle root, TransferRoot binding, MirrorEntry expected, bool source,
-        bool ignoresDate, ref LinkTarget? link, CancellationToken token)
+    private EntryEditOutcome? Enter(MirrorEntry entry, CancellationToken token)
     {
-        // A link can have another date than its source: Sync keeps one that already leads to the same place.
-        ignoresDate |= !source && expected.Tag.IsNameSurrogate;
-        var remaining = expected.RelativePath.AsSpan();
+        var folder = Path.GetDirectoryName(entry.RelativePath)!;
+        if (folder == _folder)
+            return null;
+        Leave();
+        if (folder.Length != 0 && (OpenFolder(_source!, review.Source, folder, source: true, out _sourceFolder, token) ??
+            OpenFolder(_destination!, review.Destination, folder, source: false, out _destinationFolder, token)) is { } failure)
+            return failure;
+        _folder = folder;
+        return null;
+    }
+
+    private void Leave()
+    {
+        _sourceFolder?.Dispose();
+        _destinationFolder?.Dispose();
+        (_folder, _sourceFolder, _destinationFolder) = (null, null, null);
+    }
+
+    private static EntryEditOutcome? OpenFolder(EntryHandle root, TransferRoot binding, string folder, bool source, out EntryHandle? opened,
+        CancellationToken token)
+    {
+        opened = null;
         var current = root;
         try
         {
-            while (true)
+            foreach (var name in folder.Split(Path.DirectorySeparatorChar))
             {
                 token.ThrowIfCancellationRequested();
-                var separator = remaining.IndexOf(Path.DirectorySeparatorChar);
-                var leaf = separator < 0;
-                var name = leaf
-                    ? (remaining.Length == expected.RelativePath.Length ? expected.RelativePath : remaining.ToString())
-                    : remaining[..separator].ToString();
-                var access = leaf ? EntryAccess.Inspect : EntryAccess.Traverse;
-                var options = new EntryOpenOptions(Share: leaf && !expected.Tag.IsDirectory ? FileShare.Read : null);
-                var opened = current.OpenChild(name, access, options);
-                if (!source && opened is EntryOpen.Failed { WindowsError: FileNotFound } && !current.IsCaseSensitiveDirectory())
-                    opened = current.OpenChild(name, access, options with { IgnoreCase = true });
-                if (opened is EntryOpen.Failed unavailable)
-                    return unavailable.WindowsError == FileNotFound ? Changed() : Refused(unavailable.WindowsError);
+                var next = OpenChild(current, name, source, EntryAccess.Traverse, new());
+                if (next is EntryOpen.Failed unavailable)
+                    return Failed(binding, folder, source, unavailable.WindowsError);
                 if (current != root)
                     current.Dispose();
-                current = ((EntryOpen.Opened)opened).Entry;
-                if (leaf)
-                {
-                    var error = current.ReadTransferEntry(name, out var actual, out var tag);
-                    if (error != 0)
-                        return Refused(error);
-                    if (source)
-                        link = actual.Link;
-                    if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                        actual.Link != link || tag.IsDirectory != expected.Tag.IsDirectory ||
-                        actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified &&
-                        (source || !Match.IsSameTime(expected.Modified, actual.Modified)))
-                        return Changed();
-                    if (!source)
-                        return null;
-                    error = current.ReadIdentity(out var identity);
-                    if (error != 0)
-                        return Refused(error);
-                    return identity != expected.Identity || tag != expected.Tag ? Changed() : null;
-                }
-                var failure = current.ReadTag(out var directory);
-                if (failure != 0)
-                    return Refused(failure);
-                if (!directory.IsDirectory || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
-                    return Changed();
-                remaining = remaining[(separator + 1)..];
+                current = ((EntryOpen.Opened)next).Entry;
+                var error = current.ReadTag(out var tag);
+                if (error != 0)
+                    return Failed(binding, folder, source, error);
+                if (!tag.IsDirectory || (tag.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return Changed(binding, folder, source);
             }
+            opened = current;
+            return null;
         }
         catch (Win32Exception error)
         {
-            return Refused(error.NativeErrorCode);
+            return Failed(binding, folder, source, error.NativeErrorCode);
         }
         finally
         {
-            if (current != root)
+            if (opened is null && current != root)
                 current.Dispose();
         }
-
-        EntryEditOutcome Changed()
-        {
-            var path = Path.Join(binding.Path, expected.RelativePath);
-            return source ? new EntryEditOutcome.SourceChanged(path) : new EntryEditOutcome.DestinationChanged(path);
-        }
-
-        EntryEditOutcome Refused(int error) => new EntryEditOutcome.Refused(Path.Join(binding.Path, expected.RelativePath), error);
     }
+
+    // The destination can have the name in another case.
+    private static EntryOpen OpenChild(EntryHandle folder, string name, bool source, EntryAccess access, EntryOpenOptions options)
+    {
+        var opened = folder.OpenChild(name, access, options);
+        return !source && opened is EntryOpen.Failed { WindowsError: FileNotFound } && !folder.IsCaseSensitiveDirectory()
+            ? folder.OpenChild(name, access, options with { IgnoreCase = true }) : opened;
+    }
+
+    /// <param name="link">Where a link leads: read from the source, and required of the destination.</param>
+    private static EntryEditOutcome? Check(EntryHandle folder, TransferRoot binding, MirrorEntry expected, bool source,
+        bool ignoresDate, ref LinkTarget? link)
+    {
+        // A link can have another date than its source: Sync keeps one that already leads to the same place.
+        ignoresDate |= !source && expected.Tag.IsNameSurrogate;
+        var path = expected.RelativePath;
+        var name = Path.GetFileName(path);
+        try
+        {
+            var opened = OpenChild(folder, name, source, EntryAccess.Inspect, new(Share: expected.Tag.IsDirectory ? null : FileShare.Read));
+            if (opened is EntryOpen.Failed unavailable)
+                return Failed(binding, path, source, unavailable.WindowsError);
+            using var entry = ((EntryOpen.Opened)opened).Entry;
+            var error = entry.ReadTransferEntry(name, out var actual, out var tag);
+            if (error != 0)
+                return Failed(binding, path, source, error);
+            if (source)
+                link = actual.Link;
+            if (!tag.IsNameSurrogate && (tag.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                actual.Link != link || tag.IsDirectory != expected.Tag.IsDirectory ||
+                actual.Size != expected.Size || !ignoresDate && actual.Modified != expected.Modified &&
+                (source || !Match.IsSameTime(expected.Modified, actual.Modified)))
+                return Changed(binding, path, source);
+            if (!source)
+                return null;
+            error = entry.ReadIdentity(out var identity);
+            if (error != 0)
+                return Failed(binding, path, source, error);
+            return identity != expected.Identity || tag != expected.Tag ? Changed(binding, path, source) : null;
+        }
+        catch (Win32Exception error)
+        {
+            return Failed(binding, path, source, error.NativeErrorCode);
+        }
+    }
+
+    private static EntryEditOutcome Changed(TransferRoot binding, string relativePath, bool source)
+    {
+        var path = Path.Join(binding.Path, relativePath);
+        return source ? new EntryEditOutcome.SourceChanged(path) : new EntryEditOutcome.DestinationChanged(path);
+    }
+
+    private static EntryEditOutcome Failed(TransferRoot binding, string relativePath, bool source, int error) =>
+        error == FileNotFound ? Changed(binding, relativePath, source)
+            : new EntryEditOutcome.Refused(Path.Join(binding.Path, relativePath), error);
 
     public void Dispose()
     {
         _entries?.Dispose();
+        Leave();
         _destination?.Dispose();
         _source?.Dispose();
     }

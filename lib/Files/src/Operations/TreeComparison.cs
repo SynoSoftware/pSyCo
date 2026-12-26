@@ -111,6 +111,8 @@ internal sealed class TreeComparison : IDisposable
     private readonly ImmutableArray<TreeEntry>.Builder _page = ImmutableArray.CreateBuilder<TreeEntry>();
     // True for By content's count, which lists nothing and only sums the files the comparison reads into _counted.
     private readonly bool _counting;
+    // The source folder is listed on another thread while this one lists the destination folder.
+    private readonly bool _readsBoth;
     private ContentTotal _counted;
     // The comparison's total, which the count publishes from its own thread when it ends.
     private StrongBox<ContentTotal>? _total;
@@ -136,6 +138,7 @@ internal sealed class TreeComparison : IDisposable
         _listSame = listSame;
         _match = match with { AllowsHourApart = roots.AreHourApart };
         _counting = counting;
+        _readsBoth = !roots.ShareSeekingDisk;
         _frames.Push(new PairFrame(roots.Source.Handle, roots.Destination.Handle, string.Empty));
     }
 
@@ -317,6 +320,8 @@ internal sealed class TreeComparison : IDisposable
             case PairPhase.Start:
                 var ignoreCase = !pair.Destination.Directory.IsCaseSensitiveDirectory();
                 pair.Start(ignoreCase, ignoreCase && pair.Source.Directory.IsCaseSensitiveDirectory());
+                if (_readsBoth)
+                    pair.ListSource();
                 return true;
             case PairPhase.Destination:
                 if (!pair.Destination.MoveNext())
@@ -333,7 +338,7 @@ internal sealed class TreeComparison : IDisposable
                 }
                 return true;
             case PairPhase.Source:
-                if (!pair.Source.MoveNext())
+                if (!pair.MoveSource(out var row))
                 {
                     // The count needs only the names that both folders have.
                     if (_counting)
@@ -342,7 +347,7 @@ internal sealed class TreeComparison : IDisposable
                     pair.Phase = PairPhase.Remaining;
                     return true;
                 }
-                CompareSource(pair, pair.Source.Current, pair.Source.Tag);
+                CompareSource(pair, row.Entry, row.Tag);
                 return true;
             default:
                 if (!pair.Remaining.MoveNext())
@@ -798,6 +803,9 @@ internal sealed class TreeComparison : IDisposable
         internal Dictionary<string, Listed> Listed { get; private set; } = [];
         internal HashSet<string>? SourceNames { get; private set; }
         internal Dictionary<string, Listed>.ValueCollection.Enumerator Remaining;
+        private volatile bool _isDisposed;
+        private Task<List<Listed>>? _sourceRows;
+        private int _nextRow;
 
         internal override bool ReadsSource => Phase == PairPhase.Source;
 
@@ -810,8 +818,32 @@ internal sealed class TreeComparison : IDisposable
             Phase = PairPhase.Destination;
         }
 
+        internal void ListSource() => _sourceRows = Task.Run(() =>
+        {
+            var rows = new List<Listed>();
+            while (!_isDisposed && Source.MoveNext())
+                rows.Add(new(Source.Current, Source.Tag));
+            return rows;
+        });
+
+        internal bool MoveSource(out Listed row)
+        {
+            if (_sourceRows is { } listing)
+            {
+                var rows = listing.GetAwaiter().GetResult();
+                row = _nextRow < rows.Count ? rows[_nextRow] : default;
+                return _nextRow++ < rows.Count;
+            }
+            var hasRow = Source.MoveNext();
+            row = hasRow ? new(Source.Current, Source.Tag) : default;
+            return hasRow;
+        }
+
         public override void Dispose()
         {
+            _isDisposed = true;
+            // The listing uses the handle until it ends.
+            _sourceRows?.ContinueWith(static _ => { }, TaskContinuationOptions.ExecuteSynchronously).GetAwaiter().GetResult();
             Source.Dispose();
             Destination.Dispose();
             if (Path.Length == 0)

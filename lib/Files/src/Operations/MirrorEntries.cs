@@ -65,9 +65,13 @@ internal sealed class MirrorEntries : IDisposable
             throw new InvalidDataException("The reviewed path is too long.");
         _writer.Write(entry.RelativePath.Length);
         _writer.Write(MemoryMarshal.AsBytes(entry.RelativePath.AsSpan()));
-        _writer.Write(entry.Identity.Volume);
-        _writer.Write(entry.Identity.Low);
-        _writer.Write(entry.Identity.High);
+        _writer.Write(entry.Identity.HasValue);
+        if (entry.Identity is { } identity)
+        {
+            _writer.Write(identity.Volume);
+            _writer.Write(identity.Low);
+            _writer.Write(identity.High);
+        }
         _writer.Write((int)entry.Tag.Attributes);
         _writer.Write(entry.Tag.Tag);
         if (!entry.Tag.IsDirectory)
@@ -90,7 +94,8 @@ internal sealed class MirrorEntries : IDisposable
                 throw new InvalidDataException("Invalid path length in the Mirror review.");
             var path = string.Create(length, _stream, static (characters, stream) =>
                 stream.ReadExactly(MemoryMarshal.AsBytes(characters)));
-            var identity = new EntryIdentity(_reader.ReadUInt64(), _reader.ReadUInt64(), _reader.ReadUInt64());
+            var identity = _reader.ReadBoolean()
+                ? new EntryIdentity(_reader.ReadUInt64(), _reader.ReadUInt64(), _reader.ReadUInt64()) : (EntryIdentity?)null;
             var tag = new EntryTag((FileAttributes)_reader.ReadInt32(), _reader.ReadUInt32());
             yield return tag.IsDirectory ? new(path, identity, tag, null, null)
                 : new(path, identity, tag, _reader.ReadInt64(), new DateTimeOffset(_reader.ReadInt64(), TimeSpan.Zero));

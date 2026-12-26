@@ -108,14 +108,15 @@ internal sealed partial class TransferOperation
 
                     switch (cleanup.RemoveNext(token))
                     {
-                        case MirrorCleanupStep.Entry { Outcome: EntryEditOutcome.RecoveryFailed failure }:
+                        case MirrorCleanupStep.Entries { Outcomes: [EntryEditOutcome.RecoveryFailed failure] }:
                             return Finish(failure);
-                        case MirrorCleanupStep.Entry entry:
-                            if (entry.Outcome is EntryEditOutcome.Applied)
-                                progress = progress with { Removed = progress.Removed + 1 };
-                            else
-                                refusals.Add(entry.Outcome);
-                            progress = progress with { Processed = progress.Processed + 1 };
+                        case MirrorCleanupStep.Entries { Outcomes: var outcomes }:
+                            refusals.AddRange(outcomes.Where(static outcome => outcome is not EntryEditOutcome.Applied));
+                            progress = progress with
+                            {
+                                Removed = progress.Removed + outcomes.Count(static outcome => outcome is EntryEditOutcome.Applied),
+                                Processed = progress.Processed + outcomes.Length
+                            };
                             PublishCleanup();
                             break;
                         case MirrorCleanupStep.RootUnavailable blocked:

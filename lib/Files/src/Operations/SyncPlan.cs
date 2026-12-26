@@ -73,6 +73,12 @@ internal sealed class ListedFolder
     internal ListedNames<TreeEntry> Entries { get; } = new();
     internal ListedNames<ListedFolder> Folders { get; } = new();
 
+    /// <summary>The comparison found something in this folder that the run copies or reports.</summary>
+    internal bool HoldsWork => _holdsWork ??= Entries.Values.Any(static entry => entry.Difference is not (TreeDifference.Same or
+        TreeDifference.DestinationOnly)) || Folders.Values.Any(static folder => folder.HoldsWork);
+
+    private bool? _holdsWork;
+
     /// <summary>The run read this folder's name in its source parent.</summary>
     internal bool IsSeen { get; private set; }
 
@@ -188,6 +194,29 @@ internal sealed class SyncFolder
     /// instead of trying to create its own.</summary>
     internal bool ExpectsNoDestination(string name, bool ignoreCase) =>
         _state != ListState.Listed || Find(name, ignoreCase) is { Difference: TreeDifference.SourceOnly };
+
+    /// <summary>Whether the comparison found nothing to copy at the name, nor below it, so the run leaves it out.</summary>
+    internal bool IsIdle(string name, bool ignoreCase) =>
+        _state == ListState.Listed && !_listed!.Entries.IsAmbiguous(name, ignoreCase) && !_listed.Folders.IsAmbiguous(name, ignoreCase) &&
+        Find(name, ignoreCase) is null or { Difference: TreeDifference.Same or TreeDifference.DestinationOnly } &&
+        _listed.Folders.Find(name, ignoreCase)?.HoldsWork != true;
+
+    /// <summary>Whether <see cref="Decide"/> calls the existing file current without a look at its content, and counts nothing.</summary>
+    internal bool StaysAsListed(TransferEntry source, TransferEntry existing, bool ignoreCase)
+    {
+        var matches = _plan.Match.MetadataMatches(source, existing);
+        return _state switch
+        {
+            ListState.Listed => Find(source.Name, ignoreCase) switch
+            {
+                null => matches && !_listed!.Entries.IsAmbiguous(source.Name, ignoreCase),
+                { Difference: TreeDifference.Same } entry => IsListed(entry.Source, source) && IsListed(entry.Destination, existing),
+                _ => false
+            },
+            ListState.Unlisted => ByRule(matches, source, existing) == SyncVerdict.Current,
+            _ => false
+        };
+    }
 
     /// <summary>Counts a file the run creates where the comparison listed a destination file or nothing.</summary>
     internal void NoteNoDestination(string name, bool ignoreCase)

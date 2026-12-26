@@ -3,7 +3,8 @@ using static Syno.Files.EntryEdits;
 
 namespace Syno.Files;
 
-internal readonly record struct MirrorEntry(string RelativePath, EntryIdentity Identity, EntryTag Tag, long? Size,
+/// <param name="Identity">The file that a Mirror copied from; null for an extra entry, which its kind, size and date tell.</param>
+internal readonly record struct MirrorEntry(string RelativePath, EntryIdentity? Identity, EntryTag Tag, long? Size,
     DateTimeOffset? Modified);
 internal readonly record struct TransferRoot(string Path, EntryIdentity Identity)
 {
@@ -60,11 +61,10 @@ public abstract class MirrorReviewOutcome
     public sealed class Stopped : MirrorReviewOutcome { }
 }
 
-/// <summary>Reads destination-only entries from held roots, with children before their directory.</summary>
+/// <summary>Finds the destination-only entries by the listings of both trees, with children before their directory.</summary>
 internal sealed class MirrorReview : IDisposable
 {
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
-    private const int FileNotFound = 2;
     private readonly Stack<Frame> _folders = new();
     private readonly string _source;
     private readonly string _destination;
@@ -112,7 +112,7 @@ internal sealed class MirrorReview : IDisposable
                 return new MirrorReviewOutcome.Stopped();
             EditParentOpen left;
             using (stall.Begin(new(source.Path, destination.Path)))
-                left = source.Reopen();
+                left = source.Reopen(DirectoryAccess);
             if (left is EditParentOpen.Failed unavailable)
                 return new MirrorReviewOutcome.Unavailable(unavailable.Outcome);
             var from = ((EditParentOpen.Opened)left).Parent;
@@ -270,56 +270,99 @@ internal sealed class MirrorReview : IDisposable
             return false;
         token.ThrowIfCancellationRequested();
         _entry = new(folder.RelativePath, Name: string.Empty);
-        if (!folder.Listing.MoveNext())
+        switch (folder.Phase)
         {
-            _folders.Pop();
-            Publish(folder.Extra);
-            folder.Dispose();
-            return true;
-        }
-
-        var name = folder.Listing.Current.Name;
-        var path = _entry = new PathComponent(folder.RelativePath, name);
-        var listed = folder.Listing.Tag;
-        CheckReadable(path, listed);
-        _readsSource = true;
-        using var source = FindSource(folder, name);
-        var sourceTag = source is null ? (EntryTag?)null : ReadTag(source, path);
-        if (sourceTag is { } readable)
-            CheckReadable(path, readable);
-        _readsSource = false;
-        if (sourceTag is { } existing)
-        {
-            if (listed.IsDirectory != existing.IsDirectory || listed.IsNameSurrogate != existing.IsNameSurrogate)
-                throw new InvalidDataException($"The source and destination have different kinds at {path.Relative}.");
-            if (!listed.IsDirectory || listed.IsNameSurrogate)
+            // The destination is listed first, so a file that the copy writes meanwhile is no extra.
+            case Phase.Destination:
+                if (folder.Listing.MoveNext())
+                {
+                    var row = folder.Listing.Current;
+                    CheckReadable(_entry = new(folder.RelativePath, row.Name), folder.Listing.Tag);
+                    folder.Add(row, folder.Listing.Tag);
+                }
+                else
+                    folder.Phase = Phase.Source;
+                return true;
+            case Phase.Source:
+                _readsSource = true;
+                if (folder.Source?.MoveNext() == true)
+                    Match(folder, folder.Source);
+                else
+                    folder.List();
+                _readsSource = false;
+                return true;
+            default:
+                if (folder.Extras.MoveNext())
+                {
+                    AddExtra(folder, folder.Extras.Current);
+                    return true;
+                }
+                _folders.Pop();
+                Publish(folder.Extra);
+                folder.Dispose();
                 return true;
         }
+    }
 
+    private void Match(Frame folder, DirectoryScan listing)
+    {
+        var (name, tag) = (listing.Current.Name, listing.Tag);
+        CheckReadable(_entry = new(folder.RelativePath, name), tag);
         // The Mirror writes a large file beside the one that it replaces while this review runs, and renames it at any moment.
-        if (source is null && !listed.IsDirectory && UnfinishedFile.WholeName(name) is { } whole)
+        if (folder.Parts?.Remove(name, out var part) == true)
+            folder.Listed.Remove(part);
+        if (!folder.Listed.Remove(name, out var existing))
+            return;
+        if (existing.Tag.IsDirectory != tag.IsDirectory || existing.Tag.IsNameSurrogate != tag.IsNameSurrogate)
         {
-            _readsSource = true;
-            using var replacing = FindSource(folder, whole);
             _readsSource = false;
-            if (replacing is not null)
-                return true;
+            _entry = new(folder.RelativePath, existing.Entry.Name);
+            throw new InvalidDataException($"The source and destination have different kinds at {_entry.Relative}.");
         }
-
-        using var destination = Open(folder.Listing.Directory.OpenChild(name, EntryAccess.Inspect), path);
-        var tag = ReadTag(destination, path);
-        if (tag != listed)
-            throw new InvalidDataException($"The destination changed during review at {path.Relative}.");
-        MirrorEntry? extra = null;
-        if (source is null)
-            extra = Capture(destination, path, tag);
         // A link is one entry: what it leads to is outside both trees.
-        if (tag.IsDirectory && !tag.IsNameSurrogate)
-            Descend(folder, path, new(destination, tag, extra),
-                source is not null && sourceTag is { } matched ? new OpenEntry(source, matched) : null);
-        else
-            Publish(extra);
-        return true;
+        if (!tag.IsDirectory || tag.IsNameSurrogate)
+            return;
+        var from = OpenFolder(listing.Directory, _entry, tag);
+        try
+        {
+            _readsSource = false;
+            var path = _entry = new(folder.RelativePath, existing.Entry.Name);
+            _folders.Push(new Frame(from, OpenFolder(folder.Listing.Directory, path, existing.Tag), path.Relative));
+        }
+        catch
+        {
+            from.Dispose();
+            throw;
+        }
+    }
+
+    private void AddExtra(Frame folder, (FolderEntry Entry, EntryTag Tag) listed)
+    {
+        var (row, tag) = listed;
+        var path = _entry = new(folder.RelativePath, row.Name);
+        if (tag.IsDirectory)
+        {
+            var extra = new MirrorEntry(path.Relative, Identity: null, tag, Size: null, Modified: null);
+            if (tag.IsNameSurrogate)
+                Publish(extra);
+            else
+                _folders.Push(new Frame(source: null, OpenFolder(folder.Listing.Directory, path, tag), path.Relative, extra));
+            return;
+        }
+        if (row is not { Size: not null, Modified: not null })
+            throw new InvalidDataException($"The destination metadata is incomplete for {path.Relative}.");
+        Publish(new MirrorEntry(path.Relative, Identity: null, tag, row.Size, row.Modified));
+    }
+
+    private static EntryHandle OpenFolder(EntryHandle parent, PathComponent path, EntryTag listed)
+    {
+        using var entry = Open(parent.OpenChild(path.Name, EntryAccess.Inspect), path);
+        var error = entry.ReadTag(out var tag);
+        if (error != 0)
+            throw Failure(path.Relative, error);
+        if (tag != listed)
+            throw new InvalidDataException($"The folder changed during review at {path.Relative}.");
+        return Open(entry.OpenDirectoryView(parent, path.Name, tag, new(DirectoryAccess)), path);
     }
 
     private void Publish(MirrorEntry? candidate)
@@ -334,59 +377,6 @@ internal sealed class MirrorReview : IDisposable
         };
         Tally = extra.Tag.IsDirectory ? tally with { Folders = tally.Folders + 1 } :
             tally with { Files = tally.Files + 1, Bytes = checked(tally.Bytes + (ulong)extra.Size.GetValueOrDefault()) };
-    }
-
-    private static EntryHandle? FindSource(Frame folder, string name)
-    {
-        if (folder.Source is not { } parent)
-            return null;
-        var opened = parent.OpenChild(name, EntryAccess.Inspect, new(IgnoreCase: folder.IgnoreCase));
-        return opened is EntryOpen.Failed { WindowsError: FileNotFound } ? null : Open(opened, new(folder.RelativePath, name));
-    }
-
-    private static MirrorEntry Capture(EntryHandle destination, PathComponent path, EntryTag observed)
-    {
-        var error = destination.ReadTransferEntry(path.Name, out var entry, out var tag);
-        if (error != 0)
-            throw Failure(path.Relative, error);
-        if (tag != observed)
-            throw new InvalidDataException($"The destination changed during review at {path.Relative}.");
-        if (!tag.IsDirectory && entry is not { Size: not null, Modified: not null })
-            throw new InvalidDataException($"The destination metadata is incomplete for {path.Relative}.");
-        error = destination.ReadIdentity(out var identity);
-        if (error != 0)
-            throw Failure(path.Relative, error);
-        return new MirrorEntry(path.Relative, identity, tag, entry.Size, entry.Modified);
-    }
-
-    private void Descend(Frame parent, PathComponent path, OpenEntry destination, OpenEntry? source)
-    {
-        var targetView = Open(destination.Handle.OpenDirectoryView(parent.Listing.Directory, path.Name, destination.Tag,
-            new(DirectoryAccess)), path);
-        EntryHandle? sourceView = null;
-        try
-        {
-            if (source is { } matched && parent.Source is { } from)
-            {
-                _readsSource = true;
-                sourceView = Open(matched.Handle.OpenDirectoryView(from, path.Name, matched.Tag,
-                    new(DirectoryAccess, parent.IgnoreCase)), path);
-                _readsSource = false;
-            }
-            _folders.Push(new Frame(sourceView, targetView, path.Relative, destination.Extra));
-        }
-        catch
-        {
-            sourceView?.Dispose();
-            targetView.Dispose();
-            throw;
-        }
-    }
-
-    private static EntryTag ReadTag(EntryHandle entry, PathComponent path)
-    {
-        var error = entry.ReadTag(out var tag);
-        return error == 0 ? tag : throw Failure(path.Relative, error);
     }
 
     private static void CheckReadable(PathComponent path, EntryTag tag)
@@ -412,35 +402,57 @@ internal sealed class MirrorReview : IDisposable
         internal string Relative => Path.Join(Parent, Name);
     }
 
-    private readonly record struct OpenEntry(EntryHandle Handle, EntryTag Tag, MirrorEntry? Extra = null);
     private readonly record struct ReviewedRoot(EditParent Parent, EntryIdentity Identity)
     {
         internal TransferRoot Binding => new(Parent.Path, Identity);
     }
 
+    private enum Phase { Destination, Source, Extras }
+
     private sealed class Frame : IDisposable
     {
         internal Frame(EntryHandle? source, EntryHandle destination, string relativePath, MirrorEntry? extra = null)
         {
-            Source = source;
+            Source = source is null ? null : new DirectoryScan(source);
             RelativePath = relativePath;
             Extra = extra;
-            IgnoreCase = source is not null && !destination.IsCaseSensitiveDirectory();
             Listing = new DirectoryScan(destination);
+            Listed = new(source is not null && !destination.IsCaseSensitiveDirectory() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         }
 
-        internal EntryHandle? Source { get; }
+        internal Phase Phase { get; set; }
+        /// <summary>Null when the source has no such folder.</summary>
+        internal DirectoryScan? Source { get; }
         internal string RelativePath { get; }
         internal MirrorEntry? Extra { get; }
-        internal bool IgnoreCase { get; }
         internal DirectoryScan Listing { get; }
+        /// <summary>The destination's entries that no source entry has matched yet.</summary>
+        internal Dictionary<string, (FolderEntry Entry, EntryTag Tag)> Listed { get; }
+        /// <summary>The names of files that the copy writes beside their old ones, by the name that each gets.</summary>
+        internal Dictionary<string, string>? Parts { get; private set; }
+        internal IEnumerator<(FolderEntry Entry, EntryTag Tag)> Extras { get; private set; } = null!;
+
+        internal void Add(FolderEntry row, EntryTag tag)
+        {
+            if (!Listed.TryAdd(row.Name, (row, tag)))
+                throw new InvalidDataException($"The destination lists {row.Name} twice.");
+            if (!tag.IsDirectory && UnfinishedFile.WholeName(row.Name) is { } whole)
+                (Parts ??= new(Listed.Comparer))[whole] = row.Name;
+        }
+
+        internal void List()
+        {
+            Extras = Listed.Values.GetEnumerator();
+            Phase = Phase.Extras;
+        }
 
         public void Dispose()
         {
             Listing.Dispose();
+            Source?.Dispose();
             if (RelativePath.Length != 0)
             {
-                Source?.Dispose();
+                Source?.Directory.Dispose();
                 Listing.Directory.Dispose();
             }
         }
