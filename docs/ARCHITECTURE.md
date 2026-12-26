@@ -1,7 +1,7 @@
 # Architecture: C# engine, WinUI presentation
 
 Status: agreed direction, 2026-10-30; changed to an all-C# product on
-2026-11-01. No engine or application code exists yet.
+2026-11-01. The engine libraries and the application are in development.
 [Product scope](../PRODUCT.md) and the implementation plan are separate
 authorities.
 
@@ -33,13 +33,13 @@ Syno.Files --> Syno.Index for supported indexed reads
 Syno.Index --> the installed gozlerd service, unchanged
 ```
 
-**The goz repository is the specification, not a dependency.** goz
+**The [goz repository](https://github.com/SynoSoftware/gozler) is the
+specification, not a dependency.** goz
 `docs/DESIGN.md` ("The copy, move and delete engine", "File operations",
 "Device admission", "Synchronize folders"), its research
 (`docs/research/fast-copy-delete.md`, `ssd-copy-scheduling.md`) and its
 measurements (`docs/BENCHMARKS.md`) give the behavior, the integrity rules and
-the methods. The Rust code, currently at
-`C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, is a reference for edge cases.
+the methods. The Rust code is a reference for edge cases.
 pSyCo does not translate it line by line, copy its tests or import
 its history. It writes its own tests from the specification. Where this
 product's rules differ, such as the Delete lane or the Mirror question, this
@@ -340,7 +340,6 @@ or the filesystem, leaving gozlerd's shared result-snapshot slots to Search.
 
 ## WinUI application structure
 
-Stage 0 has started with the WinUI shell and its window-free checks.
 [Product scope](../PRODUCT.md) owns what each region must do.
 
 The repository root corresponds to TinyTorrent2's product app folder.

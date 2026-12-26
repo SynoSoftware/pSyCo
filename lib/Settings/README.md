@@ -9,7 +9,7 @@ before possible adoption by TinyTorrent2. The
 From the repository root:
 
 ```powershell
-pwsh ./Build.ps1 -ComponentsRoot C:\SynoSoftware\TinyTorrent2 -Launch
+pwsh ./Build.ps1 -ComponentsRoot ../TinyTorrent2 -Launch
 ```
 
 TableView is this repository's own pinned copy in `lib/TableView`, which the

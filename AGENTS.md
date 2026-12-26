@@ -25,8 +25,9 @@ reading. One responsibility has one authority and one implementation.
 list are on the owner's machine only. Git ignores them, so never add them to a
 commit, and never link to them from a document that Git holds, except here.
 
-These are the active project documents. The separate goz checkout, currently
-at `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`, holds gozler-ui. Its
+These are the active project documents. The separate goz checkout, a clone of
+[gozler](https://github.com/SynoSoftware/gozler) in `3rdParty/goz` of the
+TinyTorrent2 folder beside this repository, holds gozler-ui. Its
 `docs/DESIGN.md`, `docs/research` and `docs/BENCHMARKS.md` are the engine's
 specification, and its Rust code is a reference for edge cases. Its Win32
 control rules, Rust build workflow, daemon policies and product defaults do

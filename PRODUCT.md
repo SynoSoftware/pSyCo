@@ -1,6 +1,6 @@
 # pSyCo product plan
 
-Status: planned. Scope and shared-library direction agreed with the owner on
+Status: in development. Scope and shared-library direction agreed with the owner on
 2026-10-30; feature ordering below is the proposed delivery sequence.
 This document owns product scope. [Architecture](docs/ARCHITECTURE.md) owns
 implementation responsibilities; the implementation plan owns stage completion.
@@ -233,7 +233,7 @@ prerequisite without disabling unrelated tasks.
 
 ## Evidence and parity tracking
 
-Source review on 2026-12-04: `C:\SynoSoftware\TinyTorrent2\3rdParty\goz`,
+Source review on 2026-12-04: [gozler](https://github.com/SynoSoftware/gozler),
 `main` at `a19349b66dc138bec791483fda3b86e86b934c18`, tagged `v0.6.3`,
 with a clean working tree. The original 43-command inventory was reviewed on
 2026-10-30 at `451fccf` with local changes. This review used source and
