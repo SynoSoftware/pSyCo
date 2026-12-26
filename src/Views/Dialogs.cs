@@ -202,9 +202,9 @@ internal sealed partial class Dialogs(FrameworkElement host)
             lines.Children.Add(word);
         }
 
-        var queued = prompt.Overlaps is { CanQueue: true, Transfers.IsEmpty: false } ? prompt.Overlaps : null;
-        if (queued is not null)
-            lines.Children.Add(Sentence(Describe(queued)));
+        var overlaps = prompt.Overlaps is { Transfers.IsEmpty: false } ? prompt.Overlaps : null;
+        if (overlaps is not null)
+            lines.Children.Add(Sentence(Describe(overlaps)));
 
         var dialog = new Dialog
         {
@@ -214,7 +214,7 @@ internal sealed partial class Dialogs(FrameworkElement host)
             Content = lines,
         };
         AutomationProperties.SetAutomationId(dialog, "DeleteDialog");
-        if (queued is null)
+        if (overlaps is not { CanQueue: true })
         {
             dialog.PrimaryButtonText = Strings.Caption(CommandId.Delete);
             dialog.PrimaryGlyph = Segoe.Trash2;

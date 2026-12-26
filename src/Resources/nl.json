@@ -688,6 +688,7 @@
     "state_issues": "Problemen",
     "state_failed": "Mislukt",
     "summary_running": "{0:N0} actief",
+    "summary_stopping": "{0:N0} stoppend",
     "summary_waiting": "{0:N0} wachtend",
     "summary_paused": "{0:N0} gepauzeerd",
     "summary_questions_one": "{0:N0} vraag",
@@ -822,8 +823,8 @@
     "no_archive_written": "Er is geen archief geschreven: {0}",
     "archive_name_in_use": "Er bestaat een item met deze naam, dus er is geen archief geschreven",
     "left_out": "Weggelaten: {0}",
-    "checksum_file_kept": "Er bestaat een bestand met deze naam, dus het is behouden",
     "folder_link": "Het is een koppeling naar een map, en koppelingen worden niet gevolgd",
+    "checksum_file_kept": "Er bestaat een bestand met deze naam, dus het is behouden",
     "not_written": "Niet geschreven: {0}",
     "listed_twice": "Het staat twee keer in de lijst, dus de naam is één keer gewijzigd",
     "not_deleted_because": "Niet verwijderd: {0}",
@@ -2149,8 +2150,8 @@
     "refused_windows": "Windows reserveert de sneltoetsen met de Windows-toets.",
     "refused_escape": "Esc sluit menu's en dialoogvensters.",
     "refused_panel": "Panelen en tekstvakken gebruiken deze toets.",
-    "refused_alt_letter": "Alt met een letter opent de menu's."
     "refused_page": "Een pagina gebruikt deze toets voor een eigen opdracht.",
+    "refused_alt_letter": "Alt met een letter opent de menu's."
   },
   "problems": {
     "reasons": "Redenen",

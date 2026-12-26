@@ -981,8 +981,10 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   the interrupted Move to D:\Photos", below its usual text. The
   buttons are aligned right, in the order Queue, Delete, Cancel. Queue and
   the note appear only when entries are queued, and then Queue is the
-  default, so Enter queues. Otherwise the question shows Delete and Cancel,
-  with Delete as the default. Because the buttons are aligned right, Delete
+  default, so Enter queues. When the engine cannot hold the entries, such as
+  in a folder whose ID it could not read, the note appears without Queue.
+  Without Queue the question shows Delete and Cancel, with Delete as the
+  default. Because the buttons are aligned right, Delete
   and Cancel keep their places in both cases (owner rulings, 2026-11-01). The
   question shows the facts of the moment it opened and does not change while
   it is open; a Queue whose transfer ended meanwhile deletes at once. The

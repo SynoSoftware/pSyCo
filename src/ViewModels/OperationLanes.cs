@@ -541,7 +541,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // The counts that lead a lane's lines. An interrupted delete counts for Deletes, every other kind for Transfers.
     private OperationCounts Count(IReadOnlyList<OperationRow> rows, OperationLane lane)
     {
-        int running = 0, waiting = 0, paused = 0, questions = 0, interrupted = 0;
+        int running = 0, stopping = 0, waiting = 0, paused = 0, questions = 0, interrupted = 0;
         foreach (var row in rows)
         {
             switch (row.State)
@@ -551,6 +551,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
                 case OperationState.Running:
                 case OperationState.Question when row.Activity.IsAdvancing:
                     running++;
+                    break;
+                case OperationState.Stopping:
+                    stopping++;
                     break;
                 case OperationState.Preparing or OperationState.Queued or OperationState.Waiting:
                     waiting++;
@@ -566,7 +569,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
             if (row.Lane == lane)
                 interrupted++;
         }
-        return new OperationCounts(running, waiting, paused, questions, interrupted);
+        return new OperationCounts(running, stopping, waiting, paused, questions, interrupted);
     }
 
     private void RefreshCommands()
@@ -1217,16 +1220,16 @@ public sealed class QueueLines : INotifyPropertyChanged
         return amount;
     }
 
-    // With several operations at work, the selected one shows; otherwise the first. One that does not work never
-    // shows, so a click on a waiting or an ended row changes nothing in the lines.
+    // With several operations at work, the selected one shows; otherwise the first. One that does not work or that
+    // stops never shows, so a click on a waiting or an ended row changes nothing in the lines.
     private void ReadOperation(IReadOnlyList<OperationRow> rows, OperationRow? selected)
     {
-        var shown = selected is { Activity.IsAdvancing: true } ? selected : null;
+        var shown = selected is { Activity.IsAdvancing: true, State: not OperationState.Stopping } ? selected : null;
         if (shown is null)
         {
             foreach (var row in rows)
             {
-                if (row.Activity.IsAdvancing)
+                if (row is { Activity.IsAdvancing: true, State: not OperationState.Stopping })
                 {
                     shown = row;
                     break;
@@ -1421,7 +1424,8 @@ public sealed class MirrorPrompt
 }
 
 /// <summary>How many operations of the lanes are in each state, and how many questions and interrupted operations wait.</summary>
-internal readonly record struct OperationCounts(int Running, int Waiting, int Paused, int Questions, int Interrupted);
+internal readonly record struct OperationCounts(int Running, int Stopping, int Waiting, int Paused, int Questions,
+    int Interrupted);
 
 /// <summary>What the File operations page asks before a command that nothing takes back.</summary>
 internal abstract record LaneQuestion
@@ -1620,6 +1624,8 @@ internal static class OperationText
         string? text = null;
         if (counts.Running != 0)
             text = Append(text, Strings.Format("operations", "summary_running", counts.Running));
+        if (counts.Stopping != 0)
+            text = Append(text, Strings.Format("operations", "summary_stopping", counts.Stopping));
         if (counts.Waiting != 0)
             text = Append(text, Strings.Format("operations", "summary_waiting", counts.Waiting));
         if (counts.Paused != 0)
@@ -1779,13 +1785,13 @@ internal static class OperationText
         ChecksumOutcome.Mismatch => Strings.Get("outcomes", "checksum_differs"),
         ChecksumOutcome.Missing => Strings.Get("outcomes", "not_found"),
         ChecksumOutcome.ReadFailed failed => WindowsMessage(failed.HResult),
+        ChecksumOutcome.FolderLink => Strings.Get("outcomes", "folder_link"),
         ChecksumOutcome.Unsupported unsupported => Strings.Format("outcomes", "method_unsupported", unsupported.Method),
         _ => Strings.Get("outcomes", "checksum_unreadable")
     };
 
     private static string Reason(ExtractOutcome outcome) => outcome switch
     {
-        ChecksumOutcome.FolderLink => Strings.Get("outcomes", "folder_link"),
         ExtractOutcome.NameInUse => Strings.Get("outcomes", "unpack_name_in_use"),
         ExtractOutcome.Link => Strings.Get("outcomes", "link"),
         ExtractOutcome.Unsupported => Strings.Get("outcomes", "entry_unsupported"),

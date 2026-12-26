@@ -688,6 +688,7 @@
     "state_issues": "Sorunlar",
     "state_failed": "Başarısız",
     "summary_running": "{0:N0} çalışıyor",
+    "summary_stopping": "{0:N0} durduruluyor",
     "summary_waiting": "{0:N0} bekliyor",
     "summary_paused": "{0:N0} duraklatıldı",
     "summary_questions_one": "{0:N0} soru",
@@ -822,8 +823,8 @@
     "no_archive_written": "Arşiv yazılmadı: {0}",
     "archive_name_in_use": "Bu adda bir öğe var, bu yüzden arşiv yazılmadı",
     "left_out": "Dışarıda bırakıldı: {0}",
-    "checksum_file_kept": "Bu adda bir dosya var, bu yüzden korundu",
     "folder_link": "Bu bir klasör bağlantısı ve bağlantılar izlenmez",
+    "checksum_file_kept": "Bu adda bir dosya var, bu yüzden korundu",
     "not_written": "Yazılmadı: {0}",
     "listed_twice": "İki kez listelendi, bu yüzden bir kez yeniden adlandırıldı",
     "not_deleted_because": "Silinmedi: {0}",
@@ -2149,8 +2150,8 @@
     "refused_windows": "Windows tuşlu kısayollar Windows’a ayrılmıştır.",
     "refused_escape": "Esc menüleri ve iletişim kutularını kapatır.",
     "refused_panel": "Paneller ve metin kutuları bu tuşu kullanır.",
-    "refused_alt_letter": "Alt ile bir harf menüleri açar."
     "refused_page": "Bir sayfa bu tuşu kendi komutu için kullanır.",
+    "refused_alt_letter": "Alt ile bir harf menüleri açar."
   },
   "problems": {
     "reasons": "Nedenler",

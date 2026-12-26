@@ -479,7 +479,7 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
     {
         get
         {
-            if (Report is not { } report)
+            if (State == OperationState.Failed || Report is not { } report)
                 return CouldNotFinishText;
             var renamed = report.Outcomes.Count(static result => result is RenameOutcome.Renamed);
             var message = State == OperationState.Stopped
@@ -493,12 +493,16 @@ internal sealed class RenameActivity(Operation<RenameProgress, RenameReport> ope
     internal override Task ObserveAsync(CancellationToken token) => ObserveAsync(operation, Publish, Complete, token);
     internal override Task<TakenEntries?> DetachTakenAsync() => operation.DetachTakenAsync();
 
-    protected override OperationState ReadEndedState() => Report switch
+    /// <summary>A Rename without an outcome for any entry could not write its recovery record, so it started nothing. A
+    /// failure to remove the record at the end leaves the entries renamed.</summary>
+    internal static OperationState ReadEndedState(RenameReport? report) => report switch
     {
-        null => OperationState.Failed,
+        null or { RecoveryFailure: not null, Outcomes.IsEmpty: true } => OperationState.Failed,
         { Stopped: true } => OperationState.Stopped,
         _ => OperationState.Finished
     };
+
+    protected override OperationState ReadEndedState() => ReadEndedState(Report);
 
     private static int NeedAttention(RenameReport report) =>
         report.Outcomes.Count(static result => result is RenameOutcome.Failed or RenameOutcome.Duplicate);

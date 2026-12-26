@@ -122,10 +122,17 @@ public sealed class Problem : ProblemRow
     public override string Name { get; }
 
     /// <summary>The folder as the Folder column shows it: below the folder the operation reads.</summary>
-    public override string Place => _base is { Length: > 0 } @base && Folder.Length > @base.Length &&
-        Folder.StartsWith(@base, StringComparison.OrdinalIgnoreCase) ? Folder[@base.Length..].TrimStart('\\')
-        : StringComparer.OrdinalIgnoreCase.Equals(_base, Folder) ? Path.GetFileName(Folder) is { Length: > 0 } name ? name : Folder
-        : Folder;
+    public override string Place => PlaceBelow(_base, Folder);
+
+    internal static string PlaceBelow(string? @base, string folder)
+    {
+        if (string.IsNullOrEmpty(@base) || !folder.StartsWith(@base, StringComparison.OrdinalIgnoreCase))
+            return folder;
+        if (folder.Length == @base.Length)
+            return Path.GetFileName(folder) is { Length: > 0 } name ? name : folder;
+        // D:\Photos is not above D:\Photos 2025.
+        return @base.EndsWith('\\') || folder[@base.Length] == '\\' ? folder[@base.Length..].TrimStart('\\') : folder;
+    }
 
     public override string FullPath => Key.Source;
 

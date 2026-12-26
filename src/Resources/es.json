@@ -688,6 +688,7 @@
     "state_issues": "Con problemas",
     "state_failed": "Error",
     "summary_running": "{0:N0} en curso",
+    "summary_stopping": "Deteniendo: {0:N0}",
     "summary_waiting": "{0:N0} en espera",
     "summary_paused": "{0:N0} en pausa",
     "summary_questions_one": "{0:N0} pregunta",
@@ -822,8 +823,8 @@
     "no_archive_written": "No se escribió ningún archivo comprimido: {0}",
     "archive_name_in_use": "Ya existe un elemento con este nombre, así que no se escribió ningún archivo comprimido",
     "left_out": "Excluido: {0}",
-    "checksum_file_kept": "Ya existe un archivo con este nombre, así que se conservó",
     "folder_link": "Es un vínculo a una carpeta, y los vínculos no se siguen",
+    "checksum_file_kept": "Ya existe un archivo con este nombre, así que se conservó",
     "not_written": "No se escribió: {0}",
     "listed_twice": "Aparece dos veces, así que se cambió el nombre una sola vez",
     "not_deleted_because": "No se eliminó: {0}",
@@ -2149,8 +2150,8 @@
     "refused_windows": "Windows reserva los métodos abreviados con la tecla Windows.",
     "refused_escape": "Esc cierra los menús y los cuadros de diálogo.",
     "refused_panel": "Los paneles y los cuadros de texto usan esta tecla.",
-    "refused_alt_letter": "Alt con una letra abre los menús."
     "refused_page": "Una página usa esta tecla para su propio comando.",
+    "refused_alt_letter": "Alt con una letra abre los menús."
   },
   "problems": {
     "reasons": "Motivos",

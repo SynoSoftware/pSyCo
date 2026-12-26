@@ -688,6 +688,7 @@
     "state_issues": "Issues",
     "state_failed": "Failed",
     "summary_running": "{0:N0} running",
+    "summary_stopping": "{0:N0} stopping",
     "summary_waiting": "{0:N0} waiting",
     "summary_paused": "{0:N0} paused",
     "summary_questions_one": "{0:N0} question",
@@ -822,8 +823,8 @@
     "no_archive_written": "No archive was written: {0}",
     "archive_name_in_use": "An item with this name exists, so no archive was written",
     "left_out": "Left out: {0}",
-    "checksum_file_kept": "A file with this name exists, so it was kept",
     "folder_link": "It is a link to a folder, and links are not followed",
+    "checksum_file_kept": "A file with this name exists, so it was kept",
     "not_written": "Not written: {0}",
     "listed_twice": "It is listed twice, so it was renamed once",
     "not_deleted_because": "Not deleted: {0}",
@@ -2149,8 +2150,8 @@
     "refused_windows": "Windows keeps the shortcuts with the Windows key.",
     "refused_escape": "Esc closes menus and dialogs.",
     "refused_panel": "Panels and text boxes use this key.",
-    "refused_alt_letter": "Alt with a letter opens the menus."
     "refused_page": "A page uses this key for its own command.",
+    "refused_alt_letter": "Alt with a letter opens the menus."
   },
   "problems": {
     "reasons": "Reasons",
