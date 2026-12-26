@@ -94,7 +94,7 @@ static class PresenceChecks
         var shell = new MainViewModel(() => { }, commander, (_, _) => { }, _ => Task.FromResult<string?>(null));
         var operations = new Operations(commander, FileOperations.OpenAsync(Path.Join(folder, "recovery")),
             _ => Task.FromResult(DeleteChoice.Cancel), _ => Task.CompletedTask);
-        var lanes = new OperationLanes(operations, shell, _ => Task.FromResult(false));
+        var lanes = new OperationLanes(operations, shell, _ => Task.FromResult(false), _ => Task.FromResult(false));
         Search? search = null;
         try
         {

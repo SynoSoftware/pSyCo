@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
@@ -20,36 +19,54 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private readonly Operations _operations;
     private readonly MainViewModel _shell;
     private readonly Func<InterruptedOperation, Task<bool>> _confirmDelete;
+    private readonly Func<LaneQuestion, Task<bool>> _ask;
     private readonly Dictionary<OperationActivity, OperationRow> _rows = [];
+    private readonly List<InterruptedRow> _interrupted = [];
+    private readonly List<MirrorPrompt> _mirrors = [];
     private readonly OperationCommand[] _commands;
     private readonly QueueLines _transferLines = new();
     private readonly QueueLines _deleteLines = new();
-    private IReadOnlyList<OperationRow> _selection = [];
+    // The operations of this run in each lane, without the interrupted rows: the lines and the counts read them.
+    private IReadOnlyList<OperationRow> _transferOperations = [];
+    private IReadOnlyList<OperationRow> _deleteOperations = [];
+    private IReadOnlyList<LaneRow> _selection = [];
     private bool _isAttached;
 
     /// <param name="shell">The window's model, whose visible page decides whether the lanes observe.</param>
-    internal OperationLanes(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete)
+    /// <param name="ask">Asks the person before a command that cannot be taken back; false leaves everything as it is.</param>
+    internal OperationLanes(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete,
+        Func<LaneQuestion, Task<bool>> ask)
     {
         _operations = operations;
         _shell = shell;
         _confirmDelete = confirmDelete;
+        _ask = ask;
         Detail = new(new UnlockOffer(operations));
-        Pause = new(() => SetPaused(true), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
-        Resume = new(() => SetPaused(false), () => _selection.Any(static row => row.Activity.Turn is { IsPaused: true }));
-        Stop = new(StopSelected, () => _selection.Any(static row => row.Activity is { HasEnded: false, CanAct: true }));
-        Clear = new(ClearSelected, () => _selection.Any(static row => row.Activity.HasEnded));
+        Pause = new(() => SetPaused(true), () => Selected().Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
+        Resume = new(ResumeSelected, () => _selection.Any(static row =>
+            row is InterruptedRow or OperationRow { Activity.Turn.IsPaused: true }));
+        PauseOrResume = new(() => (PauseAct == PauseAct.Pause ? Pause : Resume).Execute(null),
+            () => Pause.CanExecute(null) || Resume.CanExecute(null));
+        Stop = new(() => _ = Work.ObserveAsync(StopAsync(_selection.Where(CanStop).ToArray())), () => _selection.Any(CanStop));
+        Clear = new(() => _ = Work.ObserveAsync(ClearAsync(Selected().Where(static row => row.Activity.HasEnded).ToArray())),
+            () => Selected().Any(static row => row.Activity.HasEnded));
+        Remove = new(RemoveSelected, () => Selected().Any(static row => row.Activity.HasEnded || HasNotStarted(row)));
         MoveUp = new(() => Move(-1), () => Neighbour(-1) is not null);
         MoveDown = new(() => Move(1), () => Neighbour(1) is not null);
         RunNow = new(RunSelectedNow, () => LaneHead() is not null);
         StopTransfers = new(() => StopLane(OperationLane.Transfers), () => IsQueued(OperationLane.Transfers));
         StopDeletes = new(() => StopLane(OperationLane.Deletes), () => IsQueued(OperationLane.Deletes));
-        _commands = [Pause, Resume, Stop, Clear, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes];
+        _commands = [Pause, Resume, PauseOrResume, Stop, Clear, Remove, MoveUp, MoveDown, RunNow, StopTransfers, StopDeletes];
         shell.PropertyChanged += OnShellChanged;
         FollowVisiblePage();
     }
 
-    public IReadOnlyList<OperationRow> Transfers { get; private set; } = [];
-    public IReadOnlyList<OperationRow> Deletes { get; private set; } = [];
+    /// <summary>
+    /// A lane's rows: its operations in the queue's order, then the operations that the last exit interrupted, then
+    /// the ended ones.
+    /// </summary>
+    public IReadOnlyList<LaneRow> Transfers { get; private set; } = [];
+    public IReadOnlyList<LaneRow> Deletes { get; private set; } = [];
     /// <summary>The lane whose tab is open. The commands and the details follow the selection in it.</summary>
     public OperationLane OpenLane { get; private set; }
     public bool ShowsTransfers => OpenLane == OperationLane.Transfers;
@@ -59,16 +76,34 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public string DeletesLabel => TabLabel(Strings.Get("operations", "deletes"), _deleteLines.Working);
     /// <summary>The lines under the tabs: what the open lane's queue does now.</summary>
     public QueueLines Now => OpenLane == OperationLane.Deletes ? _deleteLines : _transferLines;
-    public ObservableCollection<InterruptedRow> Interrupted { get; } = [];
-    public ObservableCollection<MirrorPrompt> MirrorQuestions { get; } = [];
-    public bool HasInterrupted => Interrupted.Count != 0;
-    public bool HasMirrorQuestions => MirrorQuestions.Count != 0;
+    /// <summary>The first Mirror question that waits, or null. The next one shows after the answer.</summary>
+    public MirrorPrompt? Mirror => _mirrors.Count != 0 ? _mirrors[0] : null;
+    public bool HasMirrorQuestions => _mirrors.Count != 0;
+    /// <summary>The Mirror question stands under the Transfers table, so it shows with that tab only.</summary>
+    public bool ShowsMirror => HasMirrorQuestions && ShowsTransfers;
+    /// <summary>The question's operation, with "1 of 2" before it while several wait.</summary>
+    public string MirrorTitle => Mirror is not { } first ? string.Empty
+        : _mirrors.Count == 1 ? first.Title
+        : Strings.Format("operations", "mirror_position", 1, _mirrors.Count, first.Title);
     public OperationDetail Detail { get; }
 
     public OperationCommand Pause { get; }
+    /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>
     public OperationCommand Resume { get; }
+    /// <summary>The page's first button: <see cref="Pause"/>, or <see cref="Resume"/> when nothing selected can pause.</summary>
+    public OperationCommand PauseOrResume { get; }
+    /// <summary>What <see cref="PauseOrResume"/> does for the selection, so the button says it.</summary>
+    public PauseAct PauseAct { get; private set; }
+    /// <summary>Stops the selected operations and dismisses the selected interrupted ones.</summary>
     public OperationCommand Stop { get; }
+    /// <summary>The selection holds interrupted operations only, so Stop dismisses and its button says so.</summary>
+    public bool StopDismisses { get; private set; }
     public OperationCommand Clear { get; }
+    /// <summary>
+    /// The Delete key: stops the selected operations that have not started and clears the ended ones. It never stops an
+    /// operation that runs, so a key press cannot end a long copy.
+    /// </summary>
+    public OperationCommand Remove { get; }
     public OperationCommand MoveUp { get; }
     public OperationCommand MoveDown { get; }
     public OperationCommand RunNow { get; }
@@ -76,7 +111,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand StopDeletes { get; }
 
     /// <summary>The first transfer whose file questions wait, in lane order.</summary>
-    internal OperationRow? FirstAsking => Transfers.FirstOrDefault(static row => row.Activity is { Questions.IsEmpty: false });
+    internal OperationRow? FirstAsking =>
+        _transferOperations.FirstOrDefault(static row => row.Activity is { Questions.IsEmpty: false });
+
+    /// <summary>The first interrupted operation of a lane, or null.</summary>
+    internal InterruptedRow? FirstInterrupted(OperationLane lane) => _interrupted.FirstOrDefault(row => row.Lane == lane);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -146,10 +185,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
     {
         foreach (var row in _rows.Values)
             row.RefreshText();
-        foreach (var row in Interrupted)
+        foreach (var row in _interrupted)
             row.RefreshText();
-        foreach (var prompt in MirrorQuestions)
-            prompt.RefreshText();
+        // The page words the question from the prompt, so it reads the prompt again.
+        Notify(nameof(Mirror));
+        Notify(nameof(MirrorTitle));
         PublishProgress();
         Notify(nameof(TransfersLabel));
         Notify(nameof(DeletesLabel));
@@ -171,6 +211,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         Notify(nameof(OpenLane));
         Notify(nameof(ShowsTransfers));
         Notify(nameof(ShowsDeletes));
+        Notify(nameof(ShowsMirror));
         Notify(nameof(Now));
     }
 
@@ -182,24 +223,38 @@ public sealed class OperationLanes : INotifyPropertyChanged
     {
         if (lane != OpenLane)
             return;
-        var rows = items.OfType<OperationRow>().ToArray();
+        var rows = items.OfType<LaneRow>().ToArray();
         if (rows.SequenceEqual(_selection))
             return;
         _selection = rows;
-        Detail.Show(rows is [var single] ? single : null);
+        Detail.Show(rows is [OperationRow single] ? single : null);
         RefreshCommands();
         // With several operations at work, the lines show the selected one.
         PublishProgress(lane);
     }
 
-    internal void Continue(InterruptedRow row) =>
-        _ = Work.ObserveAsync(_operations.ContinueAsync(row.Operation.Id, _confirmDelete));
+    /// <summary>Answers the Mirror question that shows. The next question shows when the operation takes the answer.</summary>
+    internal void Answer(MirrorDecision decision)
+    {
+        if (Mirror is { } prompt)
+            _ = Work.ObserveAsync(prompt.Operation.AnswerAsync(decision));
+    }
 
-    internal void Dismiss(InterruptedRow row) =>
-        _ = Work.ObserveAsync(_operations.DismissAsync(row.Operation.Id));
+    /// <summary>
+    /// Takes the order that a drag of rows asked for: each dragged operation goes before
+    /// <paramref name="before"/>, or to the end of its queue when that is null or has no place in the queue. The
+    /// engine decides; the rows move when it publishes the new order.
+    /// </summary>
+    internal void Reorder(IReadOnlyList<object> items, object? before) => _ = Work.ObserveAsync(ReorderAsync(
+        [.. items.OfType<OperationRow>().Where(static row => row.CanOrder).Select(static row => row.Activity.Id)],
+        before is OperationRow { CanOrder: true } target ? target.Activity.Id : null));
 
-    internal void Answer(MirrorPrompt prompt, MirrorDecision decision) =>
-        _ = Work.ObserveAsync(prompt.Operation.AnswerAsync(decision));
+    // One request after the other, so the dragged operations keep their order among themselves.
+    private async Task ReorderAsync(IReadOnlyList<OperationId> operations, OperationId? before)
+    {
+        foreach (var operation in operations)
+            await _operations.MoveBeforeAsync(operation, before);
+    }
 
     private void OnOperationsChanged(object? sender, PropertyChangedEventArgs change)
     {
@@ -283,10 +338,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
                 gone.PropertyChanged -= OnActivityChanged;
                 _rows.Remove(gone);
             }
-            if (_selection.Any(row => !_rows.ContainsKey(row.Activity)))
-                _selection = _selection.Where(row => _rows.ContainsKey(row.Activity)).ToArray();
-            if (Detail.Row is { } shown && !_rows.ContainsKey(shown.Activity))
-                Detail.Show(null);
+            PruneSelection();
         }
 
         PublishLanes();
@@ -294,8 +346,24 @@ public sealed class OperationLanes : INotifyPropertyChanged
         RefreshCommands();
     }
 
-    // Queued operations in the engine's turn order, then operations without a turn, then ended ones, each in start order.
-    // A row's number is its place among the operations of its lane that have a turn.
+    // A row that left the page cannot stay selected: a command would act on an operation that the person no longer sees.
+    private void PruneSelection()
+    {
+        if (_selection.Any(row => !IsShown(row)))
+            _selection = [.. _selection.Where(IsShown)];
+        if (Detail.Row is { } shown && !_rows.ContainsKey(shown.Activity))
+            Detail.Show(null);
+    }
+
+    private bool IsShown(LaneRow row) => row switch
+    {
+        OperationRow operation => _rows.ContainsKey(operation.Activity),
+        InterruptedRow interrupted => _interrupted.Contains(interrupted),
+        _ => false
+    };
+
+    // Queued operations in the engine's turn order, then operations without a turn, then the interrupted ones, then
+    // ended ones, each in start order. A row's number is its place among the operations of its lane that have a turn.
     private void PublishLanes()
     {
         var turns = _operations.Queue.Turns;
@@ -307,8 +375,12 @@ public sealed class OperationLanes : INotifyPropertyChanged
             .OrderBy(row => positions.TryGetValue(row.Activity.Id, out var position) ? position
                 : row.Activity.HasEnded ? int.MaxValue : int.MaxValue - 1)
             .ToArray();
-        var transfers = ordered.Where(static row => row.Lane == OperationLane.Transfers).ToArray();
-        var deletes = ordered.Where(static row => row.Lane == OperationLane.Deletes).ToArray();
+        var transferOperations = ordered.Where(static row => row.Lane == OperationLane.Transfers).ToArray();
+        var deleteOperations = ordered.Where(static row => row.Lane == OperationLane.Deletes).ToArray();
+        _transferOperations = transferOperations;
+        _deleteOperations = deleteOperations;
+        var transfers = WithInterrupted(transferOperations, OperationLane.Transfers);
+        var deletes = WithInterrupted(deleteOperations, OperationLane.Deletes);
 
         if (!Transfers.SequenceEqual(transfers))
         {
@@ -320,9 +392,19 @@ public sealed class OperationLanes : INotifyPropertyChanged
             Deletes = deletes;
             Notify(nameof(Deletes));
         }
-        Number(transfers, OperationLane.Transfers);
-        Number(deletes, OperationLane.Deletes);
+        Number(transferOperations, OperationLane.Transfers);
+        Number(deleteOperations, OperationLane.Deletes);
         PublishProgress();
+
+        // The interrupted operations started before this run, so they stand before the operations that ended in it.
+        LaneRow[] WithInterrupted(OperationRow[] operations, OperationLane lane)
+        {
+            var rows = new List<LaneRow>(operations.Length + _interrupted.Count);
+            rows.AddRange(operations.Where(static row => !row.Activity.HasEnded));
+            rows.AddRange(_interrupted.Where(row => row.Lane == lane));
+            rows.AddRange(operations.Where(static row => row.Activity.HasEnded));
+            return [.. rows];
+        }
 
         void Number(OperationRow[] lane, OperationLane which)
         {
@@ -356,8 +438,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private void PublishProgress(OperationLane lane)
     {
         var (rows, lines, label) = lane == OperationLane.Deletes
-            ? (Deletes, _deleteLines, nameof(DeletesLabel)) : (Transfers, _transferLines, nameof(TransfersLabel));
-        var selected = _selection is [var single] && single.Lane == lane ? single : null;
+            ? (_deleteOperations, _deleteLines, nameof(DeletesLabel))
+            : (_transferOperations, _transferLines, nameof(TransfersLabel));
+        var selected = _selection is [OperationRow single] && single.Lane == lane ? single : null;
         if (lines.Read(rows, selected, Count(rows, lane)))
             Notify(label);
     }
@@ -385,59 +468,52 @@ public sealed class OperationLanes : INotifyPropertyChanged
     {
         if (HasMirrorQuestions)
             return OperationLane.Transfers;
-        var transfers = Works(Transfers);
-        if (transfers != Works(Deletes))
+        var transfers = Works(_transferOperations);
+        if (transfers != Works(_deleteOperations))
             return transfers ? OperationLane.Transfers : OperationLane.Deletes;
         var (open, other, otherLane) = OpenLane == OperationLane.Transfers
             ? (Transfers, Deletes, OperationLane.Deletes) : (Deletes, Transfers, OperationLane.Transfers);
         return open.Count == 0 && other.Count != 0 ? otherLane : OpenLane;
     }
 
+    // An interrupted operation keeps its row while its record stays, so the table keeps its selection and focus.
     private void PublishInterrupted()
     {
-        var hadAny = HasInterrupted;
         IReadOnlyList<InterruptedOperation> operations = _operations.Recovery is { } recovery ? recovery.Operations : [];
         var wanted = operations.Select(operation =>
-            Interrupted.FirstOrDefault(row => row.Operation == operation) ?? new InterruptedRow(operation)).ToArray();
-        Reconcile(Interrupted, wanted);
-        if (hadAny != HasInterrupted)
-            Notify(nameof(HasInterrupted));
-        PublishProgress();
+            _interrupted.FirstOrDefault(row => row.Operation == operation) ?? new InterruptedRow(operation)).ToArray();
+        _interrupted.Clear();
+        _interrupted.AddRange(wanted);
+        PruneSelection();
+        PublishLanes();
+        RefreshCommands();
     }
 
+    // The questions stand in the order they came, and a new one goes to the end. So the question that shows changes
+    // only when it is answered or its operation ends: no other question takes its place under the pointer.
     private void PublishMirrorQuestions()
     {
-        var hadAny = HasMirrorQuestions;
-        var wanted = new List<MirrorPrompt>();
+        var first = Mirror;
+        var count = _mirrors.Count;
+        var waiting = new List<MirrorPrompt>();
         foreach (var activity in _operations.Items)
         {
-            if (activity is not TransferActivity { MirrorQuestion: { } question } transfer)
-                continue;
-            wanted.Add(MirrorQuestions.FirstOrDefault(prompt => ReferenceEquals(prompt.Question, question))
-                ?? new MirrorPrompt(transfer, question));
+            if (activity is TransferActivity { MirrorQuestion: { } question } transfer)
+                waiting.Add(_mirrors.FirstOrDefault(prompt => ReferenceEquals(prompt.Question, question))
+                    ?? new MirrorPrompt(transfer, question));
         }
-        Reconcile(MirrorQuestions, wanted);
-        if (hadAny != HasMirrorQuestions)
+        var wanted = _mirrors.Where(waiting.Contains).ToList();
+        wanted.AddRange(waiting.Where(prompt => !_mirrors.Contains(prompt)));
+        _mirrors.Clear();
+        _mirrors.AddRange(wanted);
+        if (!ReferenceEquals(first, Mirror))
+            Notify(nameof(Mirror));
+        if (!ReferenceEquals(first, Mirror) || count != _mirrors.Count)
+            Notify(nameof(MirrorTitle));
+        if ((count != 0) != HasMirrorQuestions)
+        {
             Notify(nameof(HasMirrorQuestions));
-    }
-
-    // Changes the shown collection in place, so rows that stay keep their controls and focus.
-    private static void Reconcile<T>(ObservableCollection<T> shown, IReadOnlyList<T> wanted)
-    {
-        for (var index = shown.Count - 1; index >= 0; index--)
-        {
-            if (!wanted.Contains(shown[index]))
-                shown.RemoveAt(index);
-        }
-        for (var index = 0; index < wanted.Count; index++)
-        {
-            var at = shown.IndexOf(wanted[index]);
-            if (at == index)
-                continue;
-            if (at > index)
-                shown.Move(at, index);
-            else
-                shown.Insert(index, wanted[index]);
+            Notify(nameof(ShowsMirror));
         }
     }
 
@@ -464,9 +540,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
             }
             questions += row.Activity.QuestionCount;
         }
-        foreach (var row in Interrupted)
+        foreach (var row in _interrupted)
         {
-            if ((row.Operation.Kind == FileOperationKind.Delete) == (lane == OperationLane.Deletes))
+            if (row.Lane == lane)
                 interrupted++;
         }
         return new OperationCounts(running, waiting, paused, questions, interrupted);
@@ -474,44 +550,111 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     private void RefreshCommands()
     {
+        var act = Pause.CanExecute(null) ? PauseAct.Pause
+            : Selected().Any(static row => row.Activity.Turn is { IsPaused: true }) ? PauseAct.Resume
+            : _selection.Any(static row => row is InterruptedRow) ? PauseAct.Continue
+            : PauseAct.Pause;
+        if (act != PauseAct)
+        {
+            PauseAct = act;
+            Notify(nameof(PauseAct));
+        }
+        var dismisses = _selection.Count != 0 && _selection.All(static row => row is InterruptedRow);
+        if (dismisses != StopDismisses)
+        {
+            StopDismisses = dismisses;
+            Notify(nameof(StopDismisses));
+        }
         foreach (var command in _commands)
             command.Refresh();
     }
 
+    // The selected operations of this run; an interrupted row has no activity.
+    private IEnumerable<OperationRow> Selected() => _selection.OfType<OperationRow>();
+
+    private static bool CanStop(LaneRow row) => row is InterruptedRow or OperationRow { Activity: { HasEnded: false, CanAct: true } };
+
+    // The operation waits for its first turn, so no file of it was touched.
+    private static bool HasNotStarted(OperationRow row) =>
+        row.Activity is { HasEnded: false, CanAct: true, Turn: { Mode: TurnMode.Waiting } };
+
     private void SetPaused(bool paused)
     {
-        foreach (var row in _selection)
+        foreach (var row in Selected())
         {
             if (row.Activity.Turn is { } turn && turn.IsPaused != paused)
                 _ = Work.ObserveAsync(_operations.SetPausedAsync(row.Activity.Id, paused));
         }
     }
 
-    private void StopSelected()
+    private void ResumeSelected()
     {
-        foreach (var row in _selection)
+        SetPaused(false);
+        foreach (var row in _selection.OfType<InterruptedRow>())
+            _ = Work.ObserveAsync(_operations.ContinueAsync(row.Operation.Id, _confirmDelete));
+    }
+
+    // Stops the operations and dismisses the interrupted ones. The rows are those that were selected when the person
+    // chose Stop: the answer to the question never acts on a row that the selection moved to in between.
+    // The Delete key passes notStartedOnly, so an operation that got its turn while the question stood goes on.
+    private async Task StopAsync(IReadOnlyList<LaneRow> rows, bool notStartedOnly = false)
+    {
+        if (rows.Count == 0)
+            return;
+        // One operation stops at once, as its entry in the status bar does. Several ask first.
+        if (rows.Count > 1 && !await _ask(rows.All(static row => row is InterruptedRow)
+                ? new LaneQuestion.Dismiss(rows.Count) : new LaneQuestion.Stop(rows.Count, rows[0].Lane)))
+            return;
+        // A row that ended, or that the person continued, while the question stood is left alone.
+        foreach (var row in rows)
         {
-            if (row.Activity is { HasEnded: false, CanAct: true } activity)
-                _ = Work.ObserveAsync(activity.StopAsync());
+            if (row is InterruptedRow interrupted && _interrupted.Contains(interrupted))
+                _ = Work.ObserveAsync(_operations.DismissAsync(interrupted.Operation.Id));
+            else if (row is OperationRow operation && (notStartedOnly ? HasNotStarted(operation) : CanStop(operation)))
+                _ = Work.ObserveAsync(operation.Activity.StopAsync());
         }
     }
 
-    private void ClearSelected()
+    // Clear removes an ended operation with its list of the files that were not done. Nothing brings that list back,
+    // so the page asks first when there is one.
+    private async Task ClearAsync(IReadOnlyList<OperationRow> ended)
     {
-        var ended = _selection.Where(static row => row.Activity.HasEnded).ToArray();
-        Clearing?.Invoke(ended);
+        var files = 0;
         foreach (var row in ended)
+            files += row.Activity.ReportLines.Count;
+        if (files != 0 && !await _ask(new LaneQuestion.Clear(files)))
+            return;
+        // An operation that another Clear took while the question stood is not in the list any more.
+        var left = ended.Where(row => _rows.ContainsKey(row.Activity)).ToArray();
+        if (left.Length == 0)
+            return;
+        Clearing?.Invoke(left);
+        foreach (var row in left)
             _operations.Clear(row.Activity);
     }
 
-    private void StopLane(OperationLane lane) => _ = Work.ObserveAsync(_operations.StopLaneAsync(lane));
+    private void RemoveSelected()
+    {
+        var selected = Selected().ToArray();
+        _ = Work.ObserveAsync(StopAsync(selected.Where(HasNotStarted).ToArray(), notStartedOnly: true));
+        _ = Work.ObserveAsync(ClearAsync(selected.Where(static row => row.Activity.HasEnded).ToArray()));
+    }
+
+    private void StopLane(OperationLane lane) => _ = Work.ObserveAsync(StopLaneAsync(lane));
+
+    // Stop all takes every operation of the queue, so it always asks.
+    private async Task StopLaneAsync(OperationLane lane)
+    {
+        if (await _ask(new LaneQuestion.StopAll(lane)))
+            await _operations.StopLaneAsync(lane);
+    }
 
     private bool IsQueued(OperationLane lane) => _operations.Queue.Turns.Any(turn => turn.Lane == lane);
 
     // The turn next to the one selected operation in its lane, in the direction of step, that the engine can order.
     private OperationTurn? Neighbour(int step)
     {
-        if (_selection is not [{ Activity.Turn: { CanOrder: true } selected }])
+        if (_selection is not [OperationRow { Activity.Turn: { CanOrder: true } selected }])
             return null;
         var turns = _operations.Queue.Turns;
         var index = 0;
@@ -530,7 +673,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // Moving an operation down is the same request as moving the one below it ahead of it.
     private void Move(int step)
     {
-        if (_selection is not [var row] || Neighbour(step) is not { } neighbour)
+        if (_selection is not [OperationRow row] || Neighbour(step) is not { } neighbour)
             return;
         var request = step < 0
             ? _operations.MoveBeforeAsync(row.Activity.Id, neighbour.Id)
@@ -541,7 +684,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // The first turn of the one selected waiting operation's lane that the engine can order, when that is another operation.
     private OperationTurn? LaneHead()
     {
-        if (_selection is not [{ Activity.Turn: { Mode: TurnMode.Waiting, IsPaused: false } selected }])
+        if (_selection is not [OperationRow { Activity.Turn: { Mode: TurnMode.Waiting, IsPaused: false } selected }])
             return null;
         foreach (var turn in _operations.Queue.Turns)
         {
@@ -555,7 +698,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // its disk yield, and that one resumes with its progress when this one ends.
     private void RunSelectedNow()
     {
-        if (_selection is [var row] && LaneHead() is { } head)
+        if (_selection is [OperationRow row] && LaneHead() is { } head)
             _ = Work.ObserveAsync(_operations.MoveBeforeAsync(row.Activity.Id, head.Id));
     }
 
@@ -578,8 +721,54 @@ public sealed class OperationCommand(Action execute, Func<bool> canExecute) : IC
     internal void Refresh() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
+/// <summary>
+/// One row of a lane's table: an operation of this run (<see cref="OperationRow"/>) or one that the last exit
+/// interrupted (<see cref="InterruptedRow"/>). The cells and the sort read these values; a value that a kind of row
+/// does not have is empty.
+/// </summary>
+public abstract class LaneRow : INotifyPropertyChanged
+{
+    /// <summary>The row's identity for its table, kept as one object because the table compares it often.</summary>
+    internal abstract object Key { get; }
+    public abstract FileOperationKind Kind { get; }
+    internal OperationLane Lane => Kind == FileOperationKind.Delete ? OperationLane.Deletes : OperationLane.Transfers;
+    /// <summary>The place in the lane's queue, from 1; null for a row without a turn.</summary>
+    internal virtual int? Place => null;
+    /// <summary>The engine can move the row's operation in its queue, so a drag takes it and can drop before it.</summary>
+    internal virtual bool CanOrder => false;
+    public virtual string Position => string.Empty;
+    public abstract string Title { get; }
+    public abstract string From { get; }
+    public abstract string To { get; }
+    public abstract OperationState State { get; }
+    public virtual bool HasFailures => false;
+    public abstract string StatusText { get; }
+    public virtual string Items => OperationText.None;
+    public virtual string Left => string.Empty;
+    public virtual string Speed => string.Empty;
+    public virtual string TimeLeft => string.Empty;
+    internal abstract int StatusOrder { get; }
+    internal virtual double? ItemsDone => null;
+    internal virtual double? AmountLeft => null;
+    internal virtual double? SpeedNow => null;
+    internal virtual double? SecondsLeft => null;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    // The table and UI Automation read a row's name from it.
+    public override string ToString() => Title;
+
+    /// <summary>Words the row again after the language changed.</summary>
+    internal abstract void RefreshText();
+
+    protected void Notify(PropertyChangedEventArgs change) => PropertyChanged?.Invoke(this, change);
+
+    /// <summary>States sort in the order of <see cref="OperationState"/>, and operations in one state by their percent.</summary>
+    protected static int OrderOf(OperationState state, double fraction) => (int)state * 101 + (int)(fraction * 100);
+}
+
 /// <summary>One operation in a lane, for its whole life. Its values change in place.</summary>
-public sealed class OperationRow : INotifyPropertyChanged
+public sealed class OperationRow : LaneRow
 {
     private static readonly PropertyChangedEventArgs PositionChanged = new(nameof(Position));
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
@@ -598,6 +787,9 @@ public sealed class OperationRow : INotifyPropertyChanged
     private double _amountLeft = double.NaN;
     private double _speedNow = double.NaN;
     private double _secondsLeft = double.NaN;
+    private OperationState _state;
+    private bool _hasFailures;
+    private string _title;
     private string _statusText = string.Empty;
     private string _items = OperationText.None;
     private string _left = string.Empty;
@@ -607,40 +799,39 @@ public sealed class OperationRow : INotifyPropertyChanged
     internal OperationRow(OperationActivity activity)
     {
         Activity = activity;
-        State = activity.State;
+        Key = activity.Id;
+        _state = activity.State;
         // The page did not see an operation work that had ended before its row was made.
         _hasLeftQueue = activity.HasEnded;
-        Title = OperationText.Title(activity);
+        _title = OperationText.Title(activity);
         ReadTexts();
     }
 
     internal OperationActivity Activity { get; }
-    internal OperationLane Lane => Activity.Kind == FileOperationKind.Delete ? OperationLane.Deletes : OperationLane.Transfers;
-    public FileOperationKind Kind => Activity.Kind;
-    /// <summary>
-    /// The operation's place in its lane's queue, from 1; null for an operation without a turn. One number holds it,
-    /// because the table reads it on a worker thread when it sorts.
-    /// </summary>
-    internal int? Place => _place == 0 ? null : _place;
-    public string Position => Place is { } place ? place.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
+    internal override object Key { get; }
+    public override FileOperationKind Kind => Activity.Kind;
+    /// <summary>One number holds the place, because the table reads it on a worker thread when it sorts.</summary>
+    internal override int? Place => _place == 0 ? null : _place;
+    internal override bool CanOrder => Place is not null && Activity.Turn is { CanOrder: true };
+    public override string Position => Place is { } place ? place.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
     /// <summary>
     /// The operation's word and what it works on, such as "Copy Projects". The row keeps the text, because the table
     /// reads it on a worker thread when it sorts.
     /// </summary>
-    public string Title { get; private set; }
-    public string From => Activity.Source ?? OperationText.None;
-    public string To => Activity.Destination ?? OperationText.None;
-    public OperationState State { get; private set; }
+    public override string Title => _title;
+    public override string From => Activity.Source ?? OperationText.None;
+    public override string To => Activity.Destination ?? OperationText.None;
+    public override OperationState State => _state;
     /// <summary>Items failed while the operation runs. Its Status then has the warning icon.</summary>
-    public bool HasFailures { get; private set; }
+    public override bool HasFailures => _hasFailures;
     /// <summary>The state's word with the percent and the counts, such as "Copying 25% · 3 failed".</summary>
-    public string StatusText => _statusText;
+    public override string StatusText => _statusText;
     /// <summary>A delete's items: how many are gone, of how many. A dash while the total is unknown.</summary>
-    public string Items => _items;
+    public override string Items => _items;
     /// <summary>The amount that is left; empty while it is unknown and after the end.</summary>
-    public string Left => _left;
-    public string Speed => _speed;
-    public string TimeLeft => _timeLeft;
+    public override string Left => _left;
+    public override string Speed => _speed;
+    public override string TimeLeft => _timeLeft;
 
     /// <summary>
     /// What the operation adds to its lane's progress: what it reached of its total, also after it ended, until
@@ -652,16 +843,11 @@ public sealed class OperationRow : INotifyPropertyChanged
     /// The values that the table sorts by. Each is one number that the row writes on the UI thread, because the table
     /// reads it on a worker thread; an unknown value is null and sorts last.
     /// </summary>
-    internal int StatusOrder => _statusOrder;
-    internal double? ItemsDone => Known(_itemsDone);
-    internal double? AmountLeft => Known(_amountLeft);
-    internal double? SpeedNow => Known(_speedNow);
-    internal double? SecondsLeft => Known(_secondsLeft);
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    // The table and UI Automation read a row's name from it.
-    public override string ToString() => Title;
+    internal override int StatusOrder => _statusOrder;
+    internal override double? ItemsDone => Known(_itemsDone);
+    internal override double? AmountLeft => Known(_amountLeft);
+    internal override double? SpeedNow => Known(_speedNow);
+    internal override double? SecondsLeft => Known(_secondsLeft);
 
     /// <summary>
     /// An ended operation counts no more in its lane's progress: the lane stands still, or the page was away and did
@@ -676,7 +862,7 @@ public sealed class OperationRow : INotifyPropertyChanged
         if (value == _place)
             return false;
         _place = value;
-        PropertyChanged?.Invoke(this, PositionChanged);
+        Notify(PositionChanged);
         return true;
     }
 
@@ -684,10 +870,10 @@ public sealed class OperationRow : INotifyPropertyChanged
     internal bool ReadState()
     {
         var state = Activity.State;
-        if (state == State)
+        if (state == _state)
             return false;
-        State = state;
-        PropertyChanged?.Invoke(this, StateChanged);
+        _state = state;
+        Notify(StateChanged);
         ReadTexts();
         return true;
     }
@@ -724,22 +910,21 @@ public sealed class OperationRow : INotifyPropertyChanged
 
     private void WordStatus()
     {
-        // States sort in the order of the enum, and operations in one state by their percent.
-        _statusOrder = (int)State * 101 + (int)((Activity.OverallFraction ?? 0) * 100);
+        _statusOrder = OrderOf(_state, Activity.OverallFraction ?? 0);
         Set(ref _statusText, OperationText.Status(Activity), StatusTextChanged);
         var hasFailures = !Activity.HasEnded && Activity.FailedSoFar != 0;
-        if (hasFailures == HasFailures)
+        if (hasFailures == _hasFailures)
             return;
-        HasFailures = hasFailures;
-        PropertyChanged?.Invoke(this, HasFailuresChanged);
+        _hasFailures = hasFailures;
+        Notify(HasFailuresChanged);
     }
 
     /// <summary>Words the row again after the language changed, and its report's lines.</summary>
-    internal void RefreshText()
+    internal override void RefreshText()
     {
-        Title = OperationText.Title(Activity);
-        PropertyChanged?.Invoke(this, TitleChanged);
-        PropertyChanged?.Invoke(this, PositionChanged);
+        _title = OperationText.Title(Activity);
+        Notify(TitleChanged);
+        Notify(PositionChanged);
         ReadTexts();
         foreach (var line in Activity.ReportLines)
             line.RefreshText();
@@ -774,7 +959,54 @@ public sealed class OperationRow : INotifyPropertyChanged
         if (field == value)
             return;
         field = value;
-        PropertyChanged?.Invoke(this, change);
+        Notify(change);
+    }
+}
+
+/// <summary>
+/// An operation that the last exit interrupted. It stands in its lane's table until the person continues or
+/// dismisses it; its row has no place in the queue and no progress.
+/// </summary>
+public sealed class InterruptedRow : LaneRow
+{
+    private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
+    private static readonly PropertyChangedEventArgs StatusTextChanged = new(nameof(StatusText));
+
+    private string _title;
+    private string _statusText;
+
+    internal InterruptedRow(InterruptedOperation operation)
+    {
+        Operation = operation;
+        Key = operation.Id;
+        _title = WordTitle();
+        _statusText = OperationText.Word(OperationState.Interrupted);
+    }
+
+    internal InterruptedOperation Operation { get; }
+    internal override object Key { get; }
+    public override FileOperationKind Kind => Operation.Kind;
+    public override string Title => _title;
+    public override string From => Operation.Source;
+    public override string To => Operation.Destination ?? OperationText.None;
+    public override OperationState State => OperationState.Interrupted;
+    public override string StatusText => _statusText;
+    internal override int StatusOrder => OrderOf(OperationState.Interrupted, 0);
+
+    internal override void RefreshText()
+    {
+        _title = WordTitle();
+        _statusText = OperationText.Word(OperationState.Interrupted);
+        Notify(TitleChanged);
+        Notify(StatusTextChanged);
+    }
+
+    // The copy filter stands after the name, so the person sees what Continue takes again.
+    private string WordTitle()
+    {
+        var title = OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
+        return Operation.Filter is { } filter
+            ? OperationText.Join(title, Strings.Format("operations", "interrupted_filter", filter)) : title;
     }
 }
 
@@ -1154,7 +1386,7 @@ public sealed class ReportLine : INotifyPropertyChanged
 }
 
 /// <summary>The one question a Mirror asks before it deletes destination files that the source lacks.</summary>
-public sealed class MirrorPrompt : INotifyPropertyChanged
+public sealed class MirrorPrompt
 {
     internal MirrorPrompt(TransferActivity operation, MirrorQuestion question)
     {
@@ -1165,52 +1397,26 @@ public sealed class MirrorPrompt : INotifyPropertyChanged
     internal TransferActivity Operation { get; }
     public MirrorQuestion Question { get; }
     public string Title => Strings.Format("operations", "mirror_title", Question.Source, Question.Destination);
-    public string DeleteText => Strings.Get("operations", "delete_them");
-    public string DeleteTip => Strings.Get("operations", "delete_them_tip");
-    public string CancelText => Strings.Get("operations", "cancel_mirror");
-    public string CancelTip => Strings.Get("operations", "cancel_mirror_tip");
-    public string KeepText => Strings.Get("operations", "keep_them");
-    public string KeepTip => Strings.Get("operations", "keep_them_tip");
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    /// <summary>Announces the texts again after the language changed. It announces <see cref="Question"/> too, because
-    /// the page words the description from it.</summary>
-    internal void RefreshText()
-    {
-        foreach (var property in new[] { nameof(Question), nameof(Title), nameof(DeleteText), nameof(DeleteTip),
-            nameof(CancelText), nameof(CancelTip), nameof(KeepText), nameof(KeepTip) })
-            PropertyChanged?.Invoke(this, new(property));
-    }
-}
-
-/// <summary>An operation that the last exit interrupted, which waits for Continue or Dismiss.</summary>
-public sealed class InterruptedRow : INotifyPropertyChanged
-{
-    internal InterruptedRow(InterruptedOperation operation) => Operation = operation;
-
-    internal InterruptedOperation Operation { get; }
-    public string Title => OperationText.Title(Operation.Kind, Operation.Source, Operation.Destination);
-    /// <summary>The copy filter that Continue applies again; empty without one.</summary>
-    public string Description => Operation.Filter is { } filter
-        ? Strings.Format("operations", "interrupted_filter", filter) : string.Empty;
-    public string ContinueText => Strings.Get("operations", "continue");
-    public string ContinueTip => Strings.Get("operations", "continue_tip");
-    public string DismissText => Strings.Get("operations", "dismiss");
-    public string DismissTip => Strings.Get("operations", "dismiss_tip");
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void RefreshText()
-    {
-        foreach (var property in new[] { nameof(Title), nameof(Description), nameof(ContinueText), nameof(ContinueTip),
-            nameof(DismissText), nameof(DismissTip) })
-            PropertyChanged?.Invoke(this, new(property));
-    }
 }
 
 /// <summary>How many operations of the lanes are in each state, and how many questions and interrupted operations wait.</summary>
 internal readonly record struct OperationCounts(int Running, int Waiting, int Paused, int Questions, int Interrupted);
+
+/// <summary>What the File operations page asks before a command that nothing takes back.</summary>
+internal abstract record LaneQuestion
+{
+    /// <summary>Stop of several selected rows of one lane. Interrupted operations among them are dismissed.</summary>
+    internal sealed record Stop(int Operations, OperationLane Lane) : LaneQuestion;
+
+    /// <summary>Stop of several selected rows that are all interrupted operations.</summary>
+    internal sealed record Dismiss(int Operations) : LaneQuestion;
+
+    /// <summary>Stop all, for every operation of a lane's queue.</summary>
+    internal sealed record StopAll(OperationLane Lane) : LaneQuestion;
+
+    /// <summary>Clear of ended operations whose lists hold this many files that were not done.</summary>
+    internal sealed record Clear(int Files) : LaneQuestion;
+}
 
 /// <summary>The page's words for operations, their questions and their report items.</summary>
 internal static class OperationText
@@ -1380,6 +1586,7 @@ internal static class OperationText
         OperationState.Question => Strings.Get("operations", "state_question"),
         OperationState.Waiting => Strings.Get("operations", "state_waiting"),
         OperationState.Stopping => Strings.Get("operations", "state_stopping"),
+        OperationState.Interrupted => Strings.Get("operations", "interrupted"),
         OperationState.Finished => Strings.Get("operations", "state_finished"),
         OperationState.Stopped => Strings.Get("operations", "state_stopped"),
         OperationState.Issues => Strings.Get("operations", "state_issues"),

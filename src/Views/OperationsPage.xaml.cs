@@ -4,11 +4,13 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Syno.Files;
 using Syno.SyCo.ViewModels;
 using Syno.TableView;
 using Windows.System;
 using Windows.UI.Core;
+using Windows.UI.ViewManagement;
 
 namespace Syno.SyCo.Views;
 
@@ -27,7 +29,18 @@ public sealed partial class OperationsPage : UserControl
     private const double LinesWidth = 858;
     // The details stand beside the lanes only while a lane then still holds all its columns; they take 400 and the gap 24.
     private const double SideBySideWidth = PathsWidth + 424;
+    // A table's heading and one row. With less room above an open Mirror question, the question takes the table's place.
+    private const double LeastTableHeight = 80;
+    // Below this height the page gives the space around its parts to the parts, as the Problems page does.
+    private const double RoomyHeight = 440;
     private readonly MenuFlyout _rowMenu = new();
+    // The Transfers tab's icon while a Mirror question waits, so the question shows from the Deletes tab too.
+    private readonly FontIcon _questionIcon;
+    private readonly UISettings _system = new();
+    // When the Mirror question that shows took its place, in milliseconds of Environment.TickCount64.
+    private long? _mirrorShownAt;
+    private bool _isRoomy = true;
+    private bool _detailsBeside = true;
     // The columns that the page's width shows; the tables start with all of them.
     private bool _showsPaths = true;
     private bool _showsSpeed = true;
@@ -41,11 +54,15 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _clearItem;
 
     internal OperationsPage(Operations operations, MainViewModel shell, Func<InterruptedOperation, Task<bool>> confirmDelete,
-        ICommand showProblems)
+        Func<LaneQuestion, Task<bool>> ask, ICommand showProblems)
     {
-        Model = new OperationLanes(operations, shell, confirmDelete);
+        Model = new OperationLanes(operations, shell, confirmDelete, ask);
         InitializeComponent();
         ProblemsButton.Command = showProblems;
+        _questionIcon = new FontIcon
+        {
+            FontFamily = Segoe.Font, Glyph = Segoe.CircleQuestionMark, Style = (Style)Resources["QuestionTabIconStyle"]
+        };
 
         foreach (var (table, lane, position, operation, from, status, left, speed, timeLeft) in new[]
         {
@@ -57,14 +74,19 @@ public sealed partial class OperationsPage : UserControl
         {
             // A click on # brings the queue's order back after another sort. Rows without a place, and values that
             // are not known, come last.
-            table.Schema<OperationRow>().Key(static row => row.Activity.Id)
+            table.Schema<LaneRow>().Key(static row => row.Key)
                 .SortKey(position, static row => row.Place, emptyLast: true)
                 .SortKey(operation, static row => row.Title, StringComparer.CurrentCultureIgnoreCase)
                 .SortKey(from, static row => row.From, StringComparer.CurrentCultureIgnoreCase)
                 .SortKey(status, static row => row.StatusOrder)
                 .SortKey(left, static row => row.AmountLeft, emptyLast: true)
                 .SortKey(speed, static row => row.SpeedNow, emptyLast: true)
-                .SortKey(timeLeft, static row => row.SecondsLeft, emptyLast: true);
+                .SortKey(timeLeft, static row => row.SecondsLeft, emptyLast: true)
+                // A drag moves the operations that the engine can order, among themselves. A row that works, an
+                // interrupted one and an ended one keep their place.
+                .Order(position, static row => row.CanOrder ? row.Place : null,
+                    () => lane == OperationLane.Deletes ? Model.Deletes : Model.Transfers);
+            table.ReorderRequested += (_, request) => Model.Reorder(request.Items, request.Before);
             table.SelectionChanged += (_, selection) => Model.Select(lane, selection.Items);
             table.ItemContextRequested += (_, request) =>
             {
@@ -76,9 +98,9 @@ public sealed partial class OperationsPage : UserControl
             };
             table.PreviewKeyDown += OnLaneKey;
         }
-        TransfersTable.Schema<OperationRow>()
+        TransfersTable.Schema<LaneRow>()
             .SortKey(TransfersToColumn, static row => row.To, StringComparer.CurrentCultureIgnoreCase);
-        DeletesTable.Schema<OperationRow>().SortKey(DeletesItemsColumn, static row => row.ItemsDone, emptyLast: true);
+        DeletesTable.Schema<LaneRow>().SortKey(DeletesItemsColumn, static row => row.ItemsDone, emptyLast: true);
         ReportTable.Schema<ReportLine>();
         Tabs.SelectionChanged += (_, _) =>
             Model.Open(ReferenceEquals(Tabs.SelectedItem, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
@@ -86,6 +108,10 @@ public sealed partial class OperationsPage : UserControl
         {
             TransfersTable.Release(rows);
             DeletesTable.Release(rows);
+            // The focused row goes with the clear. The model removes the rows before this handler's caller returns,
+            // so the queued call then moves the focus to the row that the table holds current.
+            if (FocusIn(OpenTable) is { } state)
+                DispatcherQueue.TryEnqueue(() => OpenTable.FocusRows(state));
         };
         Model.SortKeysChanged += (lane, rows) =>
         {
@@ -95,16 +121,7 @@ public sealed partial class OperationsPage : UserControl
         };
         TransfersTab.Loaded += (_, _) => HoldTabWidth(TransfersTab, OperationLane.Transfers);
         DeletesTab.Loaded += (_, _) => HoldTabWidth(DeletesTab, OperationLane.Deletes);
-        Lanes.SizeChanged += (_, size) => FitLanes(size.NewSize.Width);
-        Model.PropertyChanged += (_, change) =>
-        {
-            if (change.PropertyName == nameof(OperationLanes.IsAttached) && !Model.IsAttached)
-                _rowMenu.Hide();
-            else if (change.PropertyName == nameof(OperationLanes.OpenLane))
-                ShowOpenLane();
-        };
-        ShowOpenLane();
-        Main.SizeChanged += (_, size) => PlaceDetails(size.NewSize.Width >= SideBySideWidth);
+        // The menu is ready before the model's first change, because that change words its items.
         _pauseItem = AddMenuItem(Segoe.Pause, Model.Pause);
         _resumeItem = AddMenuItem(Segoe.Play, Model.Resume);
         _stopItem = AddMenuItem(StopGlyph, Model.Stop);
@@ -114,6 +131,59 @@ public sealed partial class OperationsPage : UserControl
         _runNowItem = AddMenuItem(Segoe.ArrowUpToLine, Model.RunNow);
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         _clearItem = AddMenuItem(Segoe.Eraser, Model.Clear);
+        Lanes.SizeChanged += (_, size) =>
+        {
+            FitLanes(size.NewSize.Width);
+            ShowTables();
+        };
+        // The question's height changes with its text and the lines' height with what works, and the table's room with both.
+        MirrorPanel.SizeChanged += (_, _) => ShowTables();
+        NowLines.SizeChanged += (_, _) => ShowTables();
+        SizeChanged += (_, _) => FitHeight();
+        Model.PropertyChanged += (_, change) =>
+        {
+            switch (change.PropertyName)
+            {
+                case nameof(OperationLanes.IsAttached) when !Model.IsAttached:
+                    _rowMenu.Hide();
+                    break;
+                case nameof(OperationLanes.OpenLane):
+                    ShowOpenLane();
+                    break;
+                case nameof(OperationLanes.PauseAct) or nameof(OperationLanes.StopDismisses):
+                    ShowActs();
+                    break;
+                case nameof(OperationLanes.Mirror):
+                    FollowMirror();
+                    break;
+                case nameof(OperationLanes.HasMirrorQuestions):
+                    TransfersTab.Icon = Model.HasMirrorQuestions ? _questionIcon : null;
+                    break;
+                case nameof(OperationLanes.ShowsMirror):
+                    PlaceDetails();
+                    if (!Model.ShowsMirror)
+                    {
+                        ShowTables();
+                        // The last question is answered and its buttons go, so the focus goes back to the rows.
+                        if (FocusIn(MirrorPanel) is { } state)
+                            OpenTable.FocusRows(state);
+                    }
+                    // A question that comes changes the heights. Whether it takes the table's place is decided from
+                    // the new layout, never from the heights of the layout before it.
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, ShowTables);
+                    break;
+            }
+        };
+        TransfersTab.Icon = Model.HasMirrorQuestions ? _questionIcon : null;
+        ShowOpenLane();
+        Main.SizeChanged += (_, size) =>
+        {
+            var beside = size.NewSize.Width >= SideBySideWidth;
+            if (beside == _detailsBeside)
+                return;
+            _detailsBeside = beside;
+            PlaceDetails();
+        };
 
         Loaded += (sender, args) =>
         {
@@ -147,32 +217,121 @@ public sealed partial class OperationsPage : UserControl
     private void ShowOpenLane()
     {
         Tabs.SelectedItem = Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
+        ShowTables();
         Model.Select(Model.OpenLane, OpenTable.Selection.Items);
     }
 
+    // The Transfers table shows with its tab. In a low window an open Mirror question takes its place until it is
+    // answered, because less than a heading and one row would stay above the question. The row keeps its height
+    // while the table is hidden, so the table comes back when the window grows. The question gets at most what the
+    // tabs and the lines leave of the page; with less it scrolls, so its text and its answers are never cut off.
+    private void ShowTables()
+    {
+        var isLaidOut = Lanes.ActualHeight > 0;
+        MirrorPanel.MaxHeight = isLaidOut
+            ? Math.Max(0, Lanes.ActualHeight - TabsRow.ActualHeight - LinesRow.ActualHeight - 3 * Lanes.RowSpacing)
+            : double.PositiveInfinity;
+        var questionTakesPlace = Model.ShowsMirror && isLaidOut && TablesRow.ActualHeight < LeastTableHeight;
+        // Windows gives the focus of a hidden table to the next control, which is Delete them. So the focus goes to
+        // Keep them first, and the table stays until it has: a key that was meant for a row then deletes nothing.
+        if (questionTakesPlace && TransfersTable.Visibility == Visibility.Visible && FocusIn(TransfersTable) is { } state)
+        {
+            _mirrorShownAt = Environment.TickCount64;
+            if (!KeepButton.Focus(state))
+                return;
+        }
+        TransfersTable.Visibility = Model.ShowsTransfers && !questionTakesPlace ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void FitHeight()
+    {
+        var isRoomy = ActualHeight >= RoomyHeight;
+        if (isRoomy == _isRoomy)
+            return;
+        _isRoomy = isRoomy;
+        Body.Padding = new Thickness(isRoomy ? 24 : 16);
+        Body.RowSpacing = isRoomy ? 24 : 8;
+        PlaceDetails();
+    }
+
     /// <summary>
-    /// Focuses what the person acts on first: a Mirror question on its Keep them, an interrupted operation on its
-    /// Continue, the transfer whose files wait for an answer, or else the open lane. Returns false while the first
-    /// question's row is not laid out yet, so the caller can try again after layout.
+    /// Focuses what the person acts on first: Keep them of a Mirror question, so Enter keeps the files; otherwise the
+    /// row of the open tab's first interrupted operation, where the first button continues it; otherwise the transfer
+    /// whose files wait for an answer; otherwise the open tab's rows. Returns false while that control is not laid
+    /// out yet, so the caller can try again after layout.
     /// </summary>
     internal bool FocusContent()
     {
         if (Model.HasMirrorQuestions)
-            return MirrorList.ContainerFromIndex(0) is DependencyObject mirror &&
-                FocusManager.FindLastFocusableElement(mirror) is Control keep && keep.Focus(FocusState.Keyboard);
-        if (Model.HasInterrupted)
-            return InterruptedList.ContainerFromIndex(0) is DependencyObject interrupted &&
-                FocusManager.FindFirstFocusableElement(interrupted) is Control resume && resume.Focus(FocusState.Keyboard);
-        if (Model.FirstAsking is { } asking)
         {
             Model.Open(OperationLane.Transfers);
-            TransfersTable.Selection = new Selection([asking], asking);
+            return KeepButton.Focus(FocusState.Keyboard);
         }
+        // The tab that the model opened stays: file questions are of transfers, so only the Transfers tab looks for them.
+        if (Model.FirstInterrupted(Model.OpenLane) is { } interrupted)
+            OpenTable.Selection = new Selection([interrupted], interrupted);
+        else if (Model.OpenLane == OperationLane.Transfers && Model.FirstAsking is { } asking)
+            TransfersTable.Selection = new Selection([asking], asking);
         return OpenTable.FocusRows(FocusState.Keyboard);
     }
 
-    public static string MirrorText(MirrorQuestion question)
+    // The first button and Stop say what they do for the selected rows: a paused operation resumes, and an
+    // interrupted one continues or is dismissed. The row menu says the same words.
+    private void ShowActs()
     {
+        var (word, glyph, tip) = Model.PauseAct switch
+        {
+            PauseAct.Resume => (Strings.Get("operations", "resume"), Segoe.Play, Strings.Get("operations", "resume_tip")),
+            PauseAct.Continue => (Strings.Get("operations", "continue"), Segoe.Play, Strings.Get("operations", "continue_tip")),
+            _ => (Strings.Get("operations", "pause"), Segoe.Pause, Strings.Get("operations", "pause_tip"))
+        };
+        PauseButton.Text = word;
+        PauseButton.Glyph = glyph;
+        ToolTipService.SetToolTip(PauseButton, tip);
+        SetMenuText(_resumeItem, Model.PauseAct == PauseAct.Continue ? word : Strings.Get("operations", "resume"),
+            Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control));
+
+        var dismisses = Model.StopDismisses;
+        var stop = dismisses ? Strings.Get("operations", "dismiss") : Strings.Get("operations", "stop");
+        StopButton.Text = stop;
+        StopButton.Glyph = dismisses ? Segoe.X : StopGlyph;
+        ToolTipService.SetToolTip(StopButton,
+            dismisses ? Strings.Get("operations", "dismiss_tip") : Strings.Get("operations", "stop_tip"));
+        SetMenuText(_stopItem, stop, string.Empty);
+        ((FontIcon)_stopItem.Icon).Glyph = StopButton.Glyph;
+    }
+
+    // Another question took the place of the one that showed, because that one was answered or its operation ended.
+    // The focus goes to Keep them, so a held Enter keeps the files of a question that the person has not read, and
+    // AnswerMirror drops the presses that were meant for the question before.
+    private void FollowMirror()
+    {
+        if (Model.Mirror is null)
+            return;
+        _mirrorShownAt = Environment.TickCount64;
+        if (FocusIn(MirrorPanel) is { } state)
+            KeepButton.Focus(state);
+    }
+
+    // The focus state of the focused control while it stands in a part of the page; otherwise null.
+    private FocusState? FocusIn(DependencyObject part)
+    {
+        if (XamlRoot is null)
+            return null;
+        var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        for (var element = focused; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (ReferenceEquals(element, part))
+                return focused is Control { FocusState: not FocusState.Unfocused and var state } ? state : FocusState.Programmatic;
+        }
+        return null;
+    }
+
+    public static string MirrorText(MirrorPrompt? prompt)
+    {
+        if (prompt is null)
+            return string.Empty;
+        var question = prompt.Question;
         var tally = question.Tally;
         var counts = tally.Files != 0 && tally.Folders != 0
             ? Strings.Format("operations", "files_and_folders", Strings.FormatCount("operations", "files", tally.Files),
@@ -196,6 +355,7 @@ public sealed partial class OperationsPage : UserControl
         OperationState.Question => Segoe.CircleQuestionMark,
         OperationState.Waiting => Segoe.Clock,
         OperationState.Stopping or OperationState.Stopped => CommandIcons.Stop,
+        OperationState.Interrupted => Segoe.History,
         OperationState.Finished => Segoe.CircleCheck,
         OperationState.Issues => Segoe.TriangleAlert,
         _ => Segoe.CircleX
@@ -205,7 +365,7 @@ public sealed partial class OperationsPage : UserControl
     {
         OperationState.Running when hasFailures => Tone.Caution,
         OperationState.Running => Tone.Info,
-        OperationState.Question or OperationState.Issues => Tone.Caution,
+        OperationState.Question or OperationState.Interrupted or OperationState.Issues => Tone.Caution,
         OperationState.Finished => Tone.Success,
         OperationState.Failed => Tone.Critical,
         _ => Tone.Neutral
@@ -218,11 +378,10 @@ public sealed partial class OperationsPage : UserControl
     private void ApplyText()
     {
         SetMenuText(_pauseItem, Strings.Get("operations", "pause"), Strings.ShortcutText(VirtualKey.P, VirtualKeyModifiers.Control));
-        SetMenuText(_resumeItem, Strings.Get("operations", "resume"), Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control));
-        SetMenuText(_stopItem, Strings.Get("operations", "stop"), Strings.ShortcutText(VirtualKey.Delete));
+        ShowActs();
         SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu));
         SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu));
-        SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), string.Empty);
+        SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), Strings.ShortcutText(VirtualKey.Enter, VirtualKeyModifiers.Control));
         SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.ShortcutText(VirtualKey.Delete, VirtualKeyModifiers.Control));
 
         foreach (var table in new[] { TransfersTable, DeletesTable, ReportTable })
@@ -260,15 +419,20 @@ public sealed partial class OperationsPage : UserControl
     // A tab is as wide as its widest words, its name with "100%". So the percent has its place while nothing runs, and
     // the other tab does not move when the percent comes, goes or gains a digit. The tab measures itself with those
     // words, because its template owns the font and the padding.
-    private static void HoldTabWidth(SelectorBarItem tab, OperationLane lane)
+    // The Transfers tab is measured with its question icon too, so the Deletes tab keeps its place when a Mirror asks.
+    private void HoldTabWidth(SelectorBarItem tab, OperationLane lane)
     {
         if (!tab.IsLoaded)
             return;
         var shown = tab.Text;
+        var icon = tab.Icon;
         tab.MinWidth = 0;
         tab.Text = OperationLanes.WidestLabel(lane);
+        if (lane == OperationLane.Transfers)
+            tab.Icon = _questionIcon;
         tab.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
         tab.MinWidth = Math.Max(0, tab.DesiredSize.Width - tab.Margin.Left - tab.Margin.Right);
+        tab.Icon = icon;
         tab.Text = shown;
     }
 
@@ -311,6 +475,19 @@ public sealed partial class OperationsPage : UserControl
         QueueBarColumn.MaxWidth = wide ? 480 : 96;
         QueueAmountColumn.Width = new GridLength(wide ? 150 : 0);
         QueueEndColumn.Width = wide ? new GridLength(200) : GridLength.Auto;
+        // The Mirror question's answers stand beside its text, and under it where the text would get too little width.
+        // The move takes the buttons out of the page for a moment, and the focus with them; it goes back to Keep
+        // them once they are laid out, so Enter still keeps the files.
+        var focus = FocusIn(MirrorButtons);
+        MirrorRow.Content = null;
+        MirrorRow.Detail = null;
+        MirrorButtons.HorizontalAlignment = wide ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        if (wide)
+            MirrorRow.Content = MirrorButtons;
+        else
+            MirrorRow.Detail = MirrorButtons;
+        if (focus is { } state)
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => KeepButton.Focus(state));
     }
 
     // Shows or hides columns and leaves every other choice of the person in the table's layout as it is. A table
@@ -346,11 +523,13 @@ public sealed partial class OperationsPage : UserControl
             return;
         var control = IsDown(VirtualKey.Control);
         var alt = IsDown(VirtualKey.Menu);
+        // Delete never stops an operation that runs: it stops what has not started and clears what ended.
         var command = (args.Key, control, alt) switch
         {
             (VirtualKey.P, true, false) => Model.Pause,
             (VirtualKey.S, true, false) => Model.Resume,
-            (VirtualKey.Delete, false, false) => Model.Stop,
+            (VirtualKey.Enter, true, false) => Model.RunNow,
+            (VirtualKey.Delete, false, false) => Model.Remove,
             (VirtualKey.Delete, true, false) => Model.Clear,
             (VirtualKey.Up, false, true) => Model.MoveUp,
             (VirtualKey.Down, false, true) => Model.MoveDown,
@@ -361,45 +540,39 @@ public sealed partial class OperationsPage : UserControl
 
         args.Handled = true;
         command.Execute(null);
-        // Clear removed the focused row, so the focus moves to the row the table now holds current.
-        if (ReferenceEquals(command, Model.Clear))
-            ((Table)sender).FocusRows(FocusState.Keyboard);
     }
 
-    private void PlaceDetails(bool beside)
+    // The details stand beside the lanes where the page is wide enough, and under them otherwise. Under them they take
+    // half of the height. They give it up while a Mirror question shows, because the question and the rows come first.
+    private void PlaceDetails()
     {
-        if (beside == (Grid.GetColumn(DetailPane) == 1))
-            return;
+        var beside = _detailsBeside;
+        var isHidden = !beside && Model.ShowsMirror;
+        if (isHidden && FocusIn(DetailPane) is { } state)
+            OpenTable.FocusRows(state);
         DetailColumn.Width = beside ? new GridLength(400) : new GridLength(0);
-        DetailRow.Height = beside ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        DetailRow.Height = beside || isHidden ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         Main.ColumnSpacing = beside ? 24 : 0;
-        Main.RowSpacing = beside ? 0 : 24;
+        Main.RowSpacing = beside || isHidden ? 0 : Body.RowSpacing;
+        DetailPane.Visibility = isHidden ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetColumn(DetailPane, beside ? 1 : 0);
         Grid.SetRow(DetailPane, beside ? 0 : 1);
     }
 
-    private void OnContinue(object sender, RoutedEventArgs args)
+    private void OnMirrorDelete(object sender, RoutedEventArgs args) => AnswerMirror(MirrorDecision.DeleteThem);
+
+    private void OnMirrorCancel(object sender, RoutedEventArgs args) => AnswerMirror(MirrorDecision.CancelMirror);
+
+    private void OnMirrorKeep(object sender, RoutedEventArgs args) => AnswerMirror(MirrorDecision.KeepThem);
+
+    // A question shows in the place of the one before it, with its buttons under the pointer, and Delete them deletes
+    // for good. So a press within the system's double-click time after a question took its place is not an answer
+    // to it: the second press of a double click, or a press that was on its way to the question before.
+    private void AnswerMirror(MirrorDecision decision)
     {
-        if (((FrameworkElement)sender).DataContext is InterruptedRow row)
-            Model.Continue(row);
-    }
-
-    private void OnDismiss(object sender, RoutedEventArgs args)
-    {
-        if (((FrameworkElement)sender).DataContext is InterruptedRow row)
-            Model.Dismiss(row);
-    }
-
-    private void OnMirrorDelete(object sender, RoutedEventArgs args) => AnswerMirror(sender, MirrorDecision.DeleteThem);
-
-    private void OnMirrorCancel(object sender, RoutedEventArgs args) => AnswerMirror(sender, MirrorDecision.CancelMirror);
-
-    private void OnMirrorKeep(object sender, RoutedEventArgs args) => AnswerMirror(sender, MirrorDecision.KeepThem);
-
-    private void AnswerMirror(object sender, MirrorDecision decision)
-    {
-        if (((FrameworkElement)sender).DataContext is MirrorPrompt prompt)
-            Model.Answer(prompt, decision);
+        if (_mirrorShownAt is { } shown && Environment.TickCount64 - shown < _system.DoubleClickTime)
+            return;
+        Model.Answer(decision);
     }
 
     private static bool IsDown(VirtualKey key) =>

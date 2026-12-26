@@ -9,10 +9,15 @@
     xmlns:views="using:Syno.SyCo.Views">
     <!-- The cells of both lanes. A row's values change in place, so a cell never rebuilds. -->
     <UserControl.Resources>
-        <DataTemplate x:Key="OperationPositionCell" x:DataType="viewmodels:OperationRow">
+        <!-- The question icon that the Transfers tab has while a Mirror asks. The style holds the colour, so it
+             follows the theme. -->
+        <Style x:Key="QuestionTabIconStyle" TargetType="FontIcon">
+            <Setter Property="Foreground" Value="{ThemeResource WarningIconBrush}" />
+        </Style>
+        <DataTemplate x:Key="OperationPositionCell" x:DataType="viewmodels:LaneRow">
             <TextBlock Text="{x:Bind Position, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
         </DataTemplate>
-        <DataTemplate x:Key="OperationTitleCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationTitleCell" x:DataType="viewmodels:LaneRow">
             <Grid ColumnSpacing="8" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -24,18 +29,18 @@
                            controls:Trimming.ShowsToolTip="True" />
             </Grid>
         </DataTemplate>
-        <DataTemplate x:Key="OperationFromCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationFromCell" x:DataType="viewmodels:LaneRow">
             <views:PathText Path="{x:Bind From, Mode=OneTime}" TextStyle="{StaticResource BodyTextStyle}" />
         </DataTemplate>
-        <DataTemplate x:Key="OperationToCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationToCell" x:DataType="viewmodels:LaneRow">
             <views:PathText Path="{x:Bind To, Mode=OneTime}" TextStyle="{StaticResource BodyTextStyle}" />
         </DataTemplate>
-        <DataTemplate x:Key="OperationItemsCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationItemsCell" x:DataType="viewmodels:LaneRow">
             <TextBlock Text="{x:Bind Items, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
         </DataTemplate>
         <!-- The words are short and fixed, so the column keeps one width. A running operation that has failed items
              has the warning icon. -->
-        <DataTemplate x:Key="OperationStatusCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationStatusCell" x:DataType="viewmodels:LaneRow">
             <Grid ColumnSpacing="8" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -47,23 +52,23 @@
                            Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />
             </Grid>
         </DataTemplate>
-        <DataTemplate x:Key="OperationLeftCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationLeftCell" x:DataType="viewmodels:LaneRow">
             <TextBlock Text="{x:Bind Left, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
         </DataTemplate>
-        <DataTemplate x:Key="OperationSpeedCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationSpeedCell" x:DataType="viewmodels:LaneRow">
             <TextBlock Text="{x:Bind Speed, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
         </DataTemplate>
-        <DataTemplate x:Key="OperationTimeLeftCell" x:DataType="viewmodels:OperationRow">
+        <DataTemplate x:Key="OperationTimeLeftCell" x:DataType="viewmodels:LaneRow">
             <TextBlock Text="{x:Bind TimeLeft, Mode=OneWay}" Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
         </DataTemplate>
     </UserControl.Resources>
     <!-- The queue of file operations. The title line holds the commands for the
-         selected operations. What waits for the person stands above the lanes'
-         tabs; the selected operation's details stand beside them. -->
-    <Grid Padding="24" RowSpacing="24">
+         selected rows. An interrupted operation is a row of its lane, and a
+         Mirror question stands under the Transfers table, so the tabs and the
+         rows keep their place when one comes and goes. The selected operation's
+         details stand beside the lanes. -->
+    <Grid x:Name="Body" Padding="24" RowSpacing="24">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
@@ -76,23 +81,15 @@
             </Grid.ColumnDefinitions>
             <TextBlock Text="{x:Bind Catalogue.Text.Get('commands', 'show_operations'), Mode=OneWay}"
                        Style="{StaticResource PageTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" />
+            <!-- The first button pauses, resumes paused operations, or continues interrupted ones, and Stop dismisses
+                 interrupted ones. ShowActs gives each the word, the icon and the tooltip for the selection. -->
             <controls:ButtonRow Grid.Column="2" VerticalAlignment="Center">
-                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'pause'), Mode=OneWay}"
-                                       Glyph="{x:Bind icons:Segoe.Pause, Mode=OneTime}"
-                                       Command="{x:Bind Model.Pause, Mode=OneTime}"
-                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'pause_tip'), Mode=OneWay}" />
-                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'resume'), Mode=OneWay}"
-                                       Glyph="{x:Bind icons:Segoe.Play, Mode=OneTime}"
-                                       Command="{x:Bind Model.Resume, Mode=OneTime}"
-                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'resume_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="PauseButton" Command="{x:Bind Model.PauseOrResume, Mode=OneTime}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'run_now'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.ArrowUpToLine, Mode=OneTime}"
                                        Command="{x:Bind Model.RunNow, Mode=OneTime}"
                                        ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'run_now_tip'), Mode=OneWay}" />
-                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'stop'), Mode=OneWay}"
-                                       Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
-                                       Command="{x:Bind Model.Stop, Mode=OneTime}"
-                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'stop_tip'), Mode=OneWay}" />
+                <controls:ActionButton x:Name="StopButton" Command="{x:Bind Model.Stop, Mode=OneTime}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'clear'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.Eraser, Mode=OneTime}"
                                        Command="{x:Bind Model.Clear, Mode=OneTime}"
@@ -100,60 +97,10 @@
             </controls:ButtonRow>
         </Grid>
 
-        <controls:Section Grid.Row="1" Header="{x:Bind Catalogue.Text.Get('operations', 'interrupted'), Mode=OneWay}"
-                          Visibility="{x:Bind Model.HasInterrupted, Mode=OneWay}">
-            <ItemsControl x:Name="InterruptedList" ItemsSource="{x:Bind Model.Interrupted, Mode=OneTime}" IsTabStop="False">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="viewmodels:InterruptedRow">
-                        <controls:SettingsRow Header="{x:Bind Title, Mode=OneWay}"
-                                              Description="{x:Bind Description, Mode=OneWay}">
-                            <controls:ButtonRow>
-                                <controls:ActionButton Text="{x:Bind ContinueText, Mode=OneWay}"
-                                                       Glyph="{x:Bind icons:Segoe.Play, Mode=OneTime}" Click="OnContinue"
-                                                       ToolTipService.ToolTip="{x:Bind ContinueTip, Mode=OneWay}" />
-                                <controls:ActionButton Text="{x:Bind DismissText, Mode=OneWay}"
-                                                       Glyph="{x:Bind icons:Segoe.X, Mode=OneTime}" Click="OnDismiss"
-                                                       ToolTipService.ToolTip="{x:Bind DismissTip, Mode=OneWay}" />
-                            </controls:ButtonRow>
-                        </controls:SettingsRow>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </controls:Section>
-
-        <!-- Keep them is the answer that deletes nothing: FocusContent puts the
-             focus on it, so Enter keeps the files. -->
-        <controls:Section Grid.Row="2" Header="{x:Bind Catalogue.Text.Get('operations', 'questions'), Mode=OneWay}"
-                          Visibility="{x:Bind Model.HasMirrorQuestions, Mode=OneWay}">
-            <ItemsControl x:Name="MirrorList" ItemsSource="{x:Bind Model.MirrorQuestions, Mode=OneTime}" IsTabStop="False">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="viewmodels:MirrorPrompt">
-                        <controls:SettingsRow Header="{x:Bind Title, Mode=OneWay}"
-                                              Description="{x:Bind views:OperationsPage.MirrorText(Question), Mode=OneWay}">
-                            <controls:ButtonRow>
-                                <controls:ActionButton Text="{x:Bind DeleteText, Mode=OneWay}"
-                                                       Glyph="{x:Bind icons:Segoe.Trash2, Mode=OneTime}"
-                                                       Destructive="True" Click="OnMirrorDelete"
-                                                       ToolTipService.ToolTip="{x:Bind DeleteTip, Mode=OneWay}" />
-                                <controls:ActionButton Text="{x:Bind CancelText, Mode=OneWay}"
-                                                       Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
-                                                       Click="OnMirrorCancel"
-                                                       ToolTipService.ToolTip="{x:Bind CancelTip, Mode=OneWay}" />
-                                <controls:ActionButton Text="{x:Bind KeepText, Mode=OneWay}"
-                                                       Glyph="{x:Bind icons:Segoe.Shield, Mode=OneTime}"
-                                                       Click="OnMirrorKeep"
-                                                       ToolTipService.ToolTip="{x:Bind KeepTip, Mode=OneWay}" />
-                            </controls:ButtonRow>
-                        </controls:SettingsRow>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </controls:Section>
-
         <!-- The open lane takes the free width. The details are 400 wide beside
              it, and stand under it while the page is narrower than
              OperationsPage.SideBySideWidth. -->
-        <Grid x:Name="Main" Grid.Row="3" ColumnSpacing="24">
+        <Grid x:Name="Main" Grid.Row="1" ColumnSpacing="24">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition x:Name="DetailColumn" Width="400" />
@@ -167,9 +114,10 @@
                  its queue is, so a running delete shows while Transfers is open. -->
             <Grid x:Name="Lanes" RowSpacing="8">
                 <Grid.RowDefinitions>
+                    <RowDefinition x:Name="TabsRow" Height="Auto" />
+                    <RowDefinition x:Name="LinesRow" Height="Auto" />
+                    <RowDefinition x:Name="TablesRow" Height="*" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid MinHeight="32" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
@@ -201,7 +149,7 @@
                      under the pointer. The two grids have the same columns, so the bars stand under each other. A
                      name keeps its line's height while it is empty. In a narrow page FitLanes leaves the queue's
                      line alone, with the time left in the place of the amount and the speed. -->
-                <StackPanel Grid.Row="1" Spacing="4" Visibility="{x:Bind Model.Now.IsShown, Mode=OneWay}">
+                <StackPanel x:Name="NowLines" Grid.Row="1" Spacing="4" Visibility="{x:Bind Model.Now.IsShown, Mode=OneWay}">
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="QueueNameColumn" Width="35*" MinWidth="320" MaxWidth="350" />
@@ -272,8 +220,7 @@
                      Time left hold short texts and never shrink. The amount that is left is hidden at first. In a
                      narrow page FitLanes hides the paths, and then Speed and Time left. -->
                 <table:Table x:Name="TransfersTable" AutomationProperties.AutomationId="OperationsTransfersTable" Grid.Row="2"
-                             ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}"
-                             Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
+                             ItemsSource="{x:Bind Model.Transfers, Mode=OneWay}" CanReorder="True"
                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'transfers'), Mode=OneWay}">
                     <table:Table.EmptyContent>
                         <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'no_transfers'), Mode=OneWay}"
@@ -300,7 +247,7 @@
                 </table:Table>
                 <!-- A delete has no destination. Items stands in the place of To: how many are gone, of how many. -->
                 <table:Table x:Name="DeletesTable" AutomationProperties.AutomationId="OperationsDeletesTable" Grid.Row="2"
-                             ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}"
+                             ItemsSource="{x:Bind Model.Deletes, Mode=OneWay}" CanReorder="True"
                              Visibility="{x:Bind Model.ShowsDeletes, Mode=OneWay}"
                              AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'deletes'), Mode=OneWay}">
                     <table:Table.EmptyContent>
@@ -326,6 +273,41 @@
                                       CellAlignment="Right" CellTemplate="{StaticResource OperationTimeLeftCell}" />
                     </table:Table.Columns>
                 </table:Table>
+
+                <!-- The Mirror question that waits, in the app's settings row: the operation, what goes for good, and
+                     the three answers. Keep them deletes nothing, so the focus goes to it. In a narrow page FitLanes
+                     puts the answers under the text. ShowTables gives the question the table's place in a low page,
+                     and never more height than the page has: the question then scrolls, so its answers stay in reach. -->
+                <Border x:Name="MirrorPanel" Grid.Row="3" Style="{StaticResource CardStyle}" Padding="16,0"
+                        Visibility="{x:Bind Model.ShowsMirror, Mode=OneWay}">
+                    <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto" IsTabStop="False">
+                        <controls:SettingsRow x:Name="MirrorRow" BorderThickness="0"
+                                              Header="{x:Bind Model.MirrorTitle, Mode=OneWay}"
+                                              Description="{x:Bind views:OperationsPage.MirrorText(Model.Mirror), Mode=OneWay}">
+                            <controls:SettingsRow.Icon>
+                                <FontIcon Glyph="{x:Bind icons:Segoe.CircleQuestionMark, Mode=OneTime}"
+                                          Foreground="{ThemeResource WarningIconBrush}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                            </controls:SettingsRow.Icon>
+                            <controls:ButtonRow x:Name="MirrorButtons">
+                                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'delete_them'), Mode=OneWay}"
+                                                       Glyph="{x:Bind icons:Segoe.Trash2, Mode=OneTime}"
+                                                       Destructive="True" Click="OnMirrorDelete"
+                                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'delete_them_tip'), Mode=OneWay}" />
+                                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'cancel_mirror'), Mode=OneWay}"
+                                                       Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
+                                                       Click="OnMirrorCancel"
+                                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'cancel_mirror_tip'), Mode=OneWay}" />
+                                <controls:ActionButton x:Name="KeepButton"
+                                                       Text="{x:Bind Catalogue.Text.Get('operations', 'keep_them'), Mode=OneWay}"
+                                                       Glyph="{x:Bind icons:Segoe.Shield, Mode=OneTime}"
+                                                       Click="OnMirrorKeep"
+                                                       ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('operations', 'keep_them_tip'), Mode=OneWay}" />
+                            </controls:ButtonRow>
+                        </controls:SettingsRow>
+                    </ScrollViewer>
+                </Border>
             </Grid>
 
             <Grid x:Name="DetailPane" Grid.Column="1" RowSpacing="24">

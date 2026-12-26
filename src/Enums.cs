@@ -383,7 +383,10 @@ internal enum FollowFailure
     Locked
 }
 
-/// <summary>What the File operations page shows for one operation: its turn while it runs, its outcome once it ends.</summary>
+/// <summary>
+/// What the File operations page shows for one operation: its turn while it runs, its outcome once it ends.
+/// <see cref="Interrupted"/> is an operation that the last exit interrupted; it waits for Continue or Dismiss.
+/// </summary>
 public enum OperationState
 {
     Preparing,
@@ -393,10 +396,21 @@ public enum OperationState
     Question,
     Waiting,
     Stopping,
+    Interrupted,
     Finished,
     Stopped,
     Issues,
     Failed
+}
+
+/// <summary>What the first button of the File operations page does for the selected rows.</summary>
+public enum PauseAct
+{
+    Pause,
+    /// <summary>The selected operations are paused, so the button resumes them.</summary>
+    Resume,
+    /// <summary>The selected operations are interrupted, so the button continues them.</summary>
+    Continue
 }
 
 /// <summary>What the Search page's result list shows.</summary>

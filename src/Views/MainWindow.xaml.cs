@@ -687,7 +687,7 @@ public sealed partial class MainWindow : Window
         }
         if (page == PageId.Operations && _operationsPage is null)
             PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _model, _dialogs.ConfirmContinueDeleteAsync,
-                CommandFor(CommandId.ShowProblems)));
+                _dialogs.ConfirmAsync, CommandFor(CommandId.ShowProblems)));
         if (page == PageId.Problems && _problemsPage is null)
             PageHost.Children.Add(_problemsPage = new ProblemsPage(_problems, _operations, _model, _dialogs.ConfirmReplaceAsync,
                 CompareProblem, problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath)),

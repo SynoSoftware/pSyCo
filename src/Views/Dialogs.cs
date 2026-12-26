@@ -257,6 +257,41 @@ internal sealed partial class Dialogs(FrameworkElement host)
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
+    /// <summary>
+    /// Asks before a command of the File operations page that nothing takes back. The title is the act as a question,
+    /// and the line says what stays.
+    /// </summary>
+    internal async Task<bool> ConfirmAsync(LaneQuestion question)
+    {
+        var (title, line, act, glyph) = question switch
+        {
+            LaneQuestion.Stop stop => (Strings.Format("operations", "stop_question", stop.Operations),
+                stop.Lane == OperationLane.Deletes ? Strings.Get("operations", "stop_deletes_line")
+                    : Strings.Get("operations", "stop_line"),
+                Strings.Get("operations", "stop"), CommandIcons.Stop),
+            LaneQuestion.Dismiss dismiss => (Strings.Format("operations", "dismiss_question", dismiss.Operations),
+                Strings.Get("operations", "dismiss_line"), Strings.Get("operations", "dismiss"), Segoe.X),
+            LaneQuestion.StopAll { Lane: OperationLane.Deletes } => (Strings.Get("operations", "stop_all_deletes_question"),
+                Strings.Get("operations", "stop_deletes_line"), Strings.Get("operations", "stop_all"), CommandIcons.Stop),
+            LaneQuestion.StopAll => (Strings.Get("operations", "stop_all_transfers_question"),
+                Strings.Get("operations", "stop_line"), Strings.Get("operations", "stop_all"), CommandIcons.Stop),
+            LaneQuestion.Clear clear => (Strings.FormatCount("operations", "clear_question", clear.Files),
+                Strings.Get("operations", "clear_line"), Strings.Get("operations", "clear"), Segoe.Eraser),
+            _ => throw new ArgumentOutOfRangeException(nameof(question))
+        };
+        var dialog = new Dialog
+        {
+            Title = title,
+            Glyph = glyph,
+            Content = Lines(Fact(line)),
+            PrimaryButtonText = act,
+            PrimaryGlyph = glyph,
+            // Clear removes the list of the files that were not done, which is the person's record of what is left.
+            Destructive = question is LaneQuestion.Clear,
+        };
+        return await ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
     internal async Task<bool> ConfirmExitAsync(ImmutableArray<ExitOperation> operations)
     {
         var lines = Lines();
