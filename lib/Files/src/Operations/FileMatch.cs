@@ -11,5 +11,6 @@ public readonly record struct FileMatch(bool ByContent = false, bool IgnoreDate 
     internal bool MetadataMatches(TransferEntry source, TransferEntry existing) => source.Link is { } link
         ? source.Kind == existing.Kind && link == existing.Link
         : source.Kind == TransferKind.File && existing.Kind == TransferKind.File && source.Size is not null &&
-          source.Size == existing.Size && (IgnoreDate || source.Modified is not null && source.Modified == existing.Modified);
+          source.Size == existing.Size && !UnfinishedFile.IsUnfinished(source, existing) &&
+          (IgnoreDate || source.Modified is not null && source.Modified == existing.Modified);
 }
