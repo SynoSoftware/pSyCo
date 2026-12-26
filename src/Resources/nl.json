@@ -823,6 +823,7 @@
     "archive_name_in_use": "Er bestaat een item met deze naam, dus er is geen archief geschreven",
     "left_out": "Weggelaten: {0}",
     "checksum_file_kept": "Er bestaat een bestand met deze naam, dus het is behouden",
+    "folder_link": "Het is een koppeling naar een map, en koppelingen worden niet gevolgd",
     "not_written": "Niet geschreven: {0}",
     "listed_twice": "Het staat twee keer in de lijst, dus de naam is één keer gewijzigd",
     "not_deleted_because": "Niet verwijderd: {0}",

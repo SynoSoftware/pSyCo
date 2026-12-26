@@ -26,8 +26,10 @@ public abstract record ArchiveWrite
     public sealed record Stopped : ArchiveWrite;
 }
 
-/// <summary>A source left out of the archive because it could not be opened, such as a file another program writes.</summary>
-public readonly record struct ArchiveSkip(string Path, int HResult);
+/// <summary>A source left out of the archive.</summary>
+/// <param name="HResult">Why it could not be opened, such as a file another program writes; null for a link to a folder,
+/// which is not followed.</param>
+public readonly record struct ArchiveSkip(string Path, int? HResult);
 
 /// <param name="Target">The archive's path, as the request named it.</param>
 public sealed record ArchiveCreateReport(string Target, int Files, long Bytes, ImmutableArray<ArchiveSkip> Skipped, ArchiveWrite Result);
@@ -153,7 +155,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             {
                 return archive.Test(work, publish, stop);
             }
-            catch (Exception failed) when (failed is IOException or UnauthorizedAccessException)
+            catch (Exception failed) when (failed is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 return new(0, 0, 0, [], Stopped: false, failed);
             }
@@ -477,7 +479,7 @@ internal sealed class ArchiveOperation(OperationQueue queue, OperationRecovery? 
             try
             {
                 var items = SelectionWalk.List(request.Folder.Path, request.Entries,
-                    (folder, error) => _skipped.Add(new(folder, error.HResult)), stop);
+                    (folder, error) => _skipped.Add(new(folder, error.HResult)), link => _skipped.Add(new(link, null)), stop);
                 using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16))
                 {
                     if (request.Format == ArchiveFormat.Zip)

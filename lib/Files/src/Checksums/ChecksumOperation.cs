@@ -66,6 +66,8 @@ public abstract record ChecksumOutcome
     public sealed record Mismatch(string Actual) : ChecksumOutcome;
     public sealed record Missing : ChecksumOutcome;
     public sealed record ReadFailed(int HResult) : ChecksumOutcome;
+    /// <summary>A link to a folder, which a Create does not follow.</summary>
+    public sealed record FolderLink : ChecksumOutcome;
     /// <summary>The line names a method that pSyCo does not compute, such as SHA224.</summary>
     public sealed record Unsupported(string Method) : ChecksumOutcome;
     /// <summary>The line or the name holds no checksum that pSyCo can read.</summary>
@@ -423,7 +425,8 @@ internal sealed class ChecksumOperation(OperationQueue queue)
             var target = request.Layout is ChecksumLayout.Single single ? Path.GetFullPath(single.Path) : null;
             var skipOwnKind = request.Layout is not ChecksumLayout.Single;
             var items = request.Folders.SelectMany(source => SelectionWalk.List(source.Folder.Path, source.Entries,
-                (folder, error) => _issues.Add(new(folder, null, Outcome(error))), stop));
+                (folder, error) => _issues.Add(new(folder, null, Outcome(error))),
+                link => _issues.Add(new(link, null, new ChecksumOutcome.FolderLink())), stop));
             return [.. items.Where(item => !item.IsDirectory &&
                 !string.Equals(item.Path, target, StringComparison.OrdinalIgnoreCase) &&
                 !(skipOwnKind && string.Equals(Path.GetExtension(item.Path), Extension, StringComparison.OrdinalIgnoreCase)))

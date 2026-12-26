@@ -823,6 +823,7 @@
     "archive_name_in_use": "Bu adda bir öğe var, bu yüzden arşiv yazılmadı",
     "left_out": "Dışarıda bırakıldı: {0}",
     "checksum_file_kept": "Bu adda bir dosya var, bu yüzden korundu",
+    "folder_link": "Bu bir klasör bağlantısı ve bağlantılar izlenmez",
     "not_written": "Yazılmadı: {0}",
     "listed_twice": "İki kez listelendi, bu yüzden bir kez yeniden adlandırıldı",
     "not_deleted_because": "Silinmedi: {0}",

@@ -1693,8 +1693,8 @@ internal static class OperationText
                         lines.Add(new(report.Target, static () => Strings.Get("outcomes", "archive_name_in_use")));
                     foreach (var skip in report.Skipped)
                     {
-                        var windows = WindowsMessage(skip.HResult);
-                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out", windows)));
+                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out",
+                            skip.HResult is { } error ? WindowsMessage(error) : Strings.Get("outcomes", "folder_link"))));
                     }
                 }
                 break;
@@ -1785,6 +1785,7 @@ internal static class OperationText
 
     private static string Reason(ExtractOutcome outcome) => outcome switch
     {
+        ChecksumOutcome.FolderLink => Strings.Get("outcomes", "folder_link"),
         ExtractOutcome.NameInUse => Strings.Get("outcomes", "unpack_name_in_use"),
         ExtractOutcome.Link => Strings.Get("outcomes", "link"),
         ExtractOutcome.Unsupported => Strings.Get("outcomes", "entry_unsupported"),

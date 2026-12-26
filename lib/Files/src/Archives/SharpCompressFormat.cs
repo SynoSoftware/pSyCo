@@ -224,11 +224,14 @@ internal sealed class SharpCompressFormat(ArchiveFormat format, IArchiveFactory 
             {
                 return new EntryData(open());
             }
-            catch (SharpCompressException error)
+            catch (Exception error) when (IsDecoderFailure(error))
             {
                 throw new InvalidDataException(error.Message, error);
             }
         }
+
+        // A failure of the disk passes unchanged, with its Windows error.
+        private static bool IsDecoderFailure(Exception error) => IsDamage(error) && error is not (IOException or InvalidDataException);
 
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -244,7 +247,7 @@ internal sealed class SharpCompressFormat(ArchiveFormat format, IArchiveFactory 
             {
                 return inner.Read(buffer);
             }
-            catch (SharpCompressException error)
+            catch (Exception error) when (IsDecoderFailure(error))
             {
                 throw new InvalidDataException(error.Message, error);
             }
@@ -263,7 +266,7 @@ internal sealed class SharpCompressFormat(ArchiveFormat format, IArchiveFactory 
                 {
                     inner.Dispose();
                 }
-                catch (SharpCompressException)
+                catch (Exception error) when (IsDecoderFailure(error))
                 {
                     // Skipping the rest of a damaged entry failed; the next entry reports the damage.
                 }

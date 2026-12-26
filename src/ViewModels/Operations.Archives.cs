@@ -259,10 +259,19 @@ internal sealed partial class Operations
         var token = _closing.Token;
         if (token.IsCancellationRequested || _confirming)
             return;
-        _confirming = true;
         try
         {
-            if (await ask(token) is not { } start || token.IsCancellationRequested)
+            Func<FileOperations, Action<OperationActivity>, Task>? start;
+            _confirming = true;
+            try
+            {
+                start = await ask(token);
+            }
+            finally
+            {
+                _confirming = false;
+            }
+            if (start is null || token.IsCancellationRequested)
                 return;
             var session = (await RestoreSessionAsync()).Operations;
             await start(session, activity =>
@@ -275,10 +284,6 @@ internal sealed partial class Operations
         {
             if (!token.IsCancellationRequested)
                 await showFailure(Strings.Get("operations", "recovery_folder_failed"));
-        }
-        finally
-        {
-            _confirming = false;
         }
     }
 

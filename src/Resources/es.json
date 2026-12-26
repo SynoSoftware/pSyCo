@@ -823,6 +823,7 @@
     "archive_name_in_use": "Ya existe un elemento con este nombre, así que no se escribió ningún archivo comprimido",
     "left_out": "Excluido: {0}",
     "checksum_file_kept": "Ya existe un archivo con este nombre, así que se conservó",
+    "folder_link": "Es un vínculo a una carpeta, y los vínculos no se siguen",
     "not_written": "No se escribió: {0}",
     "listed_twice": "Aparece dos veces, así que se cambió el nombre una sola vez",
     "not_deleted_because": "No se eliminó: {0}",

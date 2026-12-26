@@ -252,6 +252,17 @@ internal static class ArchiveChecks
         var partial = await OpenAsync(archives, cut, token);
         Check(partial is { Failure: not null, Count: > 0 }, "A ZIP cut off before its central directory hid the entries that arrived.");
 
+        // One damaged record of the central directory, whose end record is whole.
+        var damagedDirectory = Path.Join(folder, "damaged-directory.zip");
+        using (var zip = ZipFile.Open(damagedDirectory, ZipArchiveMode.Create))
+        await using (var data = zip.CreateEntry("held.txt", CompressionLevel.NoCompression).Open())
+            await data.WriteAsync("held"u8.ToArray(), token);
+        var directory = await File.ReadAllBytesAsync(damagedDirectory, token);
+        directory[directory.AsSpan().IndexOf("PK\u0001\u0002"u8)] = 0;
+        await File.WriteAllBytesAsync(damagedDirectory, directory, token);
+        var recovered = await OpenAsync(archives, damagedDirectory, token);
+        Check(recovered is { Failure: not null, Count: > 0 }, "A ZIP with a damaged central directory hid the entries that it holds.");
+
         // .NET and SharpCompress check no CRC themselves (measured), so copy out must find the damage.
         var damaged = Path.Join(folder, "damaged.zip");
         var payload = new byte[300_000];
@@ -784,6 +795,21 @@ internal static class ArchiveChecks
                   folder.Entries.Select(entry => entry.FullName).SequenceEqual(["sub/", "sub/c.txt"]) &&
                   new StreamReader(folder.GetEntry("sub/c.txt")!.Open()).ReadToEnd() == "gamma",
                 "A separate archive holds another entry than the one it is named after.");
+
+        // A link back to the folder above, which a walk that follows it never leaves.
+        var link = Path.Join(work, @"sub\back");
+        LinkChecks.CreateJunction(link, work);
+        try
+        {
+            var linked = await operations.StartCreateArchive([new(new(work), [entries[2]], Path.Join(output, "linked.zip"),
+                ArchiveFormat.Zip)], token).Completion;
+            Check(linked is [{ Result: ArchiveWrite.Written, Files: 1, Skipped: [{ HResult: null, Path: var left }] }] && left == link,
+                "Pack followed a link to a folder, or left it out without saying so.");
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
     }
 
     /// <summary>Unpack of several archives: one operation writes each archive into the folder named after it, and an archive
