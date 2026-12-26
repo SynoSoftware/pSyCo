@@ -27,6 +27,7 @@ public readonly record struct BlockedEntry(string Entry, string Path, bool IsInU
 
     internal static BlockedEntry? From(string entry, EntryEditOutcome outcome) => outcome switch
     {
+        EntryEditOutcome.ReplacementIncomplete incomplete => From(entry, incomplete.Failure),
         EntryEditOutcome.Refused refused => From(entry, refused.Path, refused.WindowsError),
         // A failed copy names its destination, but opening the source is what another program refuses.
         EntryEditOutcome.CopyFailed failed when (failed.HResult & 0xFFFF0000) == 0x80070000 => From(entry, entry, failed.HResult & 0xFFFF),

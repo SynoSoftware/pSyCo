@@ -66,9 +66,20 @@ internal sealed class MirrorReview : IDisposable
     private const EntryAccess DirectoryAccess = EntryAccess.List | EntryAccess.Traverse;
     private const int FileNotFound = 2;
     private readonly Stack<Frame> _folders = new();
+    private readonly string _source;
+    private readonly string _destination;
+    private PathComponent _entry;
+    private bool _readsSource;
 
-    internal MirrorReview(EditParent source, EditParent destination) =>
+    internal MirrorReview(EditParent source, EditParent destination)
+    {
+        _source = source.Path;
+        _destination = destination.Path;
         _folders.Push(new Frame(source.Handle, destination.Handle, relativePath: string.Empty));
+    }
+
+    /// <summary>The path that the last step read, which a failure of that step is about.</summary>
+    internal string Reading => Path.Join(_readsSource ? _source : _destination, _entry.Relative);
 
     internal MirrorEntry? Candidate { get; private set; }
     internal MirrorTally Tally { get; private set; }
@@ -216,11 +227,12 @@ internal sealed class MirrorReview : IDisposable
         }
         catch (Win32Exception error)
         {
-            return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.Refused(destination.Parent.Path, error.NativeErrorCode));
+            return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.Refused(review?.Reading ?? destination.Parent.Path,
+                error.NativeErrorCode));
         }
         catch (Exception error) when (error is InvalidDataException or OverflowException)
         {
-            return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.UnresolvedPath(destination.Parent.Path));
+            return new MirrorReviewOutcome.Unavailable(new EntryEditOutcome.UnresolvedPath(review?.Reading ?? destination.Parent.Path));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -257,6 +269,7 @@ internal sealed class MirrorReview : IDisposable
         if (!_folders.TryPeek(out var folder))
             return false;
         token.ThrowIfCancellationRequested();
+        _entry = new(folder.RelativePath, Name: string.Empty);
         if (!folder.Listing.MoveNext())
         {
             _folders.Pop();
@@ -266,14 +279,17 @@ internal sealed class MirrorReview : IDisposable
         }
 
         var name = folder.Listing.Current.Name;
-        var path = new PathComponent(folder.RelativePath, name);
+        var path = _entry = new PathComponent(folder.RelativePath, name);
         var listed = folder.Listing.Tag;
         CheckReadable(path, listed);
+        _readsSource = true;
         using var source = FindSource(folder, name);
         var sourceTag = source is null ? (EntryTag?)null : ReadTag(source, path);
+        if (sourceTag is { } readable)
+            CheckReadable(path, readable);
+        _readsSource = false;
         if (sourceTag is { } existing)
         {
-            CheckReadable(path, existing);
             if (listed.IsDirectory != existing.IsDirectory || listed.IsNameSurrogate != existing.IsNameSurrogate)
                 throw new InvalidDataException($"The source and destination have different kinds at {path.Relative}.");
             if (!listed.IsDirectory || listed.IsNameSurrogate)
@@ -341,8 +357,12 @@ internal sealed class MirrorReview : IDisposable
         try
         {
             if (source is { } matched && parent.Source is { } from)
+            {
+                _readsSource = true;
                 sourceView = Open(matched.Handle.OpenDirectoryView(from, path.Name, matched.Tag,
                     new(DirectoryAccess, parent.IgnoreCase)), path);
+                _readsSource = false;
+            }
             _folders.Push(new Frame(sourceView, targetView, path.Relative, destination.Extra));
         }
         catch

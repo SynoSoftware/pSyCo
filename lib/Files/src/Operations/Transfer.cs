@@ -48,6 +48,7 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
             new(new TransferItem.Edit(item.Source, failure) { Leftover = partial.Identity }, size),
         TransferItem.Edit { Outcome: EntryEditOutcome.Interrupted or
             EntryEditOutcome.ReplacementIncomplete { Failure: EntryEditOutcome.Interrupted } } => null,
+        TransferItem.Copied { RemovalFailure: EntryEditOutcome.Interrupted } => null,
         { HasFailed: true } => new(item, size),
         _ => null
     };

@@ -2620,7 +2620,9 @@ static async Task CheckMirrorReviewAsync()
         File.WriteAllBytes(Path.Join(from.FullName, "former"), [0]);
         var conflict = await operations.ReviewMirrorAsync(from.FullName, to.FullName, deadline.Token).WaitAsync(deadline.Token);
         using var unexpectedConflictReview = conflict as MirrorReviewOutcome.Available;
-        Check(conflict is MirrorReviewOutcome.Unavailable, "Mirror review offered a partial comparison after a kind conflict.");
+        Check(conflict is MirrorReviewOutcome.Unavailable { Reason: EntryEditOutcome.UnresolvedPath unresolved } &&
+              unresolved.Path == former.FullName,
+            "Mirror review offered a partial comparison after a kind conflict, or did not name the entry.");
         var overlap = await operations.ReviewMirrorAsync(to.FullName, former.FullName, deadline.Token).WaitAsync(deadline.Token);
         using var unexpectedOverlapReview = overlap as MirrorReviewOutcome.Available;
         Check(overlap is MirrorReviewOutcome.Unavailable { Reason: EntryEditOutcome.DestinationInsideSource },

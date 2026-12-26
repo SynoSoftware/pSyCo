@@ -720,6 +720,12 @@ internal sealed class OperationRecovery(string directory)
             }
 
             var identity = ReadIdentity(reader);
+            // A power loss can leave the end of the file as zeros, and no entry has an identity of zeros.
+            if (index == 0 && identity == default)
+            {
+                stream.Position = start;
+                break;
+            }
             if ((uint)index >= (uint)entries.Length || entries[index].Identity.HasValue ||
                 !(captures ??= []).TryAdd(index, identity))
                 throw new InvalidDataException("Invalid captured selection identity in the operation recovery record.");
@@ -1193,7 +1199,9 @@ internal sealed class OperationRecovery(string directory)
                 {
                     using var writer = new BinaryWriter(_claim, Encoding.UTF8, leaveOpen: true);
                     WriteCapture(writer, next);
-                    _claim.Flush(flushToDisk: true);
+                    // Continue of a Move must not take a new file that has the name of one already moved. A Copy
+                    // compares the content, so it does not wait for the disk at each entry.
+                    _claim.Flush(flushToDisk: saved.Kind == FileOperationKind.Move);
                     return null;
                 }
 

@@ -19,6 +19,7 @@ internal static class RetryChecks
             await CheckContinuedNamesAsync(root.CreateSubdirectory("retried").FullName, retries: true, deadline.Token);
             await CheckContinuedFolderAsync(root.CreateSubdirectory("folders").FullName, deadline.Token);
             CheckCoverage();
+            CheckFailures();
         }
         finally
         {
@@ -169,12 +170,17 @@ internal static class RetryChecks
         Check(File.ReadAllText(Path.Join(to, "same.txt")) == "first" && File.Exists(held) && File.Exists(other) != retries,
             "The Move did not leave exactly the files that were open.");
         await operations.ShutdownAsync().WaitAsync(token);
-        // A name whose write was cut off.
+        // The two ends that a power loss leaves: zeros, and a name whose write was cut off.
         using (var torn = new BinaryWriter(new FileStream(Directory.GetFiles(records, "*.transfer").Single(), FileMode.Append)))
         {
-            torn.Write(-5);
-            torn.Write(128);
-            torn.Write(new byte[22]);
+            if (retries)
+                torn.Write(new byte[64]);
+            else
+            {
+                torn.Write(-5);
+                torn.Write(128);
+                torn.Write(new byte[22]);
+            }
         }
 
         await ContinueAsync(records, token);
@@ -232,6 +238,18 @@ internal static class RetryChecks
             new TransferItem.Edit(folder, new EntryEditOutcome.Refused(folder, 64))], Stopped: false);
         Check(!report.IsCoveredBy(new EntryPaths((string[])[held])) && report.IsCoveredBy(new EntryPaths((string[])[folder])),
             "A folder that could not be read to its end counted as done with one file inside it.");
+    }
+
+    private static void CheckFailures()
+    {
+        const string source = @"C:\from\a.txt";
+        const string target = @"D:\to\a.txt";
+        Check(TransferFailure.From(new TransferItem.Copied(source, target, new EntryEditOutcome.Interrupted(source)), size: 1) is null &&
+              TransferFailure.From(new TransferItem.Copied(source, target, new EntryEditOutcome.Refused(source, 32)), size: 1) is not null,
+            "A file whose Move was stopped before its source went was listed as failed, or one that another program holds was not.");
+        var incomplete = new EntryEditOutcome.ReplacementIncomplete(target, new EntryEditOutcome.Refused(target, 32));
+        Check(TransferFailure.From(new TransferItem.Edit(source, incomplete), size: 1) is { Blocked: { IsInUse: true, Path: target } },
+            "A replacement that another program blocked did not say which file is in use.");
     }
 
     // "same.txt" exists at the destination with another size, so the Copy asks about it.

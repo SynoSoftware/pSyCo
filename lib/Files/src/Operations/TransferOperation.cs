@@ -413,16 +413,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (from is TransferSource.Selection selected && selected.Entries.IsDefaultOrEmpty)
                 return new TransferReport([], false);
 
-            var firstIndex = 0;
             for (var index = 0; index < requested.Length; index++)
             {
                 var part = requested[index];
-                var failure = OpenSource(part, index, firstIndex);
-                if (failure is not null && Drop(part.Path, failure) is { } refused)
+                if (OpenSource(part, index) is { } failure && Drop(part.Path, failure) is { } refused)
                     return refused;
-                // A new record lists only the folders that opened; a saved record lists every folder.
-                if (failure is null || previous is not null)
-                    firstIndex += (part as TransferSource.Selection)?.Entries.Length ?? 0;
             }
             if (sources.Count == 0)
                 return End();
@@ -505,7 +500,23 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
             }
 
-            EntryEditOutcome? OpenSource(TransferSource part, int index, int first)
+            // Called when no folder can drop out any more. A new record lists only the folders that are left; a saved record
+            // lists every folder.
+            void NumberEntries()
+            {
+                var first = 0;
+                var left = 0;
+                for (var index = 0; index < requested.Length && left < sources.Count; index++)
+                {
+                    var isLeft = sources[left].Index == index;
+                    if (isLeft)
+                        sources[left++].FirstIndex = first;
+                    if (isLeft || previous is not null)
+                        first += (requested[index] as TransferSource.Selection)?.Entries.Length ?? 0;
+                }
+            }
+
+            EntryEditOutcome? OpenSource(TransferSource part, int index)
             {
                 var sourceOpen = OpenParent(part.Path, sync ? DirectoryAccess : EntryAccess.Traverse);
                 if (sourceOpen is EditParentOpen.Failed unavailableSource)
@@ -517,7 +528,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                       part.Identity is { } selectedFolder && identity.FileId != selectedFolder.FileId
                         ? new EntryEditOutcome.SourceChanged(parent.Path) : null;
                 if (failure is null)
-                    sources.Add(new SourcePart(part, parent, identity, index, first));
+                    sources.Add(new SourcePart(part, parent, identity, index));
                 else
                     parent.Handle.Dispose();
                 return failure;
@@ -624,6 +635,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         }
                         part.VolumeGuid = localVolume;
                     }
+                    NumberEntries();
                     ScopeCaptured?.Invoke(progress, Identify(scope, sources[0].VolumeGuid, destinationId));
                     var direct = new PreparedTransfer([.. sources], destination, destinationId, request, progress, answers, outputs,
                         Recovery: null, Continues: restored is not null) { Reservations = scope.Reservations, DestinationName = destinationName };
@@ -654,6 +666,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
                 foreach (var part in sources)
                     part.VolumeGuid = part.Volume!.VolumeGuid;
+                NumberEntries();
                 using var newRecord = restored is null && recovery is not null
                     ? recovery.Prepare(scope, [.. sources.Select(static part => part.Save())], new(destination.Path, destinationId), to.Id,
                         request.Policy, stop)
@@ -927,15 +940,14 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
     /// <summary>One source folder of a transfer, held open from preparation until the transfer ends.</summary>
     /// <param name="Index">The folder's place among the request's folders and the saved record's folders.</param>
-    /// <param name="FirstIndex">The place of the folder's first entry in the saved record's selection.</param>
-    private sealed class SourcePart(TransferSource request, EditParent parent, EntryIdentity identity, int index, int firstIndex)
-        : IDisposable
+    private sealed class SourcePart(TransferSource request, EditParent parent, EntryIdentity identity, int index) : IDisposable
     {
         internal TransferSource Request { get; } = request;
         internal EditParent Parent { get; } = parent;
         internal EntryIdentity Identity { get; } = identity;
         internal int Index { get; } = index;
-        internal int FirstIndex { get; } = firstIndex;
+        /// <summary>The place of the folder's first entry in the saved record's selection.</summary>
+        internal int FirstIndex { get; set; }
         internal OperationVolume? Volume { get; set; }
         internal Guid? VolumeGuid { get; set; }
         internal string? ResolvedPath { get; set; }
@@ -1683,7 +1695,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal async Task<bool> ApplyAnswersAsync(Task? comparison)
         {
             var work = dispatch.Work;
-            while (_deferred.Count != 0 && _full is null)
+            while (_deferred.Count != 0 && !EndsEarly)
             {
                 token.ThrowIfCancellationRequested();
                 if (!answers.Ready.TryRead(out var answer))
