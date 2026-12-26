@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>pSyCo sketch: a delete beside the queue</title>
+<!-- Who and when: a person who deleted a folder while copies run looks at the status bar or opens File operations, to see
+     that the delete works now, how far it is, and to stop it. The page is the Queue tab of
+     file-operations-page-and-copy-dialog.html, which another session owns. -->
+</head>
+<body style="margin:0">
+<style>
+.dq-root{--f:"Segoe UI Variable Text","Segoe UI",sans-serif;--fd:"Segoe UI Variable Display","Segoe UI",sans-serif;font:400 14px/20px var(--f);padding:8px 0}
+.dq-root *{box-sizing:border-box}
+.dq-pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px;font:400 13px/18px var(--f);color:var(--text-secondary,#666)}
+.dq-pick b{font-weight:600;margin-right:2px}
+.dq-pick button{all:unset!important;font:400 13px/18px var(--f)!important;padding:3px 9px!important;border:1px solid rgba(128,128,128,.45)!important;border-radius:4px!important;cursor:pointer!important;color:inherit!important}
+.dq-pick button[aria-pressed="true"]{background:rgba(128,128,128,.28)!important;font-weight:600!important}
+.dq-pick button:focus-visible{outline:2px solid #4cc2ff!important}
+.dq-stage{position:relative;overflow:hidden;border-radius:8px}
+.dq-win{position:absolute;left:0;top:0;transform-origin:0 0;display:flex;flex-direction:column;overflow:hidden;border-radius:8px;border:1px solid rgba(117,117,117,.4);cursor:default;user-select:none;color:var(--tp);background:var(--base);font:400 14px/20px var(--f)}
+.dq-win[data-t="dark"]{--tp:#fff;--ts:rgba(255,255,255,.786);--tt:rgba(255,255,255,.544);--td:rgba(255,255,255,.363);--base:#202020;--card:rgba(255,255,255,.051);--cardst:rgba(0,0,0,.1);--ctl:rgba(255,255,255,.061);--ctlst:rgba(255,255,255,.093);--ctld:rgba(255,255,255,.042);--div:rgba(255,255,255,.084);--sub:rgba(255,255,255,.061);--head:rgba(255,255,255,.042);--acc:#4cc2ff;--ok:#6ccb5f;--warn:#fce100;--bad:#ff99a4;--track:rgba(255,255,255,.544)}
+.dq-win[data-t="light"]{--tp:rgba(0,0,0,.894);--ts:rgba(0,0,0,.62);--tt:rgba(0,0,0,.447);--td:rgba(0,0,0,.361);--base:#f3f3f3;--card:rgba(255,255,255,.7);--cardst:rgba(0,0,0,.058);--ctl:rgba(255,255,255,.7);--ctlst:rgba(0,0,0,.162);--ctld:rgba(249,249,249,.3);--div:rgba(0,0,0,.058);--sub:rgba(0,0,0,.037);--head:rgba(0,0,0,.058);--acc:#005fb8;--ok:#0f7b0f;--warn:#9d5d00;--bad:#c42b1c;--track:rgba(0,0,0,.447)}
+.dq-i{font:normal 400 20px/20px "Segoe Fluent Icons","Segoe MDL2 Assets";flex:none}
+.dq-i.s16{font-size:16px;line-height:16px}.dq-i.s12{font-size:12px;line-height:12px}
+.dq-ok{color:var(--ok)}.dq-warn{color:var(--warn)}.dq-bad{color:var(--bad)}.dq-sec{color:var(--ts)}.dq-ter{color:var(--tt)}.dq-b{font-weight:600}
+.dq-trim{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dq-num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.dq-grow{flex:1;min-width:0}
+.dq-rel{position:relative}
+.dq-cap{height:48px;flex:none;display:flex;align-items:center;gap:4px;padding-left:12px}
+.dq-cap .m{padding:0 12px}.dq-cap .cb{width:46px;text-align:center}
+.dq-logo{width:20px;height:20px;border-radius:4px;background:var(--acc);margin-right:10px}
+.dq-page{flex:1;min-height:0;display:flex;flex-direction:column;padding:8px 24px 12px;gap:12px}
+.dq-head{display:flex;align-items:center;gap:12px;min-height:40px;flex:none}
+.dq-title{font:600 28px/36px var(--fd);white-space:nowrap}
+.dq-btns{display:flex;gap:8px;flex:none;align-items:center}
+.dq-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:32px;padding:0 11px;min-width:116px;border-radius:4px;background:var(--ctl);border:1px solid var(--ctlst);white-space:nowrap}
+.dq-btn.off{background:var(--ctld);color:var(--td);border-color:transparent}
+.dq-ico .dq-btn{min-width:32px;width:32px;padding:0;background:transparent;border-color:transparent}.dq-ico .dq-btn span{display:none}
+.dq-drives{display:flex;gap:12px;flex:none}
+.dq-drv{width:212px;min-width:138px;flex:0 1 212px;background:var(--card);border:1px solid var(--cardst);border-radius:4px;padding:6px 12px;display:grid;grid-template-columns:1fr auto auto;column-gap:8px;align-items:center}
+.dq-drv .nm{grid-column:1/3;display:flex;gap:8px;align-items:center;min-width:0;white-space:nowrap}
+.dq-drv .v,.dq-drv .p{text-align:right;font-variant-numeric:tabular-nums}.dq-drv .p{min-width:40px}
+.dq-bar{height:4px;border-radius:2px;background:linear-gradient(var(--track),var(--track)) center/100% 1px no-repeat;position:relative}
+.dq-bar>i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--acc)}
+.dq-tabs{display:flex;align-items:center;gap:4px;height:40px;flex:none;margin-bottom:-4px}
+.dq-tab{cursor:pointer;position:relative;padding:0 12px;height:40px;display:flex;align-items:center;gap:8px;color:var(--ts);white-space:nowrap}
+.dq-tab:first-of-type{margin-left:-12px}
+.dq-tab.on{color:var(--tp)}.dq-tab.on::after{content:"";position:absolute;left:12px;right:12px;bottom:4px;height:3px;border-radius:2px;background:var(--acc)}
+.dq-tv{overflow:hidden;position:relative;flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--ctlst);border-radius:4px;background:var(--card);background-clip:padding-box}
+.dq-th,.dq-rw{position:relative;z-index:0;display:grid;grid-template-columns:var(--c);flex:none}
+.dq-th{min-height:33px;padding-bottom:1px}
+.dq-th::before{content:"";position:absolute;inset:0 4px 1px;z-index:-1;border-radius:4px;background:var(--head)}
+.dq-th::after{content:"";position:absolute;left:4px;right:4px;bottom:0;height:1px;background:var(--div)}
+.dq-hc{position:relative;display:flex;align-items:center;min-width:0;padding:0 12px;color:var(--ts);white-space:nowrap}
+.dq-hc::after{content:"";position:absolute;right:0;top:50%;width:1px;height:16px;margin-top:-8px;background:var(--div)}
+.dq-hc:last-child::after{display:none}
+.dq-hc.r{justify-content:flex-end}
+.dq-tb{flex:1;min-height:0;overflow:hidden}
+.dq-rw{align-items:center;height:40px}
+.dq-rw::before{content:"";position:absolute;inset:2px 4px;border-radius:4px;z-index:-1}
+.dq-rw.sel::before{background:var(--sub)}
+.dq-c{min-width:0;padding:0 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dq-c.r{text-align:right;font-variant-numeric:tabular-nums}
+.dq-st{display:flex;align-items:center;gap:8px;min-width:0}
+.dq-facts{display:grid;grid-template-columns:1.2fr 1.1fr 1fr;column-gap:24px;flex:none;max-width:1100px}
+.dq-fc{display:grid;grid-template-columns:var(--l) minmax(0,1fr);row-gap:2px;column-gap:12px;align-content:start}
+.dq-bot{height:44px;flex:none;display:flex;align-items:center;gap:24px;padding:0 10px 8px}
+.dq-key{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:4px;background:var(--ctl);border:1px solid var(--ctlst);white-space:nowrap}
+.dq-work{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0}
+.dq-work .dq-bar{width:80px;flex:none}
+.dq-notes{font:400 13px/19px var(--f);color:var(--text-primary,#222);margin-top:12px}
+.dq-notes p{margin:0 0 6px}.dq-notes ol,.dq-notes ul{margin:0 0 8px;padding-left:20px}.dq-notes li{margin:0 0 3px}
+.dq-lane{display:grid;grid-template-columns:300px minmax(80px,1fr) 40px 164px 172px 116px;column-gap:16px;align-items:center;height:32px;flex:none}
+.dq-win[data-w="600"] .dq-lane{grid-template-columns:minmax(0,1fr) 56px 36px 64px 92px;column-gap:12px}
+.dq-lane.del{grid-template-columns:300px minmax(80px,1fr) 40px 116px}
+.dq-win[data-w="600"] .dq-lane.del{grid-template-columns:minmax(0,1fr) 56px 36px 64px 92px}
+.dq-win[data-w="600"] .dq-lane .dq-btn{min-width:92px}
+.dq-pc{width:32px;text-align:left}
+.dq-ph{height:100%;display:flex;align-items:center;justify-content:center}
+.dq-panels{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.dq-panel{display:flex;flex-direction:column;gap:4px;min-height:0}
+.dq-in{height:32px;border-radius:4px;background:var(--ctl);border:1px solid var(--ctlst);border-bottom-color:var(--track);display:flex;align-items:center;padding:0 10px}
+</style>
+<div class="dq-root">
+<div class="dq-pick" id="dq-ps"><b>Screen</b></div>
+<div class="dq-pick"><span id="dq-pw" style="display:contents"><b>Window</b></span><span id="dq-pt" style="display:contents"><b style="margin-left:10px">Theme</b></span><button id="dq-open" style="margin-left:auto!important">Open in browser ↗</button></div>
+<div class="dq-stage" id="dq-stage"><div class="dq-win" id="dq-win"></div></div>
+<div class="dq-notes">
+<p><b>What changed.</b> The tabs in the drawing can be clicked.</p>
+<ol>
+<li>Deletes have a tab of their own, beside Transfers. Each tab holds one queue: its progress, its list and its Stop all.</li>
+<li>Each tab says how far its queue is, so a running delete shows while Transfers is open. The number keeps its place when nothing runs, so no tab moves. Files that a delete left are counted in Not done, as files of a copy are.</li>
+<li>The Deletes list has the columns that a delete has: Items instead of To. It needs no facts under it.</li>
+<li>The buttons beside the title act on the selected rows of the open tab. A delete has nothing to edit, so Unlock stands in the place of Edit.</li>
+<li>On the other pages the status bar shows the copy and the delete side by side, each with its Stop. A press on one opens its tab. Today the bar shows one of them.</li>
+<li>On this page the status bar repeats no progress, because the page shows it.</li>
+</ol>
+<p><b>What this replaces in the sketch file-operations-page-and-copy-dialog.html.</b> The one table for transfers and deletes, two of the three lines above the tabs (the name of the file and its percent move to File in the facts), and the progress in the status bar on this page.</p>
+<p><b>Which tab opens.</b> The one that you pressed in the status bar. From the menu: the tab whose queue works; when both work, the one that was open last.</p>
+<p><b>Open.</b> The owner decided that deletes have their own tab. The rest of this drawing is not approved yet. One fault is left: on the Commander page the status bar says 25%, which is one copy, and the Transfers tab says 10%, which is all transfers. Proposed: 10% in both places.</p>
+<p><b>Proposed for the other tabs,</b> seen in the sketch file-operations-page-and-copy-dialog.html on 2026-12-26 and not decided: one Not done tab with a Reason and Folder switch, because the two tabs show the same files and only one shows their number; one Unlock, beside the files, because an ended operation shows two; at 600 × 400 the Mirror question in the place of the list until it is answered, because less than one row stays.</p>
+<p><b>Rejected,</b> 2026-12-26, owner. A delete as a row in the list of copies. A line for each delete above the list, a second table under the transfers, and a delete only in the status bar. Reason: a delete has its own queue, so it has its own tab.</p>
+</div>
+</div>
+<script>
+(function(){
+var G={copy:'\uE8C8',move:'\uE8DE',del:'\uE74D',pause:'\uE769',stop:'\uE71A',clear:'\uE75C',edit:'\uE70F',retry:'\uE72C',up:'\uE74A',down:'\uE74B',warn:'\uE7BA',back:'\uE72B',drive:'\uEDA2',unlock:'\uE785',usb:'\uE88E',sun:'\uE706',min:'\uE921',max:'\uE922',close:'\uE8BB',list:'\uE9D5',first:'\uE898',run:'\uE9D9',turn:'\uE8FD',folder:'\uE8B7',doc:'\uE8A5',view:'\uE890',newf:'\uE8F4',cu:'\uE70E'};
+function ic(n,c){return '<i class="dq-i '+(c||'')+'">'+G[n]+'</i>';}
+function btn(i,w,off){return '<span class="dq-btn'+(off?' off':'')+'" title="'+w+'">'+ic(i)+'<span>'+w+'</span></span>';}
+function bar(p){return '<div class="dq-bar"><i style="width:'+p+'%"></i></div>';}
+function lab(i,tone,t,b,more){return '<span class="dq-st" title="'+t+(more?' · '+more:'')+'">'+ic(i,tone)+'<span class="dq-trim'+(b?' dq-b':'')+'">'+t+(more?'<span class="dq-sec" style="font-weight:400">&ensp;'+more+'</span>':'')+'</span></span>';}
+var S={s:'del',w:1084,t:'dark',tab:''},q=new URLSearchParams(location.search);
+['s','t','tab'].forEach(function(k){if(q.get(k))S[k]=q.get(k);});if(q.get('w'))S.w=+q.get('w');
+var DN={i:'del',n:'Delete node_modules',f:'C:\\Dev',p:44,a:'18,204 of 41,372 items',r:'3,120 items/s · 7 s left',t:'7 s left',s:['run','','Deleting 44%'],sp:'3,120 items/s',tl:'7 s'};
+var DB={i:'del',n:'Delete bin and 3 more',f:'C:\\Dev\\Atlas',a:'Waits for node_modules',r:'',t:'Waits',b:['stop','Stop'],s:['turn','','Waits for node_modules'],sp:'',tl:''};
+var DE={i:'warn',tone:'dq-warn',n:'Delete node_modules',f:'C:\\Dev',a:'41,360 of 41,372 items',r:'12 in use by Excel',t:'12 in use',b:['unlock','Unlock'],s:['warn','dq-warn','12 in use by Excel'],sp:'',tl:'',end:1};
+var D={tr:['t',[DN,DB]],del:['d',[DN,DB]],ended:['d',[DE]],none:['d',[]],cmd:['t',[DN]]};
+var ROWS=[['copy','Copy Projects','C:\\Users\\user','D:\\Backup',['run','','Copying 25%'],'59.4 MiB/s','2 min'],['copy','Copy 100CANON','E:\\DCIM','F:\\',['warn','dq-warn','Copying 11% · 3 failed'],'56.4 MiB/s','9 min'],['move','Move Quarterly reports and board presentations 2019 to 2026','C:\\Users\\user\\Documents','D:\\Backup\\Documents',['turn','','Waits for Copy Projects'],'',''],['copy','Copy Music','C:\\Users\\user','D:\\Backup',['turn','','Waits for Copy Projects'],'','']];
+function lane(d,small){return '<div class="dq-lane">'+lab(d.i,d.tone,d.f,1)+bar(d.p)+'<div class="dq-num" style="text-align:right">'+d.p+'%</div>'+(small?'':'<div class="dq-num dq-sec">'+d.a+'</div>')+'<div class="dq-num dq-sec dq-trim">'+(small?d.t:d.r)+'</div>'+btn(d.b[0],d.b[1])+'</div>';}
+function delLane(list,small){var on=list.length&&!list[0].end;return '<div class="dq-lane del">'+lab('del','',on?'1 running'+(list.length>1?' · '+(list.length-1)+' waiting':''):'Nothing running',1)+(on?bar(44)+'<div class="dq-num" style="text-align:right">44%</div>'+(small?'<div class="dq-num dq-sec">7 s left</div>':''):'<div></div><div></div>'+(small?'<div></div>':''))+btn('stop','Stop all',!on)+'</div>';}
+var TR={i:'copy',n:'Transfers',f:'2 running · 2 waiting',p:10,a:'6.4 GiB of 64.0 GiB',r:'115.8 MiB/s · 9 min left',t:'9 min left',b:['stop','Stop all']};
+function tv(cols,hd,rows,o){o=o||{};return '<div class="dq-tv" style="--c:'+cols+(o.fit?';flex:none':'')+'"><div class="dq-th">'+hd.map(function(x){return '<div class="dq-hc'+(x[1]?' r':'')+'">'+x[0]+'</div>';}).join('')+'</div><div class="dq-tb">'+(rows.length?rows.map(function(r,i){return '<div class="dq-rw'+(i===o.sel?' sel':'')+'">'+r.map(function(x,k){return '<div class="dq-c'+(hd[k][1]?' r':'')+'">'+x+'</div>';}).join('')+'</div>';}).join(''):'<div class="dq-ph dq-sec">'+o.ph+'</div>')+'</div></div>';}
+function sec(t){return '<span class="dq-sec" title="'+t+'">'+t+'</span>';}
+function transfers(small){
+  var w=S.w>=1600;
+  return tv(small?'minmax(0,1fr) 252px':'minmax(0,1fr) '+(w?'230px 210px':'172px 168px')+' 232px 116px 96px',small?[['Operation'],['Status']]:[['Operation'],['From'],['To'],['Status'],['Speed',1],['Time left',1]],ROWS.map(function(r){var o=lab(r[0],'',r[1],1),s=lab(r[4][0],r[4][1]||'dq-sec',r[4][2]);return small?[o,s]:[o,sec(r[2]),sec(r[3]),s,r[5],r[6]];}),{sel:0,ph:'No transfers'});
+}
+function deletes(list,small){
+  return tv(small?'minmax(0,1fr) 252px':'minmax(0,1.2fr) minmax(0,1fr) 150px 232px 124px 96px',small?[['Operation'],['Status']]:[['Operation'],['From'],['Items'],['Status'],['Speed',1],['Time left',1]],list.map(function(d){var o=lab('del','',d.n,1),s=lab(d.s[0],d.s[1]||'dq-sec',d.s[2]);return small?[o,s]:[o,sec(d.f),sec(d.end||d.p?d.a.replace(' items',''):'—'),s,d.sp,d.tl];}),{sel:0,ph:'No deletes'});
+}
+function facts(){
+  function row(l,v){return '<div class="dq-sec">'+l+'</div><div class="dq-trim">'+v+'</div>';}
+  return '<div class="dq-facts"><div class="dq-fc" style="--l:60px">'+row('Selected','<span class="dq-b">Copy Projects</span> <span class="dq-sec">· 48,210 items</span>')+row('From','C:\\Users\\user')+row('To','D:\\Backup')+'</div><div class="dq-fc" style="--l:92px">'+row('Existing files','Replace older files')+row('Replaces','82 older files, 6 newer stay')+row('Waits for','—')+'</div><div class="dq-fc" style="--l:48px">'+row('File','Document 13116.docx, 20%')+row('Done','2.8 GiB of 11.2 GiB')+row('Uses','1% of D:')+'</div></div>';
+}
+function drv(kind,i,l,v,u,p,arrow,tone){return '<div class="dq-drv"><div class="nm">'+ic(i)+'<span class="dq-b">'+kind+'</span><span class="dq-sec dq-trim">'+l+'</span></div><div style="justify-self:end;height:16px">'+(arrow?ic(arrow,'s16 '+tone):'')+'</div><div class="v">'+v+'</div><div class="dq-sec">'+u+'</div><div class="p dq-b '+tone+'">'+p+'</div></div>';}
+function entry(i,text,p,small){return '<div class="dq-work">'+ic(i)+'<span class="dq-trim dq-num" title="'+text+'">'+text+'</span>'+(small?'':bar(p))+'<span class="dq-num dq-sec" style="min-width:32px;text-align:right">'+p+'%</span><div class="dq-btns dq-ico">'+btn('stop','Stop')+'</div></div>';}
+function commander(small){
+  function panel(path,rows,sel){return '<div class="dq-panel"><div class="dq-in dq-trim">'+path+'</div>'+tv(small?'minmax(0,1fr) 88px':'minmax(0,1fr) 100px 150px',small?[['Name'],['Size',1]]:[['Name'],['Size',1],['Date']],rows.map(function(r){var o=[lab(r[0],'',r[1]),r[2],r[3]];return small?o.slice(0,2):o;}),{sel:sel})+'</div>';}
+  return '<div class="dq-page" style="padding:4px 10px 8px;gap:8px"><div class="dq-panels">'+panel('C:\\Dev',[['folder','Atlas','1.4 GiB','24 Dec 16:02'],['folder','Tools','212.0 MiB','3 Dec 09:14'],['doc','build.ps1','4.0 KiB','24 Dec 15:58'],['doc','package.json','2.0 KiB','22 Dec 11:20'],['doc','readme.md','6.0 KiB','19 Dec 08:40']],0)+panel('D:\\Backup',[['folder','Documents','38.2 GiB','21 Dec 20:11'],['folder','Projects','2.8 GiB','26 Dec 01:40'],['doc','index.txt','12.0 KiB','21 Dec 20:12']],-1)+'</div><div style="display:flex;gap:8px;align-items:center"><span class="dq-sec">C:\\Dev</span><div class="dq-in dq-grow"></div></div></div>';
+}
+function draw(){
+  var win=document.getElementById('dq-win'),stage=document.getElementById('dq-stage'),w=S.w,hh=w===600?400:w===1084?671:900,small=w<900,list=D[S.s][1],cmd=S.s==='cmd',words=w>=1600,del=(S.tab||D[S.s][0])==='d',ended=S.s==='ended',none=S.s==='none';
+  win.dataset.t=S.t;win.dataset.w=String(w);win.style.width=w+'px';win.style.height=hh+'px';
+  var page,left;
+  if(cmd){
+    page=commander(small);
+    left=(small?'':'<div style="display:flex;gap:6px;flex:none">'+[['view','F3','View'],['edit','F4','Edit'],['copy','F5','Copy'],['move','F6','Move'],['newf','F7','New folder'],['del','F8','Delete']].map(function(k){return '<span class="dq-key" style="padding:0 '+(words?12:8)+'px" title="'+k[2]+'">'+ic(k[0])+'<span class="dq-sec">'+k[1]+'</span>'+(words?k[2]:'')+'</span>';}).join('')+'</div>')+
+      '<div class="dq-grow" style="display:flex;align-items:center;gap:'+(small?16:24)+'px">'+entry('copy',words?'Copying Projects':'Copying',25,small)+entry('del',words?'Deleting node_modules':'Deleting',44,small)+'</div><div class="dq-btns dq-ico">'+btn('warn','3 not done')+btn('list','5 operations')+'</div>';
+  }else{
+    var bs=del?[['pause','Pause',ended||none],['first','Run now',1],['unlock','Unlock',!ended],['stop','Stop',ended||none],['retry','Retry',!ended],['clear','Clear',!ended]]:[['pause','Pause'],['first','Run now',1],['edit','Edit',1],['stop','Stop'],['retry','Retry',1],['clear','Clear',1]];
+    var cards=small?'':'<div class="dq-drives">'+drv('SSD 1','drive','C: G:','59.4','MiB/s','7%','up','dq-sec')+drv('HDD 1','drive','D: H:','250','IOPS','100%','down','dq-bad')+drv('USB 1','usb','E:','56.4','MiB/s','66%','up','dq-sec')+drv('USB 2','usb','F:','56.4','MiB/s','94%','down','dq-ok')+'</div>';
+    function tab(id,on,icon,name,no,pc){return '<div class="dq-tab'+(on?' on':'')+'"'+(id==='t'?' style="margin-left:-12px"':'')+(id?' data-tab="'+id+'"':'')+'>'+(icon?ic('warn','dq-warn'):'')+name+(no||pc?' <span class="dq-sec dq-num'+(pc?' dq-pc':'')+'">'+no+'</span>':'')+'</div>';}
+    var tabs='<div class="dq-tabs">'+tab('t',!del,0,'Transfers','10%',1)+tab('d',del,0,'Deletes',ended||none?'':'44%',1)+tab('',0,1,'Not done by reason',ended?'15':'3')+tab('',0,0,'Not done by folder')+'</div>';
+    var mid=tabs+(del?delLane(list,small)+deletes(list,small):lane(TR,small)+transfers(small)),fc=small||del?'':facts();
+    page='<div class="dq-page"'+(small?' style="padding:4px 16px 8px;gap:8px"':'')+'><div class="dq-head"'+(small?' style="min-height:32px"':'')+'><div class="dq-title"'+(small?' style="font:600 20px/28px var(--fd)"':'')+'>File operations</div><div class="dq-grow"></div><div class="dq-btns'+(w<1000?' dq-ico':'')+'">'+bs.map(function(b){return btn(b[0],b[1],b[2]);}).join('')+'</div></div>'+cards+mid+fc+'</div>';
+    left='<span class="dq-key">'+ic('back')+(small?'':'<span class="dq-sec">Alt+Left</span>')+' Back</span><div class="dq-grow"></div>';
+  }
+  win.innerHTML='<div class="dq-cap"><div class="dq-logo"></div>'+(cmd?'':ic('back','s16'))+'<span class="m" style="margin-left:8px">File</span><span class="m">View</span><span class="m">Go</span><div class="dq-grow"></div><span class="cb">'+ic('sun','s16')+'</span><span class="cb">'+ic('min','s12')+'</span><span class="cb">'+ic('max','s12')+'</span><span class="cb">'+ic('close','s12')+'</span></div>'+page+'<div class="dq-bot"'+(small?' style="gap:16px"':'')+'>'+left+'</div>';
+  var sc=Math.min(1,stage.clientWidth/w);win.style.transform='scale('+sc+')';stage.style.height=Math.ceil(hh*sc)+'px';
+  [['dq-ps',S.s],['dq-pw',String(w)],['dq-pt',S.t]].forEach(function(m){document.querySelectorAll('#'+m[0]+' button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.v===m[1]?'true':'false');});});
+}
+function add(id,list,key){var host=document.getElementById(id);list.forEach(function(x){var b=document.createElement('button');b.textContent=x[1];b.dataset.v=String(x[0]);b.addEventListener('click',function(){S[key]=x[0];if(key==='s')S.tab='';draw();});host.appendChild(b);});}
+add('dq-ps',[['del','Deletes tab'],['tr','Transfers tab'],['ended','Delete left files'],['none','No deletes'],['cmd','Commander page']],'s');
+document.getElementById('dq-win').addEventListener('click',function(e){var t=e.target.closest('[data-tab]');if(t){S.tab=t.dataset.tab;draw();}});
+add('dq-pw',[[600,'600 × 400'],[1084,'1084 × 671'],[1600,'1600 × 900']],'w');add('dq-pt',[['dark','Dark'],['light','Light']],'t');
+document.getElementById('dq-open').addEventListener('click',function(){if(typeof sendPrompt==='function')sendPrompt('Open the sketch prototypes/delete-beside-the-queue.html in the browser pane.');});
+draw();
+var seen=0;new ResizeObserver(function(){var cw=document.getElementById('dq-stage').clientWidth;if(cw!==seen){seen=cw;draw();}}).observe(document.getElementById('dq-stage'));
+})();
+</script>
+</body>
+</html>
