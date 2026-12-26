@@ -18,7 +18,7 @@ namespace Syno.SyCo.Views;
 /// </summary>
 public sealed partial class OperationsPage : UserControl
 {
-    // Both lanes need about 440 to show a status, an operation and its percentage; the details take 400 and the gap 24.
+    // A lane needs about 440 to show a status, an operation and its percentage; the details take 400 and the gap 24.
     private const double SideBySideWidth = 864;
     private readonly MenuFlyout _rowMenu = new();
     private readonly MenuFlyoutItem _pauseItem;
@@ -40,8 +40,6 @@ public sealed partial class OperationsPage : UserControl
         {
             table.Schema<OperationRow>().Key(static row => row.Activity.Id);
             table.SelectionChanged += (_, selection) => Model.Select(lane, selection.Items);
-            // The commands act on the lane the person works in, so moving focus between the lanes moves them too.
-            table.GotFocus += (_, _) => Model.Select(lane, table.Selection.Items);
             table.ItemContextRequested += (_, request) =>
             {
                 Model.Select(lane, request.SelectedItems);
@@ -53,6 +51,8 @@ public sealed partial class OperationsPage : UserControl
             table.PreviewKeyDown += OnLaneKey;
         }
         ReportTable.Schema<ReportLine>();
+        Tabs.SelectionChanged += (_, _) =>
+            Model.Open(ReferenceEquals(Tabs.SelectedItem, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
         Model.Clearing += rows =>
         {
             TransfersTable.Release(rows);
@@ -62,7 +62,10 @@ public sealed partial class OperationsPage : UserControl
         {
             if (change.PropertyName == nameof(OperationLanes.IsAttached) && !Model.IsAttached)
                 _rowMenu.Hide();
+            else if (change.PropertyName == nameof(OperationLanes.OpenLane))
+                ShowOpenLane();
         };
+        ShowOpenLane();
         Main.SizeChanged += (_, size) => PlaceDetails(size.NewSize.Width >= SideBySideWidth);
         _pauseItem = AddMenuItem(Segoe.Pause, Model.Pause);
         _resumeItem = AddMenuItem(Segoe.Play, Model.Resume);
@@ -99,9 +102,19 @@ public sealed partial class OperationsPage : UserControl
             ReportTable.FocusRows(state);
     }
 
+    private Table OpenTable => Model.OpenLane == OperationLane.Deletes ? DeletesTable : TransfersTable;
+
+    // The model opens a lane when the page comes into view, and the person opens one with its tab. Either way the tab
+    // shows it, and the commands and the details follow the selection of that lane's table.
+    private void ShowOpenLane()
+    {
+        Tabs.SelectedItem = Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
+        Model.Select(Model.OpenLane, OpenTable.Selection.Items);
+    }
+
     /// <summary>
     /// Focuses what the person acts on first: a Mirror question on its Keep them, an interrupted operation on its
-    /// Continue, the transfer whose files wait for an answer, or else the lanes. Returns false while the first
+    /// Continue, the transfer whose files wait for an answer, or else the open lane. Returns false while the first
     /// question's row is not laid out yet, so the caller can try again after layout.
     /// </summary>
     internal bool FocusContent()
@@ -113,9 +126,11 @@ public sealed partial class OperationsPage : UserControl
             return InterruptedList.ContainerFromIndex(0) is DependencyObject interrupted &&
                 FocusManager.FindFirstFocusableElement(interrupted) is Control resume && resume.Focus(FocusState.Keyboard);
         if (Model.FirstAsking is { } asking)
+        {
+            Model.Open(OperationLane.Transfers);
             TransfersTable.Selection = new Selection([asking], asking);
-        var lane = Model.Transfers.Count == 0 && Model.Deletes.Count != 0 ? DeletesTable : TransfersTable;
-        return lane.FocusRows(FocusState.Keyboard);
+        }
+        return OpenTable.FocusRows(FocusState.Keyboard);
     }
 
     public static string MirrorText(MirrorQuestion question)

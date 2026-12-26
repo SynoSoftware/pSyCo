@@ -9,9 +9,10 @@ using Syno.SyCo.Services;
 namespace Syno.SyCo.ViewModels;
 
 /// <summary>
-/// The File operations page's state: the Transfers and Deletes lanes in the engine's queue order, the selection in
-/// them, the selected operation's details, and what waits for the person. <see cref="Operations"/> stays the owner
-/// of every operation; this state observes it only while the File operations page is the window's visible page.
+/// The File operations page's state: the Transfers and Deletes lanes in the engine's queue order, which lane's tab
+/// is open, the selection in it, the selected operation's details, and what waits for the person.
+/// <see cref="Operations"/> stays the owner of every operation; this state observes it only while the File operations
+/// page is the window's visible page.
 /// </summary>
 public sealed class OperationLanes : INotifyPropertyChanged
 {
@@ -20,7 +21,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private readonly Func<InterruptedOperation, Task<bool>> _confirmDelete;
     private readonly Dictionary<OperationActivity, OperationRow> _rows = [];
     private readonly OperationCommand[] _commands;
-    private OperationLane _selectedLane;
+    private double? _transfersFraction;
+    private double? _deletesFraction;
     private IReadOnlyList<OperationRow> _selection = [];
     private OperationCounts _counts;
     private bool _isAttached;
@@ -48,6 +50,13 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     public IReadOnlyList<OperationRow> Transfers { get; private set; } = [];
     public IReadOnlyList<OperationRow> Deletes { get; private set; } = [];
+    /// <summary>The lane whose tab is open. The commands and the details follow the selection in it.</summary>
+    public OperationLane OpenLane { get; private set; }
+    public bool ShowsTransfers => OpenLane == OperationLane.Transfers;
+    public bool ShowsDeletes => OpenLane == OperationLane.Deletes;
+    /// <summary>A tab's words: the lane's name, and how far its queue is while it works, such as "Transfers · 10%".</summary>
+    public string TransfersLabel => TabLabel("transfers", _transfersFraction);
+    public string DeletesLabel => TabLabel("deletes", _deletesFraction);
     public ObservableCollection<InterruptedRow> Interrupted { get; } = [];
     public ObservableCollection<MirrorPrompt> MirrorQuestions { get; } = [];
     public bool HasInterrupted => Interrupted.Count != 0;
@@ -104,6 +113,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         ReadItems();
         PublishInterrupted();
         Detail.Read(property: null);
+        Open(LaneToOpen());
         Notify(nameof(IsAttached));
     }
 
@@ -129,16 +139,39 @@ public sealed class OperationLanes : INotifyPropertyChanged
         foreach (var prompt in MirrorQuestions)
             prompt.RefreshText();
         Notify(nameof(Summary));
+        Notify(nameof(TransfersLabel));
+        Notify(nameof(DeletesLabel));
         Detail.RefreshText();
     }
 
-    /// <summary>The selection of the lane the person works in. The details show it when it is one operation.</summary>
+    /// <summary>
+    /// Opens a lane's tab. The selection is empty until the view gives that lane's selection with
+    /// <see cref="Select"/>, so no command acts on a row of the lane that is no longer shown.
+    /// </summary>
+    internal void Open(OperationLane lane)
+    {
+        if (lane == OpenLane)
+            return;
+        OpenLane = lane;
+        _selection = [];
+        Detail.Show(null);
+        RefreshCommands();
+        Notify(nameof(OpenLane));
+        Notify(nameof(ShowsTransfers));
+        Notify(nameof(ShowsDeletes));
+    }
+
+    /// <summary>
+    /// The selection of a lane's table. Only the open lane's selection counts. The details show it when it is one
+    /// operation.
+    /// </summary>
     internal void Select(OperationLane lane, IReadOnlyList<object> items)
     {
-        var rows = items.OfType<OperationRow>().ToArray();
-        if (lane == _selectedLane && rows.SequenceEqual(_selection))
+        if (lane != OpenLane)
             return;
-        _selectedLane = lane;
+        var rows = items.OfType<OperationRow>().ToArray();
+        if (rows.SequenceEqual(_selection))
+            return;
         _selection = rows;
         Detail.Show(rows is [var single] ? single : null);
         RefreshCommands();
@@ -173,7 +206,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
         var property = change.PropertyName;
         if (property == nameof(OperationActivity.OverallFraction))
+        {
             row.ReadDone();
+            PublishTabs();
+        }
         else if (property == nameof(OperationActivity.State))
         {
             if (row.ReadState())
@@ -256,6 +292,97 @@ public sealed class OperationLanes : INotifyPropertyChanged
             Deletes = deletes;
             Notify(nameof(Deletes));
         }
+        PublishTabs();
+    }
+
+    // The progress arrives ten times a second for each operation, so a tab's words are announced only when its whole
+    // percent changed.
+    private void PublishTabs()
+    {
+        ForgetEnded(Transfers);
+        ForgetEnded(Deletes);
+        if (TakeFraction(ref _transfersFraction, QueueFraction(Transfers)))
+            Notify(nameof(TransfersLabel));
+        if (TakeFraction(ref _deletesFraction, QueueFraction(Deletes)))
+            Notify(nameof(DeletesLabel));
+
+        static bool TakeFraction(ref double? shown, double? fraction)
+        {
+            if (WholePercent(shown) == WholePercent(fraction))
+                return false;
+            shown = fraction;
+            return true;
+        }
+
+        static double? WholePercent(double? fraction) => fraction is { } value ? Math.Floor(value * 100) : null;
+
+        // A lane that stands still counts its next operations from zero.
+        static void ForgetEnded(IReadOnlyList<OperationRow> lane)
+        {
+            if (Works(lane))
+                return;
+            foreach (var row in lane)
+                row.LeaveQueue();
+        }
+    }
+
+    private static bool Works(IReadOnlyList<OperationRow> lane)
+    {
+        foreach (var row in lane)
+        {
+            if (!row.Activity.HasEnded)
+                return true;
+        }
+        return false;
+    }
+
+    private static string TabLabel(string name, double? fraction) => fraction is { } value
+        ? OperationText.Join(Strings.Get("operations", name), OperationText.Percent(value))
+        : Strings.Get("operations", name);
+
+    /// <summary>
+    /// How far a lane's queue is: the amounts of its operations that have not ended, together with what the ended ones
+    /// did since the lane last stood still. Without the ended ones the percent would fall back when one operation of
+    /// several ends. Amounts in bytes count when an operation has one; otherwise the counts of items do. Null while
+    /// the lane stands still or no amount is known.
+    /// </summary>
+    private static double? QueueFraction(IReadOnlyList<OperationRow> lane)
+    {
+        if (!Works(lane))
+            return null;
+
+        UInt128 bytesDone = 0, bytesTotal = 0, itemsDone = 0, itemsTotal = 0;
+        foreach (var row in lane)
+        {
+            if (row.QueueAmount is not { } amount)
+                continue;
+            if (amount.Unit == ProgressUnit.Bytes)
+            {
+                bytesDone += amount.Done;
+                bytesTotal += amount.Total;
+            }
+            else
+            {
+                itemsDone += amount.Done;
+                itemsTotal += amount.Total;
+            }
+        }
+        return bytesTotal != 0 ? (double)bytesDone / (double)bytesTotal
+            : itemsTotal != 0 ? (double)itemsDone / (double)itemsTotal : null;
+    }
+
+    // The tab that opens with the page: Transfers while a Mirror asks, otherwise the lane that works. When both work
+    // or neither does, the tab that was open stays, unless it is empty and the other one is not.
+    private OperationLane LaneToOpen()
+    {
+        if (HasMirrorQuestions)
+            return OperationLane.Transfers;
+        var transfers = Works(Transfers);
+        if (transfers != Works(Deletes))
+            return transfers ? OperationLane.Transfers : OperationLane.Deletes;
+        var (open, other, otherLane) = OpenLane == OperationLane.Transfers
+            ? (Transfers, Deletes, OperationLane.Deletes) : (Deletes, Transfers, OperationLane.Transfers);
+        return open.Count == 0 && other.Count != 0 ? otherLane : OpenLane;
     }
 
     private void PublishInterrupted()
@@ -447,10 +574,14 @@ public sealed class OperationRow : INotifyPropertyChanged
     private static readonly PropertyChangedEventArgs DoneChanged = new(nameof(Done));
     private static readonly PropertyChangedEventArgs TitleChanged = new(nameof(Title));
 
+    private OperationAmount? _lastAmount;
+    private OperationAmount? _settled;
+
     internal OperationRow(OperationActivity activity)
     {
         Activity = activity;
         State = activity.State;
+        _lastAmount = activity.Overall;
         Done = ReadDoneText();
     }
 
@@ -462,10 +593,19 @@ public sealed class OperationRow : INotifyPropertyChanged
     /// <summary>The overall percentage, or a dash while the total is unknown or the operation has ended.</summary>
     public string Done { get; private set; }
 
+    /// <summary>
+    /// What the operation adds to its lane's progress: its amount while it has not ended, and afterwards what it had
+    /// done, until the lane stands still and <see cref="LeaveQueue"/> runs. Null while no amount is known.
+    /// </summary>
+    internal OperationAmount? QueueAmount => Activity.HasEnded ? _settled : Activity.Overall;
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     // The table and UI Automation read a row's name from it.
     public override string ToString() => Title;
+
+    /// <summary>The lane stands still, so the next operations of the lane count from zero.</summary>
+    internal void LeaveQueue() => _settled = null;
 
     /// <summary>Takes the activity's state. Returns whether it changed.</summary>
     internal bool ReadState()
@@ -474,6 +614,12 @@ public sealed class OperationRow : INotifyPropertyChanged
         if (state == State)
             return false;
         State = state;
+        if (Activity.HasEnded && _lastAmount is { } last)
+        {
+            // An ended operation has no amount any more. One that finished did all of its last known total.
+            _settled = state == OperationState.Finished ? last with { Done = last.Total } : last;
+            _lastAmount = null;
+        }
         PropertyChanged?.Invoke(this, StateChanged);
         PropertyChanged?.Invoke(this, StatusTextChanged);
         return true;
@@ -491,6 +637,8 @@ public sealed class OperationRow : INotifyPropertyChanged
 
     internal void ReadDone()
     {
+        if (Activity.Overall is { } amount)
+            _lastAmount = amount;
         var done = ReadDoneText();
         if (done == Done)
             return;
