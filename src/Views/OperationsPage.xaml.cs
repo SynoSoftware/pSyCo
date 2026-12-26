@@ -110,8 +110,8 @@ public sealed partial class OperationsPage : UserControl
             table.ItemContextRequested += (_, request) =>
             {
                 Model.Select(lane, request.SelectedItems);
-                _editItem.Visibility = lane == OperationLane.Transfers ? Visibility.Visible : Visibility.Collapsed;
-                _unlockItem.Visibility = lane == OperationLane.Deletes ? Visibility.Visible : Visibility.Collapsed;
+                _editItem!.Visibility = lane == OperationLane.Transfers ? Visibility.Visible : Visibility.Collapsed;
+                _unlockItem!.Visibility = lane == OperationLane.Deletes ? Visibility.Visible : Visibility.Collapsed;
                 SetMenuText(_unlockItem, Model.Unlock.Word, string.Empty);
                 if (request.Position is { } point)
                     _rowMenu.ShowAt(request.Target, point);

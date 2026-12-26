@@ -437,7 +437,7 @@ internal sealed class Problems
 
     private void AnnounceRemaining(Run run)
     {
-        if (run.HasAnnounced || !ReferenceEquals(run, run.First) ||
+        if (run.HasAnnounced || run.Activity.IsRestored || !ReferenceEquals(run, run.First) ||
             !(run.Activity.HasEnded || run.Activity.Turn is { Mode: TurnMode.SetAside, StalledTransfer: null }) ||
             !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && problem.Pressed is null))
             return;

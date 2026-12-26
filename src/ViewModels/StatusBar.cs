@@ -158,7 +158,7 @@ internal sealed class StatusBar
         {
             // An operation raises Action when it ends, and IsAdvancing when the engine starts, pauses or queues it.
             case nameof(OperationActivity.Action):
-                if (activity.HasEnded)
+                if (activity is { HasEnded: true, IsRestored: false })
                     _latestResult = activity;
                 Update();
                 break;

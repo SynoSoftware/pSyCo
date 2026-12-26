@@ -27,7 +27,8 @@ public readonly record struct ExitOperation(OperationId Id, FileOperationKind Ki
     public bool HasRecoveryRecord { get; init; }
 }
 
-public sealed record OpenedFileOperations(FileOperations Operations, OperationRecoverySnapshot Interrupted);
+/// <param name="Left">The transfers whose files stood in the list when the last session closed.</param>
+public sealed record OpenedFileOperations(FileOperations Operations, OperationRecoverySnapshot Interrupted, ImmutableArray<LeftTransfer> Left);
 
 /// <summary>Owns one scheduler for the lifetime of the engine's file operations.</summary>
 public sealed class FileOperations
@@ -46,6 +47,7 @@ public sealed class FileOperations
     private readonly HolderSearch _holders;
     private readonly OperationRecovery? _recovery;
     private readonly DriveMemory _drives;
+    private string? _leftFile;
     private readonly Lock _submissions = new();
     private readonly Dictionary<Task, AcceptedOperation?> _active = [];
     private readonly CancellationTokenSource _closing = new();
@@ -91,8 +93,11 @@ public sealed class FileOperations
         var interrupted = recovery.Read(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var operations = new FileOperations(new OperationQueue(), Environment.ProcessorCount, index, recovery,
-            DriveMemory.Load(Path.Join(Path.GetFullPath(directory), "drives.json")));
-        return new OpenedFileOperations(operations, interrupted);
+            DriveMemory.Load(Path.Join(Path.GetFullPath(directory), "drives.json")))
+        {
+            _leftFile = Path.Join(Path.GetFullPath(directory), "left.json")
+        };
+        return new OpenedFileOperations(operations, interrupted, LeftTransfers.Load(operations._leftFile));
     }, cancellationToken);
 
     public Task<OperationRecoverySnapshot> ReadInterruptedOperationsAsync(CancellationToken cancellationToken = default) =>
@@ -279,6 +284,13 @@ public sealed class FileOperations
     /// offer to continue it.</summary>
     public void Release(TransferRun earlier, IEnumerable<string> sources) => Supersede(earlier.Release(sources));
 
+    /// <summary>Saves the files that ended transfers still list, for the next session. Call it when nothing changes the list any more.</summary>
+    public void SaveLeft(IEnumerable<(TransferRun Run, IReadOnlyList<TransferFailure> Files)> left)
+    {
+        if (_leftFile is { } file)
+            LeftTransfers.Save(file, left);
+    }
+
     private void Supersede(Guid? record)
     {
         if (record is { } unneeded)
@@ -298,15 +310,7 @@ public sealed class FileOperations
         }
 
         var ordered = orders.Transfer ?? throw new JsonException();
-        TransferSource.Selection[] parts = [.. ordered.Sources.Select(static part => new TransferSource.Selection(part.Path, part.Entries, part.Identity)
-        {
-            Filter = part.Filter is { } filter ? NameMask.Parse(filter) : null, RelativeBase = part.RelativeBase, Verify = part.Verify
-        })];
-        TransferSource source = parts is [var only] ? only : new TransferSource.Selections([.. parts]);
-        var names = new SelectedNames(source);
-        names.Restore(ordered.Names);
-        var run = Finish(new(source, ordered.Destination, ordered.Name, ordered.Policy, ordered.Action, names),
-            new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None);
+        var run = Finish(ordered.Accept(), new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None);
         var (failures, handled) = (0, 0);
         return Administrator.ServeAsync(run, _queue, pipe, progress => new() { Transfer = Read(progress) }, report => new()
         {

@@ -50,12 +50,13 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
     {
         const int accessDenied = 5;
         const int privilegeNotHeld = 1314;
-        const int asResult = unchecked((int)0x80070000);
+        const int accessDeniedResult = unchecked((int)0x80070005);
+        const int privilegeNotHeldResult = unchecked((int)0x80070522);
         return outcome switch
         {
             EntryEditOutcome.ReplacementIncomplete incomplete => Denied(incomplete.Failure),
             EntryEditOutcome.Refused refused => refused.WindowsError is accessDenied or privilegeNotHeld,
-            EntryEditOutcome.CopyFailed failed => failed.HResult is asResult | accessDenied or asResult | privilegeNotHeld,
+            EntryEditOutcome.CopyFailed failed => failed.HResult is accessDeniedResult or privilegeNotHeldResult,
             _ => false
         };
     }
@@ -146,6 +147,16 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
         {
             _ended = report;
             return TakeUnneededRecord();
+        }
+    }
+
+    /// <summary>Whether the next session offers to continue this run, which then lists its files again.</summary>
+    internal bool LeavesRecord
+    {
+        get
+        {
+            lock (_gate)
+                return _ended?.RecoveryId is not null;
         }
     }
 

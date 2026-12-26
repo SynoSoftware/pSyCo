@@ -98,6 +98,8 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal ItemsInUse? InUse { get; private set; }
     /// <summary>How many of the items that failed are not this run's any more, after <see cref="LetGo"/>.</summary>
     internal int TakenOver => _letGo.Count == 0 ? 0 : FailedEntries.Count(_letGo.Contains);
+    /// <summary>The operation ended in an earlier session, and only its list came back.</summary>
+    internal bool IsRestored { get; init; }
     /// <summary>The run whose entries this one does again; null for a run of its own.</summary>
     internal OperationActivity? Earlier { get; init; }
     /// <summary>The entries of <see cref="Earlier"/> that this run does again.</summary>
@@ -213,6 +215,8 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         PublishMessage();
         Notify(nameof(InUse));
     }
+
+    protected bool HasLetGo(string entry) => _letGo.Contains(entry);
 
     /// <summary>Takes entries out of what this run left: another run does them, or the person skipped them. The programs of the
     /// items that stay in use are unknown until the next search.</summary>
@@ -802,6 +806,9 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         CanRetry = true;
         Notify(nameof(CanRetry));
     }
+
+    /// <summary>The run with the files that the person can still retry or skip.</summary>
+    internal (TransferRun Run, IReadOnlyList<TransferFailure> Files) Left => (operation, [.. Failures.Where(failure => !HasLetGo(failure.Item.Source))]);
 
     /// <summary>Whether administrator rights can help with a failure of this run.</summary>
     internal bool NeedsAdministrator(TransferFailure failure) => operation.NeedsAdministrator(failure);

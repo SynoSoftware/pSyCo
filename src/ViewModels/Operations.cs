@@ -1090,9 +1090,18 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
         var opened = await opening.WaitAsync(token);
         token.ThrowIfCancellationRequested();
         if (Recovery is null)
+        {
             PublishRecovery(opened.Interrupted);
+            foreach (var left in opened.Left)
+                _ = Work.ObserveAsync(ObserveAsync(ReadLeft(left), opened.Operations, [], token));
+        }
         return opened;
     }
+
+    private static TransferActivity ReadLeft(LeftTransfer left) => new(left.Run, left.Kind, new TransferDestination.Folder(left.Destination))
+    {
+        IsRestored = true, Source = left.Source, Subject = OperationSubject.Of(left.Entries), Terms = new(left.Rule, left.Filter, Cost: null)
+    };
 
     private async Task ResolveAsync(Guid id, RecoveryChoice choice, Func<InterruptedOperation, Task<bool>>? confirmDelete)
     {
@@ -1219,6 +1228,8 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private async Task ShutdownWhenOpenedAsync()
     {
         var givenUp = _givenUp.ToArray();
+        // One that has not ended leaves a recovery record, and Continue meets its files again.
+        var left = Items.OfType<TransferActivity>().Where(static transfer => transfer.HasEnded).Select(static transfer => transfer.Left).ToArray();
         try
         {
             var opened = await opening.ConfigureAwait(false);
@@ -1226,6 +1237,7 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
             {
                 foreach (var (earlier, entries) in givenUp)
                     earlier.Release(opened.Operations, entries);
+                opened.Operations.SaveLeft(left);
                 return opened.Operations.ShutdownAsync();
             }).ConfigureAwait(false);
         }

@@ -1050,6 +1050,12 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   at 16 and keeps another number only when that one is 10 % faster twice.
   `drives.json` in the recovery directory keeps that number and the highest
   speed and IOPS of each drive for the next session.
+- **The list of files that were not done survives a restart.** When pSyCo
+  closes, `left.json` in the recovery directory gets the files that an ended
+  Copy or Move still lists and that need no recovery record, above all those
+  that a rule kept. The next session shows them as an ended operation, with
+  Retry, Replace and Keep both. A transfer with a record is offered as
+  interrupted instead, and Continue lists its files again.
   A file of 32 MiB or more goes past Windows' file cache.
 - **What a copy costs comes from one listing and one question to the index.**
   The Copy dialog reads the destination folder once and asks the index once

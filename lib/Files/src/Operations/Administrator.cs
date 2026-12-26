@@ -444,7 +444,20 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
     /// <param name="Items">What the earlier run reported for them.</param>
     /// <param name="Names">Which entry got which name at the destination.</param>
     internal sealed record TransferPart(ImmutableArray<Selection> Sources, string Destination, string? Name, ExistingFiles Policy,
-        TransferAction Action, ImmutableArray<string> Entries, ImmutableArray<TransferItem> Items, ImmutableArray<OperationRecovery.SavedName> Names);
+        TransferAction Action, ImmutableArray<string> Entries, ImmutableArray<TransferItem> Items, ImmutableArray<OperationRecovery.SavedName> Names)
+    {
+        internal AcceptedTransfer Accept()
+        {
+            TransferSource.Selection[] parts = [.. Sources.Select(static part => new TransferSource.Selection(part.Path, part.Entries, part.Identity)
+            {
+                Filter = part.Filter is { } filter ? NameMask.Parse(filter) : null, RelativeBase = part.RelativeBase, Verify = part.Verify
+            })];
+            TransferSource source = parts is [var only] ? only : new TransferSource.Selections([.. parts]);
+            var names = new SelectedNames(source);
+            names.Restore(Names);
+            return new(source, Destination, Name, Policy, Action, names);
+        }
+    }
 
     internal sealed record Selection(string Path, FileIdentity? Identity, ImmutableArray<FolderEntry> Entries, string? Filter, string? RelativeBase,
         bool Verify);

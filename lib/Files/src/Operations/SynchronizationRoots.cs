@@ -67,11 +67,12 @@ internal sealed class SynchronizationRoots : IDisposable
             to.Handle.Dispose();
             return refusal;
         }
-        roots = new SynchronizationRoots(from, fromId, to, toId, OperationVolume.HeldBy([volumes.From!], volumes.To!))
+        var (fromVolume, toVolume) = (volumes.From!, volumes.To!);
+        roots = new SynchronizationRoots(from, fromId, to, toId, OperationVolume.HeldBy([fromVolume], toVolume))
         {
-            AreHourApart = volumes.From.KeepsLocalTime != volumes.To.KeepsLocalTime,
-            ShareSeekingDisk = volumes.From.Storage is StorageClass.HardDisk or StorageClass.Unknown &&
-                volumes.From.Devices.Intersect(volumes.To.Devices).Any()
+            AreHourApart = fromVolume.KeepsLocalTime != toVolume.KeepsLocalTime,
+            ShareSeekingDisk = fromVolume.Storage is StorageClass.HardDisk or StorageClass.Unknown &&
+                fromVolume.Devices.Intersect(toVolume.Devices).Any()
         };
         return null;
     }
