@@ -27,20 +27,24 @@ internal sealed class ZipFormat : IArchiveFormat
         if (sharpCompress)
             return SharpCompressFormat.Zip.Read(archive, password, withData, visitor, token);
 
-        ZipArchive zip;
+        ZipArchive? zip = null;
+        IReadOnlyList<ZipArchiveEntry> entries;
         try
         {
             zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
+            // .NET reads the central directory here, not in the constructor.
+            entries = zip.Entries;
         }
         catch (InvalidDataException error)
         {
-            // A ZIP cut off before its central directory still has a local header before each entry it holds.
+            zip?.Dispose();
+            // A ZIP without a readable central directory still has a local header before each entry it holds.
             archive.Position = 0;
             return SharpCompressFormat.ReadLocalHeaders(archive, password, withData, visitor, error, token);
         }
         using (zip)
         {
-            foreach (var entry in zip.Entries)
+            foreach (var entry in entries)
             {
                 token.ThrowIfCancellationRequested();
                 // A Unix link is a file whose data is the target, and Total Commander 11.58 writes it so (plan, Stage 6).

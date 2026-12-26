@@ -210,7 +210,7 @@ internal static class LinkChecks
     }
 
     // .NET has no call that makes a junction, and a junction needs no right that a symbolic link needs.
-    private static void CreateJunction(string link, string target)
+    internal static void CreateJunction(string link, string target)
     {
         var start = new ProcessStartInfo("cmd.exe") { CreateNoWindow = true, RedirectStandardOutput = true };
         foreach (var argument in (string[])["/d", "/c", "mklink", "/J", link, target])

@@ -144,6 +144,21 @@ internal static class ChecksumChecks
         var verified = await operations.StartVerifyChecksums([new ChecksumSource.Listed(target)], token).Completion;
         Require(verified is { Matched: 3, Stopped: false, Checks.Length: 3 }, "Verify must match each file that Create listed.");
 
+        var link = Path.Join(work, "back");
+        LinkChecks.CreateJunction(link, work);
+        try
+        {
+            var linked = await operations.StartCreateChecksums(new(new(work),
+                [Entry("back", FileAttributes.Directory | FileAttributes.ReparsePoint)], ChecksumKind.Sha256,
+                new ChecksumLayout.Single(Path.Join(work, "linked.sha256"))), token).Completion;
+            Require(linked is { Files: 0, Issues: [{ Outcome: ChecksumOutcome.FolderLink, Path: var left }] } && left == link,
+                "A Create must not follow a link to a folder, and must say that it left it out.");
+        }
+        finally
+        {
+            Directory.Delete(link);
+        }
+
         File.WriteAllText(Path.Join(work, "b.txt"), "changed");
         File.Delete(Path.Join(sub, "c.txt"));
         using (File.Open(Path.Join(work, "a.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))

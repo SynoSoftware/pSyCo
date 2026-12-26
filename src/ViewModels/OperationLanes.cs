@@ -1693,8 +1693,8 @@ internal static class OperationText
                         lines.Add(new(report.Target, static () => Strings.Get("outcomes", "archive_name_in_use")));
                     foreach (var skip in report.Skipped)
                     {
-                        var windows = WindowsMessage(skip.HResult);
-                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out", windows)));
+                        lines.Add(new(skip.Path, () => Strings.Format("outcomes", "left_out",
+                            skip.HResult is { } error ? WindowsMessage(error) : Strings.Get("outcomes", "folder_link"))));
                     }
                 }
                 break;
@@ -1779,6 +1779,7 @@ internal static class OperationText
         ChecksumOutcome.Mismatch => Strings.Get("outcomes", "checksum_differs"),
         ChecksumOutcome.Missing => Strings.Get("outcomes", "not_found"),
         ChecksumOutcome.ReadFailed failed => WindowsMessage(failed.HResult),
+        ChecksumOutcome.FolderLink => Strings.Get("outcomes", "folder_link"),
         ChecksumOutcome.Unsupported unsupported => Strings.Format("outcomes", "method_unsupported", unsupported.Method),
         _ => Strings.Get("outcomes", "checksum_unreadable")
     };
