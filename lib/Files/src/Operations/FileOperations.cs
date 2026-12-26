@@ -156,6 +156,24 @@ public sealed class FileOperations
 
     internal bool HasRecovery => _recovery is not null;
 
+    /// <summary>Reads what a Copy or Move of the selection would cost. It changes nothing and opens no file.</summary>
+    /// <param name="kind">Copy or Move. Ask for a Sync or Mirror as for a Copy of its source folder.</param>
+    public Task<TransferFacts> ReadTransferFactsAsync(TransferSelection selection, FileOperationKind kind, CancellationToken cancellationToken = default)
+    {
+        var source = selection.DescribeSource();
+        return RequestAsync(stop => Task.Run(() => _transfers.ReadFactsAsync(source, selection.Destination,
+            kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy, ReadAhead, stop), stop), cancellationToken);
+    }
+
+    /// <returns>The bytes that the accepted transfers will still write to the volume, as far as they are known.</returns>
+    private ulong ReadAhead(OperationVolume volume)
+    {
+        AcceptedOperation?[] accepted;
+        lock (_submissions)
+            accepted = [.. _active.Where(static entry => !entry.Key.IsCompleted).Select(static entry => entry.Value)];
+        return accepted.OfType<AcceptedOperation>().Aggregate(0UL, (sum, operation) => sum + Math.Min(operation.LeftToWrite(volume), ulong.MaxValue - sum));
+    }
+
     public TransferRun StartMove(TransferSelection selection, CancellationToken cancellationToken = default) =>
         StartTransfer(selection, TransferAction.Move, cancellationToken);
 
@@ -171,7 +189,7 @@ public sealed class FileOperations
         return Submit(() => _transfers.Start(source, selection.Destination, selection.Policy, action, token, _transferStop.Token),
             static operation => operation.Completion,
             operation => DescribeTransfer(operation, action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
-                source, selection.Destination.Path));
+                source, selection.Destination.Path, selection.Claim));
     }
 
     /// <summary>Runs a Move again for entries that it left because programs used them. The other entries stay as they are,
@@ -590,16 +608,34 @@ public sealed class FileOperations
         new(new(operation.Id, kind, source, destination), () => operation.HasRecoveryRecord);
 
     private static AcceptedOperation DescribeTransfer(Operation<TransferProgress, TransferReport> operation,
-        FileOperationKind kind, TransferSource source, string destination)
+        FileOperationKind kind, TransferSource source, string destination, TransferClaim? claim = null)
     {
         var accepted = Describe(operation, kind, source.Path, destination);
         accepted.Transfer = new(operation.Id, kind, source, destination);
+        accepted.Claim = claim;
+        accepted.ReadTransfer = () => operation.ReadProgress().Progress;
         return accepted;
     }
 
     private sealed class AcceptedOperation(ExitOperation request, Func<bool> hasRecoveryRecord)
     {
         internal TransferScope? Transfer { get; set; }
+        internal TransferClaim? Claim { get; set; }
+        internal Func<TransferProgress>? ReadTransfer { get; set; }
+
+        /// <summary>The bytes that a transfer will still write to the volume: by its claim, or by its total once it runs.</summary>
+        internal ulong LeftToWrite(OperationVolume volume)
+        {
+            if (ReadTransfer?.Invoke() is not { } progress)
+                return 0;
+            var done = progress.BytesSettled + progress.BytesInFlight;
+            if (Claim is { } claim)
+                return claim.Volume == volume.Id ? claim.Left(done) : 0;
+            // A Move within one volume writes no data.
+            var writes = Transfer?.DestinationIdentity?.Volume is { } destination && destination == volume.VolumeGuid &&
+                !(Transfer.Kind == FileOperationKind.Move && Transfer.SourceIdentity?.Volume == destination);
+            return writes && progress.Estimate is { } total && total.Bytes > done ? total.Bytes - done : 0;
+        }
 
         internal ExitOperation ReadExit() => request with
         {

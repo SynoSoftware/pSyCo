@@ -148,12 +148,20 @@ internal sealed partial class OperationVolume
 
     /// <returns>The bytes this person can still write on the volume that holds <paramref name="folder"/>; null when
     /// Windows does not say.</returns>
-    internal static ulong? ReadFreeBytes(string folder)
+    internal static ulong? ReadFreeBytes(string folder) => ReadSpace(folder, out _);
+
+    /// <inheritdoc cref="ReadFreeBytes"/>
+    /// <param name="size">The size of the volume; null when Windows does not say.</param>
+    internal static ulong? ReadSpace(string folder, out ulong? size)
     {
+        size = null;
         if (WindowsPath.Extend(folder) is not { } path)
             return null;
         // A share's path needs the closing backslash.
-        return GetDiskFreeSpaceExW(path.EndsWith('\\') ? path : path + "\\", out var available, out _, out _) != 0 ? available : null;
+        if (GetDiskFreeSpaceExW(path.EndsWith('\\') ? path : path + "\\", out var available, out var total, out _) == 0)
+            return null;
+        size = total;
+        return available;
     }
 
     internal static OperationVolume? FromShare(ReadOnlySpan<char> path)

@@ -33,6 +33,9 @@ public sealed record TransferSelection(ImmutableArray<SourceFolder> Sources, Tra
     /// and is reported; a Move then keeps its source.</summary>
     public bool Verify { get; init; }
 
+    /// <summary>What the transfer will write, from <see cref="TransferFacts.Claim"/>; null when nobody asked.</summary>
+    public TransferClaim? Claim { get; init; }
+
     internal TransferSource DescribeSource()
     {
         if (Sources.IsDefaultOrEmpty)
@@ -555,9 +558,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (anchorVolume is null)
                 return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
-            var used = ReadFiles();
-            used.Change(UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]);
-            var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id, used);
+            var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id,
+                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]));
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -677,19 +679,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             IEnumerable<DeviceId> Devices(OperationVolume destination) =>
                 OperationVolume.HeldBy(sources.Select(static part => part.Volume!), destination);
 
-            UsedFiles ReadFiles()
-            {
-                var files = new UsedFiles();
-                foreach (var part in sources)
-                {
-                    var folder = UsedFiles.PathOf(part.Parent.Handle, part.Parent.Path);
-                    if (action == TransferAction.Move)
-                        files.Change(folder, NamesOf(part));
-                    else
-                        files.Read(folder, NamesOf(part));
-                }
-                return files;
-            }
+            IEnumerable<(string, IEnumerable<string>?)> ReadSources() =>
+                sources.Select(static part => (UsedFiles.PathOf(part.Parent.Handle, part.Parent.Path), NamesOf(part)));
 
             static IEnumerable<string>? NamesOf(SourcePart part) =>
                 (part.Request as TransferSource.Selection)?.Entries.Select(static entry => entry.Name);
@@ -829,13 +820,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     report = await RunPreparedAsync(prepared, null, stop).ConfigureAwait(false);
                 else
                 {
-                    var used = ReadFiles();
                     // The name of an entry that gets a number, or that keeps its folders, is not known yet.
                     var writesAnywhere = sync || request.Source.KeptFoldersBase is not null || request.Policy == ExistingFiles.KeepBoth ||
                         sources.Exists(part => part.Identity == destinationId);
-                    used.Change(UsedFiles.PathOf(destinationHandle, destination.Path), writesAnywhere ? null
-                        : destinationName is { } single ? [single] : sources.SelectMany(static part => NamesOf(part)!));
-                    var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id, used);
+                    var written = writesAnywhere ? null : destinationName is { } single ? [single] : sources.SelectMany(static part => NamesOf(part)!);
+                    var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id,
+                        UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written));
                     report = await queue.RunAsync(id, ExecuteAsync, stop).ConfigureAwait(false);
                 }
                 return At(destination, newRecord?.Finish(report) ?? report);

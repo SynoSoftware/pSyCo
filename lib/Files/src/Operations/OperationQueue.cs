@@ -89,6 +89,21 @@ internal sealed class OperationQueue
         }
     }
 
+    /// <returns>The transfer that a new one with these devices and files would wait for; null when it would start at once.</returns>
+    internal OperationId? FindBlocker(IEnumerable<DeviceId> devices, UsedFiles files)
+    {
+        var needed = devices.ToHashSet();
+        lock (_gate)
+        {
+            foreach (var turn in _transfers.Order)
+            {
+                if (turn.GoesOn && (turn.Devices.Any(needed.Contains) || turn.Files?.Meets(files) == true))
+                    return turn.Id;
+            }
+            return null;
+        }
+    }
+
     internal QueueSnapshot Snapshot()
     {
         lock (_gate)

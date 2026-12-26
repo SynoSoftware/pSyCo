@@ -21,6 +21,7 @@ await CheckSearchSnapshotsAsync();
 await CheckSearchFailuresAsync();
 await CheckStatusAsync();
 await CheckHoldersAsync();
+await CheckComparisonAsync();
 await CheckDrivesAsync();
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Hello","proto":21,"server":"fixture","ready":true}"""u8.ToArray());
 await CheckRejectedReplyAsync(IndexFailureKind.Incompatible, """{"t":"Error","code":"Unsupported","message":"Protocol mismatch"}"""u8.ToArray());
@@ -30,6 +31,7 @@ await CheckFilesystemFallbackAsync();
 if (OperatingSystem.IsWindows())
 {
     await CheckTransferWhileIndexWaitsAsync();
+    await CheckTransferFactsAsync();
     await CheckScopedSearchAsync();
     await CheckSearchNavigationAsync();
     await CheckSearchExportAsync();
@@ -1205,6 +1207,108 @@ static async Task CheckFilesystemFallbackAsync()
     finally
     {
         folder.Delete(recursive: true);
+    }
+}
+
+static async Task CheckComparisonAsync()
+{
+    var volume = Guid.ParseExact("01234567-89ab-cdef-0123-456789abcdef", "D");
+    var outcome = await ExchangeAsync((client, token) => client.CompareAsync(volume, [(new UInt128(1, 0xAB), "A\u00E9"), (2, "gone")],
+        new IndexedIdentity(volume, 5), TimeSpan.FromSeconds(5), token), async (frames, token) =>
+    {
+        await GreetAsync(frames, token);
+        using var request = JsonDocument.Parse(await frames.ReceiveAsync(token));
+        using var expected = JsonDocument.Parse("""
+            {"t":"Compare","volume":"\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}",
+             "entries":[{"file_id":"000000000000000100000000000000ab","name":[65,233]},{"file_id":"00000000000000000000000000000002","name":[103,111,110,101]}],
+             "into":{"Folder":{"volume":"\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}","file_id":"00000000000000000000000000000005"}}}
+            """);
+        foreach (var field in expected.RootElement.EnumerateObject())
+            Require(JsonElement.DeepEquals(request.RootElement.GetProperty(field.Name), field.Value), $"The comparison request holds another {field.Name}.");
+        Require(request.RootElement.GetProperty("limit_ms").GetUInt32() is > 0 and < 5000, "The service must answer before the client gives up.");
+        await SendControlAsync(frames, """
+            {"t":"Compared","entries":[{"there":{"Folder":{"size":9}},"older":{"files":3,"bytes":30,"there_bytes":21,"largest":20},"complete":true},null]}
+            """u8.ToArray(), token);
+    });
+    Require(outcome is IndexOutcome<IReadOnlyList<IndexedComparison?>>.Available
+        { Value: [{ Older: { Files: 3, Bytes: 30, ExistingBytes: 21 }, Missing.Files: 0, IsComplete: true }, null] },
+        "The comparison must keep each class and the place of a folder that is not in the index.");
+
+    var toNew = await ExchangeAsync((client, token) => client.CompareAsync(volume, [(2, "a")], into: null, TimeSpan.FromSeconds(5), token),
+        async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            using var request = JsonDocument.Parse(await frames.ReceiveAsync(token));
+            Require(request.RootElement.GetProperty("into").GetString() == "New", "A destination that does not exist must be sent as New.");
+            await SendControlAsync(frames, """{"t":"Error","code":"UnknownRequest","message":"unknown variant"}"""u8.ToArray(), token);
+        });
+    Require(toNew is IndexOutcome<IReadOnlyList<IndexedComparison?>>.Failed { Failure.Kind: IndexFailureKind.UnknownRequest },
+        "An older service must be told apart from one that refuses.");
+}
+
+// The Copy dialog shows these facts: a folder's come from the index, and with an older service only its size is known.
+static async Task CheckTransferFactsAsync()
+{
+    var root = Directory.CreateTempSubdirectory("pSyCo-Facts-");
+    try
+    {
+        var source = root.CreateSubdirectory("source").FullName;
+        var destination = root.CreateSubdirectory("destination").FullName;
+        Directory.CreateDirectory(Path.Join(source, "photos"));
+        Directory.CreateDirectory(Path.Join(destination, "photos"));
+        await using var listing = await new Folders(index: null).OpenAsync(source);
+        var photos = listing.ReadPage(0, 1).Rows.Span[0].Entry;
+        if (photos.Identity is null)
+        {
+            Console.WriteLine("SKIPPED: the facts of a folder, because the volume gives no file IDs.");
+            return;
+        }
+
+        var compared = await ReadAsync(async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            _ = await frames.ReceiveAsync(token);
+            await SendControlAsync(frames, """
+                {"t":"Compared","entries":[{"there":{"Folder":{"size":500}},"missing":{"files":2,"bytes":100,"there_bytes":0,"largest":60},
+                 "older":{"files":3,"bytes":40,"there_bytes":30,"largest":20},"newer":{"files":4,"bytes":50,"there_bytes":60,"largest":20},"complete":true}]}
+                """u8.ToArray(), token);
+        });
+        Require(compared is { Existing: ExistingKind.Folder, Size.Exact: 190 } &&
+            compared.Replaces(ExistingFiles.UpdateNewer).All.Exact == 3 && compared.Keeps(ExistingFiles.UpdateNewer).Newer.Exact == 4 &&
+            compared.Uses(ExistingFiles.UpdateNewer).Most == 110 && compared.Uses(ExistingFiles.Skip).Most == 100 &&
+            compared.Uses(ExistingFiles.KeepBoth).Most == 190, "The facts must say what each rule replaces, keeps and writes.");
+
+        var older = await ReadAsync(async (frames, token) =>
+        {
+            await GreetAsync(frames, token);
+            _ = await frames.ReceiveAsync(token);
+            await SendControlAsync(frames, """{"t":"Error","code":"UnknownRequest","message":"unknown variant"}"""u8.ToArray(), token);
+        });
+        Require(older.Replaces(ExistingFiles.UpdateNewer).All is { Least: 0, Exact: null } && older.Uses(ExistingFiles.UpdateNewer).Exact is null,
+            "Without a comparison the numbers must be unknown and not zero.");
+
+        async Task<EntryCost> ReadAsync(Func<Frames, CancellationToken, Task> compare)
+        {
+            var asked = 0;
+            return await ExchangeAsync(async (client, token) =>
+            {
+                // Only the comparison reaches the service of this check; the question for the folder's size finds none.
+                var operations = new FileOperations(client);
+                var facts = await operations.ReadTransferFactsAsync(new(source, destination, [photos], ExistingFiles.UpdateNewer),
+                    FileOperationKind.Copy, token);
+                await operations.ShutdownAsync();
+                Require(facts is { Refusal: null, WaitsFor: null, Drive.Free: > 0 }, "The facts must name the drive and its free space.");
+                return facts.Entries.Single();
+            }, async (frames, token) =>
+            {
+                Require(Interlocked.Increment(ref asked) == 1, "One question must cover all selected folders.");
+                await compare(frames, token);
+            });
+        }
+    }
+    finally
+    {
+        root.Delete(recursive: true);
     }
 }
 

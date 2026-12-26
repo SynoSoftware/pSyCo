@@ -10,6 +10,19 @@ internal sealed class UsedFiles
     internal static string PathOf(EntryHandle folder, string path) =>
         (folder.ReadResolvedPath() ?? path).TrimEnd(Path.DirectorySeparatorChar);
 
+    /// <summary>The files of a Copy or Move.</summary>
+    /// <param name="sources">Each source folder with the entries that go; null for all of it.</param>
+    /// <param name="written">The names that the transfer writes in <paramref name="destination"/>; null when it can write any.</param>
+    internal static UsedFiles OfTransfer(IEnumerable<(string Folder, IEnumerable<string>? Names)> sources, TransferAction action,
+        string destination, IEnumerable<string>? written)
+    {
+        var files = new UsedFiles();
+        foreach (var (folder, names) in sources)
+            files.Add(folder, names, isChanged: action == TransferAction.Move);
+        files.Change(destination, written);
+        return files;
+    }
+
     /// <param name="folder">A path of <see cref="PathOf"/>.</param>
     /// <param name="names">The entries in the folder; null for all of it.</param>
     internal void Read(string folder, IEnumerable<string>? names = null) => Add(folder, names, isChanged: false);
