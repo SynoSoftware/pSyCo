@@ -93,6 +93,24 @@ static class MultiRenameChecks
                   File.Exists(Path.Join(folder, "b-1.txt")) && !batch.Undo.CanExecute(null),
                 "Undo did not reverse both steps of the last batch, or reversed the batch before it.");
 
+            foreach (var name in new[] { "m.txt", "n.txt" })
+                await File.WriteAllTextAsync(Path.Join(folder, name), name);
+            batch.Open(Draft(folder, "m.txt", "n.txt"));
+            batch.NameMask = "photo";
+            await NamesAsync(batch, token);
+            batch.SetEdit(batch.Rows[0], "b<d.txt");
+            await NamesAsync(batch, token);
+            Check(batch.Rows is [{ State: RenameItemState.Invalid }, { NewName: "photo.txt", State: RenameItemState.Changed }],
+                "A typed name that is not valid still took the rule's name from the next row.");
+            batch.SetEdit(batch.Rows[0], "other.txt");
+            await NamesAsync(batch, token);
+            Check(batch.Rows is [{ NewName: "other.txt" }, { NewName: "photo.txt", State: RenameItemState.Changed }],
+                "A typed name did not free the rule's name for the next row.");
+            batch.SetEdit(batch.Rows[1], "other.txt");
+            await NamesAsync(batch, token);
+            Check(batch.Rows is [{ NewName: "other.txt" }, { NewName: "other (2).txt", State: RenameItemState.Numbered }],
+                "Two rows with the same typed name did not show the number that Rename gives.");
+
             typedName = " Photos ";
             batch.NameMask = "[N]-first";
             await batch.SaveRulesAsync().WaitAsync(token);

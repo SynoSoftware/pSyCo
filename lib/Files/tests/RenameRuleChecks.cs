@@ -75,6 +75,13 @@ internal static class RenameRuleChecks
         Require(await swap.PreviewAsync([a, b], context, (_, name) => name is "ab.txt" or "ba.txt") is
             [RenameName.Changed { RelativePath: "ba.txt" }, RenameName.Changed { RelativePath: "ab.txt" }],
             "The batch must be allowed to claim names that other rows will give up.");
+        Require(await swap.PreviewAsync([a with { Typed = "ab.txt" }, b], context) is
+            [RenameName.Unchanged, RenameName.Numbered { RelativePath: "ab (2).txt" }],
+            "A row whose typed name keeps the entry's own name must hold that name against the other rows.");
+        var same = await Read("photo");
+        Require(await same.PreviewAsync([a with { Typed = "other.txt" }, b], context) is
+            [RenameName.Changed { RelativePath: "other.txt" }, RenameName.Changed { RelativePath: "photo.txt" }],
+            "A typed name must free the rule's name for the next row.");
         var uppercase = await Read("[U][N]");
         Require(await uppercase.PreviewAsync([a], context, (_, name) => name.Equals("ab.txt", StringComparison.OrdinalIgnoreCase)) is
             [RenameName.Changed { RelativePath: "AB.txt" }], "A case-only change must keep its requested casing.");
