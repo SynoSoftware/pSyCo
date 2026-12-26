@@ -277,6 +277,8 @@ static class WriteWarningsChecks
 
     private sealed class ManualClock : TimeProvider
     {
+        // The watch starts and ends its timers on threads of its own.
+        private readonly Lock _gate = new();
         private readonly List<ManualTimer> _timers = [];
         private DateTimeOffset _now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -285,18 +287,28 @@ static class WriteWarningsChecks
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = new ManualTimer(this, () => callback(state), _now + dueTime);
-            _timers.Add(timer);
+            lock (_gate)
+                _timers.Add(timer);
             return timer;
         }
 
         internal void Advance(TimeSpan time)
         {
             _now += time;
-            foreach (var timer in _timers.Where(timer => timer.Due <= _now).ToArray())
+            ManualTimer[] due;
+            lock (_gate)
+                due = [.. _timers.Where(timer => timer.Due <= _now)];
+            foreach (var timer in due)
             {
-                if (_timers.Remove(timer))
+                if (Remove(timer))
                     timer.Fire();
             }
+        }
+
+        private bool Remove(ManualTimer timer)
+        {
+            lock (_gate)
+                return _timers.Remove(timer);
         }
 
         private sealed class ManualTimer(ManualClock clock, Action fire, DateTimeOffset due) : ITimer
@@ -304,7 +316,7 @@ static class WriteWarningsChecks
             internal DateTimeOffset Due { get; } = due;
             internal void Fire() => fire();
             public bool Change(TimeSpan dueTime, TimeSpan period) => false;
-            public void Dispose() => clock._timers.Remove(this);
+            public void Dispose() => clock.Remove(this);
 
             public ValueTask DisposeAsync()
             {

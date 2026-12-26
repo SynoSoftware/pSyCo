@@ -535,7 +535,8 @@ static async Task CheckReviewedDeleteAsync()
               (await move.Completion.WaitAsync(deadline.Token)).Counts is { Completed: 1, Skipped: 1 },
             "Could not settle the independent Move.");
         Check(await removeMoveSources.Completion.WaitAsync(deadline.Token) is
-                  { Items: 1, Issues: [{ Path: "left.bin", Outcome: DeleteOutcome.KeptForTransfer }] } &&
+                  { Items: 1, Issues: [{ Path: var leftPath, Outcome: DeleteOutcome.KeptForTransfer }] } &&
+              leftPath == Path.Join(moveFrom, "left.bin") &&
               await removeMoveOutput.Completion.WaitAsync(deadline.Token) is { Items: 1, Issues.Count: 0 } &&
               File.Exists(Path.Join(moveFrom, "left.bin")) && !File.Exists(Path.Join(moveTo, "move.bin")),
             "Queue reported the moved source missing, removed the skipped source, or kept the verified replacement.");
@@ -580,11 +581,12 @@ static async Task CheckReviewedDeleteAsync()
 
         Check(copy.Answer(waiting.Questions.Keys.Single(), TransferDecision.Skip), "Could not answer the waiting copy.");
         var report = await delete.Completion.WaitAsync(deadline.Token);
-        Check(report is { Items: 5, Stopped: false, Issues: [{ Path: "conflict.bin", Outcome: DeleteOutcome.KeptForTransfer }] } &&
+        Check(report is { Items: 5, Stopped: false, Issues: [{ Path: var keptPath, Outcome: DeleteOutcome.KeptForTransfer }] } &&
+              keptPath == Path.Join(from, "conflict.bin") &&
               !File.Exists(Path.Join(from, "copied.bin")) && File.Exists(Path.Join(from, "conflict.bin")),
             "Queue did not release the copied source and preserve the skipped source.");
         Check(await destinationDelete.Completion.WaitAsync(deadline.Token) is
-                  { Items: 2, Stopped: false, Issues: [{ Path: "changed.bin", Outcome: DeleteOutcome.Changed }] } &&
+                  { Items: 2, Stopped: false, Issues: [{ Path: var changedPath, Outcome: DeleteOutcome.Changed }] } && changedPath == changed &&
               !File.Exists(Path.Join(to, "copied.bin")) && File.ReadAllBytes(changed) is [8],
             "Queue did not release the identified destination or removed an unrelated replacement.");
         var soFar = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations;
