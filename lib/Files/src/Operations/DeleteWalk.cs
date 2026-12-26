@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 
 namespace Syno.Files;
@@ -11,6 +12,7 @@ namespace Syno.Files;
 public sealed record DeleteIssue(string Path, DeleteOutcome Outcome)
 {
     /// <summary>The Delete emptied this folder and could not remove the folder itself.</summary>
+    [JsonInclude]
     internal bool IsEmptied { get; init; }
 }
 public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadOnlyList<DeleteIssue> Issues)
@@ -62,7 +64,11 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
 public readonly record struct DeleteProgress(ulong Items, ulong Bytes)
 {
     /// <summary>The planned item count when known, which may change on disk after capture.</summary>
+    [JsonInclude]
     public ulong? EstimatedItems { get; internal init; }
+
+    /// <summary>Windows asks the person whether the files may be done as administrator.</summary>
+    public bool AwaitsPermission { get; internal init; }
 
     internal DeleteProgress Add(FolderEntry row) => this with
     {

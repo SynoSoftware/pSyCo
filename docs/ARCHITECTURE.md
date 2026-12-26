@@ -586,6 +586,7 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
 | `Operations.Page` | The File operations page: the transfer and Delete lists and selection in them. Reorder, Pause, Stop, Cancel all copies and Cancel all deletes are requests to the engine. |
 | `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Not done tabs show the same number. |
+| `ViewModels.DriveCards`, `Views.DriveStrip` | A card for each drive and server that an operation works on or waits for: its speed and IOPS now, each against the most that the drive ever did. The model reads each disk once a second on a thread of its own, only while the page is open and an operation uses the disk, so a disk that hangs holds up only its own card. |
 | `ViewModels.ProblemReview` | The Find, open reasons, selection and folder grid of the File operations page's Not done tabs. It builds the groups and folders on a worker, and only while a Not done tab shows. |
 | `Operations` drafts | The unfinished choices of one Copy, Move, Delete, New folder, Sync, Mirror or Multi-Rename request, until the engine accepts or refuses it. |
 | `Viewers.Viewer` | One viewer window's `Syno.Files` viewer reader, bounded reads and placement. |
@@ -1047,6 +1048,8 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   two drives give the numbers, and the slower drive decides. Only for a share,
   and for a disk that does not tell what it is, the engine measures: it starts
   at 16 and keeps another number only when that one is 10 % faster twice.
+  `drives.json` in the recovery directory keeps that number and the highest
+  speed and IOPS of each drive for the next session.
   A file of 32 MiB or more goes past Windows' file cache.
 - **What a copy costs comes from one listing and one question to the index.**
   The Copy dialog reads the destination folder once and asks the index once
@@ -1118,6 +1121,23 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   `--unlock`, so Windows asks once; it runs only orders whose hash is on its
   command line. The accepted remaining risk: a program that only reads a file
   can show an error or, rarely, stop when the file is taken from it.
+- **Retry does the files that Windows denied as administrator.** They run in a
+  second pSyCo process without a window, started with
+  `--retry-as-administrator`, so Windows asks once for each operation. To the
+  queue it is a retry like any other: the window's engine opens the folders,
+  holds the drives and settles the report, and only the work of the turn runs
+  in the other process, with the same engine. After a No the files stay listed
+  as they were. A share, a mapped letter and a substituted folder are left out,
+  because administrator rights do not help there.
+  The process must not give the person's other programs more than they have.
+  Only an administrator can open its pipe, the window hands the orders only to
+  the process that Windows started for it, and that process accepts only the
+  orders whose hash is on its command line. Windows refuses it every junction
+  that a program without administrator rights made
+  (`ProcessRedirectionTrustPolicy`, from Windows 10 22H2; before it, Retry is an
+  ordinary one). The accepted remaining risk: with Windows' Developer Mode on, a
+  program can make symbolic links without those rights, and that rule does not
+  cover them.
 - **Transfer reports count routine outcomes.** Keep the outcomes of selected
   roots and the descendants that need attention. Count completed, already-current
   and skipped descendants without retaining a detail row for each one.

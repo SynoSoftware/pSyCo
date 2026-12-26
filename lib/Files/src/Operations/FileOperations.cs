@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using Syno.Index;
 
@@ -257,17 +258,21 @@ public sealed class FileOperations
     /// <param name="items">Items of the run's <see cref="TransferProgress.Failures"/> or of its report.</param>
     /// <param name="existing">What happens to the files that the items meet at the destination; null keeps the rule of the
     /// earlier run.</param>
+    /// <param name="asAdministrator">Runs the items in a second process of this program with administrator rights, for which Windows
+    /// asks the person. After a No the items stay as they were.</param>
     public TransferRun Retry(TransferRun earlier, IReadOnlyCollection<TransferItem> items, CancellationToken cancellationToken = default,
-        ExistingFiles? existing = null)
+        ExistingFiles? existing = null, StartAsAdministrator? asAdministrator = null)
     {
         if (earlier.Accepted is not { } request || items.Count == 0)
             throw new ArgumentException("The transfer left no item to try again.", nameof(items));
         string[] sources = [.. items.Select(static item => item.Source)];
         var paths = new EntryPaths(sources);
-        return Finish(request.Narrow(paths) with { Policy = existing ?? request.Policy }, new(paths, items, request.Name)
+        var rest = request.Narrow(paths) with { Policy = existing ?? request.Policy };
+        return Finish(rest, new(paths, items, request.Name)
         {
             TakenOver = () => Release(earlier, sources)
-        }, cancellationToken);
+        }, cancellationToken, asAdministrator is null ? null
+            : stop => Administrator.Session.StartAsync(AdministratorOrders.For(rest, items), asAdministrator, stop));
     }
 
     /// <summary>Gives up items that a Copy or Move could not do. Once nothing else is left of it, the next session does not
@@ -280,8 +285,46 @@ public sealed class FileOperations
             _recovery?.Supersede(unneeded);
     }
 
-    private TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token) =>
-        Submit(() => _transfers.Finish(rest, unfinished, token, _transferStop.Token), static operation => operation.Completion,
+    /// <summary>Does the orders of the window in the process that has administrator rights.</summary>
+    internal Task ServeAsync(AdministratorOrders orders, Stream pipe)
+    {
+        if (orders.Delete is { } deletion)
+        {
+            var delete = FinishDelete(deletion.Folders, deletion.Entries, leftovers: null, ask: null, CancellationToken.None);
+            return Administrator.ServeAsync(delete, _queue, pipe, static progress => new() { Delete = progress }, static report => new()
+            {
+                EndedDelete = new(report.Items, report.Bytes, report.Stopped, [.. report.Issues], report.Failure, [.. report.Finished])
+            });
+        }
+
+        var ordered = orders.Transfer ?? throw new JsonException();
+        TransferSource.Selection[] parts = [.. ordered.Sources.Select(static part => new TransferSource.Selection(part.Path, part.Entries, part.Identity)
+        {
+            Filter = part.Filter is { } filter ? NameMask.Parse(filter) : null, RelativeBase = part.RelativeBase, Verify = part.Verify
+        })];
+        TransferSource source = parts is [var only] ? only : new TransferSource.Selections([.. parts]);
+        var names = new SelectedNames(source);
+        names.Restore(ordered.Names);
+        var run = Finish(new(source, ordered.Destination, ordered.Name, ordered.Policy, ordered.Action, names),
+            new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None);
+        var (failures, handled) = (0, 0);
+        return Administrator.ServeAsync(run, _queue, pipe, progress => new() { Transfer = Read(progress) }, report => new()
+        {
+            EndedTransfer = new(report.Details, report.Stopped, report.PreparationFailure, report.Counts, report.DestinationFailure, report.Unreached,
+                Read(run.ReadProgress().Progress))
+        });
+
+        AdministratorUpdate.TransferChange Read(TransferProgress progress)
+        {
+            var change = AdministratorUpdate.TransferChange.From(progress, failures, handled);
+            (failures, handled) = (progress.Failures.Count, progress.Handled.Count);
+            return change;
+        }
+    }
+
+    private TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token,
+        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null) =>
+        Submit(() => _transfers.Finish(rest, unfinished, token, _transferStop.Token, ask), static operation => operation.Completion,
             operation => DescribeTransfer(operation, rest.Action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
                 rest.Source, rest.Destination));
 
@@ -453,11 +496,19 @@ public sealed class FileOperations
     /// <summary>Runs a confirmed Delete again for entries that it left because programs used them, and removes the folders
     /// above them that are empty then. Everything else in the selected folders stays.</summary>
     /// <param name="entries">Entries of <see cref="DeleteReport.Blocked"/>, after the programs let go of them.</param>
+    /// <param name="asAdministrator">As for <see cref="Retry"/>.</param>
     public Operation<DeleteProgress, DeleteReport> FinishDelete(DeleteReport earlier, IReadOnlyCollection<BlockedEntry> entries,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, StartAsAdministrator? asAdministrator = null) =>
+        FinishDelete(earlier.Sources, entries, earlier.Leftovers, asAdministrator is null ? null
+            : (folders, stop) => Administrator.Session.StartAsync(AdministratorOrders.For(folders, entries), asAdministrator, stop), cancellationToken);
+
+    /// <param name="ask">Has Windows ask the person about the entries of the given folders, for a run as administrator.</param>
+    private Operation<DeleteProgress, DeleteReport> FinishDelete(ImmutableArray<SourceFolder> folders, IReadOnlyCollection<BlockedEntry> entries,
+        DeleteLeftovers? leftovers, Func<ImmutableArray<SourceFolder>, CancellationToken, Task<(Administrator.Session?, int)>>? ask,
+        CancellationToken cancellationToken)
     {
         var paths = new EntryPaths(entries);
-        ImmutableArray<SourceFolder> rest = [.. earlier.Sources
+        ImmutableArray<SourceFolder> rest = [.. folders
             .Select(folder => folder with { Entries = paths.Narrow(folder.Folder.Path, folder.Entries) })
             .Where(static folder => !folder.Entries.IsEmpty)];
         if (rest.IsEmpty)
@@ -465,7 +516,8 @@ public sealed class FileOperations
         var selection = new DeleteSelection(rest)
         {
             Unfinished = paths,
-            Leftovers = earlier.Leftovers
+            Leftovers = leftovers,
+            Ask = ask is null ? null : stop => ask(rest, stop)
         };
         var source = SourceFolder.CommonFolder(rest.Select(static folder => folder.Folder.Path));
         return Submit(() => _deletes.Start(selection, cancellationToken, _deleteStop.Token),

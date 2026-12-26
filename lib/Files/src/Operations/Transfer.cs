@@ -43,6 +43,23 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
     /// the failure.</summary>
     public BlockedEntry? Blocked { get; } = OutcomeOf(Item) is { } outcome ? BlockedEntry.From(Item.Source, outcome) : null;
 
+    /// <summary>Whether Windows denied the item, so administrator rights can help.</summary>
+    internal bool IsDenied { get; } = Denied(OutcomeOf(Item));
+
+    private static bool Denied(EntryEditOutcome? outcome)
+    {
+        const int accessDenied = 5;
+        const int privilegeNotHeld = 1314;
+        const int asResult = unchecked((int)0x80070000);
+        return outcome switch
+        {
+            EntryEditOutcome.ReplacementIncomplete incomplete => Denied(incomplete.Failure),
+            EntryEditOutcome.Refused refused => refused.WindowsError is accessDenied or privilegeNotHeld,
+            EntryEditOutcome.CopyFailed failed => failed.HResult is asResult | accessDenied or asResult | privilegeNotHeld,
+            _ => false
+        };
+    }
+
     /// <returns>Null when the transfer did the item, when the item is a folder that only holds others that failed, or when a
     /// Stop interrupted its copy.</returns>
     internal static TransferFailure? From(TransferItem item, long? size) => item switch
@@ -107,6 +124,10 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
 
     /// <summary>Whether <see cref="FileOperations.Retry"/> can run entries of this transfer again.</summary>
     public bool CanRetry => _accepted is not null;
+
+    /// <summary>Whether a <see cref="FileOperations.Retry"/> as administrator can help with a failure of this run.</summary>
+    public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { } accepted &&
+        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination);
 
     /// <returns>The recovery record of this run when nothing in it is needed any more; otherwise null.</returns>
     internal Guid? Release(IEnumerable<string> sources)

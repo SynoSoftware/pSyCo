@@ -12,6 +12,9 @@ internal sealed record DeleteSelection(ImmutableArray<SourceFolder> Folders, Rev
 
     /// <summary>What the first run of the Delete left, when it has a recovery record.</summary>
     internal DeleteLeftovers? Leftovers { get; init; }
+
+    /// <summary>Has Windows ask the person, for a run as administrator; null for an ordinary run.</summary>
+    internal Func<CancellationToken, Task<(Administrator.Session?, int)>>? Ask { get; init; }
 }
 
 /// <summary>What a Delete with a recovery record left. The later runs of the Delete and the skips of the person share it, and the
@@ -64,6 +67,29 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         if (cancellationToken.IsCancellationRequested || folders.All(static folder => folder.Entries.IsDefaultOrEmpty))
             return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, []);
 
+        Administrator.Session? administrator = null;
+        if (selection.Ask is { } ask)
+        {
+            int refused;
+            operation.Update(true, static (progress, asks) => progress with { AwaitsPermission = asks });
+            try
+            {
+                (administrator, refused) = await ask(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                refused = Administrator.Cancelled;
+            }
+            operation.Update(false, static (progress, asks) => progress with { AwaitsPermission = asks });
+            if (administrator is null)
+                return new DeleteReport(0, 0, refused == Administrator.Cancelled, [])
+                {
+                    Failure = refused == Administrator.Cancelled ? null : new EntryEditOutcome.Refused(Environment.ProcessPath!, refused),
+                    RecoveryId = selection.Leftovers?.Record, Leftovers = selection.Leftovers
+                };
+        }
+        await using var process = administrator;
+
         // A folder that cannot be read is reported, and the other folders still run.
         List<PreparedFolder> prepared = [];
         List<DeleteIssue> issues = [];
@@ -96,7 +122,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             if (selection.Leftovers is not null)
                 operation.SetRecoveryRecord(true);
             var report = await RunAsync(prepared, review, restored: null, selection.Unfinished, continues: false, operation, record,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, administrator).ConfigureAwait(false);
             report = WithIssues(report, issues);
             report = record?.Finish(report) ?? report;
             return Settle(report).From(opened.ToImmutable());
@@ -395,7 +421,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     /// <param name="unfinished">The only entries to delete, when the run finishes an earlier Delete.</param>
     private async Task<DeleteReport> RunAsync(IReadOnlyList<PreparedFolder> folders, ReviewedDelete? review, DeleteWork? restored,
         EntryPaths? unfinished, bool continues, Operation<DeleteProgress, DeleteReport> operation, OperationRecovery.Lease? record,
-        CancellationToken token)
+        CancellationToken token, Administrator.Session? administrator = null)
     {
         foreach (var folder in folders)
         {
@@ -407,6 +433,12 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         {
             try
             {
+                if (administrator is not null)
+                {
+                    var end = await administrator.RunAsync(work, answers: null,
+                        told => operation.Update(told.Delete!.Value, static (_, progress) => progress), stop).ConfigureAwait(false);
+                    return end?.EndedDelete?.Report ?? new DeleteReport(0, 0, true, []);
+                }
                 if (record is not null && !continues)
                 {
                     if (!await queue.EnterWorkAsync(work.Turn, stop).ConfigureAwait(false))

@@ -28,6 +28,7 @@ if (OperatingSystem.IsWindows())
     await UnfinishedFileChecks.RunAsync();
     await LostDriveChecks.RunAsync();
     await HolderChecks.RunAsync();
+    await AdministratorChecks.RunAsync();
     await RetryChecks.RunAsync();
     DriveChecks.Run();
     await TransferFactsChecks.RunAsync();

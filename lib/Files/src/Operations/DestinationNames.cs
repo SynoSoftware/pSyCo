@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace Syno.Files;
 
@@ -22,12 +23,16 @@ internal enum TransferKind
 
 internal readonly record struct TransferEntry(string Name, TransferKind Kind, long? Size, DateTimeOffset? Modified)
 {
+    [JsonInclude]
     internal EntryIdentity? Identity { get; init; }
+    [JsonInclude]
     internal EntryTag? Tag { get; init; }
     /// <summary>When the file came to the folder; read only where a transfer goes on after a lost drive.</summary>
+    [JsonInclude]
     internal DateTimeOffset? Arrived { get; init; }
 
     /// <summary>Where a link leads; null for another entry, and for a link that a folder listing gives.</summary>
+    [JsonInclude]
     internal LinkTarget? Link { get; init; }
 
     internal static TransferEntry From(FolderEntry row, EntryTag tag) => new(row.Name, (tag.IsDirectory, tag.IsNameSurrogate) switch

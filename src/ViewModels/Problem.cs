@@ -97,6 +97,8 @@ public sealed class Problem : ProblemRow
     }
 
     /// <param name="number">The line's place in the report, from 1.</param>
+    private bool? _needsPermission;
+
     internal Problem(OperationActivity owner, OperationActivity origin, ReportLine line, int number)
         : this(owner, origin, line.FullPath, KeyLine(owner, line, number))
     {
@@ -261,6 +263,15 @@ public sealed class Problem : ProblemRow
         ProblemAnswer.KeepBoth => Question is not null || IsKept,
         ProblemAnswer.Replace => Question is { CanReplace: true } || IsKept,
         _ => CanSkip
+    };
+
+    /// <summary>Whether Retry does the file as administrator, so Windows asks the person. Read it only for a problem that Retry takes;
+    /// the first answer stays, because <see cref="Problems"/> counts with it.</summary>
+    internal bool NeedsPermission => _needsPermission ??= Owner switch
+    {
+        TransferActivity transfer => Failure is { } failure && transfer.NeedsAdministrator(failure),
+        DeleteActivity => Blocked is { IsInUse: false } denied && Administrator.CanAsk && Administrator.Reaches(denied.Path),
+        _ => false
     };
 
     /// <summary>The other kinds of operation have nothing that a skip gives up; Clear takes their lists away.</summary>

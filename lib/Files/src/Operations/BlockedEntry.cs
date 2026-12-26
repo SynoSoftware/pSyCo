@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace Syno.Files;
 
@@ -9,6 +10,7 @@ namespace Syno.Files;
 public readonly record struct BlockedEntry(string Entry, string Path, bool IsInUse)
 {
     /// <summary>A folder that a Delete emptied and could not remove. What it holds now arrived later.</summary>
+    [JsonInclude]
     internal bool IsEmptied { get; init; }
 
     internal static BlockedEntry? From(string entry, string path, int windowsError)

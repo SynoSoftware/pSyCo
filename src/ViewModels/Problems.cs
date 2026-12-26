@@ -19,7 +19,7 @@ internal sealed class Problems
     private readonly Dictionary<OperationActivity, Run> _runs = [];
     // How many problems of _left each operation has, and how many of them Retry takes. A copy publishes problems ten times a
     // second, and a page that counted them all then would keep the UI thread busy.
-    private readonly Dictionary<OperationActivity, (int All, int Retryable)> _counts = [];
+    private readonly Dictionary<OperationActivity, (int All, int Retryable, int Denied)> _counts = [];
     private long _order;
 
     internal Problems(Operations operations)
@@ -69,9 +69,10 @@ internal sealed class Problems
     internal IEnumerable<Problem> Of(IReadOnlySet<OperationActivity> operations) =>
         _left.Values.Where(problem => operations.Contains(problem.Owner) || operations.Contains(problem.Origin));
 
-    /// <summary>Whether the operation, or a retry of it, has problems left, and whether Retry takes one of them.</summary>
-    internal (bool Any, bool CanRetry) Has(OperationActivity operation) =>
-        _counts.TryGetValue(operation, out var count) ? (count.All != 0, count.Retryable != 0) : default;
+    /// <summary>Whether the operation, or a retry of it, has problems left, whether Retry takes one of them, and whether Windows then
+    /// asks for permission.</summary>
+    internal (bool Any, bool CanRetry, bool AsksPermission) Has(OperationActivity operation) =>
+        _counts.TryGetValue(operation, out var count) ? (count.All != 0, count.Retryable != 0, count.Denied != 0) : default;
 
     /// <summary>Whether a skip of the problem can be taken back.</summary>
     internal static bool CanUndo(Problem problem) => problem.Owner is TransferActivity { CanRetry: true } ||
@@ -118,8 +119,11 @@ internal sealed class Problems
             _operations.GiveUp(owner, failures.Select(static problem => problem.Key.Source).ToHashSet(StringComparer.OrdinalIgnoreCase));
         else if (owner is DeleteActivity delete)
         {
-            if (!await _operations.RetryAsync(delete, [.. failures.Select(static problem => problem.Blocked!.Value)]))
-                Release(failures);
+            foreach (var (group, asAdministrator) in ByRights(failures))
+            {
+                if (!await _operations.RetryAsync(delete, [.. group.Select(static problem => problem.Blocked!.Value)], asAdministrator))
+                    Release(group);
+            }
         }
         else if (owner is TransferActivity transfer)
         {
@@ -134,11 +138,19 @@ internal sealed class Problems
 
     private async Task RetryAsync(TransferActivity owner, Problem[] problems, ExistingFiles? existing = null)
     {
-        TransferItem[] items = [.. problems.Select(static problem => problem.Failure?.Item ??
-            new TransferItem.Conflict(problem.Question!.Source, problem.Question.Destination, problem.Question.Reason))];
-        if (!await _operations.RetryAsync(owner, items, existing))
-            Release(problems);
+        foreach (var (group, asAdministrator) in ByRights(problems))
+        {
+            TransferItem[] items = [.. group.Select(static problem => problem.Failure?.Item ??
+                new TransferItem.Conflict(problem.Question!.Source, problem.Question.Destination, problem.Question.Reason))];
+            if (!await _operations.RetryAsync(owner, items, existing, asAdministrator))
+                Release(group);
+        }
     }
+
+    /// <summary>The files that Windows denied run as administrator in a run of their own, so it asks once for each operation.</summary>
+    private static IEnumerable<(Problem[] Group, bool AsAdministrator)> ByRights(Problem[] problems) =>
+        problems.GroupBy(static problem => problem.NeedsPermission).OrderByDescending(static group => group.Key)
+            .Select(static group => (group.ToArray(), group.Key)).ToArray();
 
     /// <summary>Lets the person answer again, because the run that carries the answer out could not start.</summary>
     private void Release(Problem[] problems)
@@ -360,7 +372,8 @@ internal sealed class Problems
         void Add(OperationActivity operation)
         {
             var count = _counts.GetValueOrDefault(operation);
-            count = (count.All + step, problem.Takes(ProblemAnswer.Retry) ? count.Retryable + step : count.Retryable);
+            var takes = problem.Takes(ProblemAnswer.Retry);
+            count = (count.All + step, takes ? count.Retryable + step : count.Retryable, takes && problem.NeedsPermission ? count.Denied + step : count.Denied);
             if (count.All == 0)
                 _counts.Remove(operation);
             else

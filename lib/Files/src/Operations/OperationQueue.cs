@@ -37,6 +37,8 @@ internal readonly record struct TurnStatus(OperationId Turn, OperationLane Lane,
     /// <summary>The operation that this one waits for: it holds a drive that this one needs, or uses the same files.</summary>
     internal OperationId? WaitsFor { get; init; }
     internal ImmutableArray<DriveUse> Drives { get; init; }
+    /// <summary>Grows with each start of a turn in the queue; 0 before the first one.</summary>
+    internal long LastStart { get; init; }
 }
 internal sealed record QueueSnapshot(long Sequence, ImmutableArray<TurnStatus> Turns);
 internal readonly record struct TurnObservation(TurnStatus Status, Task Changed);
@@ -611,6 +613,9 @@ internal sealed class OperationQueue
             return false;
         foreach (var next in UsersOfFiles(order, turn))
         {
+            // One that works makes room for a turn that the person put before it.
+            if (turn.PutBefore?.Contains(next) == true)
+                continue;
             if (next == other || WaitsFor(order, next, other, seen))
                 return true;
         }
@@ -673,7 +678,7 @@ internal sealed class OperationQueue
         private TransferBlocker? Blocker { get; set; }
         internal TurnStatus Status => new(Id, Lane, Mode, IsPaused, Grant, StalledTransfer, Blocker)
         {
-            WaitsFor = WaitsFor?.Id, Drives = Drives
+            WaitsFor = WaitsFor?.Id, Drives = Drives, LastStart = LastStart
         };
 
         internal void WaitForTransfer(TransferBlocker blocker)

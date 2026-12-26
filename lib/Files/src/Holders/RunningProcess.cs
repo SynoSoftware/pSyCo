@@ -189,10 +189,10 @@ internal static unsafe partial class RunningProcess
     private static partial int TerminateProcess(SafeProcessHandle hProcess, uint uExitCode);
 
     [LibraryImport("kernel32.dll")]
-    private static partial nint GetCurrentProcess();
+    internal static partial nint GetCurrentProcess();
 
-    [LibraryImport("advapi32.dll")]
-    private static partial int OpenProcessToken(nint ProcessHandle, uint DesiredAccess, out SafeAccessTokenHandle TokenHandle);
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    internal static partial int OpenProcessToken(nint ProcessHandle, uint DesiredAccess, out SafeAccessTokenHandle TokenHandle);
 
     [LibraryImport("advapi32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int LookupPrivilegeValueW(string? lpSystemName, string lpName, long* lpLuid);

@@ -21,14 +21,8 @@ internal static class AdministratorRelease
         var file = Path.Combine(Path.GetTempPath(), $"pSyCo-unlock-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
         try
         {
-            var start = new ProcessStartInfo(Environment.ProcessPath!)
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-                WorkingDirectory = Environment.SystemDirectory,
-                ArgumentList = { StartRequest.UnlockArgument, file, await HolderRelease.SaveAsync(file, orders, token).ConfigureAwait(false) }
-            };
-            using var process = Process.Start(start);
+            var key = await HolderRelease.SaveAsync(file, orders, token).ConfigureAwait(false);
+            using var process = AdministratorProgram.Start(StartRequest.UnlockArgument, file, key);
             if (process is null)
                 return ForAll(new ReleaseOutcome.Declined());
             // The other process stops when its orders are gone.

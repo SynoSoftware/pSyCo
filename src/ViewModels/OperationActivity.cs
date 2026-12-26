@@ -131,11 +131,14 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool WaitsForInterrupted => Turn is { Mode: TurnMode.WaitingForTransfer, BlockingRecovery: not null };
     /// <summary>The drive or share that went away and that the operation waits for; null when it waits for none.</summary>
     internal virtual string? Unreachable => null;
+    /// <summary>Windows asks the person whether the operation may work as administrator.</summary>
+    internal virtual bool AwaitsPermission => false;
     /// <summary>What a waiting operation waits for, in the words of the status line.</summary>
     internal string WaitingText => Turn switch
     {
         _ when WaitsForInterrupted => Strings.Get("operations", "waiting_for_interrupted_transfer"),
         { Mode: TurnMode.WaitingForTransfer } => Strings.Get("operations", "waiting_for_transfer"),
+        _ when AwaitsPermission => Strings.Get("operations", "waiting_for_permission"),
         _ when Unreachable is { } location => Strings.Format("operations", "not_answering", location),
         _ => Strings.Get("operations", "waiting_for_folder_access")
     };
@@ -339,7 +342,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
             IsAdvancing = advancing;
             OnAdvancingChanged();
         }
-        var state = HasEnded ? _endedState : ReadState(Turn, CanAct, HasProgress, QuestionCount, Unreachable is not null);
+        var state = HasEnded ? _endedState : ReadState(Turn, CanAct, HasProgress, QuestionCount, Unreachable is not null || AwaitsPermission);
         var stateChanged = state != State;
         State = state;
         var previous = _message;
@@ -355,15 +358,15 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     /// <summary>The status of an operation that has not ended. This is the one order of precedence.</summary>
     /// <param name="canAct">False after Stop, until the operation ends.</param>
-    /// <param name="isUnreachable">A drive or share went away, and the operation has no turn until it is back.</param>
+    /// <param name="isHeldUp">The operation has no turn until a drive or share is back, or until the person allows what Windows asks.</param>
     internal static OperationState ReadState(OperationTurn? turn, bool canAct, bool hasProgress, int questionCount,
-        bool isUnreachable = false)
+        bool isHeldUp = false)
     {
         if (turn is { Mode: TurnMode.WaitingForTransfer })
             return OperationState.Waiting;
         if (!canAct || turn is { Mode: TurnMode.Stopping })
             return OperationState.Stopping;
-        if (isUnreachable)
+        if (isHeldUp)
             return OperationState.Waiting;
         if (turn is { IsPaused: true })
             return OperationState.Paused;
@@ -433,6 +436,7 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
 
     internal DeleteProgress Progress { get; private set; }
     internal DeleteReport? Report { get; private set; }
+    internal override bool AwaitsPermission => !HasEnded && Progress.AwaitsPermission;
     protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
         ? OperationAmount.Read(ProgressUnit.Items, Progress.Items, total) : null;
     protected override string Running => Strings.Get("operations", "deleting");
@@ -494,7 +498,10 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
             return;
         var amount = Overall;
         var itemsChanged = Progress.Items != progress.Items;
+        var permissionChanged = Progress.AwaitsPermission != progress.AwaitsPermission;
         Progress = progress;
+        if (permissionChanged)
+            PublishMessage();
         if (itemsChanged)
         {
             if (IsAdvancing)
@@ -761,6 +768,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal TransferReport? Report { get; private set; }
     internal TransferFileProgress? CurrentFile => HasEnded ? null : Progress.CurrentFile;
     internal override string? Unreachable => HasEnded ? null : Progress.Unreachable;
+    internal override bool AwaitsPermission => !HasEnded && Progress.AwaitsPermission;
     protected override OperationAmount? Amount => ReadAmount(Progress);
     internal override ImmutableDictionary<TransferQuestionId, TransferQuestion> Questions => HasEnded
         ? ImmutableDictionary<TransferQuestionId, TransferQuestion>.Empty : Progress.Questions;
@@ -795,9 +803,14 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         Notify(nameof(CanRetry));
     }
 
+    /// <summary>Whether administrator rights can help with a failure of this run.</summary>
+    internal bool NeedsAdministrator(TransferFailure failure) => operation.NeedsAdministrator(failure);
+
     /// <summary>Starts a run that does items of this one again.</summary>
-    internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing, CancellationToken token) =>
-        new(session.Retry(operation, items, token, existing), Kind, Target)
+    /// <param name="asAdministrator">Starts the process that does them with administrator rights; null for an ordinary run.</param>
+    internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing,
+        StartAsAdministrator? asAdministrator, CancellationToken token) =>
+        new(session.Retry(operation, items, token, existing, asAdministrator), Kind, Target)
         {
             Source = Source, Subject = Subject, Finishes = items.Count, Earlier = this,
             TakenOverEntries = [.. items.Select(static item => item.Source)],
@@ -955,6 +968,7 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
         if (questionsChanged || mirrorQuestionChanged || previous.MirrorCleanup != progress.MirrorCleanup ||
             previous.Counts.Completed != progress.Counts.Completed || previousRate != _rate.PerSecond ||
             previous.CurrentFile?.Name != progress.CurrentFile?.Name || previous.Unreachable != progress.Unreachable ||
+            previous.AwaitsPermission != progress.AwaitsPermission ||
             (previous.CurrentFile?.BytesVerified is null) != (progress.CurrentFile?.BytesVerified is null))
             PublishMessage();
         if (fileChanged)

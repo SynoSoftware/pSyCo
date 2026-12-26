@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
+using System.Text.Json.Serialization;
 using Syno.Index;
 using static Syno.Files.EntryEdits;
 
@@ -109,6 +110,7 @@ public abstract record TransferItem(string Source)
 
     /// <summary>The file that this transfer wrote at the destination and that is not known to be a whole copy. Another try
     /// replaces it whatever the policy for existing files is, because it is not the person's file.</summary>
+    [JsonInclude]
     internal EntryIdentity? Leftover { get; init; }
 
     /// <summary>An output left with part of the source's bytes, which the recovery record names for Continue.</summary>
@@ -121,6 +123,7 @@ public abstract record TransferItem(string Source)
     {
         /// <summary>The file at the destination that "replace older files" kept because the source is not newer; null for
         /// another reason to keep one.</summary>
+        [JsonInclude]
         public KeptFile? Existing { get; internal init; }
 
         /// <summary>The destination has the copy that this transfer made before its drive went away.</summary>
@@ -131,6 +134,7 @@ public abstract record TransferItem(string Source)
     public sealed record Copied(string Source, string Destination, EntryEditOutcome RemovalFailure) : TransferItem(Source)
     {
         /// <summary>The confirmed copy; null when it was not confirmed, and then the source must stay.</summary>
+        [JsonInclude]
         internal ConfirmedCopy? Output { get; init; }
     }
 }
@@ -202,6 +206,8 @@ public readonly record struct TransferProgress(TransferCounts Counts, ulong Byte
     public MirrorQuestion? MirrorQuestion { get; internal init; }
     /// <summary>The drive or share that went away and that the transfer waits for, such as "E:"; null when it waits for none.</summary>
     public string? Unreachable { get; internal init; }
+    /// <summary>Windows asks the person whether the files may be done as administrator.</summary>
+    public bool AwaitsPermission { get; internal init; }
     /// <summary>The approved cleanup once the source transfer has finished.</summary>
     public MirrorCleanupProgress? MirrorCleanup { get; internal init; }
 
@@ -326,7 +332,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     }
 
     /// <summary>Runs a Copy or Move again for what an earlier run left.</summary>
-    internal TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token, CancellationToken laneToken)
+    /// <param name="ask">Has Windows ask the person, for a run as administrator; null for an ordinary run.</param>
+    internal TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token, CancellationToken laneToken,
+        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null)
     {
         var answers = new TransferAnswers();
         var request = new TransferRequest(rest.Source, new TransferDestination.Root(rest.Destination), rest.Policy, rest.Action)
@@ -336,7 +344,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         };
         return new TransferRun(answers, async (operation, stop) =>
         {
-            var report = End(operation, await RunAsync(request, operation, answers, stop).ConfigureAwait(false));
+            var report = End(operation, await (ask is null ? RunAsync(request, operation, answers, stop)
+                : RunAsAdministratorAsync(request, ask, operation, answers, stop)).ConfigureAwait(false));
             if (report.RecoveryId is not null || report.CanRetireRecovery)
                 unfinished.TakenOver();
             return report;
@@ -344,6 +353,28 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             Taken = rest.Action == TransferAction.Move ? Task.FromResult<TakenEntries?>(rest.Source.TakenFolders) : null
         };
+    }
+
+    // This run writes no recovery record of its own. The one of the earlier run says what is left until everything is done.
+    private async Task<TransferReport> RunAsAdministratorAsync(TransferRequest request, Func<CancellationToken, Task<(Administrator.Session?, int)>> ask,
+        Operation<TransferProgress, TransferReport> operation, TransferAnswers answers, CancellationToken stop)
+    {
+        Administrator.Session? session = null;
+        var refused = Administrator.Cancelled;
+        operation.Update(true, static (progress, asks) => progress with { AwaitsPermission = asks });
+        try
+        {
+            (session, refused) = await ask(stop).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        operation.Update(false, static (progress, asks) => progress with { AwaitsPermission = asks });
+        if (session is null)
+            return refused == Administrator.Cancelled ? new([], Stopped: true)
+                : new([], Stopped: false, new EntryEditOutcome.Refused(Environment.ProcessPath!, refused));
+        await using var closing = session.ConfigureAwait(false);
+        return await RunAsync(request with { Administrator = session }, operation, answers, stop).ConfigureAwait(false);
     }
 
     /// <summary>Ends a run whose recovery record is written and closed.</summary>
@@ -745,7 +776,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     ((TransferRun)progress).Accepted = Accepted(destination);
                 var sameVolumeMove = action == TransferAction.Move && sources.All(part => part.Identity.Volume == destinationId.Volume);
                 // It needs no place in the queue, but one that replaces a paused operation stays paused.
-                var movesAtOnce = sameVolumeMove && scheduled is null &&
+                var movesAtOnce = sameVolumeMove && scheduled is null && request.Administrator is null &&
                     !(request.Replaces is { } replaced && queue.Observe(replaced) is { Status.IsPaused: true });
                 if (movesAtOnce && recovery is null)
                 {
@@ -792,7 +823,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 foreach (var part in sources)
                     part.VolumeGuid = part.Volume!.VolumeGuid;
                 NumberEntries();
-                using var newRecord = restored is null && recovery is not null
+                using var newRecord = restored is null && recovery is not null && request.Administrator is null
                     ? recovery.Prepare(scope, [.. sources.Select(static part => part.Save())], new(destination.Path, destinationId), to.Id,
                         request.Policy, stop)
                     : null;
@@ -848,8 +879,21 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 }
                 return At(destination, newRecord?.Finish(report) ?? report);
 
-                Task<TransferReport> ExecuteAsync(OperationWork work, CancellationToken workerToken) => consent is null
+                Task<TransferReport> ExecuteAsync(OperationWork work, CancellationToken workerToken) =>
+                    request.Administrator is { } administrator ? FollowAsync(administrator, work, workerToken) : consent is null
                     ? RunPreparedAsync(prepared, work, workerToken) : RunMirrorAsync(prepared, outputs!, consent, work, workerToken);
+            }
+
+            async Task<TransferReport> FollowAsync(Administrator.Session administrator, OperationWork work, CancellationToken workerToken)
+            {
+                var end = await administrator.RunAsync(work, answers.Ready, told => Show(told.Transfer!), workerToken).ConfigureAwait(false);
+                if (end?.EndedTransfer is not { } done)
+                    return new([], Stopped: true);
+                Show(done.Last);
+                return done.Report;
+
+                void Show(AdministratorUpdate.TransferChange change) =>
+                    progress.Update(change, static (shown, told) => told.ApplyTo(shown));
             }
 
             TransferReport End(EntryEditOutcome? failure = null, bool stopped = false) => new(unavailable.ToImmutable(), stopped, failure);
@@ -1078,6 +1122,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     {
         internal UnfinishedTransfer? Unfinished { get; init; }
         internal OperationId? Replaces { get; init; }
+        /// <summary>The process that does the work as administrator; null for a run of this process.</summary>
+        internal Administrator.Session? Administrator { get; init; }
         internal SelectedNames SelectedNames { get; init; } = new(Source);
     }
 

@@ -1,6 +1,9 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using Syno.Files;
+using Syno.SyCo.Models;
 using Syno.SyCo.Services;
+using Syno.SyCo.Services.Desktop;
 
 namespace Syno.SyCo.ViewModels;
 
@@ -11,13 +14,14 @@ internal sealed partial class Operations
     /// <summary>Starts a run that does items of a Copy or Move again, also while that run still works or waits for answers.</summary>
     /// <param name="earlier">A run whose <see cref="TransferActivity.CanRetry"/> is true.</param>
     /// <param name="existing">The rule for the files that the items meet; null keeps the rule of the earlier run.</param>
+    /// <param name="asAdministrator">Has Windows ask for permission and does the items with administrator rights.</param>
     /// <returns>False when it could not start; the items then stay with the earlier run.</returns>
-    internal async Task<bool> RetryAsync(TransferActivity earlier, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing)
+    internal async Task<bool> RetryAsync(TransferActivity earlier, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing, bool asAdministrator)
     {
         var token = _closing.Token;
         var entries = items.Select(static item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var folders = await Task.Run(() => FoldersOf(earlier.Source, entries));
-        if (await StartAsync(session => earlier.Retry(session, items, existing, token)) is not var (activity, engine))
+        if (await StartAsync(session => earlier.Retry(session, items, existing, asAdministrator ? StartAsAdministrator : null, token)) is not var (activity, engine))
             return false;
         // First, because the end of the new run gives back what it did not reach.
         earlier.LetGo(entries);
@@ -28,13 +32,15 @@ internal sealed partial class Operations
 
     /// <summary>Starts a run that deletes entries that an ended Delete left.</summary>
     /// <returns>False when it could not start; the entries then stay with the earlier run.</returns>
-    internal async Task<bool> RetryAsync(DeleteActivity earlier, ImmutableArray<BlockedEntry> entries)
+    internal async Task<bool> RetryAsync(DeleteActivity earlier, ImmutableArray<BlockedEntry> entries, bool asAdministrator)
     {
-        if (!await FinishAsync(earlier, entries))
+        if (!await FinishAsync(earlier, entries, asAdministrator ? StartAsAdministrator : null))
             return false;
         _ = Work.ObserveAsync(FindHoldersAsync(earlier));
         return true;
     }
+
+    private static Process? StartAsAdministrator(string key) => AdministratorProgram.Start(StartRequest.RetryArgument, key);
 
     /// <summary>Gives up items that a Copy, Move or Delete could not do. It changes no file. The engine hears of it when the window
     /// closes, because until then the person can take them back, and the next session still has to offer them.</summary>

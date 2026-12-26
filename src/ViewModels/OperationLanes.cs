@@ -626,9 +626,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private void RefreshCommands()
     {
         _hasProblems = _canRetry = false;
+        var asksPermission = false;
         foreach (var row in Selected())
         {
-            var (any, canRetry) = _problems.Has(row.Activity);
+            var (any, canRetry, asks) = _problems.Has(row.Activity);
+            asksPermission |= asks;
             _hasProblems |= any;
             _canRetry |= canRetry;
         }
@@ -649,7 +651,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
         }
         RunNowTip = RunNow.CanExecute(null) ? Strings.Get("operations", "run_now_tip") : Strings.Get("operations", "run_now_off_tip");
         EditTip = Edit.CanExecute(null) ? Strings.Get("operations", "edit_tip") : Strings.Get("operations", "edit_off_tip");
-        RetryTip = Retry.CanExecute(null) ? Strings.Get("operations", "retry_tip") : Strings.Get("operations", "retry_off_tip");
+        RetryTip = !Retry.CanExecute(null) ? Strings.Get("operations", "retry_off_tip")
+            : asksPermission ? Strings.Get("operations", "retry_permission_tip") : Strings.Get("operations", "retry_tip");
         ClearTip = Clear.CanExecute(null) ? Strings.Get("operations", "clear_tip") : Strings.Get("operations", "clear_off_tip");
         foreach (var command in _commands)
             command.Refresh();

@@ -129,14 +129,15 @@ internal sealed partial class Operations
 
     /// <summary>Starts the run that deletes or moves the freed items of an ended operation.</summary>
     /// <returns>False when it could not start; the items then stay with the ended operation.</returns>
-    private async Task<bool> FinishAsync(OperationActivity ended, ImmutableArray<BlockedEntry> items)
+    /// <param name="asAdministrator">Starts the process that deletes the items with administrator rights; null for an ordinary run.</param>
+    private async Task<bool> FinishAsync(OperationActivity ended, ImmutableArray<BlockedEntry> items, StartAsAdministrator? asAdministrator = null)
     {
         var token = _closing.Token;
         ImmutableArray<string> entries = [.. items.Select(static item => item.Entry)];
         var folders = await Task.Run(() => FoldersOf(ended.Source, entries));
         if (await StartAsync<OperationActivity>(session => ended switch
             {
-                DeleteActivity { Report: { } report } => new DeleteActivity(session.FinishDelete(report, items, token))
+                DeleteActivity { Report: { } report } => new DeleteActivity(session.FinishDelete(report, items, token, asAdministrator))
                 {
                     Source = ended.Source, Subject = ended.Subject, Finishes = items.Length, Earlier = ended, TakenOverEntries = entries
                 },

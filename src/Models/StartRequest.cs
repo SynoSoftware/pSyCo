@@ -18,6 +18,9 @@ internal abstract record StartAction
 
     /// <summary>Frees items as administrator for another pSyCo process, without a window.</summary>
     internal sealed record Unlock(string File, string Key) : StartAction;
+
+    /// <summary>Does the files of a retry as administrator, for the pSyCo window that started this process.</summary>
+    internal sealed record Retry(string Key) : StartAction;
 }
 
 /// <summary>Why a start of pSyCo did not use an argument, or part of what it asked.</summary>
@@ -72,6 +75,9 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
 
     /// <summary>The argument that pSyCo starts itself with as administrator; the file of orders and its key follow.</summary>
     internal const string UnlockArgument = "--unlock";
+
+    /// <summary>As <see cref="UnlockArgument"/>, for files that Windows denied; the key follows.</summary>
+    internal const string RetryArgument = "--retry-as-administrator";
 
     /// <summary>Windows started pSyCo at sign-in, so nobody waits for its window.</summary>
     internal bool IsSignIn { get; init; }
@@ -170,6 +176,10 @@ internal sealed record StartRequest(string? DataFolder, StartAction? Action, Imm
                 case UnlockArgument:
                     if (Values(option, 2) is [var orders, var orderKey] && FullPath(orders) is { } ordersPath)
                         Take(option, new StartAction.Unlock(ordersPath, orderKey));
+                    break;
+                case RetryArgument:
+                    if (Values(option, 1) is [var retryKey])
+                        Take(option, new StartAction.Retry(retryKey));
                     break;
                 case ['-', _, ..]:
                     problems.Add(new StartProblem.UnknownOption(option));

@@ -758,6 +758,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
     private int _count;
     private bool _isChosen;
     private bool _isInProgress;
+    private bool _asksPermission;
 
     /// <param name="answer">Null for Undo.</param>
     internal ProblemCommand(ProblemAnswer? answer, Action run)
@@ -775,6 +776,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         ProblemAnswer.Retry when _count == 0 => Strings.Get("problems", "retry_off_tip"),
         ProblemAnswer.KeepBoth or ProblemAnswer.Replace when _count == 0 => Strings.Get("problems", "existing_off_tip"),
         ProblemAnswer.Skip when _count == 0 => _isInProgress ? Strings.Get("problems", "skip_off_tip") : Strings.Get("problems", "skip_none_tip"),
+        ProblemAnswer.Retry when _asksPermission => Strings.FormatCount("problems", "retry_permission_tip", _count),
         ProblemAnswer.Retry => Strings.FormatCount("problems", "retry_tip", _count),
         ProblemAnswer.KeepBoth => Strings.FormatCount("problems", "keep_both_tip", _count),
         ProblemAnswer.Replace => Strings.FormatCount("problems", "replace_tip", _count),
@@ -790,6 +792,7 @@ public sealed class ProblemCommand : INotifyPropertyChanged
         var couldRun = _count != 0;
         _count = count;
         _isChosen = chosen.Count != 0;
+        _asksPermission = _answer == ProblemAnswer.Retry && chosen.Any(static problem => problem.Takes(ProblemAnswer.Retry) && problem.NeedsPermission);
         _isInProgress = count == 0 && chosen.Any(static problem => problem.Pressed is not null);
         PropertyChanged?.Invoke(this, new(nameof(ToolTip)));
         if (couldRun != (count != 0))
