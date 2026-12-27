@@ -401,7 +401,7 @@ internal sealed class TreeComparison : IDisposable
                 List(new(Path.Join(pair.Path, name), IsFolder: false, TreeDifference.Changed, Side(source), Side(destination)));
                 break;
             case TransferKind.Folder:
-                EnterPair(pair, name, tag, existing);
+                EnterPair(pair, name, existing);
                 break;
             case TransferKind.FileLink or TransferKind.FolderLink:
                 CompareLinks(pair, existing.Entry.Name, source, destination);
@@ -448,7 +448,7 @@ internal sealed class TreeComparison : IDisposable
     private void Count(PairFrame pair, string name, Listed existing, EntryTag tag, TransferEntry source, TransferEntry destination)
     {
         if (source.Kind == TransferKind.Folder && destination.Kind == TransferKind.Folder)
-            EnterPair(pair, name, tag, existing);
+            EnterPair(pair, name, existing);
         else if (source.Kind == TransferKind.File && destination.Kind == TransferKind.File &&
                  _match.MetadataMatches(source, destination) && ReadsContent(source, tag))
             _counted = new(_counted.Files + 1, checked(_counted.Bytes + Bytes(source)));
@@ -458,12 +458,12 @@ internal sealed class TreeComparison : IDisposable
     private bool ReadsContent(TransferEntry source, EntryTag tag) =>
         _match.ByContent && FileTransfer.IsOrdinaryFile(tag) && source.Size > 0;
 
-    private void EnterPair(PairFrame pair, string name, EntryTag tag, Listed existing)
+    private void EnterPair(PairFrame pair, string name, Listed existing)
     {
         var folder = Path.Join(pair.Path, name);
-        if (TryOpenFolder(pair.Source.Directory, name, tag, readsSource: true, folder) is not { } from)
+        if (TryOpenFolder(pair.Source.Directory, name, readsSource: true, folder) is not { } from)
             return;
-        if (TryOpenFolder(pair.Destination.Directory, existing.Entry.Name, existing.Tag, readsSource: false, folder) is not { } to)
+        if (TryOpenFolder(pair.Destination.Directory, existing.Entry.Name, readsSource: false, folder) is not { } to)
         {
             from.Dispose();
             return;
@@ -481,7 +481,7 @@ internal sealed class TreeComparison : IDisposable
                 List(new(path, IsFolder: false, TreeDifference.SourceOnly, Side(source), null));
                 break;
             case TransferKind.Folder:
-                if (TryOpenFolder(pair.Source.Directory, source.Name, tag, readsSource: true, path) is { } folder)
+                if (TryOpenFolder(pair.Source.Directory, source.Name, readsSource: true, path) is { } folder)
                     _frames.Push(new CountFrame(folder, path, new Subtree(TreeDifference.SourceOnly, source.Modified, tag.Attributes),
                         isTop: true));
                 break;
@@ -507,7 +507,7 @@ internal sealed class TreeComparison : IDisposable
                 List(new(path, IsFolder: false, TreeDifference.DestinationOnly, null, Side(entry)));
                 break;
             case TransferKind.Folder:
-                if (TryOpenFolder(pair.Destination.Directory, entry.Name, extra.Tag, readsSource: false, path) is { } folder)
+                if (TryOpenFolder(pair.Destination.Directory, entry.Name, readsSource: false, path) is { } folder)
                     _frames.Push(new CountFrame(folder, path,
                         new Subtree(TreeDifference.DestinationOnly, entry.Modified, extra.Tag.Attributes), isTop: true));
                 break;
@@ -540,7 +540,7 @@ internal sealed class TreeComparison : IDisposable
                 break;
             case TransferKind.Folder:
                 var path = Path.Join(frame.Path, row.Name);
-                if (TryOpenFolder(listing.Directory, row.Name, tag, readsSource, path) is not { } folder)
+                if (TryOpenFolder(listing.Directory, row.Name, readsSource, path) is not { } folder)
                     break;
                 subtree.Folders++;
                 subtree.Attributes |= tag.Attributes;
@@ -578,19 +578,13 @@ internal sealed class TreeComparison : IDisposable
         }
     }
 
-    private EntryHandle? TryOpenFolder(EntryHandle parent, string name, EntryTag listed, bool readsSource, string path)
+    private EntryHandle? TryOpenFolder(EntryHandle parent, string name, bool readsSource, string path)
     {
         try
         {
-            using var entry = Open(parent.OpenChild(name, EntryAccess.Inspect));
-            var error = entry.ReadTag(out var tag);
-            if (error != 0)
-                throw new Win32Exception(error);
-            if (tag.IsDirectory != listed.IsDirectory || tag.IsNameSurrogate)
-                throw new InvalidDataException("The folder changed during the comparison.");
-            return Open(entry.OpenDirectoryView(parent, name, tag, new(DirectoryAccess)));
+            return Open(parent.OpenFolder(name, DirectoryAccess, out _));
         }
-        catch (Exception error) when (error is Win32Exception or InvalidDataException)
+        catch (Win32Exception error)
         {
             NotCompared(path, isFolder: true, Reason(error, Path.Join(readsSource ? _sourceRoot : _destinationRoot, path)));
             return null;

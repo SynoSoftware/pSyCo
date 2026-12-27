@@ -243,17 +243,6 @@ public static class EntryEdits
             ? new EntryEditOutcome.DestinationInsideSource(destination.Path) : null;
     }
 
-    /// <param name="resolvedDestination">The destination's path from <see cref="EntryHandle.ReadResolvedPath"/>,
-    /// read once for several checks.</param>
-    internal static EntryEditOutcome? CheckFolderDestination(EditParent source, string destination, string resolvedDestination)
-    {
-        if (source.Handle.ReadResolvedPath() is not { } from)
-            return new EntryEditOutcome.UnresolvedPath(source.Path);
-
-        return IsAtOrBelow(from.AsSpan().TrimEnd('\\'), resolvedDestination.AsSpan())
-            ? new EntryEditOutcome.DestinationInsideSource(destination) : null;
-    }
-
     internal static bool IsAtOrBelow(ReadOnlySpan<char> folder, ReadOnlySpan<char> path) =>
         path.StartsWith(folder, StringComparison.Ordinal) && (path.Length == folder.Length || path[folder.Length] == '\\');
 
@@ -303,6 +292,8 @@ public static class EntryEdits
         /// <summary>The source folder's date for a destination folder that the transfer created; null for a folder that
         /// existed, which keeps its own date.</summary>
         internal DateTimeOffset? SourceModified { get; init; }
+        /// <summary>The folder's handle may list it too, so it need not be opened again for that.</summary>
+        internal bool CanList { get; init; }
     }
 
     internal abstract record EditParentOpen

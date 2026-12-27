@@ -1036,7 +1036,7 @@ static void CheckFlushedCopy()
         var plan = new CopyPlan(CopyMode.Buffered, FlushWrites: true);
         var samples = new List<CopyBytes>();
         var activity = new CopyActivity(CancellationToken.None, samples.Add);
-        using var copied = FileCopy.CreateVerified(new(from, identity), request, plan, activity) as FileCopyOutcome.Verified
+        var copied = FileCopy.CreateVerified(new(from, identity), request, plan, activity) as FileCopyOutcome.Verified
             ?? throw new InvalidOperationException("The native copy did not report flushed data at the destination.");
         Check(samples is [{ Written: 0, Total: 4, Reused: 0 }, .., { Written: 4, Total: 4, Reused: 0 }],
             "Native copy did not report whole-file size at stream start and the cumulative bytes it actually wrote.");
@@ -1059,7 +1059,7 @@ static void CheckFlushedCopy()
         File.WriteAllBytes(emptyPath, []);
         using var emptySource = ((EntryOpen.Opened)source.OpenChild(empty, EntryAccess.Inspect)).Entry;
         Check(emptySource.ReadIdentity(out var emptyId) == 0, "The fixture did not identify the empty source.");
-        using var copiedEmpty = FileCopy.CreateVerified(new(emptyPath, emptyId), new(empty, destination), plan)
+        var copiedEmpty = FileCopy.CreateVerified(new(emptyPath, emptyId), new(empty, destination), plan)
             as FileCopyOutcome.Verified;
         Check(copiedEmpty is not null && new FileInfo(Path.Join(target.FullName, empty)).Length == 0,
             "An empty file did not receive a flushed result.");
@@ -1101,7 +1101,6 @@ static void CheckCopyInterruption()
             try
             {
                 var result = FileCopy.CreateVerified(new(path, identity), new(name, parent), new(CopyMode.Buffered), activity);
-                using var completed = result as FileCopyOutcome.Verified;
                 Check(exiting && result is FileCopyOutcome.Interrupted, "Exit did not return an interrupted output identity.");
                 using var output = ((EntryOpen.Opened)parent.OpenChild(name, EntryAccess.Inspect)).Entry;
                 Check(output.ReadIdentity(out var saved) == 0 && ((FileCopyOutcome.Interrupted)result).Output == saved &&
@@ -1225,7 +1224,7 @@ static void CheckMoveCommit()
             try
             {
                 Check(capture.ReadTransferEntry(out var entry, out _) == 0, "Could not read the Move source snapshot.");
-                using var output = FileCopy.CreateVerified(new(source, capture.Identity), new(name, targetParent),
+                var output = FileCopy.CreateVerified(new(source, capture.Identity), new(name, targetParent),
                     new(CopyMode.Buffered, FlushWrites: true)) as FileCopyOutcome.Verified
                     ?? throw new InvalidOperationException("Could not flush the Move test output.");
                 beforeCommit(source, target);

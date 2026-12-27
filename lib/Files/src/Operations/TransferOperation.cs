@@ -1375,11 +1375,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>The folder that receives the entries of a source folder inside <paramref name="Parent"/>. The names
         /// table decides it when its first entry arrives: a new folder, an existing one to merge, or a conflict.</summary>
         /// <param name="Name">The requested destination name.</param>
-        /// <param name="Root">The selected folder whose walk holds this one, which the destination must not be inside.</param>
+        /// <param name="Root">The selected folder whose walk holds this one, which the destination must not be.</param>
         /// <param name="IsSelected">The source folder is a selected entry, whose destination's parent is checked too.</param>
         /// <param name="TakesNumber">The selected folder is copied into its own folder, or another selected entry has its name.</param>
         internal sealed record Child(Folders Parent, string SourceName, string Name, PreparedRename Capture, EditParent Source,
-            EditParent Root, bool IsSelected, bool TakesNumber) : MissingTarget;
+            EntryIdentity Root, bool IsSelected, bool TakesNumber) : MissingTarget;
 
         /// <summary>The folders below the destination that keep a source folder's path below the base folder.</summary>
         internal sealed record KeptPath(Folders Root, string Relative) : MissingTarget;
@@ -1873,10 +1873,13 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             return result;
         }
 
-        /// <summary>Opens the destination folder that receives a source folder's entries, after the checks that
-        /// keep a folder out of itself.</summary>
+        /// <summary>Checks that a folder is not copied into itself, and makes <paramref name="destination"/> the folder that
+        /// receives a source folder's entries. The target takes its handle, or another one for a filter's view of the folder.</summary>
+        /// <remarks>Paths are compared only for a selected folder. The folder above another one's destination is not inside
+        /// <paramref name="root"/> then, so the destination is inside it only when it is that folder. A Sync has compared the
+        /// paths of its two folders before.</remarks>
         private EntryEditOutcome? OpenTarget(EntryHandle destination, EntryTag tag, Folders parent, string name,
-            EditParent source, EntryIdentity sourceIdentity, EditParent root, out MoveTarget target)
+            EditParent source, EntryIdentity sourceIdentity, EntryIdentity root, bool isSelected, out MoveTarget target)
         {
             target = default;
             var destinationPath = Path.Join(parent.Target.Parent.Path, name);
@@ -1885,16 +1888,17 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return new EntryEditOutcome.Refused(destinationPath, error);
             if (identity.Volume != parent.Target.Identity.Volume)
                 return new EntryEditOutcome.DifferentVolume(destinationPath);
-            if (identity == sourceIdentity)
+            if (identity == sourceIdentity || identity == root)
                 return new EntryEditOutcome.DestinationInsideSource(destinationPath);
-            if (destination.ReadResolvedPath() is not { } resolved)
-                return new EntryEditOutcome.UnresolvedPath(destinationPath);
-            if (CheckFolderDestination(root, destinationPath, resolved) is { } refused)
+            if (isSelected && dispatch.ReportSelectedRoots && CheckFolderDestination(source, new(destinationPath, destination)) is { } refused)
                 return refused;
-            if (root != source && CheckFolderDestination(source, destinationPath, resolved) is { } overlapping)
-                return overlapping;
 
             token.ThrowIfCancellationRequested();
+            if ((tag.Attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                target = new MoveTarget(new(destinationPath, destination), identity, sourceIdentity);
+                return null;
+            }
             var view = destination.OpenDirectoryView(parent.Target.Parent.Handle, name, tag,
                 new(EntryAccess.Traverse, parent.IgnoresCase));
             if (view is EntryOpen.Failed inaccessible)
@@ -2893,6 +2897,9 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             // The file that was being copied when the drive went away.
             if (Lost is not null && FragmentOf(folders, capture) is { } cut)
                 leftover = cut.Identity;
+            // The listing already says that a folder is there, and the walk opens it next.
+            if (tag.IsDirectory && !tag.IsNameSurrogate)
+                read ??= asked => FindListed(folders, names, asked) is { Kind: TransferKind.Folder } listed ? listed : folders.Read(asked);
             var placement = names.Reserve(entry, destinationName, takesNumber, read ?? folders.Read, continues, leftover,
                 Lost is null || Reach is null ? EarlierCopy.Settled : Reach.EarlierCopyOf(source));
             if (parent is null && dispatch.ReportSelectedRoots)
@@ -3092,14 +3099,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return null;
             if (folders.TargetRows is not { } rows)
             {
-                if (EntryHandle.OpenParent(folders.Target.Parent.Path, EntryAccess.List) is not EntryOpen.Opened opened)
+                var opened = folders.Target.CanList ? null : EntryHandle.OpenParent(folders.Target.Parent.Path, EntryAccess.List);
+                if (opened is EntryOpen.Failed)
                 {
                     folders.ListsTarget = false;
                     return null;
                 }
                 rows = new(names.IsCaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
-                using var folder = opened.Entry;
-                using var scan = new DirectoryScan(folder);
+                using var folder = (opened as EntryOpen.Opened)?.Entry;
+                using var scan = new DirectoryScan(folder ?? folders.Target.Parent.Handle);
                 try
                 {
                     while (scan.MoveNext())
@@ -3758,7 +3766,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return new TransferItem.Edit(sourcePath, new EntryEditOutcome.SourceChanged(sourcePath));
 
             var sourceFolder = new EditParent(sourcePath, source);
-            var root = _folders.TryPeek(out var containing) ? containing.Root : sourceFolder;
+            var root = _folders.TryPeek(out var containing) ? containing.Root : capture.Identity;
             MoveTarget? target = null;
             if (placement is not null)
             {
@@ -3802,14 +3810,15 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>Creates or opens the destination folder that <paramref name="placement"/> names in the destination of
         /// <paramref name="folders"/>.</summary>
         private TransferItem? OpenFolderTarget(Folders folders, EditParent sourceFolder, EntryIdentity sourceIdentity,
-            EditParent root, bool isSelected, Placement placement, out MoveTarget target)
+            EntryIdentity root, bool isSelected, Placement placement, out MoveTarget target)
         {
             target = default;
             var name = PlacedName(placement);
             var sourcePath = sourceFolder.Path;
             var destinationPath = Path.Join(folders.Target.Parent.Path, name);
-            // A nested folder's destination parent passed the check against this root when the walk entered it.
-            if (placement is Placement.Create && isSelected && CheckFolderDestination(root, folders.Target.Parent) is { } inside)
+            // A nested folder's destination parent passed the check when the walk entered it.
+            if (placement is Placement.Create && isSelected && dispatch.ReportSelectedRoots &&
+                CheckFolderDestination(sourceFolder, folders.Target.Parent) is { } inside)
                 return new TransferItem.Edit(sourcePath, inside);
 
             var parent = folders.Target.Parent.Handle;
@@ -3820,22 +3829,33 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             // A Move changes the source folder's date as it empties the folder, so the date is read first.
             if (placement is Placement.Create && sourceFolder.Handle.ReadAttributes(out var kept, out var date) == 0)
                 (attributes, modified) = (kept, date);
-            var opened = placement is Placement.Create
-                ? parent.CreateChildDirectory(name, folders.IgnoresCase, writeThrough: dispatch.Action == TransferAction.Move, attributes)
-                : parent.OpenChild(name, EntryAccess.Traverse, new(IgnoreCase: folders.IgnoresCase));
+            var canList = placement is Placement.Merge;
+            var opened = canList ? parent.OpenChild(name, DirectoryAccess, new(IgnoreCase: folders.IgnoresCase))
+                : parent.CreateChildDirectory(name, folders.IgnoresCase, writeThrough: dispatch.Action == TransferAction.Move, attributes);
+            // A folder that may not be listed can still take files.
+            if (canList && opened is EntryOpen.Failed { WindowsError: 5 })
+                (canList, opened) = (false, parent.OpenChild(name, EntryAccess.Traverse, new(IgnoreCase: folders.IgnoresCase)));
             if (opened is EntryOpen.Failed unavailableTarget)
                 return new TransferItem.Edit(sourcePath, placement is Placement.Numbered && IsNameInUse(unavailableTarget.WindowsError)
                     ? new EntryEditOutcome.NameInUse(destinationPath)
                     : new EntryEditOutcome.Refused(destinationPath, unavailableTarget.WindowsError));
-            using var destination = ((EntryOpen.Opened)opened).Entry;
-            var error = destination.ReadTag(out var tag);
-            if (error != 0)
-                return new TransferItem.Edit(sourcePath, new EntryEditOutcome.Refused(destinationPath, error));
-            if (!tag.IsDirectory || tag.IsNameSurrogate)
-                return new TransferItem.Conflict(sourcePath, destinationPath, TransferConflict.DifferentKind);
-            if (OpenTarget(destination, tag, folders, name, sourceFolder, sourceIdentity, root, out target) is { } failure)
-                return new TransferItem.Edit(sourcePath, failure);
-            target = target with { SourceModified = modified };
+            var destination = ((EntryOpen.Opened)opened).Entry;
+            try
+            {
+                var error = destination.ReadTag(out var tag);
+                if (error != 0)
+                    return new TransferItem.Edit(sourcePath, new EntryEditOutcome.Refused(destinationPath, error));
+                if (!tag.IsDirectory || tag.IsNameSurrogate)
+                    return new TransferItem.Conflict(sourcePath, destinationPath, TransferConflict.DifferentKind);
+                if (OpenTarget(destination, tag, folders, name, sourceFolder, sourceIdentity, root, isSelected, out target) is { } failure)
+                    return new TransferItem.Edit(sourcePath, failure);
+            }
+            finally
+            {
+                if (target.Parent.Handle != destination)
+                    destination.Dispose();
+            }
+            target = target with { SourceModified = modified, CanList = canList && target.Parent.Handle == destination };
             if (isSelected && placement is Placement.Numbered)
             {
                 SelectedNames.NoteNumberedFolder(sourcePath, name);
@@ -4230,7 +4250,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
     private readonly record struct SelectedRoot(int Index, FileIdentity? Listed, EntryIdentity? Captured, string? DestinationName);
 
-    private sealed class FolderTransfer(Folders folders, PreparedRename capture, EditParent root, DeferredSource source,
+    private sealed class FolderTransfer(Folders folders, PreparedRename capture, EntryIdentity root, DeferredSource source,
         FolderTransfer? parent) : IDisposable
     {
         private EntryHandle? _sourceView = folders.Source.Handle;
@@ -4241,7 +4261,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
         internal Folders Folders { get; } = folders;
         internal PreparedRename Capture { get; } = capture;
-        internal EditParent Root { get; } = root;
+        internal EntryIdentity Root { get; } = root;
         internal DeferredSource Source { get; } = source;
         internal FolderTransfer? Parent { get; } = parent;
         internal DeferredFolder? Deferred { get; set; }

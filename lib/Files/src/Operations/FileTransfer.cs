@@ -8,6 +8,8 @@ namespace Syno.Files;
 internal readonly record struct TransferFileSource(EditParent Parent, PreparedRename Capture, TransferEntry Entry)
 {
     internal string Path => System.IO.Path.Join(Parent.Path, Entry.Name);
+    /// <summary>The path to copy from, which holds no link; null when Windows names none.</summary>
+    internal string? ResolvedPath => Parent.Handle.FolderPath is { } folder ? System.IO.Path.Join(folder, Entry.Name) : null;
 
     internal EntryEditOutcome? Verify(EntryHandle handle)
     {
@@ -250,7 +252,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
         var from = source.Path;
         var to = destination.Path;
         if ((action == TransferAction.Move && source.Entry is not { Size: not null, Modified: not null }) ||
-            source.Capture.Captured.ReadResolvedPath() is not { } path)
+            source.ResolvedPath is not { } path)
             return new TransferItem.Edit(from, new EntryEditOutcome.UnresolvedPath(from));
 
         FileCopyOutcome copy;
@@ -289,18 +291,15 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
                 interrupted.Failure is { } reason ? Outcome(reason) : null);
         if (copy is FileCopyOutcome.Verified verified)
         {
-            using (verified)
-            {
-                destination.Numbered?.Record(verified.Identity);
-                if (replacement is { ReportFolder: { } folderId, Observed.Identity: { } before } && before != verified.Identity)
-                    RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, verified.Identity));
-                // A copy that differs stays for the person to check, and a Move keeps its source.
-                if (Verifies && ReadBack(source, destination, verified.Identity) is { } unverified)
-                    return Unverified(source, destination, verified.Identity, unverified);
-                if (action == TransferAction.Move)
-                    return Commit(source, destination, verified.Identity, delete);
-                return new TransferItem.Edit(from, new EntryEditOutcome.Applied(to));
-            }
+            destination.Numbered?.Record(verified.Identity);
+            if (replacement is { ReportFolder: { } folderId, Observed.Identity: { } before } && before != verified.Identity)
+                RecordReplacement?.Invoke(new(folderId, destination.Name), new(before, verified.Identity));
+            // A copy that differs stays for the person to check, and a Move keeps its source.
+            if (Verifies && ReadBack(source, destination, verified.Identity) is { } unverified)
+                return Unverified(source, destination, verified.Identity, unverified);
+            if (action == TransferAction.Move)
+                return Commit(source, destination, verified.Identity, delete);
+            return new TransferItem.Edit(from, new EntryEditOutcome.Applied(to));
         }
 
         return new TransferItem.Edit(from, Outcome(copy));
@@ -378,10 +377,7 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
             }
         }
         if (copy is FileCopyOutcome.Verified verified)
-        {
-            using (verified)
-                return Finish(verified.Identity);
-        }
+            return Finish(verified.Identity);
         var interrupted = copy as FileCopyOutcome.Interrupted;
         if (interrupted is { Failure: null })
             return Discard(new EntryEditOutcome.Interrupted(destination.Path), interrupted.Output);
@@ -755,9 +751,22 @@ internal sealed class FileTransfer(TransferAction action, EntryDelete delete, Co
     }
 
     // A copy that is read back is flushed first, so the read-back finds the written bytes on the disk.
-    private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path, bool flush = false) =>
-        FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, destination.Parent.Handle),
-            Plan with { FlushWrites = flush || action == TransferAction.Move || Verifies }, activity);
+    private FileCopyOutcome Copy(TransferFileSource source, TransferFileDestination destination, string path, bool flush = false)
+    {
+        var plan = Plan with { FlushWrites = flush || action == TransferAction.Move || Verifies };
+        var (from, to) = (source.Parent.Handle, destination.Parent.Handle);
+        var folder = to.FolderPath;
+        var copy = Create(path);
+        if (!FileCopy.MissedPath(copy))
+            return copy;
+        // Someone can have renamed a folder since its path was read.
+        from.ReadFolderPath();
+        to.ReadFolderPath();
+        return source.ResolvedPath is { } now && (now != path || to.FolderPath != folder) ? Create(now) : copy;
+
+        FileCopyOutcome Create(string path) =>
+            FileCopy.CreateVerified(new(path, source.Capture.Identity), new(destination.Name, to), plan, activity);
+    }
 
     private TransferItem Unverified(TransferFileSource source, TransferFileDestination destination, EntryIdentity output,
         EntryEditOutcome reason)

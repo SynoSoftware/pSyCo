@@ -14,7 +14,55 @@ internal static class CopySpeedChecks
         CheckSearch();
         await CheckCrewAsync();
         await CheckSelectedFilesAsync();
+        CheckRenamedFolders();
         await CheckMoveBetweenVolumesAsync();
+    }
+
+    /// <summary>A copy reads the path of a folder once, and someone can rename the folder before the next file.</summary>
+    private static void CheckRenamedFolders()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-Renamed-");
+        try
+        {
+            var (from, to) = (Path.Join(root.FullName, "from"), Path.Join(root.FullName, "to"));
+            Directory.CreateDirectory(from);
+            Directory.CreateDirectory(to);
+            File.WriteAllText(Path.Join(from, "a.txt"), "a");
+            File.WriteAllText(Path.Join(from, "b.txt"), "b");
+            File.WriteAllText(Path.Join(from, "c.txt"), "c");
+            using var source = ((EntryOpen.Opened)EntryHandle.OpenParent(from)).Entry;
+            using var target = ((EntryOpen.Opened)EntryHandle.OpenParent(to)).Entry;
+            var isCopied = Copies("a.txt");
+            Directory.Move(from, from + " renamed");
+            Directory.Move(to, to + " renamed");
+            Check(isCopied && Copies("b.txt") && File.ReadAllText(Path.Join(to + " renamed", "b.txt")) == "b",
+                "A copy did not follow a folder that was renamed.");
+            // Another folder takes the old name, and it has a file of the same name.
+            Directory.Move(from + " renamed", from + " again");
+            File.WriteAllText(Path.Join(Directory.CreateDirectory(from + " renamed").FullName, "c.txt"), "other");
+            Check(Copies("c.txt") && File.ReadAllText(Path.Join(to + " renamed", "c.txt")) == "c", "A copy took the file of another folder that has the old name.");
+
+            bool Copies(string name)
+            {
+                var folder = new EntryEdits.EditParent(from, source);
+                var capture = ((RenamePreparation.Ready)EntryEdits.CaptureRename(folder, name, CancellationToken.None)).Rename;
+                try
+                {
+                    Check(capture.ReadTransferEntry(out var entry, out _) == 0, "The file could not be read.");
+                    return new FileTransfer(TransferAction.Copy, new EntryDelete(), default, continues: false)
+                        .Apply(new(folder, capture, entry), new(new(to, target), name)) is TransferItem.Edit { Outcome: EntryEditOutcome.Applied };
+                }
+                finally
+                {
+                    capture.Close();
+                }
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+        Console.WriteLine("PASS: a copy goes on in a folder that is renamed meanwhile.");
     }
 
     private static async Task CheckSelectedFilesAsync()

@@ -20,22 +20,7 @@ internal abstract record FileCopyOutcome
         /// <summary>Why the copy failed; null for a copy that was stopped.</summary>
         internal FileCopyOutcome? Failure { get; init; }
     }
-    internal sealed record Verified : FileCopyOutcome, IDisposable
-    {
-        private readonly EntryHandle _capture;
-
-        internal Verified(EntryIdentity identity, EntryHandle capture)
-        {
-            Identity = identity;
-            _capture = capture;
-        }
-
-        internal EntryIdentity Identity { get; }
-
-        internal bool IsDeleted() => _capture.IsDeleted();
-
-        public void Dispose() => _capture.Dispose();
-    }
+    internal sealed record Verified(EntryIdentity Identity) : FileCopyOutcome;
     internal sealed record SourceChanged : FileCopyOutcome;
     internal sealed record Unverified : FileCopyOutcome;
     internal sealed record NameInUse : FileCopyOutcome;
@@ -70,6 +55,8 @@ internal static partial class FileCopy
     private const int AlreadyExists = unchecked((int)0x800700B7);
     /// <summary>ERROR_FILE_TOO_LARGE.</summary>
     internal const int FileTooLarge = unchecked((int)0x800700DF);
+    private const int FileNotFound = unchecked((int)0x80070002);
+    private const int PathNotFound = unchecked((int)0x80070003);
     private const int RequestAborted = unchecked((int)0x800704D3);
     // Windows 11 22H2, the first with COPYFILE2_EXTENDED_PARAMETERS_V2.
     private const int TakesPieceFrom = 22621;
@@ -87,17 +74,20 @@ internal static partial class FileCopy
         string source, string destination, CopyMode mode, CancellationToken cancellationToken = default) =>
         Create(source, destination, new CopyPlan(mode), new Progress(new CopyActivity(cancellationToken)));
 
-    /// <remarks>The parent and captured source must remain open until the call returns.
-    /// Dispose a verified result when the caller no longer needs its pinned destination identity.</remarks>
+    /// <summary>Whether the copy ended so because a folder no longer has the path that was read for it.</summary>
+    internal static bool MissedPath(FileCopyOutcome copy) =>
+        copy is FileCopyOutcome.SourceChanged or FileCopyOutcome.Failed { HResult: FileNotFound or PathNotFound };
+
+    /// <remarks>The parent and captured source must remain open until the call returns.</remarks>
     internal static FileCopyOutcome CreateVerified(CapturedCopy source, CopyDestination destination,
         CopyPlan plan, CopyActivity activity = default)
     {
         activity.Token.ThrowIfCancellationRequested();
         if (!WindowsPath.IsLeaf(destination.Name))
             return new FileCopyOutcome.InvalidPath(destination.Name);
-        if (destination.Parent.ReadResolvedPath() is not { } parent)
+        if (destination.Parent.FolderPath is not { } parent)
             return new FileCopyOutcome.Unverified();
-        using var verification = new Verification(source.Identity, destination, plan);
+        var verification = new Verification(source.Identity, destination, plan);
         return Create(source.Path, Path.Join(parent, destination.Name), plan, new Progress(activity, verification));
     }
 
@@ -213,10 +203,10 @@ internal static partial class FileCopy
 
     private readonly record struct Progress(CopyActivity Activity, Verification? Verification = null);
 
-    private sealed class Verification(EntryIdentity source, CopyDestination destination, CopyPlan plan) : IDisposable
+    private sealed class Verification(EntryIdentity source, CopyDestination destination, CopyPlan plan)
     {
         private readonly long _started = Stopwatch.GetTimestamp();
-        private FileCopyOutcome.Verified? _output;
+        private EntryIdentity? _output;
         private int _openStreams;
         private bool _triedMark;
         // The date that the output gets back, once it has the mark.
@@ -231,22 +221,21 @@ internal static partial class FileCopy
                 return false;
 
             Mark(message);
-            Interrupted = _output.Identity;
+            Interrupted = _output;
             return true;
         }
 
         /// <summary>The output that a stopped or failed copy left behind; null when Windows deleted it.</summary>
-        internal EntryIdentity? ReadLeftOutput() => _output is { } output && !output.IsDeleted() ? output.Identity : null;
-
-        internal FileCopyOutcome TakeOutcome()
+        internal EntryIdentity? ReadLeftOutput()
         {
-            if (_output is not { } output || _openStreams != 0)
-                return new FileCopyOutcome.Unverified();
-            _output = null;
-            return output;
+            if (_output is not { } output || destination.Parent.OpenChild(destination.Name, EntryAccess.Inspect) is not EntryOpen.Opened opened)
+                return null;
+            using var entry = opened.Entry;
+            return entry.ReadIdentity(out var left) == 0 && left == output ? output : null;
         }
 
-        public void Dispose() => _output?.Dispose();
+        internal FileCopyOutcome TakeOutcome() =>
+            _output is { } output && _openStreams == 0 ? new FileCopyOutcome.Verified(output) : new FileCopyOutcome.Unverified();
 
         internal unsafe int Check(CopyMessage* message)
         {
@@ -293,21 +282,8 @@ internal static partial class FileCopy
             error = EntryHandle.ReadBorrowedIdentity(to, out var actualOutput);
             if (error != 0)
                 return WindowsFailure(error);
-            if (_output is null)
-            {
-                var opened = destination.Parent.OpenChild(destination.Name, EntryAccess.Inspect);
-                if (opened is EntryOpen.Failed unavailable)
-                    return WindowsFailure(unavailable.WindowsError);
-                var entry = ((EntryOpen.Opened)opened).Entry;
-                error = entry.ReadIdentity(out var expectedOutput);
-                if (error != 0 || expectedOutput != actualOutput)
-                {
-                    entry.Dispose();
-                    return error != 0 ? WindowsFailure(error) : new FileCopyOutcome.Unverified();
-                }
-                _output = new FileCopyOutcome.Verified(expectedOutput, entry);
-            }
-            else if (_output.Identity != actualOutput)
+            _output ??= actualOutput;
+            if (_output != actualOutput)
                 return new FileCopyOutcome.Unverified();
 
             _openStreams++;

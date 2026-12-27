@@ -356,13 +356,11 @@ internal sealed class MirrorReview : IDisposable
 
     private static EntryHandle OpenFolder(EntryHandle parent, PathComponent path, EntryTag listed)
     {
-        using var entry = Open(parent.OpenChild(path.Name, EntryAccess.Inspect), path);
-        var error = entry.ReadTag(out var tag);
-        if (error != 0)
-            throw Failure(path.Relative, error);
-        if (tag != listed)
-            throw new InvalidDataException($"The folder changed during review at {path.Relative}.");
-        return Open(entry.OpenDirectoryView(parent, path.Name, tag, new(DirectoryAccess)), path);
+        var folder = Open(parent.OpenFolder(path.Name, DirectoryAccess, out var tag), path);
+        if (tag == listed)
+            return folder;
+        folder.Dispose();
+        throw new InvalidDataException($"The folder changed during review at {path.Relative}.");
     }
 
     private void Publish(MirrorEntry? candidate)

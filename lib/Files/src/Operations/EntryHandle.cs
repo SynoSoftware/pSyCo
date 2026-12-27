@@ -64,6 +64,7 @@ internal sealed partial class EntryHandle : IDisposable
     private const int NotDirectory = 267;
     private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
     private readonly SafeFileHandle _handle;
+    private volatile string? _folderPath;
 
     private EntryHandle(SafeFileHandle handle) => _handle = handle;
 
@@ -265,10 +266,6 @@ internal sealed partial class EntryHandle : IDisposable
         return error;
     }
 
-    /// <summary>Whether the file is known to be deleted while this handle held it open; false when the query fails.</summary>
-    internal bool IsDeleted() =>
-        Read(InformationClass.FileStandardInfo, out FILE_STANDARD_INFO info) == 0 && (info.NumberOfLinks == 0 || info.DeletePending != 0);
-
     internal int CopyBasicInfoFrom(EntryHandle source)
     {
         var error = source.Read(InformationClass.FileBasicInfo, out FILE_BASIC_INFO info);
@@ -339,6 +336,12 @@ internal sealed partial class EntryHandle : IDisposable
         return ReadFinalPath(VolumePath.Nt, normalized: true) is { } device ? WindowsPath.GlobalRoot + device : null;
     }
 
+    /// <summary><see cref="ReadResolvedPath"/> of a folder, read once for all its files, because on a share the server answers it.</summary>
+    /// <remarks>Someone can rename the folder meanwhile. Then nothing is found there, and <see cref="ReadFolderPath"/> reads it again.</remarks>
+    internal string? FolderPath => _folderPath ?? ReadFolderPath();
+
+    internal string? ReadFolderPath() => _folderPath = ReadResolvedPath();
+
     internal string? ReadFinalPath(VolumePath format, bool normalized = false) => ReadFinalPath(_handle, format, normalized);
 
     private static unsafe string? ReadFinalPath(SafeFileHandle handle, VolumePath format, bool normalized)
@@ -377,6 +380,22 @@ internal sealed partial class EntryHandle : IDisposable
         var error = Read(InformationClass.FileAttributeTagInfo, out FILE_ATTRIBUTE_TAG_INFO info);
         tag = new EntryTag(info.FileAttributes, info.ReparseTag);
         return error;
+    }
+
+    /// <summary>Opens a folder in this one with <paramref name="rights"/> to its entries. Only a filter's folder needs a second
+    /// open.</summary>
+    /// <param name="tag">What the entry is now.</param>
+    internal EntryOpen OpenFolder(string name, EntryAccess rights, out EntryTag tag)
+    {
+        tag = default;
+        var opened = OpenChild(name, rights);
+        if (opened is not EntryOpen.Opened { Entry: var entry })
+            return opened;
+        var error = entry.ReadTag(out tag);
+        if (error == 0 && tag.IsDirectory && (tag.Attributes & FileAttributes.ReparsePoint) == 0)
+            return opened;
+        using (entry)
+            return error == 0 ? entry.OpenDirectoryView(this, name, tag, new(rights)) : new EntryOpen.Failed(error);
     }
 
     internal EntryOpen OpenDirectoryView(EntryHandle parent, string name, EntryTag tag, DirectoryViewAccess access)

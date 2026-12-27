@@ -132,19 +132,15 @@ internal static class AdministratorChecks
     // Two entries want one name. The second one goes first, as administrator, and the other one then finds it there.
     private static async Task CheckSameNamesAsync(string root, CancellationToken token)
     {
-        var folders = new[] { "first", "second" }.Select(name => Directory.CreateDirectory(Path.Join(root, name)).FullName).ToArray();
+        var folders = new[] { "first", "second" }.Select(name => Path.Join(root, name)).ToArray();
         var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
-        foreach (var folder in folders)
-            File.WriteAllText(Path.Join(folder, "same.txt"), Path.GetFileName(folder));
         var operations = new FileOperations();
-        TransferRun move;
-        using (Hold(folders[0], "same.txt"))
-        using (Hold(folders[1], "same.txt"))
-        {
-            move = operations.StartMove(new TransferSelection([.. folders.Select(static folder => new SourceFolder(new FolderReference(folder), [Entry("same.txt")]))],
-                new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
-            await move.Completion.WaitAsync(token);
-        }
+        // Both folders are away, so neither file gets a name at the destination.
+        var move = operations.StartMove(new TransferSelection([.. folders.Select(static folder => new SourceFolder(new FolderReference(folder), [Entry("same.txt")]))],
+            new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+        await move.Completion.WaitAsync(token);
+        foreach (var folder in folders)
+            File.WriteAllText(Path.Join(Directory.CreateDirectory(folder).FullName, "same.txt"), Path.GetFileName(folder));
         var failures = move.ReadProgress().Progress.Failures;
         Check(failures.Count == 2, "The fixture did not leave both files.");
         TransferItem Of(string folder) => failures.Single(failure => failure.Item.Source == Path.Join(folder, "same.txt")).Item;
