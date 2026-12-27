@@ -179,10 +179,12 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
     /// <param name="leftover">The <see cref="TransferItem.Leftover"/> of an earlier try, which this one replaces.</param>
     /// <param name="earlier">What this transfer did with the source before its drive went away. A copy of its own counts as done
     /// without a read, unless it can lack data; then it is made again.</param>
+    /// <param name="keepsExisting">Whatever the policy says, the entry gets a number where it would replace a file.</param>
     internal Placement Reserve(TransferEntry source, string name, bool takesNumber = false,
         Func<string, TransferEntry?>? read = null, bool continues = false, EntryIdentity? leftover = null,
-        EarlierCopy earlier = EarlierCopy.Settled)
+        EarlierCopy earlier = EarlierCopy.Settled, bool keepsExisting = false)
     {
+        var rule = keepsExisting ? ExistingFiles.KeepBoth : policy;
         var observed = ReadUnreserved(name, read);
         lock (_gate)
         {
@@ -191,7 +193,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
             {
                 if (reservation.Kind != source.Kind)
                     return new Placement.TypeMismatch(reservedName);
-                if (!takesNumber && policy == ExistingFiles.Skip)
+                if (!takesNumber && rule == ExistingFiles.Skip)
                     return Skip;
             }
             else if (observed is { } existing)
@@ -212,13 +214,13 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                     }
                     // Keep both gives a copy another name than the source's, so there only the date tells whose file this is.
                     if (OwnSince is not null && Sync is null && Match.MetadataMatches(source, existing) &&
-                        (IsOwn(existing) || earlier == EarlierCopy.Unproven && policy != ExistingFiles.KeepBoth))
+                        (IsOwn(existing) || earlier == EarlierCopy.Unproven && rule != ExistingFiles.KeepBoth))
                     {
                         if (ReservesNames)
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
                         return earlier == EarlierCopy.Settled ? OwnCopy : new Placement.Replace(existing) { IsLeftover = true };
                     }
-                    if (policy == ExistingFiles.Skip)
+                    if (rule == ExistingFiles.Skip)
                         return Skip;
                     // A Sync with a plan decides by its own saved rule, also when it continues.
                     if (continues && Sync is null && Match.MetadataMatches(source, existing))
@@ -227,7 +229,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                             _names.Add(name, new Reservation(++_nextClaim, source.Kind));
                         return new Placement.Current(existing);
                     }
-                    if (policy != ExistingFiles.KeepBoth)
+                    if (rule != ExistingFiles.KeepBoth)
                         return Update(source, existing, earlier);
                 }
             }
@@ -238,7 +240,7 @@ internal sealed class DestinationNames(ExistingFiles policy, bool isCaseSensitiv
                 return Create(name, source.Kind);
             }
         }
-        return FindNumber(source with { Name = name }, read, continues && (takesNumber || policy == ExistingFiles.KeepBoth), leftover: leftover,
+        return FindNumber(source with { Name = name }, read, continues && (takesNumber || rule == ExistingFiles.KeepBoth), leftover: leftover,
             earlier: earlier);
     }
 
@@ -415,18 +417,32 @@ internal sealed class SelectedNames(TransferSource source)
     // Only paths that another selected entry can want.
     private readonly ConcurrentDictionary<string, Holder> _taken = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _numberedFolders = new(StringComparer.Ordinal);
-    // An earlier session placed entries, so a path that nothing names belongs to the first entry that wants it.
-    private bool _restored;
+    /// <summary>An earlier run placed entries, and its record does not say all of them. A path that nothing names then belongs to the
+    /// first entry that wants it.</summary>
+    internal bool IsContinued { get; private set; }
+
+    // Set in a process that has only a part of the selection and tells the window the names that it gave.
+    private ConcurrentDictionary<string, Holder>? _given;
+
+    internal void NoteGiven() => _given = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The names given since <see cref="NoteGiven"/>, also the numbered ones, because an entry that only the window knows can
+    /// want one.</summary>
+    internal IEnumerable<OperationRecovery.SavedName> Given =>
+        _given?.Values.Select(static holder => new OperationRecovery.SavedName(holder.Source, holder.Path, IsNumberedFolder: false)) ?? [];
 
     /// <returns>True when a later run would expect another entry at the path, so the recovery record needs the name.</returns>
     internal bool Take(string path, string source)
     {
-        if (!_first.Value.TryGetValue(Path.GetFileName(path), out var first))
-            return false;
-        var isFirst = first.Source == source;
-        if (isFirst && !first.IsShared)
+        var isWanted = _first.Value.TryGetValue(Path.GetFileName(path), out var first);
+        var isFirst = isWanted && first.Source == source;
+        if (isFirst && !first.IsShared || !isWanted && _given is null)
             return false;
         var holder = new Holder(path, source);
+        if (_given is { } given)
+            given[path] = holder;
+        if (!isWanted)
+            return false;
         var isTaken = _taken.TryGetValue(path, out var known);
         if (isTaken && known == holder)
             return false;
@@ -434,7 +450,12 @@ internal sealed class SelectedNames(TransferSource source)
         return isTaken || !isFirst;
     }
 
-    internal void Release(string path, string source) => _taken.TryRemove(new(path, new(path, source)));
+    internal void Release(string path, string source)
+    {
+        var holder = new KeyValuePair<string, Holder>(path, new(path, source));
+        _taken.TryRemove(holder);
+        _given?.TryRemove(holder);
+    }
 
     /// <summary>Gives an entry the name that it wants before its run starts, so no other run gives the name away meanwhile.</summary>
     /// <returns>False when another entry has the name, or no other one wants it.</returns>
@@ -444,11 +465,20 @@ internal sealed class SelectedNames(TransferSource source)
     internal bool IsTakenByAnother(string path, string source, bool ignoreCase) =>
         FindHolder(path) is { } holder && holder.Source != source && (ignoreCase || holder.Path == path);
 
+    /// <summary>Whether a file that is at the path can be the only copy of another selected entry, although this run did not put it
+    /// there: a retry can have moved it, and only the session that ran it knew that.</summary>
+    internal bool IsUncertain(string path) => IsContinued && IsWantedByMore(path);
+
+    // An entry whose name was in use can have got a number, and with it the name that this one wants.
+    private bool IsWantedByMore(string path) => _taken.ContainsKey(path) || Path.GetFileName(path) is var name &&
+        _first.Value.TryGetValue(name, out var first) &&
+        (first.IsShared || WindowsPath.WithoutNumber(name) is { } plain && _first.Value.ContainsKey(plain));
+
     private Holder? FindHolder(string path)
     {
         if (_taken.TryGetValue(path, out var holder))
             return holder;
-        return _restored && _first.Value.TryGetValue(Path.GetFileName(path), out var first)
+        return IsContinued && _first.Value.TryGetValue(Path.GetFileName(path), out var first)
             ? new Holder(Path.Join(Path.GetDirectoryName(path), first.Name), first.Source) : null;
     }
 
@@ -459,22 +489,30 @@ internal sealed class SelectedNames(TransferSource source)
     internal string? NumberedFolder(string source) => _numberedFolders.GetValueOrDefault(source);
 
     /// <summary>The names that the recovery record of a retry needs, because it lists only the entries that run again.</summary>
-    internal IEnumerable<OperationRecovery.SavedName> NamesFor(string folder, ImmutableArray<FolderEntry> entries, string destination)
+    /// <remarks>An entry that is named for its own path tells a later session that others want that path too. That is the first one,
+    /// because it gets the path unless the record says otherwise later.</remarks>
+    internal IEnumerable<OperationRecovery.SavedName> NamesFor(IEnumerable<(string Folder, ImmutableArray<FolderEntry> Entries)> parts,
+        string destination)
     {
-        foreach (var entry in entries)
+        var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (folder, entry) in parts.SelectMany(static part => part.Entries.Select(entry => (part.Folder, entry))))
         {
             var source = Path.Join(folder, entry.Name);
-            if (FindHolder(Path.Join(destination, entry.Name)) is { } holder && holder.Source != source)
+            var path = Path.Join(destination, entry.Name);
+            if (FindHolder(path) is { } holder && holder.Source != source)
                 yield return new(holder.Source, holder.Path, IsNumberedFolder: false);
+            else if (IsWantedByMore(path) && free.Add(path))
+                yield return new(source, path, IsNumberedFolder: false);
             if (NumberedFolder(source) is { } made)
                 yield return new(source, Path.Join(destination, made), IsNumberedFolder: true);
         }
     }
 
-    /// <summary>Takes over the names of the runs of an earlier session.</summary>
-    internal void Restore(IEnumerable<OperationRecovery.SavedName> names)
+    /// <summary>Takes over the names that another process or an earlier run gave.</summary>
+    /// <param name="isContinued"><inheritdoc cref="IsContinued" path="/summary/node()"/></param>
+    internal void Restore(IEnumerable<OperationRecovery.SavedName> names, bool isContinued = false)
     {
-        _restored = true;
+        IsContinued |= isContinued;
         foreach (var name in names)
         {
             if (name.IsNumberedFolder)

@@ -18,12 +18,14 @@ internal static class DeniedFolderChecks
             CheckLetters(root.CreateSubdirectory("letters").FullName);
             await CheckMissingAsync(root.CreateSubdirectory("missing").FullName, deadline.Token);
             await CheckSyncFilesAsync(root.CreateSubdirectory("files").FullName, deadline.Token);
+            CheckRealFolders(root.CreateSubdirectory("real").FullName);
             // Only an administrator can open the pipe.
             if (Environment.IsPrivilegedProcess)
             {
                 await CheckSourceAsync(root.CreateSubdirectory("source").FullName, deadline.Token);
                 await CheckDestinationAsync(root.CreateSubdirectory("destination").FullName, deadline.Token);
                 await CheckSyncAsync(root.CreateSubdirectory("sync").FullName, deadline.Token);
+                await CheckLinkedSyncAsync(root.CreateSubdirectory("linked").FullName, deadline.Token);
                 await CheckDeleteAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
             }
             else
@@ -38,7 +40,7 @@ internal static class DeniedFolderChecks
 
     private static void CheckLetters(string root)
     {
-        var free = Enumerable.Range('D', 'Z' - 'D' + 1).Select(static letter => $"{(char)letter}:").Last(static letter => SessionLetter.ReadDevice(letter) is null);
+        var free = FreeLetter();
         ImmutableArray<SessionLetter> letters;
         using (SessionLetter.Define([new(free, root)], out var refused))
         {
@@ -53,6 +55,111 @@ internal static class DeniedFolderChecks
                 "A letter that is another folder here was used.");
         }
         Check(SessionLetter.ReadDevice(free) is null && !Administrator.Reaches(@"\\server\share\b.txt"), "A letter stayed after the work.");
+    }
+
+    // The administrator process must not need a junction, because Windows refuses it one that an ordinary program made.
+    private static void CheckRealFolders(string root)
+    {
+        AllowOnly(root, WindowsIdentity.GetCurrent().User!);
+        var work = Directory.CreateDirectory(Path.Join(root, "work")).FullName;
+        var link = Path.Join(root, "link");
+        LinkChecks.CreateJunction(link, work);
+        var folders = RealFolder.Of([Path.Join(link, "new", "deeper"), link, Path.Join(work, "plain")]);
+        Check(folders is [var only] && only.Path == link && RealFolder.Follow(link, out var isLedByOthers) == work && !isLedByOthers &&
+              RealFolder.Follow(work, out _) == work,
+            "A junction was not followed, or something else was.");
+        var away = Path.Join(FreeLetter(), "away", "folder");
+        Check(RealFolder.Follow(away, out isLedByOthers) == away && !isLedByOthers, "The folder of a missing drive was taken for a link.");
+        CheckLetterOfLink(link, work);
+        // Whoever may write to a folder can make a link of it, and the folder keeps its owner.
+        CheckIsOfOthers("shared", shared => AllowOnly(shared, WindowsIdentity.GetCurrent().User!, new(WellKnownSidType.AuthenticatedUserSid, null)));
+        if (Environment.IsPrivilegedProcess)
+            CheckIsOfOthers("foreign", static foreign => ChangeRights(foreign, "/setowner", "*S-1-5-32-546"));
+        Directory.Delete(link);
+        using (RealFolder.Use(folders))
+        {
+            Check(Opens(link), "A folder behind a junction was not opened where it is.");
+            Directory.CreateDirectory(Path.Join(work, "new"));
+            Check(Opens(Path.Join(link, "new")), "A folder below a junction was not opened where it is.");
+        }
+        Check(!Opens(link), "A process went on to use the folders of its orders.");
+
+        void CheckIsOfOthers(string name, Action<string> giveAway)
+        {
+            var other = Path.Join(root, name);
+            var hub = Directory.CreateDirectory(Path.Join(root, name + "-hub")).FullName;
+            var inner = Path.Join(hub, "inner");
+            LinkChecks.CreateJunction(inner, work);
+            LinkChecks.CreateJunction(other, hub);
+            giveAway(other);
+            // The link inside is the person's own, but the path to it is not.
+            foreach (var (path, real) in new[] { (other, hub), (Path.Join(other, "inner"), work) })
+                Check(RealFolder.Of([path]).IsEmpty && RealFolder.Follow(path, out var isOfOthers) == real && isOfOthers,
+                    $"A junction that another user can have made leads the administrator process: {path}.");
+            Directory.Delete(other);
+            Directory.Delete(inner);
+        }
+
+        static bool Opens(string folder)
+        {
+            using var entry = (EntryHandle.OpenParent(folder) as EntryOpen.Opened)?.Entry;
+            return entry is not null;
+        }
+    }
+
+    // The administrator process must not go through the link that a letter's folder stands behind.
+    private static void CheckLetterOfLink(string link, string work)
+    {
+        var free = FreeLetter();
+        using (SessionLetter.Define([new(free, link)], out _))
+            Check(RealFolder.Of([Path.Join(free, "new")]).FirstOrDefault(folder => folder.Path == free + @"\")?.Real == work,
+                "The folder of a letter was not followed through its link.");
+    }
+
+    private static string FreeLetter() => Enumerable.Range('D', 'Z' - 'D' + 1).Select(static letter => $"{(char)letter}:")
+        .Last(static letter => SessionLetter.ReadDevice(letter) is null);
+
+    /// <summary>Gives a folder, or a link itself, to these accounts only.</summary>
+    private static void AllowOnly(string folder, params SecurityIdentifier[] accounts) =>
+        ChangeRights(folder, ["/inheritance:r", "/grant:r", .. accounts.Select(static account => $"*{account.Value}:(OI)(CI)F")]);
+
+    private static void ChangeRights(string folder, params string[] change)
+    {
+        var start = new ProcessStartInfo("icacls.exe") { CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (var argument in (string[])[folder, .. change, "/L"])
+            start.ArgumentList.Add(argument);
+        using var changing = Process.Start(start)!;
+        changing.StandardOutput.ReadToEnd();
+        changing.WaitForExit();
+        Check(changing.ExitCode == 0, "The fixture could not change who may write to a folder.");
+    }
+
+    private static async Task CheckLinkedSyncAsync(string root, CancellationToken token)
+    {
+        AllowOnly(root, WindowsIdentity.GetCurrent().User!);
+        var work = Directory.CreateDirectory(Path.Join(root, "work")).FullName;
+        var link = Path.Join(root, "link");
+        var to = Path.Join(root, "to");
+        File.WriteAllText(Path.Join(work, "a.txt"), "a");
+        LinkChecks.CreateJunction(link, work);
+        var allow = Deny(work, FileSystemRights.FullControl);
+        try
+        {
+            var operations = new FileOperations();
+            var sync = operations.StartSync(link, to, token);
+            await sync.Completion.WaitAsync(token);
+            var failures = sync.ReadProgress().Progress.Failures;
+            Check(sync.CanRetry && failures is [{ IsDenied: true } folder] && folder.Item.Source == work,
+                "A Sync of a link did not list the folder that Windows refused.");
+            await operations.Retry(sync, [failures[0].Item], token, asAdministrator: Serve(allow)).Completion.WaitAsync(token);
+            Check(File.ReadAllText(Path.Join(to, "a.txt")) == "a" && new DirectoryInfo(to).LinkTarget is null, "A retry copied a link in place of its files.");
+        }
+        finally
+        {
+            allow();
+            // .NET cannot delete a tree that holds a junction.
+            Directory.Delete(link);
+        }
     }
 
     private static async Task CheckMissingAsync(string root, CancellationToken token)

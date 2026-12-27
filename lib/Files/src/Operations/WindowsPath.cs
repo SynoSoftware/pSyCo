@@ -22,6 +22,18 @@ internal static class WindowsPath
     internal static string NumberedName(ReadOnlySpan<char> stem, ReadOnlySpan<char> extension, int number) =>
         string.Create(CultureInfo.InvariantCulture, $"{stem} ({number}){extension}");
 
+    /// <returns>The name that <see cref="NumberedName"/> can have added the number to, such as "a.txt" for "a (2).txt"; null for
+    /// another name. The numbers start at 2.</returns>
+    internal static string? WithoutNumber(string name)
+    {
+        var open = name.LastIndexOf(" (", StringComparison.Ordinal);
+        var close = open > 0 ? name.IndexOf(')', open) : -1;
+        if (close < 0 || close != name.Length - 1 && name[close + 1] != '.')
+            return null;
+        var number = name.AsSpan(open + 2, close - open - 2);
+        return number is not ("" or "1" or ['0', ..]) && !number.ContainsAnyExceptInRange('0', '9') ? name.Remove(open, close - open + 1) : null;
+    }
+
     // Use a fully qualified, normalized filesystem path, keeping its original UTF-16.
     internal static string? Extend(string path)
     {

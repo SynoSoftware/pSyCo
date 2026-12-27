@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -10,6 +11,7 @@ internal enum EntryAccess : uint
     Inspect = 0x00000080,
     Traverse = Inspect | 0x00000020,
     ReadData = Inspect | 0x00000001,
+    ReadSecurity = Inspect | 0x00020000,
     Synchronize = 0x00100000,
     List = ReadData | Synchronize,
     Delete = Inspect | 0x00010000,
@@ -71,7 +73,7 @@ internal sealed partial class EntryHandle : IDisposable
     /// <summary>Opens the chosen parent directory, resolving aliases at that boundary.</summary>
     internal static EntryOpen OpenParent(string path, EntryAccess access = EntryAccess.Inspect)
     {
-        var native = WindowsPath.Extend(path);
+        var native = WindowsPath.Extend(RealFolder.Find(path));
         if (native is null)
             return new EntryOpen.Failed(InvalidName);
 
@@ -452,6 +454,24 @@ internal sealed partial class EntryHandle : IDisposable
         if (error == 0)
             version = new(stat.EndOfFile >= 0 ? stat.EndOfFile : null, LastWriteTime(times.LastWriteTime));
         return error;
+    }
+
+    /// <returns>Who owns the entry and who can change it; null when Windows does not tell.</returns>
+    internal unsafe RawSecurityDescriptor? ReadSecurity()
+    {
+        const int fileObject = 1;
+        const uint ownerAndAccess = 1 | 4;
+        nint descriptor;
+        if (GetSecurityInfo(_handle, fileObject, ownerAndAccess, null, null, null, null, &descriptor) != 0)
+            return null;
+        try
+        {
+            return new(new ReadOnlySpan<byte>((void*)descriptor, (int)GetSecurityDescriptorLength(descriptor)).ToArray(), 0);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(descriptor);
+        }
     }
 
     private unsafe int ReadLink(out LinkTarget? link)
@@ -846,6 +866,13 @@ internal sealed partial class EntryHandle : IDisposable
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial int FlushFileBuffers(nint hFile);
+
+    [LibraryImport("advapi32.dll")]
+    private static unsafe partial uint GetSecurityInfo(SafeFileHandle handle, int ObjectType, uint SecurityInfo, nint* ppsidOwner,
+        nint* ppsidGroup, nint* ppDacl, nint* ppSacl, nint* ppSecurityDescriptor);
+
+    [LibraryImport("advapi32.dll")]
+    private static partial uint GetSecurityDescriptorLength(nint pSecurityDescriptor);
 }
 
 internal readonly record struct EntryTag(FileAttributes Attributes, uint Tag)

@@ -512,7 +512,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         {
             var end = await administrator.RunAsync(work, answers: null,
                 told => operation.Update(told.Delete!.Value, static (_, progress) => progress), stop).ConfigureAwait(false);
-            return end?.EndedDelete?.Report ?? new DeleteReport(0, 0, true, []);
+            return end?.EndedDelete?.Report ?? new DeleteReport(0, 0, administrator.Lost is null, []) { Failure = administrator.Lost };
         }, token).ConfigureAwait(false);
     }
 

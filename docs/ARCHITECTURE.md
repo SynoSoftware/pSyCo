@@ -1139,8 +1139,16 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   folders, because Windows can refuse them to the window, and it does the work
   with the same engine. It gets the drive letters of the person's session that
   the paths need, and ends before it changes a file when a letter is another
-  folder for it. Before it starts, the window's engine gives its entries their
+  folder for it. It also gets the target of each link in the paths that only
+  the person or an administrator can have made, because Windows refuses it a
+  junction that an ordinary program made. A link that another user can write
+  to stays refused, also when the person owns it.
+  Before it starts, the window's engine gives its entries their
   names at the destination, so no other retry of the request replaces them.
+  No record says which name a retry gave. So where several selected entries want
+  one name, Continue replaces no file that it finds there, and adds a number.
+  This also holds for `a (2).txt` when `a.txt` is selected, because another
+  entry can have got that number.
   After a No the files stay listed as they were. What a server
   denied is left out, because it decides by its own rules.
 - **A refused folder does not end the operation.** When Windows refuses a source

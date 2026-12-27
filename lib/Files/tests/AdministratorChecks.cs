@@ -22,6 +22,7 @@ internal static class AdministratorChecks
             await CheckCopyAsync(root.CreateSubdirectory("copy").FullName, deadline.Token);
             await CheckMoveAsync(root.CreateSubdirectory("move").FullName, deadline.Token);
             await CheckSameNamesAsync(root.CreateSubdirectory("names").FullName, deadline.Token);
+            await CheckNamesOfNextSessionAsync(root.CreateSubdirectory("next").FullName, deadline.Token);
             await CheckRecordAsync(root.CreateSubdirectory("record").FullName, deadline.Token);
             await CheckRefusedAsync(root.CreateSubdirectory("refused").FullName, deadline.Token);
             await CheckDeleteAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
@@ -153,6 +154,37 @@ internal static class AdministratorChecks
             "A retry replaced the only copy of a file that a Move as administrator brought.");
     }
 
+    // The record of the Move does not say which name the file got that the administrator process moved.
+    private static async Task CheckNamesOfNextSessionAsync(string root, CancellationToken token)
+    {
+        var folders = new[] { "first", "second" }.Select(name => Directory.CreateDirectory(Path.Join(root, name)).FullName).ToArray();
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var recovery = Path.Join(root, "recovery");
+        foreach (var folder in folders)
+            File.WriteAllText(Path.Join(folder, "same.txt"), Path.GetFileName(folder));
+        File.WriteAllText(Path.Join(folders[1], "other.txt"), "other");
+        var session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        using (Hold(folders[0], "same.txt"))
+        {
+            TransferRun move;
+            using (Hold(folders[1], "same.txt"))
+            {
+                move = session.Operations.StartMove(new TransferSelection([new(new FolderReference(folders[0]), [Entry("same.txt")]),
+                    new(new FolderReference(folders[1]), [Entry("same.txt"), Entry("other.txt")])], new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+                await move.Completion.WaitAsync(token);
+            }
+            var second = move.ReadProgress().Progress.Failures.Single(failure => failure.Item.Source == Path.Join(folders[1], "same.txt")).Item;
+            await session.Operations.Retry(move, [second], token, asAdministrator: Serve).Completion.WaitAsync(token);
+        }
+        await session.Operations.ShutdownAsync();
+        Check(!File.Exists(Path.Join(folders[1], "same.txt")) && File.Exists(Path.Join(folders[0], "same.txt")), "The fixture did not leave only the first file.");
+        var next = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        await next.Operations.ContinueTransfer(next.Interrupted.Operations.Single(), token).Completion.WaitAsync(token);
+        await next.Operations.ShutdownAsync();
+        Check(Directory.GetFiles(to).Select(File.ReadAllText).Order(StringComparer.Ordinal).SequenceEqual(["first", "other", "second"]),
+            "A Move that went on in the next session replaced the only copy of a file.");
+    }
+
     // The retry has no recovery record, so the one of the copy says what is left of both.
     private static async Task CheckRecordAsync(string root, CancellationToken token)
     {
@@ -210,7 +242,7 @@ internal static class AdministratorChecks
             served = Administrator.ServeAsync(key[..^1] + (key[^1] == '0' ? '1' : '0'));
             return Process.GetCurrentProcess();
         }).Completion.WaitAsync(token);
-        Check(await served.WaitAsync(token) == 13 && report.Stopped && !File.Exists(Path.Join(to, "a.txt")), "Orders ran that the command line did not name.");
+        Check(await served.WaitAsync(token) == 13 && report is { Stopped: false, PreparationFailure: not null } && !File.Exists(Path.Join(to, "a.txt")), "Orders ran that the command line did not name.");
 
         report = await operations.Retry(copy, items, token, asAdministrator: Serve).Completion.WaitAsync(token);
         Check(report is { Stopped: false, Counts.Completed: 1 } && File.ReadAllText(Path.Join(to, "a.txt")) == "a", "The file could not be tried again after a No.");

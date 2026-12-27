@@ -36,6 +36,22 @@ internal sealed record LinkTarget(uint Tag, string Target, bool IsRelative)
         }
     }
 
+    /// <summary>The path that the link leads to; null for a kind of link whose layout is not known here.</summary>
+    /// <param name="folder">The folder that holds the link.</param>
+    internal string? PathFrom(string folder)
+    {
+        const string share = @"UNC\";
+        if (Tag is not (MountPoint or SymbolicLink))
+            return null;
+        if (IsRelative)
+            return Path.GetFullPath(Target, folder);
+        if (!Target.StartsWith(NativePrefix, StringComparison.Ordinal))
+            return null;
+        var path = Target[NativePrefix.Length..];
+        return path.StartsWith(share, StringComparison.OrdinalIgnoreCase) ? @"\\" + path[share.Length..]
+            : path is [_, ':', '\\', ..] ? path : @"\\?\" + path;
+    }
+
     /// <param name="data">A REPARSE_DATA_BUFFER.</param>
     /// <returns>Null when the data is not a whole buffer.</returns>
     internal static LinkTarget? Parse(ReadOnlySpan<byte> data)

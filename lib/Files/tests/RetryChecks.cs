@@ -17,6 +17,11 @@ internal static class RetryChecks
             await CheckFolderBesideItselfAsync(root.CreateSubdirectory("beside").FullName, deadline.Token);
             await CheckContinuedNamesAsync(root.CreateSubdirectory("continued").FullName, retries: false, deadline.Token);
             await CheckContinuedNamesAsync(root.CreateSubdirectory("retried").FullName, retries: true, deadline.Token);
+            await CheckRetriedBeforeRestartAsync(root.CreateSubdirectory("moved").FullName, isFirstRetried: false, deadline.Token);
+            await CheckRetriedBeforeRestartAsync(root.CreateSubdirectory("recorded").FullName, isFirstRetried: true, deadline.Token);
+            await CheckNumberedBeforeRestartAsync(root.CreateSubdirectory("numbered").FullName, deadline.Token);
+            await CheckNumberOfAnswerAsync(root.CreateSubdirectory("answered").FullName, deadline.Token);
+            CheckNamesOfRetry();
             await CheckContinuedFolderAsync(root.CreateSubdirectory("folders").FullName, deadline.Token);
             await CheckKeptAsync(root.CreateSubdirectory("kept").FullName, deadline.Token);
             CheckCoverage();
@@ -237,6 +242,143 @@ internal static class RetryChecks
         Check(File.ReadAllText(Path.Join(to, "same.txt")) == "first" && File.ReadAllText(Path.Join(to, "same (2).txt")) == "second file" &&
               File.ReadAllText(Path.Join(to, "other.txt")) == "other" && !File.Exists(held),
             $"Continue of a Move replaced the only copy of another file with the same name (after a retry: {retries}).");
+    }
+
+    // A retry moves the second file and the second folder to the names that the first ones want too. No record says so, and Continue
+    // must not replace the only copies.
+    private static async Task CheckRetriedBeforeRestartAsync(string root, bool isFirstRetried, CancellationToken token)
+    {
+        var from = new[] { "first", "second" }.Select(name => Directory.CreateDirectory(Path.Join(root, name)).FullName).ToArray();
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        foreach (var folder in from)
+        {
+            var name = Path.GetFileName(folder);
+            Directory.CreateDirectory(Path.Join(folder, "sub"));
+            foreach (var file in Files(folder))
+                File.WriteAllText(file, name + Path.GetFileName(file));
+        }
+        var extra = Path.Join(from[0], "extra.txt");
+        File.WriteAllText(extra, "extra");
+        ImmutableArray<SourceFolder> sources = [await ReadFolderAsync(from[0], token), await ReadFolderAsync(from[1], token)];
+
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        TransferRun move;
+        var first = Files(from[0]).Select(Hold).ToArray();
+        var second = Files(from[1]).Append(extra).Select(Hold).ToArray();
+        try
+        {
+            move = operations.StartMove(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+            await move.Completion.WaitAsync(token);
+            Array.ForEach(second, static file => file.Dispose());
+            // The first entries fail again, and the other file gives this retry a record that lists only them.
+            if (isFirstRetried)
+                await RetryAsync(from[0]);
+            await RetryAsync(from[1]);
+        }
+        finally
+        {
+            Array.ForEach([.. first, .. second], static file => file.Dispose());
+        }
+        await operations.ShutdownAsync().WaitAsync(token);
+        Check(Files(from[0]).All(File.Exists) && !Files(from[1]).Any(File.Exists), "The fixture did not leave exactly the first file and folder.");
+
+        var next = await FileOperations.OpenAsync(records, cancellationToken: token);
+        foreach (var interrupted in next.Interrupted.Operations)
+            await next.Operations.ContinueTransfer(interrupted, token).Completion.WaitAsync(token);
+        await next.Operations.ShutdownAsync().WaitAsync(token);
+        string[] texts = [.. Directory.GetFiles(to, "*", SearchOption.AllDirectories).Select(File.ReadAllText).Order(StringComparer.Ordinal)];
+        Check(texts.SequenceEqual(["extra", "firstdeep.txt", "firstsame.txt", "seconddeep.txt", "secondsame.txt"]),
+            $"Continue replaced the only copy of a file that a retry had moved (the first was retried too: {isFirstRetried}): {string.Join(", ", texts)}.");
+
+        async Task RetryAsync(string folder) => await operations.Retry(move, [.. move.ReadProgress().Progress.Failures
+            .Select(static failure => failure.Item).Where(item => item.Source.StartsWith(folder + @"\", StringComparison.OrdinalIgnoreCase))], token)
+            .Completion.WaitAsync(token);
+
+        static string[] Files(string folder) => [Path.Join(folder, "same.txt"), Path.Join(folder, "sub", "deep.txt")];
+
+        static FileStream Hold(string file) => new(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    // The number that a retry adds makes the very name that another selected file wants.
+    private static async Task CheckNumberedBeforeRestartAsync(string root, CancellationToken token)
+    {
+        var from = new[] { "first", "second" }.Select(name => Directory.CreateDirectory(Path.Join(root, name)).FullName).ToArray();
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var records = Directory.CreateDirectory(Path.Join(root, "records")).FullName;
+        var (wants, numbered) = (Path.Join(from[0], "a (2).txt"), Path.Join(from[1], "a.txt"));
+        File.WriteAllText(Path.Join(from[0], "a.txt"), "first");
+        File.WriteAllText(wants, "wants");
+        File.WriteAllText(numbered, "numbered");
+        ImmutableArray<SourceFolder> sources = [await ReadFolderAsync(from[0], token), await ReadFolderAsync(from[1], token)];
+        var operations = (await FileOperations.OpenAsync(records, cancellationToken: token)).Operations;
+        using (new FileStream(wants, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            TransferRun move;
+            using (new FileStream(numbered, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                move = operations.StartMove(new TransferSelection(sources, new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+                await move.Completion.WaitAsync(token);
+            }
+            var item = move.ReadProgress().Progress.Failures.Single(failure => failure.Item.Source == numbered).Item;
+            await operations.Retry(move, [item], token).Completion.WaitAsync(token);
+        }
+        await operations.ShutdownAsync().WaitAsync(token);
+        Check(File.Exists(wants) && File.ReadAllText(Path.Join(to, "a (2).txt")) == "numbered", "The fixture did not give the number that another file has.");
+        await ContinueAsync(records, token);
+        Check(Directory.GetFiles(to).Select(File.ReadAllText).Order(StringComparer.Ordinal).SequenceEqual(["first", "numbered", "wants"]),
+            "Continue replaced the only copy of a file that had got a number.");
+    }
+
+    // The person answers Keep both, and another selected file already has the name that the number makes.
+    private static async Task CheckNumberOfAnswerAsync(string root, CancellationToken token)
+    {
+        var from = Directory.CreateDirectory(Path.Join(root, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var wants = Path.Join(from, "a (2).txt");
+        File.WriteAllText(Path.Join(from, "a.txt"), "answered");
+        File.WriteAllText(wants, "wants");
+        var old = Path.Join(to, "a.txt");
+        File.WriteAllText(old, "old");
+        File.SetAttributes(old, FileAttributes.ReadOnly);
+        try
+        {
+            await AnswerAndRetryAsync();
+        }
+        finally
+        {
+            File.SetAttributes(old, FileAttributes.Normal);
+        }
+        Check(Directory.GetFiles(to).Select(File.ReadAllText).Order(StringComparer.Ordinal).SequenceEqual(["answered", "old", "wants"]),
+            "A retry replaced the only copy of a file that an answer had given a number.");
+
+        async Task AnswerAndRetryAsync()
+        {
+            var operations = new FileOperations();
+            TransferRun move;
+            using (new FileStream(wants, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                move = operations.StartMove(new TransferSelection([await ReadFolderAsync(from, token)], new TransferDestination.Folder(to),
+                    ExistingFiles.UpdateChanged), token);
+                var question = (await WaitAsync(move, static progress => progress is { Questions.Count: 1, Failures.Count: 1 }, token)).Questions.Keys.Single();
+                Check(move.Answer(question, TransferDecision.KeepBoth), "The Move did not take its answer.");
+                await move.Completion.WaitAsync(token);
+            }
+            Check(!File.Exists(Path.Join(from, "a.txt")) && File.Exists(wants), "The fixture did not leave only the file that was open.");
+            await operations.Retry(move, [move.ReadProgress().Progress.Failures.Single().Item], token).Completion.WaitAsync(token);
+        }
+    }
+
+    // The last name in a record counts, so a path that nobody has yet is named once.
+    private static void CheckNamesOfRetry()
+    {
+        ImmutableArray<FolderEntry> sub = [new("sub", FileAttributes.Directory, null, null)], plain = [new("plain", FileAttributes.Directory, null, null)];
+        var names = new SelectedNames(new TransferSource.Selections([new(@"C:\x", [.. sub, .. plain]), new(@"C:\y", sub)]));
+        Check(names.NamesFor([(@"C:\x", [.. sub, .. plain]), (@"C:\y", sub)], @"D:\to").ToArray() is
+            [{ Source: @"C:\x\sub", Path: @"D:\to\sub", IsNumberedFolder: false }], "A retry that has not started gave a name to the wrong entry.");
+        Check(WindowsPath.WithoutNumber("a (2).txt") == "a.txt" && WindowsPath.WithoutNumber("v1.2 (13)") == "v1.2" &&
+              WindowsPath.WithoutNumber("a (b).txt") is null && WindowsPath.WithoutNumber("a.txt") is null && WindowsPath.WithoutNumber("a (1).txt") is null && WindowsPath.WithoutNumber("a ().txt") is null,
+            "A number in a name was not found, or something else was.");
     }
 
     private static async Task CheckContinuedFolderAsync(string root, CancellationToken token)

@@ -20,7 +20,7 @@ internal static class TreeComparisonChecks
         await CheckRetryByContentAsync();
         await CheckContinuedMatchAsync();
         await CheckContinuedCutOffAsync();
-        await CheckFolderGoneAfterListingAsync();
+        await CheckMirrorOfRenamedFileAsync();
         await CheckFailedCopyOutputAsync();
         await CheckDestinationReadFailureAsync();
         await CheckFolderAfterComparisonAsync();
@@ -320,37 +320,31 @@ internal static class TreeComparisonChecks
         }
     }
 
-    // The destination is listed once, so a folder can go away before the Sync reaches it.
-    private static async Task CheckFolderGoneAfterListingAsync()
+    // The comparison found the folder the same. Then a file in it gets another name, so the old one is an extra.
+    private static async Task CheckMirrorOfRenamedFileAsync()
     {
-        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonGone-");
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonRenamed-");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
-            var from = root.CreateSubdirectory("source");
-            var to = root.CreateSubdirectory("destination");
-            var storage = root.CreateSubdirectory("recovery").FullName;
-            var operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
-            foreach (var name in new[] { "a", "b" })
-            {
-                Write(from.CreateSubdirectory(name), "file.bin", [1, 2], Time);
-                Write(to.CreateSubdirectory(name), "file.bin", [8, 8], Time.AddHours(1));
-            }
-            FileTransfer.ContentCompareStarting = _ =>
-            {
-                if (Directory.Exists(Path.Join(to.FullName, "b")))
-                    Directory.Delete(Path.Join(to.FullName, "b"), recursive: true);
-            };
-            SaveInterruptedSync(new OperationRecovery(storage), from.FullName, to.FullName, new(IgnoreDate: true), deadline.Token);
-            var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
-            var report = await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
-            Check(report is { Stopped: false, Details.IsEmpty: true, Counts.Completed: 2 } &&
-                  File.ReadAllBytes(Path.Join(to.FullName, "b", "file.bin")) is [1, 2],
-                "A Sync did not make a destination folder again that was deleted after it was listed.");
+            var from = Path.Join(root.FullName, "source");
+            var to = Path.Join(root.FullName, "destination");
+            var (photos, copies) = (Directory.CreateDirectory(Path.Join(from, "photos")).FullName, Directory.CreateDirectory(Path.Join(to, "photos")).FullName);
+            WriteBoth(photos, copies, "a.jpg", [1, 2], [1, 2], Time);
+            Write(new(from), "new.txt", [3], Time);
+            var operations = new FileOperations();
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token);
+            File.Move(Path.Join(photos, "a.jpg"), Path.Join(photos, "b.jpg"));
+            var mirror = operations.StartMirror(new FolderReference(from), to, new ComparedTrees(default, entries), deadline.Token);
+            while (mirror.ReadProgress() is { Ended: false, Progress.MirrorQuestion: null } progress)
+                await mirror.WaitForProgressAsync(progress, deadline.Token);
+            Check(mirror.Answer(MirrorDecision.DeleteThem), "A Mirror did not ask about the old name.");
+            await mirror.Completion.WaitAsync(deadline.Token);
+            Check(Directory.GetFiles(copies) is [var only] && Path.GetFileName(only) == "b.jpg" && File.ReadAllBytes(only) is [1, 2],
+                "A Mirror deleted the old name of a file and did not copy the new one.");
         }
         finally
         {
-            FileTransfer.ContentCompareStarting = null;
             root.Delete(recursive: true);
         }
     }

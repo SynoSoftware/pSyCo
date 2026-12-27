@@ -39,7 +39,11 @@ internal static class LeftTransfers
                 return;
             }
             var written = file + ".tmp";
-            File.WriteAllBytes(written, Administrator.Messages.Write(saved));
+            using (var stream = File.Create(written))
+            {
+                stream.Write(Administrator.Messages.Write(saved));
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(written, file, overwrite: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -60,7 +64,7 @@ internal static class LeftTransfers
             return null;
         TransferItem[] items = [.. files.Select(static failure => failure.Item)];
         var rest = accepted.Narrow(new EntryPaths(items.Select(static item => item.Source)));
-        return new Saved(AdministratorOrders.For(rest, items).Transfer!, [.. files.Select(static failure => failure.Size)]);
+        return new Saved(AdministratorOrders.PartOf(rest, items), [.. files.Select(static failure => failure.Size)]);
     }
 
     /// <returns>Null when the file is there and cannot be read now.</returns>
@@ -104,7 +108,7 @@ internal static class LeftTransfers
     private static LeftTransfer Open(Saved saved)
     {
         var transfer = saved.Transfer;
-        var accepted = transfer.Accept();
+        var accepted = (transfer with { IsContinued = true }).Accept();
         if (transfer.Items.Any(static item => item?.Source is null) || transfer.Items.Length != saved.Sizes.Length)
             throw new JsonException("An entry has no file.");
         var failures = transfer.Items.Zip(saved.Sizes, static (item, size) => new TransferFailure(item, size)).ToImmutableList();

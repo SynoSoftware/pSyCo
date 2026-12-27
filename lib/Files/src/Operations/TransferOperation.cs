@@ -302,9 +302,13 @@ public sealed record TransferReport(ImmutableArray<TransferItem> Details, bool S
 internal sealed record AcceptedTransfer(TransferSource Source, string Destination, string? Name, ExistingFiles Policy, TransferAction Action,
     SelectedNames SelectedNames)
 {
+    /// <summary>A link that another user can have made led to these folders. An administrator process must not go there, because its
+    /// orders name the folders themselves and Windows cannot refuse the link any more.</summary>
+    internal bool IsLedByOthers { get; init; }
+
     /// <summary>What <see cref="SelectedNames"/> knows of these entries, for another process or session.</summary>
-    internal ImmutableArray<OperationRecovery.SavedName> Names => [.. Source.Parts.Cast<TransferSource.Selection>()
-        .SelectMany(part => SelectedNames.NamesFor(part.Path, part.Entries, Destination))];
+    internal ImmutableArray<OperationRecovery.SavedName> Names => [.. SelectedNames.NamesFor(Source.Parts.Cast<TransferSource.Selection>()
+        .Select(static part => (part.Path, part.Entries)), Destination)];
 
     /// <summary>Gives the entries their names before another process works on them, because this one learns only at the end which
     /// names it used.</summary>
@@ -313,15 +317,20 @@ internal sealed record AcceptedTransfer(TransferSource Source, string Destinatio
         .SelectMany(part => part.Entries.Select(entry => (Path.Join(Destination, Name ?? entry.Name), Path.Join(part.Path, entry.Name))))
         .Where(name => SelectedNames.Claim(name.Item1, name.Item2))];
 
-    /// <summary>A Copy that does what a Sync of a whole folder does.</summary>
-    /// <returns>Null for the root of a drive, which no other folder holds.</returns>
+    /// <summary>A Copy that does what a Sync of a whole folder does. A Copy does not follow a link that it is given, so it gets the
+    /// folder behind it.</summary>
+    /// <returns>Null for the root of a drive, which no other folder holds, and for a link that <see cref="RealFolder"/> cannot
+    /// follow.</returns>
     internal static AcceptedTransfer? OfFolder(string source, string destination, FileMatch match)
     {
-        var (from, to) = (Path.TrimEndingDirectorySeparator(source), Path.TrimEndingDirectorySeparator(destination));
-        if (Path.GetDirectoryName(from) is not { } parent || Path.GetDirectoryName(to) is not { } target)
+        var (from, to) = (RealFolder.Follow(source, out var isSourceOfOthers), RealFolder.Follow(destination, out var isDestinationOfOthers));
+        if (from is null || to is null || Path.GetDirectoryName(from) is not { } parent || Path.GetDirectoryName(to) is not { } target)
             return null;
         var selection = new TransferSource.Selection(parent, [new(Path.GetFileName(from), FileAttributes.Directory, null, null)]) { Match = match };
-        return new(selection, target, Path.GetFileName(to), ExistingFiles.UpdateChanged, TransferAction.Copy, new(selection));
+        return new(selection, target, Path.GetFileName(to), ExistingFiles.UpdateChanged, TransferAction.Copy, new(selection))
+        {
+            IsLedByOthers = isSourceOfOthers || isDestinationOfOthers
+        };
     }
 
     /// <summary>A Copy of what a Sync or Mirror could not do. It keeps the rule, because two files with one size and date can still
@@ -400,6 +409,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             Unfinished = unfinished,
             SelectedNames = rest.SelectedNames,
+            IsLedByOthers = rest.IsLedByOthers,
             TakesTurn = serves
         };
         return new TransferRun(answers, async (operation, stop) =>
@@ -490,9 +500,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         {
             var end = await session.RunAsync(work, answers.Ready, told => Show(told.Transfer!), workerToken).ConfigureAwait(false);
             // A later run must know that a file at the destination can be the only copy of another selected entry.
-            rest.SelectedNames.Restore(end?.EndedTransfer?.Names ?? []);
+            // A process that was lost says nothing, so any name can be taken.
+            rest.SelectedNames.Restore(end?.EndedTransfer?.Names ?? [], isContinued: end?.EndedTransfer is null);
             if (end?.EndedTransfer is not { } done)
-                return new([], Stopped: true);
+                return new([], Stopped: session.Lost is null, session.Lost);
             Show(done.Last);
             return done.Report;
         }
@@ -627,7 +638,10 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 return saved.Finish(new TransferReport([], true, Counts: operation.ReadProgress().Progress.Counts));
             var request = new TransferRequest(from, new TransferDestination.Root(restored.Destination.Path), restored.Policy,
                 kind == FileOperationKind.Move ? TransferAction.Move : TransferAction.Copy);
-            request.SelectedNames.Restore(restored.Names);
+            // A retry that waits meanwhile has the names of the run before.
+            if (from is not TransferSource.Folder && (operation as TransferRun)?.Accepted is { } earlier)
+                request = request with { SelectedNames = earlier.SelectedNames, IsLedByOthers = earlier.IsLedByOthers };
+            request.SelectedNames.Restore(restored.Names, isContinued: true);
             ScopeCaptured?.Invoke(operation, new(operation.Id, kind, request.Source, request.Destination.Path)
             {
                 DestinationName = restored.DestinationName
@@ -888,7 +902,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 IEnumerable<TransferFailure> failures;
                 if (source is not TransferSource.Selection folder)
-                    failures = [new(new TransferItem.Edit(source.Path, failure), null)];
+                    failures = [new(new TransferItem.Edit(RealFolder.Follow(source.Path, out _) ?? source.Path, failure), null)];
                 else if (request.Unfinished is not { } unfinished)
                 {
                     failures = folder.Taken.Select(entry => new TransferFailure(new TransferItem.Edit(Path.Join(folder.Path, entry.Name), failure),
@@ -921,7 +935,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 if (previous is null)
                 {
                     ((TransferRun)progress).Accepted ??= sync ? AcceptedTransfer.OfFolder(from.Path, place, from.MatchRule)
-                        : new(from, place, destinationName, request.Policy, action, request.SelectedNames);
+                        : new(from, place, destinationName, request.Policy, action, request.SelectedNames) { IsLedByOthers = request.IsLedByOthers };
                 }
                 return End();
             }
@@ -1036,8 +1050,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     : null;
                 if (newRecord is not null && request.Unfinished is not null)
                 {
-                    foreach (var name in sources.SelectMany(part => request.SelectedNames.NamesFor(part.Parent.Path,
-                                 ((TransferSource.Selection)part.Request).Entries, destination.Path)))
+                    foreach (var name in request.SelectedNames.NamesFor(sources.Select(static part =>
+                                 (part.Parent.Path, ((TransferSource.Selection)part.Request).Entries)), destination.Path))
                         newRecord.SaveName(name);
                 }
                 newRecord?.ObserveRecord(progress.SetRecoveryRecord);
@@ -1098,7 +1112,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 : report with { Details = unavailable.ToImmutable().AddRange(report.Details) };
 
             AcceptedTransfer Accepted(EditParent destination) =>
-                new(from, destination.Path, destinationName, request.Policy, action, request.SelectedNames);
+                new(from, destination.Path, destinationName, request.Policy, action, request.SelectedNames) { IsLedByOthers = request.IsLedByOthers };
 
             TransferReport At(EditParent destination, TransferReport report) => action == TransferAction.Move
                 ? WithUnavailable(report).From(Accepted(destination)) : WithUnavailable(report);
@@ -1322,6 +1336,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         /// <summary>Also a Move that only renames takes a turn in the queue.</summary>
         internal bool TakesTurn { get; init; }
         internal SelectedNames SelectedNames { get; init; } = new(Source);
+        /// <inheritdoc cref="AcceptedTransfer.IsLedByOthers"/>
+        internal bool IsLedByOthers { get; init; }
     }
 
     private sealed record PreparedTransfer(ImmutableArray<SourcePart> Sources, EditParent Destination, EntryIdentity DestinationId,
@@ -1445,6 +1461,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         internal SyncFolder? Sync { get; init; }
         internal Func<string, TransferEntry?> Read { get; }
         internal bool IgnoresCase => Names is { IsCaseSensitive: false };
+        /// <summary>The destination folder can hold files of another selected folder, so none is replaced.</summary>
+        internal bool KeepsExisting { get; init; }
         /// <summary>The destination folder was there before, so its listing answers for the files that it has already.</summary>
         internal bool ListsTarget { get; set; }
         internal Dictionary<string, TransferEntry>? TargetRows { get; set; }
@@ -2311,7 +2329,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 var placed = file.Placement switch
                 {
                     Placement.Numbered numbered => CreateNumberedEntry(folders, source, tag,
-                        file.Names.Number(source.Entry with { Name = numbered.RequestedName }, folders.Read)),
+                        file.Names.Number(source.Entry with { Name = numbered.RequestedName }, folders.Read), isSelected: file.Folder is null),
                     Placement.Create create => Create(folders, source, tag, new(folders.Target.Parent, create.Name)),
                     _ => file.Replacement is { } replacement ? Replace(folders, source, tag, replacement) : file.Refusal
                 };
@@ -2417,7 +2435,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
 
             var numbered = CreateNumberedEntry(folders, source, tag,
-                file.Names.Number(source.Entry with { Name = file.RequestedName }, folders.Read));
+                file.Names.Number(source.Entry with { Name = file.RequestedName }, folders.Read), isSelected: file.Folder is null);
             if (numbered is TransferItem.Edit { Outcome: EntryEditOutcome.Applied })
                 outputs?.Refuse(new EntryEditOutcome.DestinationChanged(file.Conflict.Destination));
             return numbered;
@@ -2830,6 +2848,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             SelectedNames.IsTakenByAnother(Path.Join(folders.TargetPath, name), source,
                 ignoreCase: !(folders.HasTarget && NamesFor(folders).IsCaseSensitive));
 
+        /// <summary>Whether an entry keeps a file that has its name, because nobody knows whose it is. A file that the person chose to
+        /// replace is known.</summary>
+        private bool KeepsExisting(Folders folders, FolderTransfer? parent, string source, string name) => policy != ExistingFiles.Skip &&
+            (folders.KeepsExisting || parent is null && SelectedNames.IsUncertain(Path.Join(folders.TargetPath, name))) &&
+            Unfinished?.Kept.ContainsKey(source) != true;
+
         /// <summary>Notes the name that <paramref name="placement"/> gives a selected entry.</summary>
         private void NoteName(Folders folders, string source, string requestedName, Placement placement)
         {
@@ -2901,7 +2925,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (tag.IsDirectory && !tag.IsNameSurrogate)
                 read ??= asked => FindListed(folders, names, asked) is { Kind: TransferKind.Folder } listed ? listed : folders.Read(asked);
             var placement = names.Reserve(entry, destinationName, takesNumber, read ?? folders.Read, continues, leftover,
-                Lost is null || Reach is null ? EarlierCopy.Settled : Reach.EarlierCopyOf(source));
+                Lost is null || Reach is null ? EarlierCopy.Settled : Reach.EarlierCopyOf(source),
+                keepsExisting: KeepsExisting(folders, parent, source, destinationName));
             if (parent is null && dispatch.ReportSelectedRoots)
                 NoteName(folders, source, destinationName, placement);
             _metExisting |= placement is not Placement.Create;
@@ -2982,7 +3007,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             }
             TransferItem item = placement switch
             {
-                Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered),
+                Placement.Numbered numbered => CreateNumberedEntry(folders, new(folders.Source, capture, entry), tag, numbered,
+                    isSelected: parent is null),
                 Placement.Create create => Create(folders, new(folders.Source, capture, entry), tag, new(folders.Target.Parent, create.Name)),
                 // Only a recovered output names its existing file. A Sync plan's Current already applied its rule,
                 // which reads the file on Continue when only Ignore date calls it current. A link's rule compared all of it.
@@ -3081,9 +3107,11 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
         }
 
         /// <summary>Leaves out a folder in which the comparison found nothing to copy.</summary>
+        /// <remarks>A Mirror reads every folder. It deletes what the source has no more, so it must also copy what came there since,
+        /// such as the new name of a file.</remarks>
         private bool LeavesIdle(Folders folders, FolderEntry entry)
         {
-            if (!entry.IsDirectory || folders.Sync is not { } sync || !folders.HasTarget ||
+            if (outputs is not null || !entry.IsDirectory || folders.Sync is not { } sync || !folders.HasTarget ||
                 !sync.IsIdle(entry.Name, ignoreCase: !NamesFor(folders).IsCaseSensitive) ||
                 FindListed(folders, NamesFor(folders), entry.Name)?.Kind != (entry.IsLink ? TransferKind.FolderLink : TransferKind.Folder))
                 return false;
@@ -3573,11 +3601,17 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 outputs.Record(item.Source, identity, tag, entry.Size, entry.Modified);
         }
 
-        private TransferItem CreateNumberedEntry(Folders folders, TransferFileSource source, EntryTag tag, Placement.Numbered placement)
+        private TransferItem CreateNumberedEntry(Folders folders, TransferFileSource source, EntryTag tag, Placement.Numbered placement,
+            bool isSelected)
         {
             var names = folders.Names!;
             return names.PlaceNumbered(source.Entry, placement, folders.Read, next =>
-                Create(folders, source, tag, new(folders.Target.Parent, next.Name) { Numbered = new(names, next) }));
+            {
+                // Another selected entry can want the numbered name.
+                if (isSelected)
+                    TakeName(Path.Join(folders.TargetPath, next.Name), source.Path);
+                return Create(folders, source, tag, new(folders.Target.Parent, next.Name) { Numbered = new(names, next) });
+            });
         }
 
         private TransferItem? CreateNumberedFolder(Folders folders, TransferFileSource source, Placement.Numbered placement) =>
@@ -3785,6 +3819,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 target = opened;
             }
 
+            var keepsExisting = KeepsExisting(folders, containing, sourcePath, name);
             var listing = source.OpenDirectoryView(folders.Source.Handle, sourceName, sourceTag, new(DirectoryAccess));
             if (listing is EntryOpen.Failed unavailable)
             {
@@ -3798,6 +3833,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     SourceVolume = folders.SourceVolume,
                     Hints = Hints?.Start(sourcePath),
                     ListsTarget = placement is Placement.Merge,
+                    KeepsExisting = keepsExisting,
                     Sync = folders.Sync?.Enter(sourceName, created: placement is Placement.Create, folders.IgnoresCase)
                 }
                 : new Folders(nestedSource, Path.Join(folders.TargetPath, name), capture.Identity, folders.TargetVolume,
@@ -3805,6 +3841,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                         takesNumber), token, folders.ReadAhead)
                 {
                     SourceVolume = folders.SourceVolume,
+                    KeepsExisting = keepsExisting,
                     Hints = Hints?.Start(sourcePath)
                 };
             var sourceEntry = new DeferredSource(sourcePath, folders.Source.Path, folders.SourceParent, capture.Identity);

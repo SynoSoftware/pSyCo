@@ -24,8 +24,8 @@ public delegate System.Diagnostics.Process? StartAsAdministrator(string key);
 /// files with this engine and tells over a pipe how far it is, what it asks and how it ended.</para>
 /// <para>The person's other programs must not gain anything from that process. Only an administrator can open the pipe, only the
 /// started process gets the orders, and it accepts only orders whose hash is on its command line, from a window of this same
-/// program. Windows refuses it every
-/// junction that a program without administrator rights made. A symbolic link is not covered; without administrator rights a
+/// program. Windows refuses it every junction that a program without administrator rights made; the window follows those of the
+/// person before (<see cref="RealFolder"/>). A symbolic link is not covered; without administrator rights a
 /// program can make one only in Windows' Developer Mode.</para>
 /// </remarks>
 public static partial class Administrator
@@ -79,7 +79,9 @@ public static partial class Administrator
     private static bool IsLocal(string drive)
     {
         var holder = SessionLetter.ReadFolder(drive) is [_, ':', ..] folder ? folder[..2] : drive;
-        return SessionLetter.ReadDevice(holder)?.StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase) == true;
+        // A share's device is the program that reaches servers, and the letter follows it, as in "\Device\LanmanRedirector\;Z:".
+        return SessionLetter.ReadDevice(holder) is { } device && device.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) &&
+            !device.Contains(@"\;", StringComparison.Ordinal) && !device.Contains("Mup", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>What the started process does: the orders that the window hands over, and nothing else.</summary>
@@ -119,6 +121,7 @@ public static partial class Administrator
                 await Messages.SendAsync(pipe, AdministratorUpdate.Refuse(orders, refused)).ConfigureAwait(false);
                 return 0;
             }
+            using var links = RealFolder.Use(orders.Links);
             await new FileOperations().ServeAsync(orders, pipe).ConfigureAwait(false);
             return 0;
         }
@@ -288,6 +291,9 @@ public static partial class Administrator
 
         private Session(NamedPipeServerStream pipe, byte[] orders) => (_pipe, _orders) = (pipe, orders);
 
+        /// <summary>Why the work ended without a last update; null when a Stop ended it.</summary>
+        internal EntryEditOutcome? Lost { get; private set; }
+
         /// <summary>Has Windows ask the person, and waits until the process is there.</summary>
         /// <returns>The session, or Windows' error; <see cref="Cancelled"/> when the person refused.</returns>
         /// <remarks>A Stop does not take Windows' question back. A process that starts after it finds no pipe and ends.</remarks>
@@ -456,6 +462,9 @@ public static partial class Administrator
             }
             catch (Exception error) when (error is IOException or JsonException)
             {
+                const int processAborted = 1067;
+                if (!stop.IsCancellationRequested)
+                    Lost = new EntryEditOutcome.Refused(Environment.ProcessPath!, processAborted);
                 return null;
             }
             finally
@@ -500,12 +509,21 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
     /// <summary>The letters in the paths that only the person's session has.</summary>
     public ImmutableArray<SessionLetter> Letters { get; init; } = [];
 
+    /// <summary>The links in the paths that the process may follow.</summary>
+    public ImmutableArray<RealFolder> Links { get; init; } = [];
+
     /// <param name="Entries">The paths that the retry is for.</param>
     /// <param name="Items">What the earlier run reported for them.</param>
     /// <param name="Names">Which entry got which name at the destination.</param>
     internal sealed record TransferPart(ImmutableArray<Selection> Sources, string Destination, string? Name, ExistingFiles Policy,
         TransferAction Action, ImmutableArray<string> Entries, ImmutableArray<TransferItem> Items, ImmutableArray<OperationRecovery.SavedName> Names)
     {
+        /// <inheritdoc cref="SelectedNames.IsContinued"/>
+        public bool IsContinued { get; init; }
+
+        /// <inheritdoc cref="AcceptedTransfer.IsLedByOthers"/>
+        public bool IsLedByOthers { get; init; }
+
         internal AcceptedTransfer Accept()
         {
             TransferSource.Selection[] parts = [.. Sources.Select(static part => new TransferSource.Selection(part.Path, part.Entries, part.Identity)
@@ -514,8 +532,8 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
             })];
             TransferSource source = parts is [var only] ? only : new TransferSource.Selections([.. parts]);
             var names = new SelectedNames(source);
-            names.Restore(Names);
-            return new(source, Destination, Name, Policy, Action, names);
+            names.Restore(Names, IsContinued);
+            return new(source, Destination, Name, Policy, Action, names) { IsLedByOthers = IsLedByOthers };
         }
     }
 
@@ -526,16 +544,25 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
 
     internal static AdministratorOrders For(AcceptedTransfer rest, IReadOnlyCollection<TransferItem> items)
     {
-        TransferSource.Selection[] parts = [.. rest.Source.Parts.Cast<TransferSource.Selection>()];
-        return new(new([.. parts.Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify, part.Match))],
-            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names), null)
-        {
-            Letters = SessionLetter.Of(parts.Select(static part => part.Path).Append(rest.Destination))
-        };
+        string[] folders = [.. rest.Source.Parts.Select(static part => part.Path), rest.Destination];
+        return new(PartOf(rest, items), null) { Letters = SessionLetter.Of(folders), Links = RealFolder.Of(folders) };
     }
 
+    /// <summary>The orders without anything that a drive has to tell.</summary>
+    internal static TransferPart PartOf(AcceptedTransfer rest, IReadOnlyCollection<TransferItem> items) =>
+        new([.. rest.Source.Parts.Cast<TransferSource.Selection>()
+            .Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify, part.Match))],
+            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names)
+        {
+            IsContinued = rest.SelectedNames.IsContinued, IsLedByOthers = rest.IsLedByOthers
+        };
+
     internal static AdministratorOrders For(ImmutableArray<SourceFolder> folders, IReadOnlyCollection<BlockedEntry> entries) =>
-        new(null, new(folders, [.. entries])) { Letters = SessionLetter.Of(folders.Select(static folder => folder.Folder.Path)) };
+        new(null, new(folders, [.. entries]))
+        {
+            Letters = SessionLetter.Of(folders.Select(static folder => folder.Folder.Path)),
+            Links = RealFolder.Of(folders.Select(static folder => folder.Folder.Path))
+        };
 }
 
 /// <summary>What the process tells: how far it is, or how it ended.</summary>

@@ -147,7 +147,7 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
     public bool CanRetry => _accepted is not null;
 
     /// <summary>Whether a <see cref="FileOperations.Retry"/> as administrator can help with a failure of this run.</summary>
-    public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { } accepted &&
+    public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { IsLedByOthers: false } accepted &&
         Administrator.CanAsk && (failure.DeniedPath is { } denied ? Administrator.Reaches(denied)
             : Administrator.Reaches(failure.Item.Source) || Administrator.Reaches(accepted.Destination));
 

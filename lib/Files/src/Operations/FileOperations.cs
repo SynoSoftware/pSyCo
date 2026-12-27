@@ -328,12 +328,13 @@ public sealed class FileOperations
 
         var ordered = orders.Transfer ?? throw new JsonException();
         var accepted = ordered.Accept();
+        accepted.SelectedNames.NoteGiven();
         var run = Finish(accepted, new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None, serves: true);
         var (failures, handled) = (0, 0);
         return Administrator.ServeAsync(run, _queue, pipe, progress => new() { Transfer = Read(progress) }, report => new()
         {
             EndedTransfer = new(report.Details, report.Stopped, report.PreparationFailure, report.Counts, report.DestinationFailure, report.Unreached,
-                accepted.Names, Read(run.ReadProgress().Progress))
+                [.. accepted.Names.Where(static name => name.IsNumberedFolder), .. accepted.SelectedNames.Given], Read(run.ReadProgress().Progress))
         });
 
         AdministratorUpdate.TransferChange Read(TransferProgress progress)
