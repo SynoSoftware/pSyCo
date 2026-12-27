@@ -121,7 +121,16 @@ public sealed partial class OperationsPage : UserControl
                 else
                     _rowMenu.ShowAt(request.Target);
             };
-            table.ItemInvoked += (_, _) => Model.Open.Execute(null);
+            // Enter and a double-click act on their row, also while it has the focus and is not selected.
+            table.ItemInvoked += (_, invoked) =>
+            {
+                if (!invoked.SelectedItems.Contains(invoked.Item))
+                {
+                    table.Selection = new Selection([invoked.Item], invoked.Item);
+                    Model.Select(lane, [invoked.Item]);
+                }
+                Model.Open.Execute(null);
+            };
             table.PreviewKeyDown += OnLaneKey;
         }
         TransfersTable.Schema<LaneRow>()
@@ -440,8 +449,9 @@ public sealed partial class OperationsPage : UserControl
 
     /// <summary>
     /// Focuses what the person acts on first: Keep them of a Mirror question, so Enter keeps the files; otherwise the
-    /// row of the open tab's first interrupted operation, where the first button continues it; otherwise the transfer
-    /// whose files wait for an answer; otherwise the open tab's rows. Returns false while that control is not laid
+    /// row of the open tab's first interrupted operation; otherwise the transfer whose files wait for an answer;
+    /// otherwise the open tab's rows. The row gets the focus and is not selected, so the buttons of the title line
+    /// still take every operation of the tab, and Enter opens the row. Returns false while that control is not laid
     /// out yet, so the caller can try again after layout.
     /// </summary>
     /// <param name="keepsSelection">The focus comes back to a page that is open already, so the rows that the person
@@ -462,10 +472,11 @@ public sealed partial class OperationsPage : UserControl
         // The tab that the model opened stays: file questions are of transfers, so only the Transfers tab looks for them.
         if (keepsSelection)
             return OpenTable.FocusRows(FocusState.Keyboard);
-        if (Model.FirstInterrupted(Model.OpenLane) is { } interrupted)
-            OpenTable.Selection = new Selection([interrupted], interrupted);
-        else if (Model.OpenLane == OperationLane.Transfers && Model.FirstAsking is { } asking)
-            TransfersTable.Selection = new Selection([asking], asking);
+        LaneRow? first = Model.FirstInterrupted(Model.OpenLane);
+        if (first is null && Model.OpenLane == OperationLane.Transfers)
+            first = Model.FirstAsking;
+        if (first is not null)
+            OpenTable.Selection = new Selection(OpenTable.Selection.Items, first);
         return OpenTable.FocusRows(FocusState.Keyboard);
     }
 
@@ -477,19 +488,18 @@ public sealed partial class OperationsPage : UserControl
             FocusContent();
     }
 
-    // The first button and Stop say what they do for the selected rows: a paused operation resumes, and an
-    // interrupted one continues or is dismissed. The row menu says the same words.
+    // The first button and Stop say what they do for the rows that they take: a paused operation resumes, and an
+    // interrupted one continues or is dismissed. The row menu says the same words. The model words the tooltips.
     private void ShowActs()
     {
-        var (word, glyph, tip) = Model.PauseAct switch
+        var (word, glyph) = Model.PauseAct switch
         {
-            PauseAct.Resume => (Strings.Get("operations", "resume"), Segoe.Play, Strings.Get("operations", "resume_tip")),
-            PauseAct.Continue => (Strings.Get("operations", "continue"), Segoe.Play, Strings.Get("operations", "continue_tip")),
-            _ => (Strings.Get("operations", "pause"), Segoe.Pause, Strings.Get("operations", "pause_tip"))
+            PauseAct.Resume => (Strings.Get("operations", "resume"), Segoe.Play),
+            PauseAct.Continue => (Strings.Get("operations", "continue"), Segoe.Play),
+            _ => (Strings.Get("operations", "pause"), Segoe.Pause)
         };
         PauseButton.Text = word;
         PauseButton.Glyph = glyph;
-        ToolTipService.SetToolTip(PauseButton, tip);
         SetMenuText(_resumeItem, Model.PauseAct == PauseAct.Continue ? word : Strings.Get("operations", "resume"),
             Strings.ShortcutText(VirtualKey.S, VirtualKeyModifiers.Control));
 
@@ -497,8 +507,6 @@ public sealed partial class OperationsPage : UserControl
         var stop = dismisses ? Strings.Get("operations", "dismiss") : Strings.Get("operations", "stop");
         StopButton.Text = stop;
         StopButton.Glyph = dismisses ? Segoe.X : StopGlyph;
-        ToolTipService.SetToolTip(StopButton,
-            dismisses ? Strings.Get("operations", "dismiss_tip") : Strings.Get("operations", "stop_tip"));
         SetMenuText(_stopItem, stop, string.Empty);
         ((FontIcon)_stopItem.Icon).Glyph = StopButton.Glyph;
     }
@@ -584,6 +592,7 @@ public sealed partial class OperationsPage : UserControl
         SetMenuText(_editItem, Strings.Get("commands", "edit"), string.Empty);
         SetMenuText(_retryItem, Strings.Get("buttons", "retry"), string.Empty);
         ShowActs();
+        HoldFactsLabelWidth();
         SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu));
         SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu));
         SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), Strings.ShortcutText(VirtualKey.Enter, VirtualKeyModifiers.Control));
@@ -620,6 +629,21 @@ public sealed partial class OperationsPage : UserControl
         HoldTabWidth(TransfersTab, OperationLane.Transfers);
         HoldTabWidth(DeletesTab, OperationLane.Deletes);
         ShowNotDoneTabs();
+    }
+
+    // The label before the first fact changes with what the facts are of. It keeps the width of its widest word, so
+    // the values beside it stay in their place when it changes.
+    private void HoldFactsLabelWidth()
+    {
+        var probe = new TextBlock { Style = FactsLabel.Style };
+        double width = 0;
+        foreach (var word in OperationFacts.Labels)
+        {
+            probe.Text = word;
+            probe.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            width = Math.Max(width, probe.DesiredSize.Width);
+        }
+        FactsLabel.MinWidth = Math.Ceiling(width);
     }
 
     // A tab is as wide as its widest words, its name with "100%". So the percent has its place while nothing runs, and

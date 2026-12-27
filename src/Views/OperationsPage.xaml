@@ -81,10 +81,12 @@
             <TextBlock Text="{x:Bind Catalogue.Text.Get('commands', 'show_operations'), Mode=OneWay}"
                        Style="{StaticResource PageTitleTextStyle}" AutomationProperties.HeadingLevel="Level1" />
             <!-- The first button pauses, resumes paused operations, or continues interrupted ones, and Stop dismisses
-                 interrupted ones. ShowActs gives each the word, the icon and the tooltip for the selection. -->
+                 interrupted ones. ShowActs gives each the word and the icon. With no row selected, the first button,
+                 Retry and Clear take every operation of the open tab, and their tooltips say how many. -->
             <controls:ButtonRow Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Center"
                                 Visibility="{x:Bind views:OperationsPage.ShownOnLanes(x:True, Model.ShowsNotDone), Mode=OneWay}">
-                <controls:ActionButton x:Name="PauseButton" Command="{x:Bind Model.PauseOrResume, Mode=OneTime}" />
+                <controls:ActionButton x:Name="PauseButton" Command="{x:Bind Model.PauseOrResume, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Model.PauseTip, Mode=OneWay}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('operations', 'run_now'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.ArrowUpToLine, Mode=OneTime}"
                                        Command="{x:Bind Model.RunNow, Mode=OneTime}"
@@ -102,7 +104,8 @@
                                        ToolTipService.ToolTip="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
                                        AutomationProperties.HelpText="{x:Bind Model.Unlock.ToolTip, Mode=OneWay}"
                                        AutomationProperties.AutomationId="OperationsUnlock" />
-                <controls:ActionButton x:Name="StopButton" Command="{x:Bind Model.Stop, Mode=OneTime}" />
+                <controls:ActionButton x:Name="StopButton" Command="{x:Bind Model.Stop, Mode=OneTime}"
+                                       ToolTipService.ToolTip="{x:Bind Model.StopTip, Mode=OneWay}" />
                 <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
                                        Command="{x:Bind Model.Retry, Mode=OneTime}" Click="OnTurnsOff"
@@ -403,7 +406,9 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <TextBlock Text="{x:Bind Catalogue.Text.Get('operations', 'selected'), Mode=OneWay}"
+                            <!-- "Selected" for selected rows; with none selected, what the transfer that shows does.
+                                 HoldFactsLabelWidth keeps the width of the widest word. -->
+                            <TextBlock x:Name="FactsLabel" Text="{x:Bind Model.Facts.Label, Mode=OneWay}"
                                        Style="{StaticResource SecondaryTextStyle}" />
                             <TextBlock Grid.Column="1" Text="{x:Bind Model.Facts.Selected, Mode=OneWay}"
                                        Style="{StaticResource BodyTextStyle}" controls:Trimming.ShowsToolTip="True" />

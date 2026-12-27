@@ -33,8 +33,10 @@ public sealed class OperationLanes : INotifyPropertyChanged
     private IReadOnlyList<OperationRow> _transferOperations = [];
     private IReadOnlyList<OperationRow> _deleteOperations = [];
     private IReadOnlyList<LaneRow> _selection = [];
+    // The row whose facts show while no row is selected, or null.
+    private LaneRow? _foremost;
     private bool _isAttached;
-    // What the selected operations did not do, read once for all commands.
+    // What the operations that Retry takes did not do, read once for all commands.
     private bool _hasProblems;
     private bool _canRetry;
 
@@ -51,20 +53,19 @@ public sealed class OperationLanes : INotifyPropertyChanged
         _ask = ask;
         Unlock = new(operations);
         Drives = new(operations);
-        Pause = new(() => SetPaused(true), () => Selected().Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
-        Resume = new(ResumeSelected, () => _selection.Any(static row =>
-            row is InterruptedRow or OperationRow { Activity.Turn.IsPaused: true }));
+        Pause = new(() => SetPaused(true), () => Targets().Any(static row => row.Activity.Turn is { IsPaused: false, CanOrder: true }));
+        Resume = new(ResumeTargets, () => TargetRows.Any(CanResume));
         PauseOrResume = new(() => (PauseAct == PauseAct.Pause ? Pause : Resume).Execute(null),
             () => Pause.CanExecute(null) || Resume.CanExecute(null));
         Stop = new(() => _ = Work.ObserveAsync(StopAsync(_selection.Where(CanStop).ToArray())), () => _selection.Any(CanStop));
-        Clear = new(() => _ = Work.ObserveAsync(ClearAsync(Selected().Where(static row => row.Activity.HasEnded).ToArray())),
-            () => Selected().Any(static row => row.Activity.HasEnded));
+        Clear = new(() => _ = Work.ObserveAsync(ClearAsync(Targets().Where(static row => row.Activity.HasEnded).ToArray())),
+            () => Targets().Any(static row => row.Activity.HasEnded));
         Remove = new(RemoveSelected, () => Selected().Any(static row => row.Activity.HasEnded || HasNotStarted(row)));
         MoveUp = new(() => Move(-1), () => Neighbour(-1) is not null);
         MoveDown = new(() => Move(1), () => Neighbour(1) is not null);
         RunNow = new(RunSelectedNow, () => LaneHead() is not null);
         Edit = new(() => _ = Work.ObserveAsync(operations.EditAsync(SelectedToEdit()!)), () => SelectedToEdit() is not null);
-        Retry = new(() => _ = Work.ObserveAsync(problems.AnswerAsync(ProblemAnswer.Retry, SelectedProblems())),
+        Retry = new(() => _ = Work.ObserveAsync(problems.AnswerAsync(ProblemAnswer.Retry, TargetProblems())),
             () => _canRetry);
         ShowFiles = new(() => FilesRequested?.Invoke(((OperationRow)_selection[0]).Activity),
             () => _hasProblems && _selection is [OperationRow]);
@@ -119,12 +120,17 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// <summary>The drives of the one selected operation whose number of files at once the person can choose.</summary>
     internal ImmutableArray<DriveCard> SelectedDrives => _selection is [OperationRow row] ? Drives.Of(row.Activity) : [];
 
+    /// <summary>
+    /// Pause, Resume, Retry and Clear take the selected rows, and with no row selected every row of the open tab that
+    /// they can act on: the buttons stand beside the page's title, so without a selection they are the page's.
+    /// Stop, Run now and Edit take selected rows only.
+    /// </summary>
     public OperationCommand Pause { get; }
-    /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>
+    /// <summary>Resumes the paused operations and continues the interrupted ones.</summary>
     public OperationCommand Resume { get; }
-    /// <summary>The page's first button: <see cref="Pause"/>, or <see cref="Resume"/> when nothing selected can pause.</summary>
+    /// <summary>The page's first button: <see cref="Pause"/>, or <see cref="Resume"/> when nothing can pause.</summary>
     public OperationCommand PauseOrResume { get; }
-    /// <summary>What <see cref="PauseOrResume"/> does for the selection, so the button says it.</summary>
+    /// <summary>What <see cref="PauseOrResume"/> does now, so the button says it.</summary>
     public PauseAct PauseAct { get; private set; }
     /// <summary>Stops the selected operations and dismisses the selected interrupted ones.</summary>
     public OperationCommand Stop { get; }
@@ -141,7 +147,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public OperationCommand RunNow { get; }
     /// <summary>Changes what the one selected copy or move will do, while it has not started.</summary>
     public OperationCommand Edit { get; }
-    /// <summary>Does the files again that the selected operations did not do.</summary>
+    /// <summary>Does the files again that the operations did not do.</summary>
     public OperationCommand Retry { get; }
     /// <summary>Opens Not done by reason on the files of the one selected operation.</summary>
     public OperationCommand ShowFiles { get; }
@@ -374,16 +380,41 @@ public sealed class OperationLanes : INotifyPropertyChanged
                 PublishMirrorQuestions();
         }
 
-        if (_selection.Contains(row))
+        if (_selection.Contains(row) || ReferenceEquals(row, _foremost))
             ReadSelected();
     }
 
     private void ReadSelected()
     {
         if (OpenLane == OperationLane.Transfers)
-            Facts.Read(_selection);
+        {
+            _foremost = _selection.Count == 0 ? Foremost(Transfers) : null;
+            Facts.Read(_selection, _foremost);
+        }
         else
+        {
+            _foremost = null;
             Unlock.Show(_selection is [OperationRow deleting] ? deleting.Activity : null);
+        }
+    }
+
+    // The transfer that matters most while no row is selected: one that works, else one that has not ended, else an
+    // interrupted one, else the ended one that started last.
+    private static LaneRow? Foremost(IReadOnlyList<LaneRow> rows)
+    {
+        LaneRow? waiting = null, interrupted = null, ended = null;
+        foreach (var row in rows)
+        {
+            if (row is not OperationRow operation)
+                interrupted ??= row;
+            else if (operation.Activity.HasEnded)
+                ended = row;
+            else if (operation.Activity.IsAdvancing)
+                return row;
+            else
+                waiting ??= row;
+        }
+        return waiting ?? interrupted ?? ended;
     }
 
     // Brings the rows in line with Operations.Items: one row per activity for its whole life.
@@ -636,16 +667,24 @@ public sealed class OperationLanes : INotifyPropertyChanged
     {
         _hasProblems = _canRetry = false;
         var asksPermission = false;
-        foreach (var row in Selected())
+        int unpaused = 0, paused = 0, ended = 0, retried = 0;
+        foreach (var row in Targets())
         {
             var (any, canRetry, asks) = _problems.Has(row.Activity);
             asksPermission |= asks;
             _hasProblems |= any;
             _canRetry |= canRetry;
+            if (canRetry)
+                retried++;
+            if (row.Activity.HasEnded)
+                ended++;
+            else if (row.Activity.Turn is { } turn)
+                _ = turn.IsPaused ? paused++ : unpaused++;
         }
+        var interrupted = TargetRows.Count(static row => row is InterruptedRow);
         var act = Pause.CanExecute(null) ? PauseAct.Pause
-            : Selected().Any(static row => row.Activity.Turn is { IsPaused: true }) ? PauseAct.Resume
-            : _selection.Any(static row => row is InterruptedRow) ? PauseAct.Continue
+            : paused != 0 ? PauseAct.Resume
+            : interrupted != 0 ? PauseAct.Continue
             : PauseAct.Pause;
         if (act != PauseAct)
         {
@@ -658,16 +697,44 @@ public sealed class OperationLanes : INotifyPropertyChanged
             StopDismisses = dismisses;
             Notify(nameof(StopDismisses));
         }
+
+        // With no row selected a tooltip says how many operations the button takes. While a button is off, it says what
+        // the button needs.
+        var all = _selection.Count == 0;
+        PauseTip = !PauseOrResume.CanExecute(null) ? all ? Strings.Get("operations", "pause_none_tip") : Strings.Get("operations", "pause_off_tip")
+            : act switch
+            {
+                // Resume takes the paused operations and the interrupted ones together.
+                PauseAct.Resume => all ? Strings.FormatCount("operations", "resume_all_tip", paused + interrupted) : Strings.Get("operations", "resume_tip"),
+                PauseAct.Continue => all ? Strings.FormatCount("operations", "continue_all_tip", interrupted) : Strings.Get("operations", "continue_tip"),
+                _ => all ? Strings.FormatCount("operations", "pause_all_tip", unpaused) : Strings.Get("operations", "pause_tip")
+            };
+        StopTip = (Stop.CanExecute(null), dismisses, all) switch
+        {
+            (true, true, _) => Strings.Get("operations", "dismiss_tip"),
+            (true, false, _) => Strings.Get("operations", "stop_tip"),
+            (false, _, true) => Strings.Get("operations", "stop_off_tip"),
+            _ => Strings.Get("operations", "stop_ended_tip")
+        };
         RunNowTip = RunNow.CanExecute(null) ? Strings.Get("operations", "run_now_tip") : Strings.Get("operations", "run_now_off_tip");
         EditTip = Edit.CanExecute(null) ? Strings.Get("operations", "edit_tip") : Strings.Get("operations", "edit_off_tip");
-        RetryTip = !Retry.CanExecute(null) ? Strings.Get("operations", "retry_off_tip")
-            : asksPermission ? Strings.Get("operations", "retry_permission_tip") : Strings.Get("operations", "retry_tip");
-        ClearTip = Clear.CanExecute(null) ? Strings.Get("operations", "clear_tip") : Strings.Get("operations", "clear_off_tip");
+        RetryTip = !Retry.CanExecute(null) ? all ? Strings.Get("operations", "retry_none_tip") : Strings.Get("operations", "retry_off_tip")
+            : (all, asksPermission) switch
+            {
+                (true, true) => Strings.FormatCount("operations", "retry_all_permission_tip", retried),
+                (true, false) => Strings.FormatCount("operations", "retry_all_tip", retried),
+                (false, true) => Strings.Get("operations", "retry_permission_tip"),
+                _ => Strings.Get("operations", "retry_tip")
+            };
+        ClearTip = !Clear.CanExecute(null) ? all ? Strings.Get("operations", "clear_none_tip") : Strings.Get("operations", "clear_off_tip")
+            : all ? Strings.FormatCount("operations", "clear_all_tip", ended) : Strings.Get("operations", "clear_tip");
         foreach (var command in _commands)
             command.Refresh();
     }
 
     /// <summary>What a button of the title line does, or while it is off, why.</summary>
+    public string PauseTip { get; private set => SetTip(ref field, value); } = string.Empty;
+    public string StopTip { get; private set => SetTip(ref field, value); } = string.Empty;
     public string RunNowTip { get; private set => SetTip(ref field, value); } = string.Empty;
     public string EditTip { get; private set => SetTip(ref field, value); } = string.Empty;
     public string RetryTip { get; private set => SetTip(ref field, value); } = string.Empty;
@@ -684,11 +751,20 @@ public sealed class OperationLanes : INotifyPropertyChanged
     // The selected operations of this run; an interrupted row has no activity.
     private IEnumerable<OperationRow> Selected() => _selection.OfType<OperationRow>();
 
+    // The rows that Pause, Resume, Retry and Clear take: the selected ones, or with no row selected every row of the
+    // open tab. A Not done tab shows no rows, so no command takes one.
+    private IReadOnlyList<LaneRow> TargetRows => ShowsNotDone ? [] : _selection.Count != 0 ? _selection
+        : OpenLane == OperationLane.Deletes ? Deletes : Transfers;
+
+    private IEnumerable<OperationRow> Targets() => TargetRows.OfType<OperationRow>();
+
     private TransferActivity? SelectedToEdit() =>
         _selection is [OperationRow { Activity: TransferActivity { CanEdit: true } transfer }] ? transfer : null;
 
-    private IEnumerable<Problem> SelectedProblems() => Selected().Select(static row => row.Activity).ToHashSet() is { Count: > 0 } operations
+    private IEnumerable<Problem> TargetProblems() => Targets().Select(static row => row.Activity).ToHashSet() is { Count: > 0 } operations
         ? _problems.Of(operations) : [];
+
+    private static bool CanResume(LaneRow row) => row is InterruptedRow or OperationRow { Activity.Turn.IsPaused: true };
 
     private static bool CanStop(LaneRow row) => row is InterruptedRow or OperationRow { Activity: { HasEnded: false, CanAct: true } };
 
@@ -698,17 +774,19 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     private void SetPaused(bool paused)
     {
-        foreach (var row in Selected())
+        // The rows as they stand at the press: a request changes the engine's queue, and the lanes with it.
+        foreach (var row in Targets().ToArray())
         {
             if (row.Activity.Turn is { } turn && turn.IsPaused != paused)
                 _ = Work.ObserveAsync(_operations.SetPausedAsync(row.Activity.Id, paused));
         }
     }
 
-    private void ResumeSelected()
+    private void ResumeTargets()
     {
+        var interrupted = TargetRows.OfType<InterruptedRow>().ToArray();
         SetPaused(false);
-        foreach (var row in _selection.OfType<InterruptedRow>())
+        foreach (var row in interrupted)
             _ = Work.ObserveAsync(_operations.ContinueAsync(row.Operation.Id, _confirmDelete));
     }
 
@@ -1558,11 +1636,13 @@ internal readonly record struct QueueResult(FileOperationKind? Kind, int Operati
 }
 
 /// <summary>
-/// The facts of the selected transfers, under their table. With none selected every value is a dash, so the area keeps its
-/// height and nothing moves. With several, an amount is their sum and says what it lacks.
+/// The facts of the selected transfers, under their table. With several, an amount is their sum and says what it
+/// lacks. With none selected the facts are of the transfer that matters most, and <see cref="Label"/> says which one
+/// that is. With no transfer at all every value is a dash, so the area keeps its height and nothing moves.
 /// </summary>
 public sealed class OperationFacts : INotifyPropertyChanged
 {
+    private string _label = Strings.Get("operations", "selected");
     private string _selected = OperationText.None;
     private string _from = OperationText.None;
     private string _to = OperationText.None;
@@ -1573,6 +1653,17 @@ public sealed class OperationFacts : INotifyPropertyChanged
     private string _done = OperationText.None;
     private string _result = OperationText.None;
 
+    /// <summary>
+    /// The label before <see cref="Selected"/>: "Selected" for selected rows, and for the transfer that shows without a
+    /// selection what it does: "Running", "Waiting", "Interrupted" or "Ended".
+    /// </summary>
+    public string Label { get => _label; private set => Set(ref _label, value); }
+    /// <summary>Every word that <see cref="Label"/> can be, so the view keeps the width of the widest.</summary>
+    internal static IReadOnlyList<string> Labels =>
+    [
+        Strings.Get("operations", "selected"), Strings.Get("operations", "ended"), OperationText.Word(OperationState.Running),
+        OperationText.Word(OperationState.Waiting), OperationText.Word(OperationState.Interrupted)
+    ];
     public string Selected { get => _selected; private set => Set(ref _selected, value); }
     public string From { get => _from; private set => Set(ref _from, value); }
     public string To { get => _to; private set => Set(ref _to, value); }
@@ -1587,11 +1678,21 @@ public sealed class OperationFacts : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void Read(IReadOnlyList<LaneRow> rows)
+    /// <param name="rows">The selected rows.</param>
+    /// <param name="foremost">The row that shows while none is selected, or null.</param>
+    internal void Read(IReadOnlyList<LaneRow> rows, LaneRow? foremost)
     {
-        if (rows is [var only])
+        Label = rows.Count != 0 ? Strings.Get("operations", "selected") : foremost switch
         {
-            ReadOne(only);
+            null => Strings.Get("operations", "selected"),
+            OperationRow { Activity.HasEnded: true } => Strings.Get("operations", "ended"),
+            OperationRow { Activity.IsAdvancing: true } => OperationText.Word(OperationState.Running),
+            OperationRow => OperationText.Word(OperationState.Waiting),
+            _ => OperationText.Word(OperationState.Interrupted)
+        };
+        if ((rows is [var only] ? only : rows.Count == 0 ? foremost : null) is { } one)
+        {
+            ReadOne(one);
             return;
         }
         Selected = rows.Count == 0 ? OperationText.None : Strings.FormatCount("operations", "operations", rows.Count);
