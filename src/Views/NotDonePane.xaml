@@ -7,7 +7,7 @@
     xmlns:table="using:Syno.TableView"
     xmlns:viewmodels="using:Syno.SyCo.ViewModels"
     xmlns:views="using:Syno.SyCo.Views">
-    <!-- The files that were not done, on the two Not done tabs of the File operations page: by reason or by folder. The
+    <!-- The files that were not done, on the Not done tab of the File operations page, grouped by reason or by folder. The
          line under the table says what is known about the chosen files. The page's title line holds the answers. -->
     <Grid RowSpacing="8">
         <Grid.RowDefinitions>
@@ -29,7 +29,7 @@
                     <table:Column.CellTemplate>
                         <DataTemplate x:DataType="viewmodels:ProblemRow">
                             <Grid ColumnSpacing="8" Opacity="{x:Bind RowOpacity, Mode=OneWay}"
-                                  ToolTipService.ToolTip="{x:Bind FullPath, Mode=OneTime}">
+                                  ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />

@@ -44,8 +44,12 @@ public abstract class ProblemRow : INotifyPropertyChanged
     public bool IsReason => Glyph.Length != 0;
     public bool IsFile => !IsReason;
 
-    /// <summary>A file's whole path, for its tooltip; null for a reason.</summary>
+    /// <summary>A file's whole path; null for a reason.</summary>
     public virtual string? FullPath => null;
+
+    /// <summary>What the Name cell says when the person points at it: a file's whole path; for a reason, what the
+    /// person can make of it, or null when its title says all.</summary>
+    public virtual string? ToolTip => FullPath;
 
     internal virtual IEnumerable<ProblemRow> Children => [];
     internal virtual bool IsExpanded { get => false; set { } }

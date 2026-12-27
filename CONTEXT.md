@@ -34,10 +34,10 @@ The secondary page that lists every operation for inspection, reordering and
 scheduling.
 _Avoid_: Transfer manager, operations window, File transfers pane
 
-**Not done tabs**:
-The two tabs of the File operations page where the person settles the files
-that a Copy, Move or Unpack did not do: Not done by reason and Not done by
-folder.
+**Not done tab**:
+The tab of the File operations page where the person settles the files
+that a Copy, Move or Unpack did not do, grouped by reason or by folder. It
+stands in the row of tabs only while such files are listed.
 _Avoid_: Problems page, error list, conflict window
 
 **Problem**:

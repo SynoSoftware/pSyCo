@@ -263,7 +263,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
         ShowOpenTab();
     }
 
-    /// <summary>Opens a Not done tab in the place of the lanes. The view shows which of the two.</summary>
+    /// <summary>Opens the Not done tab in the place of the lanes.</summary>
     internal void OpenNotDone()
     {
         if (ShowsNotDone)

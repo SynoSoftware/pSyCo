@@ -8,7 +8,7 @@ using Syno.TableView;
 namespace Syno.SyCo.Views;
 
 /// <summary>
-/// The two Not done tabs of the File operations page: the files that were not done, by reason and by folder, and the
+/// The Not done tab of the File operations page: the files that were not done, grouped by reason or by folder, and the
 /// line of facts under them. The pane renders <see cref="ProblemReview"/> and owns only focus, layout and the row menus.
 /// </summary>
 public sealed partial class NotDonePane : UserControl
@@ -20,6 +20,7 @@ public sealed partial class NotDonePane : UserControl
     private readonly OperationLanes _lanes;
     private readonly Action<Problem> _compare;
     private readonly Action<Problem> _show;
+    private readonly Action<Problem> _copyPath;
     private readonly (Column Column, ProblemReason Reason)[] _reasonColumns;
     // What FitSize last showed of the reason table's columns: Operation and Size. Null before the first layout.
     private (bool Operation, bool Size)? _shownColumns;
@@ -29,12 +30,14 @@ public sealed partial class NotDonePane : UserControl
     /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
     /// <param name="compare">Compares both files of one name.</param>
     /// <param name="show">Shows the file in Commander.</param>
+    /// <param name="copyPath">Puts the file's path on the clipboard, as the panel's Copy path does.</param>
     internal NotDonePane(Problems problems, Operations operations, OperationLanes lanes, Func<int, string?, Task<bool>> confirmReplace,
-        Action<Problem> compare, Action<Problem> show)
+        Action<Problem> compare, Action<Problem> show, Action<Problem> copyPath)
     {
         _lanes = lanes;
         _compare = compare;
         _show = show;
+        _copyPath = copyPath;
         Model = new ProblemReview(problems, operations, lanes, confirmReplace);
         InitializeComponent();
 
@@ -109,7 +112,7 @@ public sealed partial class NotDonePane : UserControl
     /// <summary>The root of the XAML's text bindings.</summary>
     internal Catalogue Catalogue => Catalogue.Shared;
 
-    /// <summary>Whether the folder tab is the open one of the two.</summary>
+    /// <summary>Whether the files are grouped by folder; otherwise by reason.</summary>
     internal bool ShowsFolders
     {
         get => Model.ShowsFolders;
@@ -320,13 +323,13 @@ public sealed partial class NotDonePane : UserControl
             _show(problem);
     }
 
-    // The row menu has the commands of the title line and, for one file, Compare and Show.
+    // The row menu has the commands of the title line and, for one file, Compare, Show and Copy path.
     private void ShowMenu(ItemContextRequestedEventArgs request)
     {
         var menu = new MenuFlyout();
-        Add(Strings.Get("buttons", "retry"), Segoe.RotateCw, Model.Retry);
         Add(Strings.Get("operations", "keep_both"), Segoe.FilePlus, Model.KeepBoth);
         Add(Strings.Get("operations", "replace"), Segoe.ArrowLeftRight, Model.Replace);
+        Add(Strings.Get("buttons", "retry"), Segoe.RotateCw, Model.Retry);
         Add(Strings.Get("operations", "skip"), Segoe.Ban, Model.Skip);
         if (Model.Facts.Single is { } problem)
         {
@@ -334,6 +337,7 @@ public sealed partial class NotDonePane : UserControl
             if (problem.CanCompare)
                 AddAction(Strings.Get("problems", "compare"), Segoe.Columns2, () => _compare(problem));
             AddAction(Strings.Get("problems", "show"), Segoe.LocateFixed, () => _show(problem));
+            AddAction(Strings.Caption(CommandId.CopyPaths), Segoe.Link, () => _copyPath(problem));
         }
         if (request.Position is { } point)
             menu.ShowAt(request.Target, point);

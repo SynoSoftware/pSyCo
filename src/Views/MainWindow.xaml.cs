@@ -31,6 +31,14 @@ public sealed partial class MainWindow : Window
     private readonly Dialogs _dialogs;
     private readonly Operations _operations;
     private readonly Problems _problems;
+    // How long the person gives no input before the window opens Not done by itself.
+    private const int QuietMilliseconds = 2000;
+    // When the person last pressed a key, pressed or moved the pointer, or turned the wheel in the window, in
+    // milliseconds of Environment.TickCount64.
+    private long _lastInput;
+    // Runs while Not done waits for the moment to open.
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _notDoneTimer;
+    private readonly PanelClipboard _clipboard;
     private readonly StatusBar _statusBar;
     private readonly WriteWarnings _warnings;
     private readonly WorkStatus _status;
@@ -80,12 +88,12 @@ public sealed partial class MainWindow : Window
         };
         commander.ObserveOperations(_operations);
         commander.RequestFavorites = _dialogs.EditFavoritesAsync;
-        var clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync);
+        _clipboard = new PanelClipboard(commander, _operations, ShowNoticeAsync);
         var shell = new PanelShell(commander, ShowNoticeAsync, () => preferences.Current.Editor, () => preferences.Current.Viewer);
         _model = new MainViewModel(RequestExit, commander, ShowFolderMenu, _dialogs.EditNameAsync,
             _operations.DeleteAsync, _operations.TransferAsync, EditPath, new CommandActions
             {
-                Clipboard = clipboard,
+                Clipboard = _clipboard,
                 Shell = shell,
                 RequestMask = _dialogs.EditMaskAsync,
                 RequestFilterMask = _dialogs.EditFilterMaskAsync,
@@ -143,7 +151,7 @@ public sealed partial class MainWindow : Window
         _commander.TabMenuRequested += ShowTabMenu;
         _commander.TreeMenuRequested += ShowTreeMenu;
         _commander.RunShortcut = RunShortcut;
-        _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(clipboard.DropAsync(kind, paths, folder));
+        _commander.FilesDropped += (kind, paths, folder) => _ = Work.ObserveAsync(_clipboard.DropAsync(kind, paths, folder));
         PageHost.Children.Add(_commander);
         Menus.GettingFocus += OnMenusGettingFocus;
         Menus.KeyDown += (_, args) =>
@@ -154,7 +162,16 @@ public sealed partial class MainWindow : Window
             args.Handled = true;
             FocusPage(_model.Page);
         };
-        Root.PreviewKeyDown += (_, _) => _leavesMenus = false;
+        Root.PreviewKeyDown += (_, _) =>
+        {
+            _leavesMenus = false;
+            _lastInput = Environment.TickCount64;
+        };
+        // A press, a movement and the wheel, also where a control handled them.
+        var noteInput = new PointerEventHandler((_, _) => _lastInput = Environment.TickCount64);
+        Root.AddHandler(UIElement.PointerPressedEvent, noteInput, handledEventsToo: true);
+        Root.AddHandler(UIElement.PointerMovedEvent, noteInput, handledEventsToo: true);
+        Root.AddHandler(UIElement.PointerWheelChangedEvent, noteInput, handledEventsToo: true);
         _problems = new Problems(_operations);
         _problems.Remained += ShowRemainingProblems;
         // The page exists by then: the window creates it when it becomes the page.
@@ -243,16 +260,41 @@ public sealed partial class MainWindow : Window
             _taskbar.Show(_operations.Taskbar is not null, _operations.Taskbar?.Fraction);
     }
 
-    /// <summary>Opens the File operations page on Not done by reason when a copy leaves problems, unless the person is busy
-    /// with something it would cover: another page, a dialog, a menu, a text box or a quick search, which types into the
-    /// panel itself.</summary>
+    /// <summary>A copy left problems, so the window opens Not done once, at the first moment that takes nothing from the
+    /// person. <see cref="ShowNotDoneWhenQuiet"/> finds that moment.</summary>
     private void ShowRemainingProblems()
     {
-        if (!_isClosing && _model.VisiblePage == PageId.Commander && !_dialogs.IsOpen &&
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).All(static popup => popup.Child is ToolTip) &&
-            FocusManager.GetFocusedElement(Root.XamlRoot) is not (TextBox or RichEditBox or PasswordBox) &&
-            _model.Commander.ActiveTab.QuickSearch.Mode == QuickSearchMode.Closed)
-            _model.ShowNotDone();
+        if (_notDoneTimer is null)
+        {
+            _notDoneTimer = DispatcherQueue.CreateTimer();
+            _notDoneTimer.Interval = TimeSpan.FromMilliseconds(500);
+            _notDoneTimer.Tick += (_, _) => ShowNotDoneWhenQuiet();
+        }
+        _notDoneTimer.Start();
+    }
+
+    /// <summary>Opens the File operations page on Not done when no operation works and the person gave no key, click or
+    /// pointer movement for <see cref="QuietMilliseconds"/>: the page never changes while an operation's progress
+    /// shows, or under a key that was meant for the page before. It also waits while the person is busy with something
+    /// it would cover: another page, a dialog, a menu, a text box or a quick search, which types into the panel
+    /// itself. It gives up when no problem waits for the person any more, or the person has opened Not done.</summary>
+    private void ShowNotDoneWhenQuiet()
+    {
+        var isOpen = _model.VisiblePage == PageId.Operations && _operationsPage is { Model.ShowsNotDone: true };
+        if (_isClosing || isOpen || !_problems.HasUnanswered)
+        {
+            _notDoneTimer?.Stop();
+            return;
+        }
+        if (_operations.Items.Any(static activity => activity.IsAdvancing) ||
+            Environment.TickCount64 - _lastInput < QuietMilliseconds ||
+            _model.VisiblePage is not (PageId.Commander or PageId.Operations) || _dialogs.IsOpen ||
+            !VisualTreeHelper.GetOpenPopupsForXamlRoot(Root.XamlRoot).All(static popup => popup.Child is ToolTip) ||
+            FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox or RichEditBox or PasswordBox ||
+            _model.VisiblePage == PageId.Commander && _model.Commander.ActiveTab.QuickSearch.Mode != QuickSearchMode.Closed)
+            return;
+        _notDoneTimer?.Stop();
+        _model.ShowNotDone();
     }
 
     private void CompareProblem(Problem problem)
@@ -691,7 +733,8 @@ public sealed partial class MainWindow : Window
         if (page == PageId.Operations && _operationsPage is null)
             PageHost.Children.Add(_operationsPage = new OperationsPage(_operations, _problems, _model,
                 _dialogs.ConfirmContinueDeleteAsync, _dialogs.ConfirmAsync, _dialogs.ConfirmReplaceAsync, CompareProblem,
-                problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath))));
+                problem => _ = Work.ObserveAsync(ShowInCommanderAsync(problem.ShownPath)),
+                problem => _ = Work.ObserveAsync(_clipboard.PutTextAsync([problem.ShownPath], fullPaths: true))));
 
         var onCommander = Shown(page == PageId.Commander);
         _commander.Visibility = onCommander;

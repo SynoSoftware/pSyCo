@@ -2318,8 +2318,8 @@
     "refused_alt_letter": "Alt met een letter opent de menu's."
   },
   "problems": {
-    "reasons": "Redenen",
-    "folders": "Mappen",
+    "not_done": "Niet gedaan",
+    "group_by": "Groeperen op",
     "folder": "Map",
     "count": "Bestanden",
     "find_tip": "Een bestand of map in deze lijst zoeken (Ctrl+F)",
@@ -2337,6 +2337,7 @@
     "reason_kept_newer": "Behouden, bestemming is nieuwer",
     "reason_kept_same_date": "Behouden, zelfde datum en andere grootte",
     "reason_unreadable": "Kon niet worden gelezen",
+    "unreadable_tip": "Windows kon deze bestanden niet lezen. Als Opnieuw proberen weer mislukt, kan het station beschadigd zijn.",
     "reason_too_large": "Te groot voor de bestemming",
     "reason_not_found": "Niet meer aanwezig",
     "reason_damaged": "Beschadigd",

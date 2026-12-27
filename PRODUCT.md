@@ -52,12 +52,15 @@ copy, fast delete, Mirror and Sync (owner rulings, 2026-11-01).
   but File operations. The File operations page is where operations
   are inspected, reordered and scheduled; a start never opens it.
 - **What an operation could not do is settled in one place.** The File
-  operations page lists the files that were not done on two tabs, by reason
-  and by folder. When only such files of a Copy, Move or Unpack are left, the
-  page opens once on Not done by reason, and it stays open after the last file
-  is settled. Files that a rule of the person kept are listed and do not open the
-  page. It does not open while the person types, has a menu or dialog
-  open, or is on another page; the status bar then shows the number of files.
+  operations page lists the files that were not done on its Not done tab,
+  grouped by reason or by folder. When only such files of a Copy, Move or
+  Unpack are left, the page opens once on that tab, and the tab stays open
+  after the last file is settled. Files that a rule of the person kept are
+  listed and do not open the page. It opens when no operation works and the
+  person has given no key, click or pointer movement for two seconds. It does
+  not open while the person types, has a menu or dialog open, or is on a page
+  other than Commander and File operations; the status bar shows the number of
+  files meanwhile.
 - **The index is the first read source.** Folder browsing and name search
   prefer gozlerd. The same folder can open through the filesystem when the
   index cannot answer it. Search can use the filesystem for a chosen scope

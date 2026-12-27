@@ -130,10 +130,6 @@
                                            Glyph="{x:Bind icons:Segoe.Undo2, Mode=OneTime}"
                                            Command="{x:Bind NotDone.Model.TakeBack.Command, Mode=OneTime}"
                                            ToolTipService.ToolTip="{x:Bind NotDone.Model.TakeBack.ToolTip, Mode=OneWay}" />
-                    <controls:ActionButton x:Name="RetryButton" Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
-                                           Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
-                                           Command="{x:Bind NotDone.Model.Retry.Command, Mode=OneTime}"
-                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.Retry.ToolTip, Mode=OneWay}" />
                     <controls:ActionButton x:Name="KeepBothButton" Text="{x:Bind Catalogue.Text.Get('operations', 'keep_both'), Mode=OneWay}"
                                            Glyph="{x:Bind icons:Segoe.FilePlus, Mode=OneTime}"
                                            AccessKey="{x:Bind Catalogue.Text.Get('operations', 'keep_both_key'), Mode=OneWay}"
@@ -144,6 +140,10 @@
                                            AccessKey="{x:Bind Catalogue.Text.Get('operations', 'replace_key'), Mode=OneWay}"
                                            Destructive="True" Command="{x:Bind NotDone.Model.Replace.Command, Mode=OneTime}"
                                            ToolTipService.ToolTip="{x:Bind NotDone.Model.Replace.ToolTip, Mode=OneWay}" />
+                    <controls:ActionButton x:Name="RetryButton" Text="{x:Bind Catalogue.Text.Get('buttons', 'retry'), Mode=OneWay}"
+                                           Glyph="{x:Bind icons:Segoe.RotateCw, Mode=OneTime}"
+                                           Command="{x:Bind NotDone.Model.Retry.Command, Mode=OneTime}"
+                                           ToolTipService.ToolTip="{x:Bind NotDone.Model.Retry.ToolTip, Mode=OneWay}" />
                     <controls:ActionButton x:Name="SkipButton" Text="{x:Bind Catalogue.Text.Get('operations', 'skip'), Mode=OneWay}"
                                            Glyph="{x:Bind icons:Segoe.Ban, Mode=OneTime}"
                                            AccessKey="{x:Bind Catalogue.Text.Get('operations', 'skip_key'), Mode=OneWay}"
@@ -180,25 +180,10 @@
                                  AutomationProperties.AutomationId="OperationsTabs">
                         <SelectorBarItem x:Name="TransfersTab" IsSelected="True" Text="{x:Bind Model.TransfersLabel, Mode=OneWay}" />
                         <SelectorBarItem x:Name="DeletesTab" Text="{x:Bind Model.DeletesLabel, Mode=OneWay}" />
-                        <!-- The files that were not done, by reason and by folder. ShowNotDoneTabs words both. -->
-                        <SelectorBarItem x:Name="ReasonsTab" />
-                        <SelectorBarItem x:Name="FoldersTab" />
+                        <!-- The files that were not done. The tab stands last and only while files are listed, or
+                             until the person leaves it. ShowNotDoneTab words it. -->
+                        <SelectorBarItem x:Name="NotDoneTab" Visibility="Collapsed" />
                     </SelectorBar>
-                    <!-- On a Not done tab: what the answers settled, and Find. -->
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center"
-                                Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
-                        <TextBlock x:Name="SettledText" Text="{x:Bind NotDone.Model.SettledText, Mode=OneWay}"
-                                   VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
-                        <Grid x:Name="FindArea" Width="320">
-                            <TextBox x:Name="FindBox" IsSpellCheckEnabled="False" Padding="36,5,8,6"
-                                     PlaceholderText="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
-                                     ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('problems', 'find_tip'), Mode=OneWay}"
-                                     AutomationProperties.Name="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
-                                     AutomationProperties.AutomationId="NotDoneFind" />
-                            <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
-                                      Margin="8,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
-                        </Grid>
-                    </StackPanel>
                     <controls:ActionButton Grid.Column="1" Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
                                            Text="{x:Bind Catalogue.Text.Get('operations', 'stop_all'), Mode=OneWay}"
                                            Glyph="{x:Bind views:OperationsPage.StopGlyph, Mode=OneTime}"
@@ -347,8 +332,38 @@
                     </table:Table.Columns>
                 </table:Table>
 
-                <!-- A Not done tab takes the place of the lines, the table and the question. -->
-                <ContentPresenter Grid.Row="1" Grid.RowSpan="3" Content="{x:Bind NotDone, Mode=OneTime}"
+                <!-- The Not done tab takes the place of the lines, the table and the question. Its first line holds
+                     how the files are grouped, what the answers settled, and Find. -->
+                <Grid Grid.Row="1" MinHeight="32" ColumnSpacing="12" Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="GroupByLabel" Text="{x:Bind Catalogue.Text.Get('problems', 'group_by'), Mode=OneWay}"
+                               VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}"
+                               AutomationProperties.AccessibilityView="Raw" />
+                    <!-- One Tab stop, with the arrow keys between the two. -->
+                    <RadioButtons x:Name="GroupBy" Grid.Column="1" MaxColumns="2" VerticalAlignment="Center"
+                                  AutomationProperties.Name="{x:Bind Catalogue.Text.Get('problems', 'group_by'), Mode=OneWay}"
+                                  AutomationProperties.AutomationId="NotDoneGroupBy">
+                        <RadioButton Content="{x:Bind Catalogue.Text.Get('operations', 'reason'), Mode=OneWay}" />
+                        <RadioButton Content="{x:Bind Catalogue.Text.Get('problems', 'folder'), Mode=OneWay}" />
+                    </RadioButtons>
+                    <TextBlock x:Name="SettledText" Grid.Column="2" Text="{x:Bind NotDone.Model.SettledText, Mode=OneWay}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
+                    <Grid x:Name="FindArea" Grid.Column="3" Width="320">
+                        <TextBox x:Name="FindBox" IsSpellCheckEnabled="False" Padding="36,5,8,6"
+                                 PlaceholderText="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                 ToolTipService.ToolTip="{x:Bind Catalogue.Text.Get('problems', 'find_tip'), Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Catalogue.Text.Get('buttons', 'find'), Mode=OneWay}"
+                                 AutomationProperties.AutomationId="NotDoneFind" />
+                        <FontIcon Style="{StaticResource InlineIconStyle}" Glyph="{x:Bind icons:Segoe.Search, Mode=OneTime}"
+                                  Margin="8,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False" />
+                    </Grid>
+                </Grid>
+                <ContentPresenter Grid.Row="2" Grid.RowSpan="2" Content="{x:Bind NotDone, Mode=OneTime}"
                                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                                   Visibility="{x:Bind Model.ShowsNotDone, Mode=OneWay}" />
 

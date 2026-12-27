@@ -2318,8 +2318,8 @@
     "refused_alt_letter": "Alt ile bir harf menüleri açar."
   },
   "problems": {
-    "reasons": "Nedenler",
-    "folders": "Klasörler",
+    "not_done": "Yapılmayanlar",
+    "group_by": "Gruplama ölçütü",
     "folder": "Klasör",
     "count": "Dosya",
     "find_tip": "Bu listede dosya veya klasör bul (Ctrl+F)",
@@ -2337,6 +2337,7 @@
     "reason_kept_newer": "Korundu, hedef daha yeni",
     "reason_kept_same_date": "Korundu, aynı tarih ve farklı boyut",
     "reason_unreadable": "Okunamadı",
+    "unreadable_tip": "Windows bu dosyaları okuyamadı. Yeniden dene yine başarısız olursa sürücü hasarlı olabilir.",
     "reason_too_large": "Hedef için çok büyük",
     "reason_not_found": "Artık yerinde değil",
     "reason_damaged": "Hasarlı",

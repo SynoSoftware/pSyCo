@@ -585,9 +585,9 @@ requests. Views keep native controls, focus, scrolling and window lifetime.
 | `ViewModels.CommandLine` | The draft, history, completion requests, standalone `cd`, and launch through `Services.Desktop`. |
 | `Operations.State` | The queue snapshot, reports and the entries that waiting and running operations have taken. It builds one status item per operation from the engine's snapshot and asks the Mirror question. |
 | `Operations.Page` | The File operations page: the transfer and Delete lists and selection in them. Reorder, Pause, Stop, Cancel all copies and Cancel all deletes are requests to the engine. |
-| `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Not done tabs show the same number. |
+| `ViewModels.Problems` | The problems of the window's Copies, Moves and Unpacks, what became of each, and the one way to answer them. It follows the operations as long as the window lives, so the status bar and the Not done tab show the same number. |
 | `ViewModels.DriveCards`, `Views.DriveStrip` | A card for each drive and server that an operation works on or waits for: its speed and IOPS now, each against the most that the drive ever did. The model reads each disk once a second on a thread of its own, only while the page is open and an operation uses the disk, so a disk that hangs holds up only its own card. |
-| `ViewModels.ProblemReview` | The Find, open reasons, selection and folder grid of the File operations page's Not done tabs. It builds the groups and folders on a worker, and only while a Not done tab shows. |
+| `ViewModels.ProblemReview` | The Find, open reasons, selection and folder grid of the File operations page's Not done tab. It builds the groups and folders on a worker, and only while that tab shows. |
 | `Operations` drafts | The unfinished choices of one Copy, Move, Delete, New folder, Sync, Mirror or Multi-Rename request, until the engine accepts or refuses it. |
 | `Viewers.Viewer` | One viewer window's `Syno.Files` viewer reader, bounded reads and placement. |
 | `Settings` | Catalogue declarations for `Syno.Settings` and the typed preferences they bind. |
@@ -825,9 +825,9 @@ key is kept unless the table says otherwise.
 | Esc | Closes quick search or the quick filter; in the command line, clears it and returns to the panel | Clears the search box | Closes temporary UI only |
 
 The File operations page has no default key, as in Total Commander; the
-status bar's operations button and the menu open it. Its Not done tabs have no
-default key either: the page opens on them when only files that were not done
-are left, and the status bar's problems button and the menu open them. FTP is
+status bar's operations button and the menu open it. Its Not done tab has no
+default key either: the page opens on it when only files that were not done
+are left, and the status bar's problems button and the menu open it. FTP is
 not planned, so
 Total Commander's FTP keys, such as Ctrl+F, are free.
 

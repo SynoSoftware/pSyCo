@@ -35,7 +35,7 @@ public sealed partial class OperationsPage : UserControl
     // Below this height a drive card shows one line.
     private const double WholeCardsHeight = 600;
     private readonly MenuFlyout _rowMenu = new();
-    // Below this width the Not done tabs have their short names, and the line of the tabs leaves out what is settled.
+    // Below this width the Not done tab's first line leaves out what is settled, and Find is narrow.
     private const double NotDoneNamesWidth = 852;
     // The Transfers tab's icon while a Mirror question waits, so the question shows from the Deletes tab too.
     private readonly FontIcon _questionIcon;
@@ -68,12 +68,13 @@ public sealed partial class OperationsPage : UserControl
     /// <param name="confirmReplace">Asks before several files are overwritten: how many, and their folder when it is one.</param>
     /// <param name="compare">Compares both files of one name.</param>
     /// <param name="show">Shows the file in Commander.</param>
+    /// <param name="copyPath">Puts the file's path on the clipboard.</param>
     internal OperationsPage(Operations operations, Problems problems, MainViewModel shell,
         Func<InterruptedOperation, Task<bool>> confirmDelete, Func<LaneQuestion, Task<bool>> ask,
-        Func<int, string?, Task<bool>> confirmReplace, Action<Problem> compare, Action<Problem> show)
+        Func<int, string?, Task<bool>> confirmReplace, Action<Problem> compare, Action<Problem> show, Action<Problem> copyPath)
     {
         Model = new OperationLanes(operations, problems, shell, confirmDelete, ask);
-        NotDone = new NotDonePane(problems, operations, Model, confirmReplace, compare, show);
+        NotDone = new NotDonePane(problems, operations, Model, confirmReplace, compare, show, copyPath);
         InitializeComponent();
         _questionIcon = new FontIcon
         {
@@ -137,6 +138,8 @@ public sealed partial class OperationsPage : UserControl
             .SortKey(TransfersToColumn, static row => row.To, StringComparer.CurrentCultureIgnoreCase);
         DeletesTable.Schema<LaneRow>().SortKey(DeletesItemsColumn, static row => row.ItemsDone, emptyLast: true);
         Tabs.SelectionChanged += (_, _) => OpenSelectedTab();
+        GroupBy.SelectedIndex = NotDone.ShowsFolders ? 1 : 0;
+        GroupBy.SelectionChanged += (_, _) => GroupNotDone(GroupBy.SelectedIndex == 1);
         FindBox.TextChanged += (_, _) => NotDone.Model.Find = FindBox.Text;
         NotDone.Model.PropertyChanged += (_, change) =>
         {
@@ -146,7 +149,7 @@ public sealed partial class OperationsPage : UserControl
                     FindBox.Text = NotDone.Model.Find;
                     break;
                 case nameof(ProblemReview.CountText):
-                    ShowNotDoneTabs();
+                    ShowNotDoneTab();
                     break;
             }
         };
@@ -284,7 +287,7 @@ public sealed partial class OperationsPage : UserControl
 
     public OperationLanes Model { get; }
 
-    /// <summary>The two Not done tabs: the files that were not done, and the answers' model.</summary>
+    /// <summary>The Not done tab: the files that were not done, and the answers' model.</summary>
     public NotDonePane NotDone { get; }
 
     /// <summary>The root of the XAML's text bindings.</summary>
@@ -293,11 +296,13 @@ public sealed partial class OperationsPage : UserControl
     public static Visibility ShownOnLanes(bool isShown, bool showsNotDone) =>
         isShown && !showsNotDone ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Opens Not done by reason, with the focus on its first row.</summary>
-    /// <param name="firstQuestion">Selects the first file that waits for an answer, and the focus goes to it.</param>
+    /// <summary>Opens Not done, with the focus on its first row. The files stay grouped as the person last chose.</summary>
+    /// <param name="firstQuestion">Groups the files by reason, selects the first file that waits for an answer, and
+    /// the focus goes to it.</param>
     internal void ShowNotDone(bool firstQuestion = false)
     {
-        NotDone.ShowsFolders = false;
+        if (firstQuestion)
+            GroupNotDone(byFolder: false);
         Model.OpenNotDone();
         ShowOpenLane();
         if (firstQuestion)
@@ -312,10 +317,10 @@ public sealed partial class OperationsPage : UserControl
         FocusContent();
     }
 
-    /// <summary>Opens Not done by reason on the files that one operation did not do.</summary>
+    /// <summary>Opens Not done, grouped by reason, on the files that one operation did not do.</summary>
     private void ShowFilesOf(OperationActivity operation)
     {
-        NotDone.ShowsFolders = false;
+        GroupNotDone(byFolder: false);
         Model.OpenNotDone();
         ShowOpenLane();
         NotDone.Model.ChooseFilesOf(operation);
@@ -341,34 +346,40 @@ public sealed partial class OperationsPage : UserControl
     // shows it, and the commands and the facts follow the selection of that lane's table.
     private void ShowOpenLane()
     {
-        Tabs.SelectedItem = Model.ShowsNotDone ? NotDone.ShowsFolders ? FoldersTab : ReasonsTab
-            : Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
+        // The Not done tab shows before it is selected, and goes when the person left it with no file listed.
+        ShowNotDoneTab();
+        Tabs.SelectedItem = Model.ShowsNotDone ? NotDoneTab : Model.OpenLane == OperationLane.Deletes ? DeletesTab : TransfersTab;
         ShowTables();
         Model.Select(Model.OpenLane, OpenTable.Selection.Items);
     }
 
-    // The person opens a tab. A Not done tab takes the place of the lanes, and the pane shows which of the two it is.
+    // The person opens a tab. The Not done tab takes the place of the lanes.
     private void OpenSelectedTab()
     {
         var tab = Tabs.SelectedItem;
-        if (ReferenceEquals(tab, ReasonsTab) || ReferenceEquals(tab, FoldersTab))
-        {
-            NotDone.ShowsFolders = ReferenceEquals(tab, FoldersTab);
+        if (ReferenceEquals(tab, NotDoneTab))
             Model.OpenNotDone();
-        }
         else
             Model.OpenTab(ReferenceEquals(tab, DeletesTab) ? OperationLane.Deletes : OperationLane.Transfers);
     }
 
-    // The Not done by reason tab says how many files were not done, with the warning icon while there are some. In a
-    // narrow page the two tabs have their short names.
-    private void ShowNotDoneTabs()
+    // The Not done tab says how many files were not done, with the warning icon. It stands in the row only while files
+    // are listed, and while it is open: an answer to the last file does not take the tab from under the person.
+    private void ShowNotDoneTab()
     {
-        var name = _notDoneIsWide ? Strings.Get("problems", "not_done_by_reason") : Strings.Get("problems", "reasons");
+        var name = Strings.Get("problems", "not_done");
         var count = NotDone.Model.CountText;
-        ReasonsTab.Text = count.Length == 0 ? name : OperationText.Join(name, count);
-        ReasonsTab.Icon = count.Length == 0 ? null : _notDoneIcon;
-        FoldersTab.Text = _notDoneIsWide ? Strings.Get("problems", "not_done_by_folder") : Strings.Get("problems", "folders");
+        NotDoneTab.Text = count.Length == 0 ? name : OperationText.Join(name, count);
+        NotDoneTab.Icon = count.Length == 0 ? null : _notDoneIcon;
+        NotDoneTab.Visibility = count.Length != 0 || Model.ShowsNotDone ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Groups the files of the Not done tab by reason or by folder. The pane keeps the choice while the app runs.
+    private void GroupNotDone(bool byFolder)
+    {
+        if (NotDone.ShowsFolders != byFolder)
+            NotDone.ShowsFolders = byFolder;
+        GroupBy.SelectedIndex = byFolder ? 1 : 0;
     }
 
     // Ctrl+F goes to Find on a Not done tab, Enter or Down in Find goes to the list, and Esc empties Find first.
@@ -628,7 +639,7 @@ public sealed partial class OperationsPage : UserControl
         }
         HoldTabWidth(TransfersTab, OperationLane.Transfers);
         HoldTabWidth(DeletesTab, OperationLane.Deletes);
-        ShowNotDoneTabs();
+        ShowNotDoneTab();
     }
 
     // The label before the first fact changes with what the facts are of. It keeps the width of its widest word, so
@@ -694,7 +705,6 @@ public sealed partial class OperationsPage : UserControl
         if (notDoneIsWide != _notDoneIsWide)
         {
             _notDoneIsWide = notDoneIsWide;
-            ShowNotDoneTabs();
             ShowSettled();
             FindArea.Width = notDoneIsWide ? 320 : 140;
         }

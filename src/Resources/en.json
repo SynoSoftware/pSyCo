@@ -2318,8 +2318,8 @@
     "refused_alt_letter": "Alt with a letter opens the menus."
   },
   "problems": {
-    "reasons": "Reasons",
-    "folders": "Folders",
+    "not_done": "Not done",
+    "group_by": "Group by",
     "folder": "Folder",
     "count": "Files",
     "find_tip": "Find a file or folder in this list (Ctrl+F)",
@@ -2337,6 +2337,7 @@
     "reason_kept_newer": "Kept, destination is newer",
     "reason_kept_same_date": "Kept, same date and another size",
     "reason_unreadable": "Couldn’t be read",
+    "unreadable_tip": "Windows couldn’t read these files. If Retry fails again, the drive may be damaged.",
     "reason_too_large": "Too large for the destination",
     "reason_not_found": "No longer there",
     "reason_damaged": "Damaged",

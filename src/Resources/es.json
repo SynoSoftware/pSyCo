@@ -2318,8 +2318,8 @@
     "refused_alt_letter": "Alt con una letra abre los menús."
   },
   "problems": {
-    "reasons": "Motivos",
-    "folders": "Carpetas",
+    "not_done": "No hechos",
+    "group_by": "Agrupar por",
     "folder": "Carpeta",
     "count": "Archivos",
     "find_tip": "Buscar un archivo o una carpeta en esta lista (Ctrl+F)",
@@ -2337,6 +2337,7 @@
     "reason_kept_newer": "Conservado, el destino es más reciente",
     "reason_kept_same_date": "Conservado, misma fecha y otro tamaño",
     "reason_unreadable": "No se pudo leer",
+    "unreadable_tip": "Windows no pudo leer estos archivos. Si Reintentar vuelve a fallar, la unidad puede estar dañada.",
     "reason_too_large": "Demasiado grande para el destino",
     "reason_not_found": "Ya no está",
     "reason_damaged": "Dañado",

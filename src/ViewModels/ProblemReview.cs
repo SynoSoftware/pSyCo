@@ -123,7 +123,7 @@ public sealed class ProblemReview : INotifyPropertyChanged
     /// <summary>How many lines the folder grid has room for.</summary>
     internal int FolderRoom { get; set; } = 12;
 
-    /// <summary>Whether the folder tab is the open one of the two Not done tabs.</summary>
+    /// <summary>Whether the files are grouped by folder; otherwise by reason.</summary>
     internal bool ShowsFolders
     {
         get;
@@ -697,6 +697,9 @@ public sealed class ReasonLine : ProblemRow
         ProblemReason.Damaged => Strings.Get("problems", "reason_damaged"),
         _ => Strings.Get("problems", "other_problems")
     };
+
+    // A file that Windows could not read may be read on the next try. A file that fails again points at the drive.
+    public override string? ToolTip => Reason == ProblemReason.Unreadable ? Strings.Get("problems", "unreadable_tip") : null;
 
     /// <summary>How many files the reason has. It stands in the Folder column, which a reason has no use for.</summary>
     public override string Place => Strings.FormatCount("operations", "files", _files.Length);

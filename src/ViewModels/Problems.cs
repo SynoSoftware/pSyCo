@@ -433,12 +433,17 @@ internal sealed class Problems
         AnnounceRemaining(run);
     }
 
-    // A file that a rule of the person kept is listed, but it needs no answer.
+    /// <summary>Whether a problem waits for the person. A file that a rule of the person kept is listed, but it needs no answer,
+    /// and neither does a file that an answer is working on.</summary>
+    internal bool HasUnanswered => _left.Values.Any(NeedsAnswer);
+
+    private static bool NeedsAnswer(Problem problem) => problem is { Pressed: null, Failure: not { Kept: not null } };
+
     private void AnnounceRemaining(Run run)
     {
         if (run.Activity is not (TransferActivity or ExtractActivity) || run.HasAnnounced || run.Activity.IsRestored || !ReferenceEquals(run, run.First) ||
             !(run.Activity.HasEnded || run.Activity.Turn is { Mode: TurnMode.SetAside, StalledTransfer: null }) ||
-            !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && problem is { Pressed: null, Failure: not { Kept: not null } }))
+            !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && NeedsAnswer(problem)))
             return;
         run.HasAnnounced = true;
         Remained?.Invoke();
