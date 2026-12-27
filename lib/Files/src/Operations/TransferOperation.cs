@@ -333,14 +333,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
 
     /// <summary>Runs a Copy or Move again for what an earlier run left.</summary>
     /// <param name="ask">Has Windows ask the person, for a run as administrator; null for an ordinary run.</param>
+    /// <param name="serves">Does the work for the window, which pauses the turn and sees from it whether the work stands still.</param>
     internal TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token, CancellationToken laneToken,
-        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null)
+        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null, bool serves = false)
     {
         var answers = new TransferAnswers();
         var request = new TransferRequest(rest.Source, new TransferDestination.Root(rest.Destination), rest.Policy, rest.Action)
         {
             Unfinished = unfinished,
-            SelectedNames = rest.SelectedNames
+            SelectedNames = rest.SelectedNames,
+            TakesTurn = serves || ask is not null
         };
         return new TransferRun(answers, async (operation, stop) =>
         {
@@ -348,9 +350,12 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 : RunAsAdministratorAsync(request, ask, operation, answers, stop)).ConfigureAwait(false));
             if (report.RecoveryId is not null || report.CanRetireRecovery)
                 unfinished.TakenOver();
+            else if (unfinished.RecordOwner?.Release(operation.ReadProgress().Progress.Handled) is { } record)
+                recovery?.Supersede(record);
             return report;
         }, token, laneToken)
         {
+            RecordOwner = unfinished.RecordOwner,
             Taken = rest.Action == TransferAction.Move ? Task.FromResult<TakenEntries?>(rest.Source.TakenFolders) : null
         };
     }
@@ -600,9 +605,16 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             if (anchorVolume is null)
                 return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
 
+            if (request.Replaces is not null)
+            {
+                // The operation whose place this one takes ends then, so this one first makes sure of its destination.
+                var made = CreateNewDestination(null, token);
+                return made is EditParentOpen.Failed refused ? End(refused.Outcome)
+                    : await RunAtDestinationAsync(((EditParentOpen.Opened)made).Parent, null, token).ConfigureAwait(false);
+            }
+
             var turn = queue.Enqueue(OperationLane.Transfers, Devices(anchorVolume), progress.Id,
-                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]), Drives(anchorVolume),
-                request.Replaces);
+                UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(anchorHandle, anchor.Path), [components.Peek()]), Drives(anchorVolume));
             return await queue.RunAsync(turn, ProvisionAsync, token).ConfigureAwait(false);
 
             async Task<TransferReport> ProvisionAsync(OperationWork work, CancellationToken stop)
@@ -617,17 +629,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     {
                         using var stall = new TransferStallWatch(work, TimeProvider.System, progress);
                         using var watching = stall.Begin(new(from.Path, missing.Path));
-                        if (anchorHandle.ReadResolvedPath() is not { } resolvedAnchor)
-                            return End(new EntryEditOutcome.UnresolvedPath(anchor.Path));
-                        var planned = Path.Join(resolvedAnchor, string.Join('\\', components));
-                        foreach (var part in sources)
-                        {
-                            if ((CheckNewDestination(part.Request, part.Parent, planned, missing.Path) ??
-                                recovery?.CheckLocation(part.Parent, planned)) is { } refusal)
-                                return End(refusal);
-                        }
-
-                        var created = CreateDestination(anchor, components, stall, stop);
+                        var created = CreateNewDestination(stall, stop);
                         if (created is EditParentOpen.Failed failed)
                             return End(failed.Outcome);
                         destination = ((EditParentOpen.Opened)created).Parent;
@@ -642,6 +644,20 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                 {
                     return End(stopped: true);
                 }
+            }
+
+            EditParentOpen CreateNewDestination(TransferStallWatch? stall, CancellationToken stop)
+            {
+                if (anchor.Handle.ReadResolvedPath() is not { } resolvedAnchor)
+                    return new EditParentOpen.Failed(new EntryEditOutcome.UnresolvedPath(anchor.Path));
+                var planned = Path.Join(resolvedAnchor, string.Join('\\', components));
+                foreach (var part in sources)
+                {
+                    if ((CheckNewDestination(part.Request, part.Parent, planned, missing.Path) ??
+                        recovery?.CheckLocation(part.Parent, planned)) is { } refusal)
+                        return new EditParentOpen.Failed(refusal);
+                }
+                return CreateDestination(anchor, components, stall, stop);
             }
 
             // Called when no folder can drop out any more. A new record lists only the folders that are left; a saved record
@@ -776,7 +792,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     ((TransferRun)progress).Accepted = Accepted(destination);
                 var sameVolumeMove = action == TransferAction.Move && sources.All(part => part.Identity.Volume == destinationId.Volume);
                 // It needs no place in the queue, but one that replaces a paused operation stays paused.
-                var movesAtOnce = sameVolumeMove && scheduled is null && request.Administrator is null &&
+                var movesAtOnce = sameVolumeMove && scheduled is null && !request.TakesTurn &&
                     !(request.Replaces is { } replaced && queue.Observe(replaced) is { Status.IsPaused: true });
                 if (movesAtOnce && recovery is null)
                 {
@@ -1122,6 +1138,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     {
         internal UnfinishedTransfer? Unfinished { get; init; }
         internal OperationId? Replaces { get; init; }
+        /// <summary>Also a Move that only renames takes a turn in the queue.</summary>
+        internal bool TakesTurn { get; init; }
         /// <summary>The process that does the work as administrator; null for a run of this process.</summary>
         internal Administrator.Session? Administrator { get; init; }
         internal SelectedNames SelectedNames { get; init; } = new(Source);

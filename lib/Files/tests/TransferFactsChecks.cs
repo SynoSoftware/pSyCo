@@ -184,6 +184,13 @@ internal static class TransferFactsChecks
             FileOperationKind.Copy, token) ?? throw new InvalidOperationException("A waiting copy could not be replaced.");
         Check((await refused.Completion.WaitAsync(token)).PreparationFailure is not null, "A copy into a file was not refused.");
         TransferRun? changed;
+        // This destination is refused only when it would be created.
+        System.IO.Directory.CreateDirectory(Path.Join(from, "sub"));
+        var inside = new TransferSelection(from, Path.Join(from, "sub", "new"), [new("sub", FileAttributes.Directory, null, null)], ExistingFiles.UpdateNewer);
+        while ((changed = operations.Replace(copy.Id, inside, FileOperationKind.Copy, token)) is null)
+            await Task.Delay(10, token);
+        Check((await changed.Completion.WaitAsync(token)).PreparationFailure is not null && !copy.Completion.IsCompleted &&
+              queue.Snapshot().Turns.Any(turn => turn.Turn == copy.Id), "A changed copy without a destination ended the one that it was made from.");
         while ((changed = operations.Replace(copy.Id, selection with { Destination = new TransferDestination.Folder(second) }, FileOperationKind.Move, token)) is null)
             await Task.Delay(10, token);
         Check((await changed.Completion.WaitAsync(token)).Counts.Completed == 1 && (await copy.Completion.WaitAsync(token)).Stopped &&

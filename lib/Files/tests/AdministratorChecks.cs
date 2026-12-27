@@ -20,6 +20,8 @@ internal static class AdministratorChecks
         try
         {
             await CheckCopyAsync(root.CreateSubdirectory("copy").FullName, deadline.Token);
+            await CheckMoveAsync(root.CreateSubdirectory("move").FullName, deadline.Token);
+            await CheckRecordAsync(root.CreateSubdirectory("record").FullName, deadline.Token);
             await CheckRefusedAsync(root.CreateSubdirectory("refused").FullName, deadline.Token);
             await CheckDeleteAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
         }
@@ -89,6 +91,75 @@ internal static class AdministratorChecks
         Check(report is { Stopped: false, PreparationFailure: null, Counts.Completed: 2 } && File.ReadAllText(Path.Join(to, "b.txt")) == "new b.txt" &&
               File.ReadAllText(Path.Join(to, "c.txt")) == "new c.txt" && retry.ReadProgress().Progress.Handled.Count >= 2,
             "The retry did not do its two files, did another one, or did not say what it did.");
+    }
+
+    // A Move within one volume needs no turn elsewhere. Here the turn tells the window that only answers are missing. All answers
+    // come at once, and more of them than a pipe takes while nobody reads.
+    private static async Task CheckMoveAsync(string root, CancellationToken token)
+    {
+        const int files = 200;
+        var from = Directory.CreateDirectory(Path.Join(root, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        string[] names = [.. Enumerable.Range(0, files).Select(static index => $"{index}.txt")];
+        foreach (var name in names)
+            File.WriteAllText(Path.Join(from, name), "new " + name);
+        var queue = new OperationQueue();
+        var operations = new FileOperations(queue, deleteWorkers: 1);
+        TransferRun move;
+        FileStream[] held = [.. names.Select(name => Hold(from, name))];
+        try
+        {
+            move = operations.StartMove(new(from, to, [.. names.Select(static name => Entry(name))], ExistingFiles.Ask), token);
+            await move.Completion.WaitAsync(token);
+        }
+        finally
+        {
+            foreach (var file in held)
+                file.Dispose();
+        }
+        foreach (var name in names)
+            File.WriteAllText(Path.Join(to, name), "old");
+        var retry = operations.Retry(move, [.. move.ReadProgress().Progress.Failures.Select(static failure => failure.Item)], token, asAdministrator: Serve);
+        var progress = await ProgressAsync(retry, static progress => progress.Questions.Count == files, token);
+        await TurnAsync(queue, retry.Id, static turn => turn.Mode == TurnMode.SetAside, token);
+        Check(progress.Questions.Keys.All(question => retry.Answer(question, TransferDecision.Replace)), "An answer was refused.");
+        var report = await retry.Completion.WaitAsync(token);
+        Check(report is { Stopped: false, Counts.Completed: files } && names.All(name => File.ReadAllText(Path.Join(to, name)) == "new " + name) &&
+              !Directory.EnumerateFileSystemEntries(from).Any(), "A Move as administrator did not move its files after the answers.");
+    }
+
+    // The retry has no recovery record, so the one of the copy says what is left of both.
+    private static async Task CheckRecordAsync(string root, CancellationToken token)
+    {
+        var from = Directory.CreateDirectory(Path.Join(root, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var recovery = Path.Join(root, "recovery");
+        foreach (var name in new[] { "a.txt", "b.txt", "c.txt" })
+            File.WriteAllText(Path.Join(from, name), name);
+        var session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        TransferRun copy, retry;
+        using (Hold(from, "b.txt"))
+        {
+            using (Hold(from, "a.txt"))
+            {
+                copy = session.Operations.StartCopy(new(from, to, [Entry("a.txt"), Entry("b.txt"), Entry("c.txt")], ExistingFiles.Ask), token);
+                await copy.Completion.WaitAsync(token);
+            }
+            retry = session.Operations.Retry(copy, [.. copy.ReadProgress().Progress.Failures.Select(static failure => failure.Item)], token, asAdministrator: Serve);
+            await retry.Completion.WaitAsync(token);
+        }
+        var left = retry.ReadProgress().Progress.Failures.Single().Item.Source;
+        Check(File.Exists(Path.Join(to, "a.txt")) && left == Path.Join(from, "b.txt"), "The fixture did not leave one file.");
+        await session.Operations.ShutdownAsync();
+        session.Operations.SaveLeft([new(copy, static _ => false), new(retry, static _ => true)]);
+        var next = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        Check(next.Interrupted.Operations.Length == 1 && next.Left.IsEmpty, "A file that is left after a retry was not offered once.");
+        await next.Operations.ShutdownAsync();
+
+        session.Operations.Release(retry, [left]);
+        next = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        Check(next.Interrupted.Operations.IsEmpty, "A copy without anything left was offered again.");
+        await next.Operations.ShutdownAsync();
     }
 
     private static async Task CheckRefusedAsync(string root, CancellationToken token)

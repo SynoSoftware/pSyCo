@@ -35,15 +35,29 @@ public sealed partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args) => _ = Work.ObserveAsync(LaunchAsync());
 
+    /// <summary>Ends a process without a window with the result of its work, also when that fails: nobody could close it.</summary>
+    private static async Task ExitWithAsync(Task<int> work)
+    {
+        var code = 1;
+        try
+        {
+            code = await work;
+        }
+        finally
+        {
+            Environment.Exit(code);
+        }
+    }
+
     private async Task LaunchAsync()
     {
         var arguments = Environment.GetCommandLineArgs()[1..];
         var currentDirectory = Environment.CurrentDirectory;
         var request = StartRequest.Parse(arguments, currentDirectory);
         if (request.Action is StartAction.Unlock unlock)
-            Environment.Exit(await HolderRelease.RunSavedAsync(unlock.File, unlock.Key));
+            await ExitWithAsync(HolderRelease.RunSavedAsync(unlock.File, unlock.Key));
         if (request.Action is StartAction.Retry retry)
-            Environment.Exit(await Administrator.RunAsync(retry.Key));
+            await ExitWithAsync(Administrator.RunAsync(retry.Key));
         // Git's difftool deletes its temporary files when the tool's process ends, so --compare runs in a
         // process of its own that holds no data folder and ends when its one window closes.
         if (request.Action is StartAction.Compare compare)

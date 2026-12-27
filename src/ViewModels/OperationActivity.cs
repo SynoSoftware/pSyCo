@@ -216,7 +216,7 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         Notify(nameof(InUse));
     }
 
-    protected bool HasLetGo(string entry) => _letGo.Contains(entry);
+    protected HashSet<string> ReadLetGo() => new(_letGo, _letGo.Comparer);
 
     /// <summary>Takes entries out of what this run left: another run does them, or the person skipped them. The programs of the
     /// items that stay in use are unknown until the next search.</summary>
@@ -808,7 +808,20 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     }
 
     /// <summary>The run with the files that the person can still retry or skip.</summary>
-    internal (TransferRun Run, IReadOnlyList<TransferFailure> Files) Left => (operation, [.. Failures.Where(failure => !HasLetGo(failure.Item.Source))]);
+    internal LeftFiles Left
+    {
+        get
+        {
+            var gone = ReadLetGo();
+            return new(operation, source => !gone.Contains(source));
+        }
+    }
+
+    /// <summary>The files of this run that <paramref name="retry"/> took and may not finish.</summary>
+    internal LeftFiles LeftTo(TransferActivity retry) =>
+        new(operation, retry.TakenOverEntries.ToHashSet(StringComparer.OrdinalIgnoreCase).Contains) { Retry = retry.Run };
+
+    private TransferRun Run => operation;
 
     /// <summary>Whether administrator rights can help with a failure of this run.</summary>
     internal bool NeedsAdministrator(TransferFailure failure) => operation.NeedsAdministrator(failure);

@@ -28,8 +28,10 @@ internal static class LeftChecks
             var kept = copy.ReadProgress().Progress.Failures;
             Check(session.Left.IsEmpty && kept.Count == 2 && kept.All(static failure => failure.Kept is not null), "The rule did not keep two newer files.");
             // The person skipped b.txt.
-            session.Operations.SaveLeft([(copy, [.. kept.Where(static failure => failure.Item.Source.EndsWith("a.txt", StringComparison.Ordinal))])]);
+            // A retry of a.txt had not ended when the window closed, and then it did nothing.
+            var retry = session.Operations.Retry(copy, [kept.Single(static failure => IsFirst(failure.Item.Source)).Item], new CancellationToken(true));
             Check(await session.Operations.ShutdownAsync(), "The first session did not close.");
+            session.Operations.SaveLeft([new(copy, static _ => false), new(copy, IsFirst) { Retry = retry }]);
 
             session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
             Check(session.Interrupted.Operations.IsEmpty && session.Left is [{ Kind: FileOperationKind.Copy, Rule: ExistingFiles.UpdateNewer } only] &&
@@ -41,11 +43,17 @@ internal static class LeftChecks
             var report = await session.Operations.Retry(left, [again.Item], token, ExistingFiles.UpdateChanged).Completion.WaitAsync(token);
             Check(report.Counts.Completed == 1 && File.ReadAllText(Path.Join(to, "a.txt")) == "source a.txt" && File.ReadAllText(Path.Join(to, "b.txt")) == "newer",
                 "The kept file could not be replaced after a restart, or another one was.");
+            await session.Operations.ShutdownAsync();
             session.Operations.SaveLeft([]);
-            await session.Operations.ShutdownAsync();
-            session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
-            Check(session.Left.IsEmpty, "A finished list came back.");
-            await session.Operations.ShutdownAsync();
+            // Another version, or a damaged disk, can leave any of these. File operations must start all the same.
+            foreach (var damaged in new string?[] { null, "", "[{}]", "[null]", "{", """[{"Transfer":{"Items":[null]},"Sizes":[null]}]""" })
+            {
+                if (damaged is not null)
+                    File.WriteAllText(Path.Join(recovery, "left.json"), damaged);
+                session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+                Check(session.Left.IsEmpty, "A finished or damaged list came back.");
+                await session.Operations.ShutdownAsync();
+            }
         }
         finally
         {
@@ -53,6 +61,8 @@ internal static class LeftChecks
         }
         Console.WriteLine("PASS: the files that a rule kept are listed again after a restart, and can still be replaced.");
     }
+
+    private static bool IsFirst(string source) => source.EndsWith("a.txt", StringComparison.Ordinal);
 
     private static FolderEntry Entry(string name) => new(name, FileAttributes.Normal, null, null);
 

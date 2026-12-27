@@ -47,6 +47,8 @@ public static partial class Devices
     private const uint DiskPerformance = 0x00070020;
     private const int PerformanceSize = 88;
     private const uint QueryStorageProperty = 0x002D1400;
+    // Windows answers within milliseconds.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(3);
 
     /// <returns>Null for a server, and for a disk that is gone or whose driver does not count.</returns>
     public static unsafe DeviceCounters? ReadCounters(DeviceId device)
@@ -78,12 +80,16 @@ public static partial class Devices
     }
 
     /// <summary>Describes the devices and every drive that has a letter. It asks no server.</summary>
-    public static IReadOnlyDictionary<DeviceId, DeviceDescription> Describe(IEnumerable<DeviceId> devices)
+    /// <remarks>Windows can hang on one disk. After <see cref="Patience"/> that one stays without a kind and a name, or its letter is
+    /// not known, and the others are described.</remarks>
+    public static async Task<IReadOnlyDictionary<DeviceId, DeviceDescription>> DescribeAsync(IEnumerable<DeviceId> devices)
     {
         var letters = devices.Distinct().ToDictionary(static device => device, static _ => new List<char>());
-        foreach (var root in Environment.GetLogicalDrives())
+        var roots = Environment.GetLogicalDrives();
+        var held = await Task.WhenAll(roots.Select(static root => AskAsync(() => OperationVolume.DevicesOf(root[..2]), []))).ConfigureAwait(false);
+        foreach (var (root, own) in roots.Zip(held))
         {
-            foreach (var device in OperationVolume.DevicesOf(root[..2]))
+            foreach (var device in own)
             {
                 if (!letters.TryGetValue(device, out var known))
                     letters.Add(device, known = []);
@@ -91,26 +97,42 @@ public static partial class Devices
             }
         }
 
+        DeviceId[] ordered = [.. letters.Keys.OrderBy(static device => device.DiskNumber ?? uint.MaxValue)];
+        var asked = await Task.WhenAll(ordered.Select(static device => AskAsync(() => Ask(device), (DeviceKind.Unknown, null, null)))).ConfigureAwait(false);
         var described = new Dictionary<DeviceId, DeviceDescription>();
         var counts = new Dictionary<DeviceKind, int>();
-        foreach (var (device, own) in letters.OrderBy(static drive => drive.Key.DiskNumber ?? uint.MaxValue))
+        foreach (var (device, (kind, model, serial)) in ordered.Zip(asked))
         {
-            var kind = device.Server is null ? DeviceKind.Unknown : DeviceKind.Server;
-            var (model, serial) = ((string?)null, (string?)null);
-            using (var disk = Open(device))
-            {
-                if (disk is { IsInvalid: false })
-                {
-                    kind = KindOf(disk);
-                    (model, serial) = ReadDescriptor(disk);
-                }
-            }
             int? number = device.DiskNumber is not { } windows ? null
                 : kind == DeviceKind.Unknown ? (int)windows
                 : counts[kind] = counts.GetValueOrDefault(kind) + 1;
-            described.Add(device, new(kind, number, [.. own.Order()], model, serial));
+            described.Add(device, new(kind, number, [.. letters[device].Order()], model, serial));
         }
         return described;
+    }
+
+    private static (DeviceKind Kind, string? Model, string? Serial) Ask(DeviceId device)
+    {
+        if (device.Server is not null)
+            return (DeviceKind.Server, null, null);
+        using var disk = Open(device);
+        if (disk is null or { IsInvalid: true })
+            return (DeviceKind.Unknown, null, null);
+        var (model, serial) = ReadDescriptor(disk);
+        return (KindOf(disk), model, serial);
+    }
+
+    /// <summary>Asks Windows on a thread of its own, which a disk that hangs keeps.</summary>
+    private static async Task<T> AskAsync<T>(Func<T> ask, T unanswered)
+    {
+        try
+        {
+            return await Task.Run(ask).WaitAsync(Patience).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return unanswered;
+        }
     }
 
     private static DeviceKind KindOf(SafeFileHandle disk) => OperationVolume.ReadStorageClass(disk) switch

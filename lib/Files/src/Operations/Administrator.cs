@@ -23,7 +23,8 @@ public delegate System.Diagnostics.Process? StartAsAdministrator(string key);
 /// <para>To the queue and to the person it is a retry like any other. Only the work of its turn differs: the second process runs the
 /// files with this engine and tells over a pipe how far it is, what it asks and how it ended.</para>
 /// <para>The person's other programs must not gain anything from that process. Only an administrator can open the pipe, only the
-/// started process gets the orders, and it accepts only orders whose hash is on its command line. Windows refuses it every
+/// started process gets the orders, and it accepts only orders whose hash is on its command line, from a window of this same
+/// program. Windows refuses it every
 /// junction that a program without administrator rights made. A symbolic link is not covered; without administrator rights a
 /// program can make one only in Windows' Developer Mode.</para>
 /// </remarks>
@@ -107,6 +108,10 @@ public static partial class Administrator
             await using var closing = pipe.ConfigureAwait(false);
             using (var limit = new CancellationTokenSource(ConnectLimit))
                 await pipe.ConnectAsync(limit.Token).ConfigureAwait(false);
+            // Any program can start this one with a key of its own, and Windows' question then names pSyCo.
+            if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var window) == 0 || RunningProcess.ReadImage(window) is not { } image ||
+                !image.Equals(RunningProcess.ReadImage((uint)Environment.ProcessId), StringComparison.OrdinalIgnoreCase))
+                return InvalidData;
             var bytes = await Messages.ReadBytesAsync(pipe).ConfigureAwait(false);
             if (Convert.ToHexString(SHA256.HashData(bytes)) != key[NameLength..])
                 return InvalidData;
@@ -136,15 +141,17 @@ public static partial class Administrator
         {
             var command = Messages.ReadAsync<AdministratorCommand>(pipe);
             var isPaused = false;
+            var received = 0L;
             // An answer starts the turn again. Until then its standing still does not mean that it needs the person.
             var startsNeeded = 0L;
-            (TProgress Progress, bool IsQuiet)? told = null;
+            (TProgress Progress, bool IsQuiet, TransferLocations? Stalled)? told = null;
             while (!run.Completion.IsCompleted)
             {
                 await Task.WhenAny(run.Completion, command, Task.Delay(Tick)).ConfigureAwait(false);
                 if (command.IsCompleted)
                 {
-                    var (act, answer) = await command.ConfigureAwait(false);
+                    var (act, answers) = await command.ConfigureAwait(false);
+                    received++;
                     switch (act)
                     {
                         case AdministratorAct.Stop:
@@ -152,7 +159,10 @@ public static partial class Administrator
                             break;
                         case AdministratorAct.Answer when run is TransferRun transfer:
                             var before = queue.Observe(run.Id)?.Status;
-                            if (transfer.Answer(answer.QuestionId, answer.Decision) && answer.Decision != TransferDecision.Skip && before is { Grant: null })
+                            var hasWork = false;
+                            foreach (var (question, decision) in answers)
+                                hasWork |= transfer.Answer(question, decision) && decision != TransferDecision.Skip;
+                            if (hasWork && before is { Grant: null })
                                 startsNeeded = before.Value.LastStart + 1;
                             break;
                         default:
@@ -164,12 +174,14 @@ public static partial class Administrator
                 }
                 if (queue.Observe(run.Id)?.Status.IsPaused != isPaused)
                     queue.SetPaused(run.Id, isPaused);
-                var isQuiet = queue.Observe(run.Id)?.Status is { Grant: null, StalledTransfer: null } turn && turn.LastStart >= startsNeeded;
+                var turn = queue.Observe(run.Id)?.Status;
+                var stalled = turn?.StalledTransfer;
+                var isQuiet = turn is { Grant: null, StalledTransfer: null } still && (still.IsPaused || still.LastStart >= startsNeeded);
                 var progress = run.ReadProgress().Progress;
-                if (told is { } last && last.IsQuiet == isQuiet && last.Progress.Equals(progress))
+                if (told is { } last && last.IsQuiet == isQuiet && last.Stalled == stalled && last.Progress.Equals(progress))
                     continue;
-                told = (progress, isQuiet);
-                await Messages.SendAsync(pipe, read(progress) with { IsQuiet = isQuiet }).ConfigureAwait(false);
+                told = (progress, isQuiet, stalled);
+                await Messages.SendAsync(pipe, read(progress) with { IsQuiet = isQuiet, Stalled = stalled, Received = received }).ConfigureAwait(false);
             }
             await Messages.SendAsync(pipe, end(await run.Completion.ConfigureAwait(false))).ConfigureAwait(false);
         }
@@ -225,6 +237,8 @@ public static partial class Administrator
         internal static byte[] Write<T>(T message) => JsonSerializer.SerializeToUtf8Bytes(message, Options);
 
         internal static T Parse<T>(byte[] message) => JsonSerializer.Deserialize<T>(message, Options) ?? throw new JsonException();
+
+        internal static T Parse<T>(JsonElement message) => message.Deserialize<T>(Options) ?? throw new JsonException();
 
         internal static Task SendAsync<T>(Stream pipe, T message) => SendBytesAsync(pipe, Write(message));
 
@@ -326,9 +340,22 @@ public static partial class Administrator
             Action<AdministratorUpdate> observe, CancellationToken stop)
         {
             var (queue, turn) = work;
-            if (!await queue.EnterWorkAsync(turn, stop).ConfigureAwait(false))
+            try
+            {
+                if (!await queue.EnterWorkAsync(turn, stop).ConfigureAwait(false))
+                    return null;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
                 return null;
+            }
             var isWorking = true;
+            // The commands go out one after the other without holding up the loop below. It must go on reading, because each process
+            // can stand still in a write until the other one reads.
+            var sending = Task.CompletedTask;
+            var sent = 0L;
+            // An update that left before the answer arrived still has the question.
+            HashSet<TransferQuestionId> settled = [];
             try
             {
                 await Messages.SendBytesAsync(_pipe, _orders).ConfigureAwait(false);
@@ -344,12 +371,12 @@ public static partial class Administrator
                     if (stop.IsCancellationRequested && !isStopping)
                     {
                         isStopping = true;
-                        await SendAsync(AdministratorAct.Stop).ConfigureAwait(false);
+                        Send(AdministratorAct.Stop);
                     }
-                    else if (!isStopping && !isPaused && observed?.Status.Mode == TurnMode.Yielding)
+                    else if (!isStopping && !isPaused && observed?.Status.Mode is TurnMode.Yielding or TurnMode.SetAside)
                     {
                         isPaused = true;
-                        await SendAsync(AdministratorAct.Pause).ConfigureAwait(false);
+                        Send(AdministratorAct.Pause);
                     }
                     if (isQuiet && !isStopping && (isPaused || asks))
                     {
@@ -374,14 +401,20 @@ public static partial class Administrator
                             continue;
                         }
                         if (isPaused)
-                            await SendAsync(AdministratorAct.Resume).ConfigureAwait(false);
+                            Send(AdministratorAct.Resume);
                         isPaused = isQuiet = false;
                     }
                     if (answered.IsCompleted)
                     {
                         var isOpen = await answered.ConfigureAwait(false);
+                        List<TransferAnswer> given = [];
                         while (answers!.TryRead(out var answer))
-                            await SendAsync(AdministratorAct.Answer, answer).ConfigureAwait(false);
+                        {
+                            given.Add(answer);
+                            settled.Add(answer.QuestionId);
+                        }
+                        if (given.Count != 0)
+                            Send(AdministratorAct.Answer, [.. given]);
                         answered = isOpen ? WaitForAnswer() : never;
                     }
 
@@ -392,9 +425,27 @@ public static partial class Administrator
                     var told = await update.ConfigureAwait(false);
                     if (told.HasEnded)
                         return told;
+                    if (settled.Count != 0 && told.Transfer is { } change)
+                        told = told with { Transfer = change with { Questions = change.Questions.RemoveAll(question => settled.Contains(question.QuestionId)) } };
                     observe(told);
-                    (isQuiet, asks) = (told.IsQuiet, told.Transfer is { Questions.IsEmpty: false });
+                    // It stands still only when it does so after the last command.
+                    (isQuiet, asks) = (told.IsQuiet && told.Received == sent, told.Transfer is { Questions.IsEmpty: false });
+                    // The drive that hangs goes to other operations. The process then goes on only after Resume.
+                    if (told.Stalled is { } stalled)
+                        queue.SetAside(turn, stalled);
                     update = Messages.ReadAsync<AdministratorUpdate>(_pipe);
+                }
+
+                void Send(AdministratorAct act, ImmutableArray<TransferAnswer> given = default)
+                {
+                    sent++;
+                    sending = SendAfterAsync(sending, new(act, given.IsDefault ? [] : given));
+                }
+
+                async Task SendAfterAsync(Task before, AdministratorCommand command)
+                {
+                    await before.ConfigureAwait(false);
+                    await Messages.SendAsync(_pipe, command).ConfigureAwait(false);
                 }
 
                 Task<bool> WaitForAnswer() => answers?.WaitToReadAsync(CancellationToken.None).AsTask() ?? never;
@@ -405,12 +456,13 @@ public static partial class Administrator
             }
             finally
             {
+                // A command that a process no longer takes fails when the pipe closes, and the lost update already said so.
+                _ = sending.ContinueWith(static command => command.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
                 if (isWorking)
                     queue.LeaveWork(turn);
             }
         }
-
-        private Task SendAsync(AdministratorAct act, TransferAnswer answer = default) => Messages.SendAsync(_pipe, new AdministratorCommand(act, answer));
 
         public ValueTask DisposeAsync() => _pipe.DisposeAsync();
     }
@@ -424,6 +476,9 @@ public static partial class Administrator
     [LibraryImport("kernel32.dll")]
     private static partial int GetNamedPipeClientProcessId(SafePipeHandle Pipe, out uint ClientProcessId);
 
+    [LibraryImport("kernel32.dll")]
+    private static partial int GetNamedPipeServerProcessId(SafePipeHandle Pipe, out uint ServerProcessId);
+
     [LibraryImport("advapi32.dll")]
     private static unsafe partial int GetTokenInformation(SafeAccessTokenHandle TokenHandle, int TokenInformationClass, void* TokenInformation,
         uint TokenInformationLength, uint* ReturnLength);
@@ -435,7 +490,8 @@ public static partial class Administrator
 
 internal enum AdministratorAct { Pause, Resume, Stop, Answer }
 
-internal readonly record struct AdministratorCommand(AdministratorAct Act, TransferAnswer Answer);
+/// <param name="Answers">For <see cref="AdministratorAct.Answer"/>; empty for the others.</param>
+internal readonly record struct AdministratorCommand(AdministratorAct Act, ImmutableArray<TransferAnswer> Answers);
 
 /// <summary>The entries that the process does again; one of the two.</summary>
 internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Transfer, AdministratorOrders.DeletePart? Delete)
@@ -481,6 +537,10 @@ internal sealed record AdministratorUpdate
 {
     /// <summary>Nothing works in the process: it is paused, or waits for an answer.</summary>
     public bool IsQuiet { get; init; }
+    /// <summary>Where the process waits for a drive that does not answer; null while it does not.</summary>
+    public TransferLocations? Stalled { get; init; }
+    /// <summary>How many commands the process had taken when it told this.</summary>
+    public long Received { get; init; }
     public TransferChange? Transfer { get; init; }
     public DeleteProgress? Delete { get; init; }
     public TransferEnd? EndedTransfer { get; init; }

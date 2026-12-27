@@ -75,7 +75,7 @@ public sealed class FileOperations
     }
 
     /// <summary>Measures how busy a drive is.</summary>
-    /// <param name="description">What <see cref="Devices.Describe"/> says of it.</param>
+    /// <param name="description">What <see cref="Devices.DescribeAsync"/> says of it.</param>
     public DriveMeter Meter(DeviceId device, DeviceDescription description) =>
         new(device, description.Kind == DeviceKind.HardDisk, Devices.NameOf(device, description.Model, description.Serial), _drives);
 
@@ -93,11 +93,12 @@ public sealed class FileOperations
         var interrupted = recovery.Read(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var operations = new FileOperations(new OperationQueue(), Environment.ProcessorCount, index, recovery,
-            DriveMemory.Load(Path.Join(Path.GetFullPath(directory), "drives.json")))
-        {
-            _leftFile = Path.Join(Path.GetFullPath(directory), "left.json")
-        };
-        return new OpenedFileOperations(operations, interrupted, LeftTransfers.Load(operations._leftFile));
+            DriveMemory.Load(Path.Join(Path.GetFullPath(directory), "drives.json")));
+        var file = Path.Join(Path.GetFullPath(directory), "left.json");
+        var left = LeftTransfers.Load(file);
+        // A list that could not be read now is not replaced either.
+        operations._leftFile = left is null ? null : file;
+        return new OpenedFileOperations(operations, interrupted, left ?? []);
     }, cancellationToken);
 
     public Task<OperationRecoverySnapshot> ReadInterruptedOperationsAsync(CancellationToken cancellationToken = default) =>
@@ -275,7 +276,7 @@ public sealed class FileOperations
         var rest = request.Narrow(paths) with { Policy = existing ?? request.Policy };
         return Finish(rest, new(paths, items, request.Name)
         {
-            TakenOver = () => Release(earlier, sources)
+            TakenOver = () => Release(earlier, sources), RecordOwner = asAdministrator is null ? null : earlier.RecordOwner ?? earlier
         }, cancellationToken, asAdministrator is null ? null
             : stop => Administrator.Session.StartAsync(AdministratorOrders.For(rest, items), asAdministrator, stop));
     }
@@ -284,8 +285,9 @@ public sealed class FileOperations
     /// offer to continue it.</summary>
     public void Release(TransferRun earlier, IEnumerable<string> sources) => Supersede(earlier.Release(sources));
 
-    /// <summary>Saves the files that ended transfers still list, for the next session. Call it when nothing changes the list any more.</summary>
-    public void SaveLeft(IEnumerable<(TransferRun Run, IReadOnlyList<TransferFailure> Files)> left)
+    /// <summary>Saves the files that the transfers still list, for the next session. Call it after <see cref="ShutdownAsync"/>, because
+    /// only then it is known what each run did.</summary>
+    public void SaveLeft(IEnumerable<LeftFiles> left)
     {
         if (_leftFile is { } file)
             LeftTransfers.Save(file, left);
@@ -310,7 +312,7 @@ public sealed class FileOperations
         }
 
         var ordered = orders.Transfer ?? throw new JsonException();
-        var run = Finish(ordered.Accept(), new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None);
+        var run = Finish(ordered.Accept(), new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None, serves: true);
         var (failures, handled) = (0, 0);
         return Administrator.ServeAsync(run, _queue, pipe, progress => new() { Transfer = Read(progress) }, report => new()
         {
@@ -327,8 +329,8 @@ public sealed class FileOperations
     }
 
     private TransferRun Finish(AcceptedTransfer rest, UnfinishedTransfer unfinished, CancellationToken token,
-        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null) =>
-        Submit(() => _transfers.Finish(rest, unfinished, token, _transferStop.Token, ask), static operation => operation.Completion,
+        Func<CancellationToken, Task<(Administrator.Session?, int)>>? ask = null, bool serves = false) =>
+        Submit(() => _transfers.Finish(rest, unfinished, token, _transferStop.Token, ask, serves), static operation => operation.Completion,
             operation => DescribeTransfer(operation, rest.Action == TransferAction.Move ? FileOperationKind.Move : FileOperationKind.Copy,
                 rest.Source, rest.Destination));
 

@@ -15,9 +15,9 @@ internal sealed partial class Operations
         try
         {
             var session = (await RestoreSessionAsync()).Operations;
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
-                var described = Devices.Describe(devices);
+                var described = await Devices.DescribeAsync(devices);
                 return ImmutableArray.CreateRange(devices, device => (described[device], session.Meter(device, described[device])));
             }, token);
         }

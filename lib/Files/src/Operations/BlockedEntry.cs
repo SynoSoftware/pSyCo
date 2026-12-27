@@ -140,4 +140,7 @@ internal sealed class UnfinishedTransfer
     /// <summary>Runs once this run has a recovery record of its own or needs none, because until then the earlier run's
     /// record still says what is left.</summary>
     internal required Action TakenOver { get; init; }
+
+    /// <inheritdoc cref="TransferRun.RecordOwner"/>
+    internal TransferRun? RecordOwner { get; init; }
 }

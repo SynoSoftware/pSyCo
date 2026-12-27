@@ -57,7 +57,7 @@ public sealed class DriveMeter
     public void Rest() => (_last, _isFull) = (null, false);
 
     /// <summary>Asks Windows what the disk did since the call before. Windows can keep the caller waiting when the disk hangs.</summary>
-    /// <param name="load">Null for the first call, and after a gap.</param>
+    /// <param name="load">Null for the first call, after a gap, and when the last call was less than a second ago.</param>
     /// <returns>False when nothing counts for this drive; then use <see cref="Measure(double)"/>.</returns>
     public bool TryMeasure(out DriveLoad? load)
     {

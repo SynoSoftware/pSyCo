@@ -250,7 +250,7 @@ internal sealed class DriveCard(DeviceId device) : INotifyPropertyChanged
         {
             var (isCounted, load) = await Task.Run(() => (meter.TryMeasure(out var measured), measured));
             if (_need == DriveNeed.Used)
-                _load = isCounted ? load : meter.Measure(_copied);
+                _load = isCounted ? load ?? _load : meter.Measure(_copied);
         }
         finally
         {

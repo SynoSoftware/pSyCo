@@ -1228,17 +1228,22 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private async Task ShutdownWhenOpenedAsync()
     {
         var givenUp = _givenUp.ToArray();
-        // One that has not ended leaves a recovery record, and Continue meets its files again.
-        var left = Items.OfType<TransferActivity>().Where(static transfer => transfer.HasEnded).Select(static transfer => transfer.Left).ToArray();
+        // Before the saved list was read, it stays as it is.
+        LeftFiles[]? left = Recovery is null ? null : [.. Items.OfType<TransferActivity>().Select(static transfer =>
+            transfer is { HasEnded: false, Earlier: TransferActivity earlier } ? earlier.LeftTo(transfer) : transfer.Left)];
         try
         {
             var opened = await opening.ConfigureAwait(false);
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
                 foreach (var (earlier, entries) in givenUp)
                     earlier.Release(opened.Operations, entries);
-                opened.Operations.SaveLeft(left);
-                return opened.Operations.ShutdownAsync();
+                var closing = opened.Operations.ShutdownAsync();
+                // An operation that hangs must not take the time that the list needs.
+                await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+                if (left is not null)
+                    opened.Operations.SaveLeft(left);
+                await closing.ConfigureAwait(false);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (opening.IsCanceled)

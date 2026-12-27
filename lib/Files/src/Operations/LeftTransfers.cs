@@ -10,22 +10,27 @@ namespace Syno.Files;
 public sealed record LeftTransfer(TransferRun Run, FileOperationKind Kind, string Source, ImmutableArray<SourceFolder> Entries, string Destination,
     ExistingFiles Rule, string? Filter);
 
+/// <summary>Files of a transfer that the person can still retry or skip.</summary>
+/// <param name="Lists">Whether a source path is one of them. It runs after the shutdown, on another thread.</param>
+public sealed record LeftFiles(TransferRun Run, Func<string, bool> Lists)
+{
+    /// <summary>The later run that took the files and had not ended. Those that it did are not left; null when no run took them.</summary>
+    public TransferRun? Retry { get; init; }
+}
+
 /// <summary>Keeps the list of files that ended transfers did not do, from one session to the next.</summary>
 /// <remarks>It is for files that need no recovery record, above all those that a rule kept. A transfer that failed on files has a
 /// record, and Continue lists them again.</remarks>
 internal static class LeftTransfers
 {
+    // Far above a list of 100,000 files.
+    private const int MostBytes = 128 << 20;
+
     private sealed record Saved(AdministratorOrders.TransferPart Transfer, ImmutableArray<long?> Sizes);
 
-    /// <param name="left">The files that each run still lists.</param>
-    internal static void Save(string file, IEnumerable<(TransferRun Run, IReadOnlyList<TransferFailure> Files)> left)
+    internal static void Save(string file, IEnumerable<LeftFiles> left)
     {
-        Saved[] saved = [.. left.Where(static entry => entry.Files.Count != 0 && entry.Run is { Accepted: not null, LeavesRecord: false }).Select(static entry =>
-        {
-            TransferItem[] items = [.. entry.Files.Select(static failure => failure.Item)];
-            var rest = entry.Run.Accepted!.Narrow(new EntryPaths(items.Select(static item => item.Source)));
-            return new Saved(AdministratorOrders.For(rest, items).Transfer!, [.. entry.Files.Select(static failure => failure.Size)]);
-        })];
+        Saved[] saved = [.. left.GroupBy(static part => part.Run).Select(Read).OfType<Saved>()];
         try
         {
             if (saved.Length == 0)
@@ -43,16 +48,56 @@ internal static class LeftTransfers
         }
     }
 
-    internal static ImmutableArray<LeftTransfer> Load(string file)
+    private static Saved? Read(IGrouping<TransferRun, LeftFiles> left)
+    {
+        if (left.Key is not { Accepted: { } accepted, LeavesRecord: false } run)
+            return null;
+        var parts = left.Where(static part => part.Retry is not { LeavesRecord: true }).Select(static part =>
+            (part.Lists, Done: part.Retry?.ReadProgress().Progress.Handled.ToHashSet(StringComparer.OrdinalIgnoreCase))).ToArray();
+        TransferFailure[] files = [.. run.ReadProgress().Progress.Failures.Where(failure =>
+            Array.Exists(parts, part => part.Lists(failure.Item.Source) && part.Done?.Contains(failure.Item.Source) != true))];
+        if (files.Length == 0)
+            return null;
+        TransferItem[] items = [.. files.Select(static failure => failure.Item)];
+        var rest = accepted.Narrow(new EntryPaths(items.Select(static item => item.Source)));
+        return new Saved(AdministratorOrders.For(rest, items).Transfer!, [.. files.Select(static failure => failure.Size)]);
+    }
+
+    /// <returns>Null when the file is there and cannot be read now.</returns>
+    internal static ImmutableArray<LeftTransfer>? Load(string file)
     {
         try
         {
-            return File.Exists(file) ? [.. Administrator.Messages.Parse<Saved[]>(File.ReadAllBytes(file)).Select(Open)] : [];
+            if (new FileInfo(file) is not { Exists: true, Length: <= MostBytes })
+                return [];
+            using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+            return document.RootElement.ValueKind == JsonValueKind.Array
+                ? [.. document.RootElement.EnumerateArray().Select(TryOpen).OfType<LeftTransfer>()] : [];
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (JsonException error)
+        {
+            Trace.TraceWarning("The files that an earlier session did not do are damaged: {0}", error.Message);
+            return [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Trace.TraceWarning("Could not read the files that an earlier session did not do: {0}", error.Message);
-            return [];
+            return null;
+        }
+    }
+
+    // Another version can have written the file, and then any part can be missing. The list must never keep file operations from
+    // starting, so an entry that does not open is left out, whatever is wrong with it.
+    private static LeftTransfer? TryOpen(JsonElement saved)
+    {
+        try
+        {
+            return Open(Administrator.Messages.Parse<Saved>(saved));
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Files that an earlier session did not do could not be listed: {0}", error.Message);
+            return null;
         }
     }
 
@@ -60,6 +105,8 @@ internal static class LeftTransfers
     {
         var transfer = saved.Transfer;
         var accepted = transfer.Accept();
+        if (transfer.Items.Any(static item => item?.Source is null) || transfer.Items.Length != saved.Sizes.Length)
+            throw new JsonException("An entry has no file.");
         var failures = transfer.Items.Zip(saved.Sizes, static (item, size) => new TransferFailure(item, size)).ToImmutableList();
         var run = new TransferRun(new TransferAnswers(), (operation, _) =>
         {

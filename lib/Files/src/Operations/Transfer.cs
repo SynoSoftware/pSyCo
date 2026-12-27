@@ -128,11 +128,18 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
 
     /// <summary>Whether a <see cref="FileOperations.Retry"/> as administrator can help with a failure of this run.</summary>
     public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { } accepted &&
-        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination);
+        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination) &&
+        // The window itself opens the folders that hold the entries.
+        !accepted.Source.Parts.Any(part => part.Path.Equals(failure.Item.Source, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The earlier run whose recovery record says what is left of this one, which writes none; null for every other run.</summary>
+    internal TransferRun? RecordOwner { get; init; }
 
     /// <returns>The recovery record of this run when nothing in it is needed any more; otherwise null.</returns>
     internal Guid? Release(IEnumerable<string> sources)
     {
+        if (RecordOwner is { } owner)
+            return owner.Release(sources);
         lock (_gate)
         {
             _released.UnionWith(sources);
@@ -155,8 +162,10 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
     {
         get
         {
+            if (RecordOwner is { } owner)
+                return owner.LeavesRecord;
             lock (_gate)
-                return _ended?.RecoveryId is not null;
+                return _ended is { } report ? report.RecoveryId is not null : HasRecoveryRecord;
         }
     }
 

@@ -1138,7 +1138,8 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   The process must not give the person's other programs more than they have.
   Only an administrator can open its pipe, the window hands the orders only to
   the process that Windows started for it, and that process accepts only the
-  orders whose hash is on its command line. Windows refuses it every junction
+  orders whose hash is on its command line, from a pipe that this same program
+  file made. Windows refuses it every junction
   that a program without administrator rights made
   (`ProcessRedirectionTrustPolicy`, from Windows 10 22H2; before it, Retry is an
   ordinary one). The accepted remaining risk: with Windows' Developer Mode on, a
