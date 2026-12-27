@@ -1129,13 +1129,22 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   can show an error or, rarely, stop when the file is taken from it.
 - **Retry does the files that Windows denied as administrator.** They run in a
   second pSyCo process without a window, started with
-  `--retry-as-administrator`, so Windows asks once for each operation. To the
-  queue it is a retry like any other: the window's engine opens the folders,
-  holds the drives and settles the report, and only the work of the turn runs
-  in the other process, with the same engine. After a No the files stay listed
-  as they were. A share, a mapped letter and a substituted folder are left out,
-  because administrator rights do not help there.
-  The process must not give the person's other programs more than they have.
+  `--retry-as-administrator`, so Windows asks once for each operation. A
+  person whose account has no such rights gives the password of an
+  administrator. To the queue it is a retry like any other: the window's engine
+  holds the drives and settles the report. Only the other process opens the
+  folders, because Windows can refuse them to the window, and it does the work
+  with the same engine. After a No the files stay listed as they were. A share,
+  a mapped letter and a substituted folder are left out, because administrator
+  rights do not help there.
+- **A refused folder does not end the operation.** When Windows refuses a source
+  folder or the destination, or does not find it, the run lists each selected
+  entry as one that failed, so Retry does it once the person gave the rights or
+  brought the drive back. A Sync lists its folder. What a Sync or Mirror could
+  not do later is listed too, and its retry is a Copy with Update changed.
+  Only Continue ends with an error, because its record names the folders that it
+  must find.
+- **The administrator process gives the person's other programs nothing.**
   Only an administrator can open its pipe, the window hands the orders only to
   the process that Windows started for it, and that process accepts only the
   orders whose hash is on its command line, from a pipe that this same program

@@ -114,6 +114,7 @@ internal sealed class UnfinishedTransfer
     {
         Entries = entries;
         Name = name;
+        Items = [.. items.Where(item => entries.Named(item.Source) is not null)];
         foreach (var item in items)
         {
             if (item is TransferItem.Copied { Output: not null } copied)
@@ -127,6 +128,9 @@ internal sealed class UnfinishedTransfer
 
     internal EntryPaths Entries { get; }
     internal string? Name { get; }
+
+    /// <summary>What the earlier run reported for each of the paths.</summary>
+    internal ImmutableArray<TransferItem> Items { get; }
 
     /// <summary>The files that an earlier Move copied without removing their source, by source path.</summary>
     internal IReadOnlyDictionary<string, TransferItem.Copied> Copies => _copies;

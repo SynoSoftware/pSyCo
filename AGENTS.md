@@ -60,6 +60,18 @@ earn its place.
   only fix for a defect costs a call for each file, bring it to the owner with
   that cost.
 
+## Solve the problem
+
+- **Owner ruling: when pSyCo can solve a problem, it offers the solution.** At
+  each failure, first find what would let the work finish: administrator
+  rights, a file that another program holds, room on the drive, a drive that
+  comes back, another try. Then do it, or ask the person once for what it
+  needs, at the place where the failure shows.
+- An error stands alone only when nothing that pSyCo can do solves it, such as
+  a bad sector. It then names the cause and what the person can do.
+- A limit such as "Retry does not offer this" is a defect to fix, also in a
+  plan or a report.
+
 ## Code and ownership
 
 - Keep file-operation algorithms, policies, scheduling and recovery in

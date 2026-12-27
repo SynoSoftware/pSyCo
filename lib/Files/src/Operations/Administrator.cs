@@ -42,23 +42,23 @@ public static partial class Administrator
     private const long LetterMilliseconds = 1000;
     private static readonly ConcurrentDictionary<char, (long ReadAt, bool IsLocal)> Letters = new();
 
-    /// <summary>Whether this process lacks the administrator rights that its user has, so Windows can ask for them.</summary>
+    /// <summary>Whether this process has no administrator rights, so Windows can ask for them. A person whose account has none gives
+    /// the password of an administrator.</summary>
     /// <remarks>Windows before version 22H2 of Windows 10 cannot refuse the junctions of other programs.</remarks>
     public static bool CanAsk => CanAskOnce.Value;
 
     private static unsafe bool ReadCanAsk()
     {
         const uint query = 8;
-        const int elevationType = 18;
-        const int limited = 3;
+        const int elevation = 20;
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19045))
             return false;
         var opened = RunningProcess.OpenProcessToken(RunningProcess.GetCurrentProcess(), query, out var token) != 0;
         using (token)
         {
-            int type;
+            int isElevated;
             uint length;
-            return opened && GetTokenInformation(token, elevationType, &type, sizeof(int), &length) != 0 && type == limited;
+            return opened && GetTokenInformation(token, elevation, &isElevated, sizeof(int), &length) != 0 && isElevated == 0;
         }
     }
 
@@ -524,8 +524,7 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
     {
         TransferSource.Selection[] parts = [.. rest.Source.Parts.Cast<TransferSource.Selection>()];
         return new(new([.. parts.Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify))],
-            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items],
-            [.. parts.SelectMany(part => rest.SelectedNames.NamesFor(part.Path, part.Entries, rest.Destination))]), null);
+            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names), null);
     }
 
     internal static AdministratorOrders For(ImmutableArray<SourceFolder> folders, IReadOnlyCollection<BlockedEntry> entries) =>
@@ -579,7 +578,8 @@ internal sealed record AdministratorUpdate
     }
 
     internal sealed record TransferEnd(ImmutableArray<TransferItem> Details, bool Stopped, EntryEditOutcome? PreparationFailure, TransferCounts Counts,
-        EntryEditOutcome.DestinationFull? DestinationFailure, ImmutableArray<string> Unreached, TransferChange Last)
+        EntryEditOutcome.DestinationFull? DestinationFailure, ImmutableArray<string> Unreached, ImmutableArray<OperationRecovery.SavedName> Names,
+        TransferChange Last)
     {
         internal TransferReport Report => new(Details, Stopped, PreparationFailure, Counts)
         {

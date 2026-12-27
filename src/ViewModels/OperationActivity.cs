@@ -781,10 +781,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     internal override long ItemsDone => Progress.Counts.Completed + Progress.Counts.AlreadyCurrent;
     internal override ImmutableList<string> Handled => Progress.Handled;
 
-    /// <summary>The items a Copy or Move could not do so far, in the order it met them. The failures of a Sync or Mirror
-    /// stand only in the report, because another comparison finds them again.</summary>
-    internal ImmutableList<TransferFailure> Failures => Kind is FileOperationKind.Copy or FileOperationKind.Move
-        ? Progress.Failures : ImmutableList<TransferFailure>.Empty;
+    /// <summary>The items that the transfer could not do so far, in the order it met them.</summary>
+    internal ImmutableList<TransferFailure> Failures => Progress.Failures;
 
     /// <summary>The rule, the filter and the cost that the transfer started with; null when they are not known, as for one that
     /// was continued.</summary>
@@ -830,7 +828,8 @@ internal sealed class TransferActivity(TransferRun operation, FileOperationKind 
     /// <param name="asAdministrator">Starts the process that does them with administrator rights; null for an ordinary run.</param>
     internal TransferActivity Retry(FileOperations session, IReadOnlyCollection<TransferItem> items, ExistingFiles? existing,
         StartAsAdministrator? asAdministrator, CancellationToken token) =>
-        new(session.Retry(operation, items, token, existing, asAdministrator), Kind, Target)
+        // A retry of a Mirror only copies.
+        new(session.Retry(operation, items, token, existing, asAdministrator), Kind == FileOperationKind.Mirror ? FileOperationKind.Sync : Kind, Target)
         {
             Source = Source, Subject = Subject, Finishes = items.Count, Earlier = this,
             TakenOverEntries = [.. items.Select(static item => item.Source)],

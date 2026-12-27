@@ -11,14 +11,24 @@ internal sealed partial class TransferOperation
     private static bool IsMissing(EntryEditOutcome outcome) =>
         outcome is EntryEditOutcome.Refused { WindowsError: MissingFile or MissingPath };
 
-    private static SelectedDestination OpenSelectedDestination(EditParent source, TransferDestination.Typed destination, FolderEntry item)
+    /// <summary>Whether the path itself is wrong, so another try ends in the same way.</summary>
+    private static bool IsWrongPath(EntryEditOutcome.Refused refused)
+    {
+        const int invalidName = 123;
+        const int badPath = 161;
+        const int tooLong = 206;
+        return refused.WindowsError is NotDirectory or invalidName or badPath or tooLong;
+    }
+
+    /// <param name="source">Null when the source folder did not open.</param>
+    private static SelectedDestination OpenSelectedDestination(EditParent? source, TransferDestination.Typed destination, FolderEntry item)
     {
         var path = destination.Path;
         var folder = OpenParent(path, EntryAccess.Traverse);
         var name = Path.GetFileName(path);
         if (folder is EditParentOpen.Opened opened)
         {
-            if (!item.IsDirectory || !name.Equals(item.Name, StringComparison.OrdinalIgnoreCase) ||
+            if (source is null || !item.IsDirectory || !name.Equals(item.Name, StringComparison.OrdinalIgnoreCase) ||
                 !IsSelectedDirectory(source, item.Name, opened.Parent.Handle))
                 return new(folder);
             opened.Parent.Handle.Dispose();

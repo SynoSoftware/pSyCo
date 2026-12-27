@@ -202,8 +202,8 @@ public sealed class FileOperations
         StartTransfer(selection, TransferAction.Copy, cancellationToken);
 
     /// <summary>Starts a Copy or Move in the place of one that has not started: it takes the place in the queue and the pause, and the
-    /// earlier one ends. When the new one ends before it reached its destination, because Windows refused it or the person stopped
-    /// it, the earlier one goes on.</summary>
+    /// earlier one ends. When the new one ends before it reached its destination, because it cannot go there or the person stopped
+    /// it, the earlier one goes on. When Windows refused it a folder, it takes the place and lists its entries for a retry.</summary>
     /// <returns>Null when the earlier one has started or ended; then nothing changes.</returns>
     public TransferRun? Replace(OperationId earlier, TransferSelection selection, FileOperationKind kind, CancellationToken cancellationToken = default)
     {
@@ -312,12 +312,13 @@ public sealed class FileOperations
         }
 
         var ordered = orders.Transfer ?? throw new JsonException();
-        var run = Finish(ordered.Accept(), new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None, serves: true);
+        var accepted = ordered.Accept();
+        var run = Finish(accepted, new(new EntryPaths(ordered.Entries), ordered.Items, ordered.Name) { TakenOver = static () => { } }, CancellationToken.None, serves: true);
         var (failures, handled) = (0, 0);
         return Administrator.ServeAsync(run, _queue, pipe, progress => new() { Transfer = Read(progress) }, report => new()
         {
             EndedTransfer = new(report.Details, report.Stopped, report.PreparationFailure, report.Counts, report.DestinationFailure, report.Unreached,
-                Read(run.ReadProgress().Progress))
+                accepted.Names, Read(run.ReadProgress().Progress))
         });
 
         AdministratorUpdate.TransferChange Read(TransferProgress progress)

@@ -184,7 +184,7 @@ internal static class SourceFoldersChecks
             Check(taken is not null && taken.Folders.Select(static folder => folder.Folder.Path).SequenceEqual([first, gone, second, third]),
                 "The Move did not hand off the entries it takes from every folder.");
             Check(report is { Stopped: false, PreparationFailure: null, Counts.Completed: 3 } &&
-                  report.Details.Single(item => item.Source == gone) is TransferItem.Edit { Outcome: not EntryEditOutcome.Applied } &&
+                  report.Details.Single(item => item.Source == Path.Join(gone, "lost.txt")) is TransferItem.Edit { Outcome: not EntryEditOutcome.Applied } &&
                   report.Details.Single(item => item.Source == Path.Join(third, "missing.txt")) is
                       TransferItem.Edit { Outcome: not EntryEditOutcome.Applied } &&
                   Read(to, "one.txt") is [1] && Read(to, "two.txt") is [2] && Read(to, "three.txt") is [3] &&

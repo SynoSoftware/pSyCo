@@ -31,7 +31,7 @@ public sealed record DeleteReport(ulong Items, ulong Bytes, bool Stopped, IReadO
     /// <summary>The entries that a program using them can have kept, for <see cref="FileOperations.FinishDelete"/>.</summary>
     public ImmutableArray<BlockedEntry> Blocked { get; private init; } = [];
 
-    /// <summary>The folders that were opened, with their selected entries.</summary>
+    /// <summary>The folders with their selected entries.</summary>
     internal ImmutableArray<SourceFolder> Sources { get; private init; } = [];
 
     internal DeleteReport From(ImmutableArray<SourceFolder> sources)

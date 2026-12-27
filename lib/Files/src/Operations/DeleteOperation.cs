@@ -63,8 +63,9 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     private async Task<DeleteReport> RemoveAsync(DeleteSelection selection,
         Operation<DeleteProgress, DeleteReport> operation, CancellationToken cancellationToken)
     {
-        var (folders, review) = (selection.Folders, selection.Review);
-        if (cancellationToken.IsCancellationRequested || folders.All(static folder => folder.Entries.IsDefaultOrEmpty))
+        var review = selection.Review;
+        ImmutableArray<SourceFolder> folders = [.. selection.Folders.Where(static folder => !folder.Entries.IsDefaultOrEmpty)];
+        if (cancellationToken.IsCancellationRequested || folders.IsEmpty)
             return new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, []);
 
         Administrator.Session? administrator = null;
@@ -93,20 +94,19 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         // A folder that cannot be read is reported, and the other folders still run.
         List<PreparedFolder> prepared = [];
         List<DeleteIssue> issues = [];
-        var opened = ImmutableArray.CreateBuilder<SourceFolder>(folders.Length);
         try
         {
+            if (administrator is not null)
+                return Settle(await FollowAsync(administrator, folders, operation, cancellationToken).ConfigureAwait(false)).From(folders);
             foreach (var folder in folders)
             {
                 if (cancellationToken.IsCancellationRequested)
                     break;
-                if (folder.Entries.IsDefaultOrEmpty || Prepare(folder) is not { } ready)
-                    continue;
-                prepared.Add(ready);
-                opened.Add(folder);
+                if (Prepare(folder) is { } ready)
+                    prepared.Add(ready);
             }
             if (cancellationToken.IsCancellationRequested || prepared.Count == 0)
-                return Settle(new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly()));
+                return Settle(new DeleteReport(0, 0, cancellationToken.IsCancellationRequested, issues.AsReadOnly())).From(folders);
 
             // A finishing run has no record of its own, because a record names whole selected entries. The earlier run's
             // record says what is left until this run has finished it.
@@ -122,10 +122,10 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             if (selection.Leftovers is not null)
                 operation.SetRecoveryRecord(true);
             var report = await RunAsync(prepared, review, restored: null, selection.Unfinished, continues: false, operation, record,
-                cancellationToken, administrator).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
             report = WithIssues(report, issues);
             report = record?.Finish(report) ?? report;
-            return Settle(report).From(opened.ToImmutable());
+            return Settle(report).From(folders);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -168,7 +168,10 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             var opened = EntryHandle.OpenParent(parentPath);
             if (opened is EntryOpen.Failed failure)
             {
-                issues.Add(new(parentPath, new DeleteOutcome.Failed(failure.WindowsError)));
+                const int accessDenied = 5;
+                // An administrator can delete the entries, so each one is listed for a retry.
+                issues.AddRange((failure.WindowsError == accessDenied ? source.Entries.Select(entry => Path.Join(parentPath, entry.Name)) : [parentPath])
+                    .Select(path => new DeleteIssue(path, new DeleteOutcome.Failed(failure.WindowsError))));
                 return null;
             }
 
@@ -421,7 +424,7 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
     /// <param name="unfinished">The only entries to delete, when the run finishes an earlier Delete.</param>
     private async Task<DeleteReport> RunAsync(IReadOnlyList<PreparedFolder> folders, ReviewedDelete? review, DeleteWork? restored,
         EntryPaths? unfinished, bool continues, Operation<DeleteProgress, DeleteReport> operation, OperationRecovery.Lease? record,
-        CancellationToken token, Administrator.Session? administrator = null)
+        CancellationToken token)
     {
         foreach (var folder in folders)
         {
@@ -433,12 +436,6 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
         {
             try
             {
-                if (administrator is not null)
-                {
-                    var end = await administrator.RunAsync(work, answers: null,
-                        told => operation.Update(told.Delete!.Value, static (_, progress) => progress), stop).ConfigureAwait(false);
-                    return end?.EndedDelete?.Report ?? new DeleteReport(0, 0, true, []);
-                }
                 if (record is not null && !continues)
                 {
                     if (!await queue.EnterWorkAsync(work.Turn, stop).ConfigureAwait(false))
@@ -495,6 +492,27 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
             {
                 return new DeleteReport(0, 0, true, []);
             }
+        }, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Holds the drives while the second process deletes. Windows can refuse this process the folders, so only the second one
+    /// opens them.</summary>
+    private async Task<DeleteReport> FollowAsync(Administrator.Session administrator, ImmutableArray<SourceFolder> folders,
+        Operation<DeleteProgress, DeleteReport> operation, CancellationToken token)
+    {
+        List<DeviceId> devices = [];
+        foreach (var folder in folders)
+        {
+            if (FolderPlace.Find(folder.Folder.Path) is not { } place)
+                return new DeleteReport(0, 0, false, []) { Failure = new EntryEditOutcome.UnresolvedPath(folder.Folder.Path) };
+            devices.AddRange(place.Volume.Devices);
+        }
+        var turn = queue.Enqueue(OperationLane.Deletes, devices, operation.Id);
+        return await queue.RunAsync(turn, async (work, stop) =>
+        {
+            var end = await administrator.RunAsync(work, answers: null,
+                told => operation.Update(told.Delete!.Value, static (_, progress) => progress), stop).ConfigureAwait(false);
+            return end?.EndedDelete?.Report ?? new DeleteReport(0, 0, true, []);
         }, token).ConfigureAwait(false);
     }
 

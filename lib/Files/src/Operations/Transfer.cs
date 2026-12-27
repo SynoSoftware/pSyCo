@@ -83,8 +83,17 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
         _ => null
     };
 
-    public static TransferFailureReason ReasonOf(TransferItem item) => KeptBy(item) is { } kept
-        ? kept.IsSameDate ? TransferFailureReason.KeptSameDate : TransferFailureReason.KeptNewer : ReasonOf(OutcomeOf(item));
+    public static TransferFailureReason ReasonOf(TransferItem item)
+    {
+        if (KeptBy(item) is { } kept)
+            return kept.IsSameDate ? TransferFailureReason.KeptSameDate : TransferFailureReason.KeptNewer;
+        var outcome = OutcomeOf(item);
+        var reason = ReasonOf(outcome);
+        // The item is there when it is the destination that Windows did not find.
+        return reason == TransferFailureReason.NotFound && outcome is EntryEditOutcome.Refused { Path: var missing } &&
+            !UsedFiles.IsAtOrBelow(item.Source, missing.TrimEnd(Path.DirectorySeparatorChar)) && !UsedFiles.IsAtOrBelow(missing, item.Source)
+                ? TransferFailureReason.Other : reason;
+    }
 
     public static TransferFailureReason ReasonOf(EntryEditOutcome? outcome) => outcome switch
     {
@@ -120,7 +129,8 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
     private TransferReport? _ended;
     private volatile AcceptedTransfer? _accepted;
 
-    /// <summary>What a Copy or Move runs with; null for another transfer, and until it has reached its destination.</summary>
+    /// <summary>What a Copy or Move runs with; null until it has reached its destination or listed the entries that it could not
+    /// start. A Sync or Mirror has it once it ended with entries that a Copy can still do.</summary>
     internal AcceptedTransfer? Accepted { get => _accepted; set => _accepted = value; }
 
     /// <summary>Whether <see cref="FileOperations.Retry"/> can run entries of this transfer again.</summary>
@@ -128,9 +138,7 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
 
     /// <summary>Whether a <see cref="FileOperations.Retry"/> as administrator can help with a failure of this run.</summary>
     public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { } accepted &&
-        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination) &&
-        // The window itself opens the folders that hold the entries.
-        !accepted.Source.Parts.Any(part => part.Path.Equals(failure.Item.Source, StringComparison.OrdinalIgnoreCase));
+        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination);
 
     /// <summary>The earlier run whose recovery record says what is left of this one, which writes none; null for every other run.</summary>
     internal TransferRun? RecordOwner { get; init; }

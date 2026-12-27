@@ -298,16 +298,14 @@ internal sealed class Problems
         return hasChanged;
     }
 
-    /// <summary>Adds what the ended run reports. A Copy or Move has listed its entries while it ran, so its report adds only
-    /// what stopped it as a whole.</summary>
+    /// <summary>Adds what the ended run reports and did not list while it ran.</summary>
     private void ReadReport(Run run)
     {
         var activity = run.Activity;
-        var hasListed = activity.Kind is FileOperationKind.Copy or FileOperationKind.Move;
         for (var index = 0; index < activity.ReportLines.Count; index++)
         {
             var line = activity.ReportLines[index];
-            if (hasListed && !line.IsOfOperation)
+            if (line.IsListed)
                 continue;
             var key = new ProblemKey(line.FullPath, run.First.Activity.Id, Problem.KeyLine(activity, line, index + 1));
             Add(run, new(activity, run.First.Activity, line, index + 1) { Order = OrderOf(key) });

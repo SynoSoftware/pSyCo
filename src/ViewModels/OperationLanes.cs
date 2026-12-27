@@ -1499,6 +1499,9 @@ internal sealed class ReportLine(string? path, ProblemReason cause, Func<string>
     /// <summary>It stopped the operation as a whole; it is no item.</summary>
     internal bool IsOfOperation { get; init; }
 
+    /// <summary>The operation listed the entry in <see cref="TransferActivity.Failures"/> while it ran.</summary>
+    internal bool IsListed { get; init; }
+
     internal string FullPath => path ?? (Item == 0 ? OperationText.None : Strings.Format("outcomes", "item_number", Item));
     internal string Name => System.IO.Path.GetFileName(path) is { Length: > 0 } name ? name : FullPath;
     internal string Reason => reason();
@@ -1879,7 +1882,7 @@ internal static class OperationText
                 {
                     if (NeedsAttention(item))
                     {
-                        lines.Add(new(item.Source, CauseOf(item), () => Reason(item)));
+                        lines.Add(new(item.Source, CauseOf(item), () => Reason(item)) { IsListed = true });
                     }
                 }
                 if (report.Mirror is { } mirror)

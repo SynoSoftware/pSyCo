@@ -275,7 +275,7 @@ public sealed class Problem : ProblemRow
     };
 
     /// <summary>The other kinds of operation have nothing that a skip gives up; Clear takes their lists away.</summary>
-    internal bool CanSkip => Question is not null || Owner.Kind is FileOperationKind.Copy or FileOperationKind.Move or FileOperationKind.Delete;
+    internal bool CanSkip => Question is not null || Owner is TransferActivity or DeleteActivity;
 
     private bool IsKept => Failure is { Kept: not null } && Owner is TransferActivity { CanRetry: true };
 
