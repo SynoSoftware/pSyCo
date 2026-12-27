@@ -212,7 +212,10 @@ internal sealed partial class OperationVolume
         return new OperationVolume(new(root), [DeviceId.OfServer(server)], storage: StorageClass.Share);
     }
 
-    private static unsafe OperationVolume? MappedShare(string drive)
+    private static OperationVolume? MappedShare(string drive) => ReadRemote(drive) is { } share ? FromShare(share) : null;
+
+    /// <returns>The share behind a drive letter such as "Z:"; null when it is not one of a share. It asks no server.</returns>
+    internal static unsafe string? ReadRemote(string drive)
     {
         Span<char> buffer = stackalloc char[260];
         for (var attempt = 0; attempt < 2; attempt++)
@@ -225,7 +228,7 @@ internal sealed partial class OperationVolume
             if (error == 0)
             {
                 var end = buffer.IndexOf('\0');
-                return end > 0 ? FromShare(buffer[..end]) : null;
+                return end > 0 ? new string(buffer[..end]) : null;
             }
             if (attempt != 0 || error != MoreData || length <= buffer.Length || length > 32_768)
                 return null;

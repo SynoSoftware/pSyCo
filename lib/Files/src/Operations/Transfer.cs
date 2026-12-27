@@ -46,6 +46,14 @@ public sealed record TransferFailure(TransferItem Item, long? Size)
     /// <summary>Whether Windows denied the item, so administrator rights can help.</summary>
     internal bool IsDenied { get; } = Denied(OutcomeOf(Item));
 
+    /// <summary>What Windows denied; null when it does not say whether it was the source or the destination.</summary>
+    internal string? DeniedPath => OutcomeOf(Item) switch
+    {
+        EntryEditOutcome.Refused refused => refused.Path,
+        EntryEditOutcome.ReplacementIncomplete { Failure: EntryEditOutcome.Refused refused } => refused.Path,
+        _ => null
+    };
+
     private static bool Denied(EntryEditOutcome? outcome)
     {
         const int accessDenied = 5;
@@ -138,7 +146,8 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
 
     /// <summary>Whether a <see cref="FileOperations.Retry"/> as administrator can help with a failure of this run.</summary>
     public bool NeedsAdministrator(TransferFailure failure) => failure is { IsDenied: true, CanRetry: true } && _accepted is { } accepted &&
-        Administrator.CanAsk && Administrator.Reaches(failure.Item.Source) && Administrator.Reaches(accepted.Destination);
+        Administrator.CanAsk && (failure.DeniedPath is { } denied ? Administrator.Reaches(denied)
+            : Administrator.Reaches(failure.Item.Source) || Administrator.Reaches(accepted.Destination));
 
     /// <summary>The earlier run whose recovery record says what is left of this one, which writes none; null for every other run.</summary>
     internal TransferRun? RecordOwner { get; init; }

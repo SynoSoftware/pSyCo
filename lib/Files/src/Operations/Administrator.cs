@@ -62,8 +62,7 @@ public static partial class Administrator
         }
     }
 
-    /// <summary>Whether administrator rights can help with a path that Windows denied: a server decides by its own rules, and the
-    /// letter of a share or of a substituted folder belongs to the person's own session.</summary>
+    /// <summary>Whether administrator rights can help with a path that Windows denied. A server decides by its own rules.</summary>
     /// <remarks>It reads only what the letter stands for, so a drive that does not answer cannot delay it.</remarks>
     public static bool Reaches(string path)
     {
@@ -77,12 +76,10 @@ public static partial class Administrator
         return isLocal;
     }
 
-    private static unsafe bool IsLocal(string drive)
+    private static bool IsLocal(string drive)
     {
-        const int targetUnits = 1024;
-        var target = stackalloc char[targetUnits];
-        return QueryDosDeviceW(drive, target, targetUnits) != 0 &&
-            new string(target).StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase);
+        var holder = SessionLetter.ReadFolder(drive) is [_, ':', ..] folder ? folder[..2] : drive;
+        return SessionLetter.ReadDevice(holder)?.StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase) == true;
     }
 
     /// <summary>What the started process does: the orders that the window hands over, and nothing else.</summary>
@@ -115,7 +112,9 @@ public static partial class Administrator
             var bytes = await Messages.ReadBytesAsync(pipe).ConfigureAwait(false);
             if (Convert.ToHexString(SHA256.HashData(bytes)) != key[NameLength..])
                 return InvalidData;
-            await new FileOperations().ServeAsync(Messages.Parse<AdministratorOrders>(bytes), pipe).ConfigureAwait(false);
+            var orders = Messages.Parse<AdministratorOrders>(bytes);
+            using var letters = SessionLetter.Define(orders.Letters);
+            await new FileOperations().ServeAsync(orders, pipe).ConfigureAwait(false);
             return 0;
         }
         catch (OperationCanceledException)
@@ -467,9 +466,6 @@ public static partial class Administrator
         public ValueTask DisposeAsync() => _pipe.DisposeAsync();
     }
 
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static unsafe partial uint QueryDosDeviceW(string lpDeviceName, char* lpTargetPath, uint ucchMax);
-
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static unsafe partial int SetProcessMitigationPolicy(int MitigationPolicy, void* lpBuffer, nuint dwLength);
 
@@ -496,6 +492,9 @@ internal readonly record struct AdministratorCommand(AdministratorAct Act, Immut
 /// <summary>The entries that the process does again; one of the two.</summary>
 internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Transfer, AdministratorOrders.DeletePart? Delete)
 {
+    /// <summary>The letters in the paths that only the person's session has.</summary>
+    public ImmutableArray<SessionLetter> Letters { get; init; } = [];
+
     /// <param name="Entries">The paths that the retry is for.</param>
     /// <param name="Items">What the earlier run reported for them.</param>
     /// <param name="Names">Which entry got which name at the destination.</param>
@@ -524,11 +523,14 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
     {
         TransferSource.Selection[] parts = [.. rest.Source.Parts.Cast<TransferSource.Selection>()];
         return new(new([.. parts.Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify))],
-            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names), null);
+            rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names), null)
+        {
+            Letters = SessionLetter.Of(parts.Select(static part => part.Path).Append(rest.Destination))
+        };
     }
 
     internal static AdministratorOrders For(ImmutableArray<SourceFolder> folders, IReadOnlyCollection<BlockedEntry> entries) =>
-        new(null, new(folders, [.. entries]));
+        new(null, new(folders, [.. entries])) { Letters = SessionLetter.Of(folders.Select(static folder => folder.Folder.Path)) };
 }
 
 /// <summary>What the process tells: how far it is, or how it ended.</summary>

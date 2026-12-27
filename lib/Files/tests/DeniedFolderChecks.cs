@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -14,6 +15,7 @@ internal static class DeniedFolderChecks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
+            CheckLetters(root.CreateSubdirectory("letters").FullName);
             await CheckMissingAsync(root.CreateSubdirectory("missing").FullName, deadline.Token);
             await CheckSyncFilesAsync(root.CreateSubdirectory("files").FullName, deadline.Token);
             // Only an administrator can open the pipe.
@@ -32,6 +34,22 @@ internal static class DeniedFolderChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: what a refused or missing folder holds is listed, and a retry does it.");
+    }
+
+    private static void CheckLetters(string root)
+    {
+        var free = Enumerable.Range('D', 'Z' - 'D' + 1).Select(static letter => $"{(char)letter}:").Last(static letter => SessionLetter.ReadDevice(letter) is null);
+        ImmutableArray<SessionLetter> letters;
+        using (SessionLetter.Define([new(free, root, IsShare: false)]))
+        {
+            letters = SessionLetter.Of([Path.Join(free, "a.txt"), root, @"\\server\share\b.txt"]);
+            Check(Directory.Exists(free + @"\") && letters is [{ IsShare: false } only] && only.Letter == free && only.Target == root &&
+                  Administrator.Reaches(free + @"\a.txt"), "The letter of a folder was not found, or a drive's own letter was.");
+            // This process has the letter already, so nothing takes it away.
+            SessionLetter.Define(letters).Dispose();
+            Check(Directory.Exists(free + @"\"), "The letter that the process had was taken away.");
+        }
+        Check(SessionLetter.ReadDevice(free) is null && !Administrator.Reaches(@"\\server\share\b.txt"), "A letter stayed after the work.");
     }
 
     private static async Task CheckMissingAsync(string root, CancellationToken token)

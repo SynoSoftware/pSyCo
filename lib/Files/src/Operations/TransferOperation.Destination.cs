@@ -28,8 +28,8 @@ internal sealed partial class TransferOperation
         var name = Path.GetFileName(path);
         if (folder is EditParentOpen.Opened opened)
         {
-            if (source is null || !item.IsDirectory || !name.Equals(item.Name, StringComparison.OrdinalIgnoreCase) ||
-                !IsSelectedDirectory(source, item.Name, opened.Parent.Handle))
+            if (source is not { } selectedFrom || !item.IsDirectory || !name.Equals(item.Name, StringComparison.OrdinalIgnoreCase) ||
+                !IsSelectedDirectory(selectedFrom, item.Name, opened.Parent.Handle))
                 return new(folder);
             opened.Parent.Handle.Dispose();
         }
