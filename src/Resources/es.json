@@ -970,6 +970,13 @@
     "of_peak": "{0} de {1} {2}",
     "peak": "Máximo {0} {1}",
     "more": "+{0} más",
+    "at_once_one": "{0} archivo a la vez",
+    "at_once_other": "{0} archivos a la vez",
+    "detected": "{0}, detectado",
+    "detecting": "{0}, detectando",
+    "files_at_once": "Archivos a la vez",
+    "default_number": "{0} (predeterminado)",
+    "detect": "Detectar",
     "name": "Unidades"
   },
   "transfer": {

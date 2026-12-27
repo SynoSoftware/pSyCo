@@ -1046,6 +1046,8 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
                     report = await RunPreparedAsync(prepared, null, stop).ConfigureAwait(false);
                 else
                 {
+                    // The person can choose the numbers while the copy still waits.
+                    _ = this.Drives.Meet([.. sources.Select(static part => part.Volume!), to]);
                     var written = NamesWritten(from, request.Policy, destinationName, sources.Exists(part => part.Identity == destinationId));
                     var id = queue.Enqueue(OperationLane.Transfers, Devices(to), progress.Id,
                         UsedFiles.OfTransfer(ReadSources(), action, UsedFiles.PathOf(destinationHandle, destination.Path), written), Drives(to), request.Replaces);
@@ -1196,7 +1198,7 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
     private CopyCrew CreateCrew(OperationVolume[] sources, OperationVolume destination)
     {
         var numbers = CopyNumbers.Between(sources, destination);
-        return new(numbers, numbers.IsSearched ? new CopyPace(numbers, Drives, sources, destination) : null);
+        return new(numbers, new CopyPace(numbers, Drives, sources, destination));
     }
 
     private async Task<TransferEstimate?> ReadFolderEstimateAsync(string folder, CancellationToken token)

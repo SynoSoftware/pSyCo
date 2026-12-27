@@ -58,6 +58,7 @@ public sealed partial class OperationsPage : UserControl
     private readonly MenuFlyoutItem _moveUpItem;
     private readonly MenuFlyoutItem _moveDownItem;
     private readonly MenuFlyoutItem _runNowItem;
+    private readonly MenuFlyoutSubItem _atOnceItem = new() { Icon = new FontIcon { Glyph = Segoe.Files } };
     private readonly MenuFlyoutItem _clearItem;
     private readonly MenuFlyoutItem _showFilesItem;
     private readonly MenuFlyoutItem _editItem;
@@ -113,6 +114,8 @@ public sealed partial class OperationsPage : UserControl
                 _editItem!.Visibility = lane == OperationLane.Transfers ? Visibility.Visible : Visibility.Collapsed;
                 _unlockItem!.Visibility = lane == OperationLane.Deletes ? Visibility.Visible : Visibility.Collapsed;
                 SetMenuText(_unlockItem, Model.Unlock.Word, string.Empty);
+                _atOnceItem.Visibility = _editItem.Visibility;
+                FilesAtOnceMenu.Fill(_atOnceItem, Model.SelectedDrives);
                 if (request.Position is { } point)
                     _rowMenu.ShowAt(request.Target, point);
                 else
@@ -180,6 +183,7 @@ public sealed partial class OperationsPage : UserControl
         _moveUpItem = AddMenuItem(Segoe.ArrowUp, Model.MoveUp);
         _moveDownItem = AddMenuItem(Segoe.ArrowDown, Model.MoveDown);
         _runNowItem = AddMenuItem(Segoe.ArrowUpToLine, Model.RunNow);
+        _rowMenu.Items.Add(_atOnceItem);
         _rowMenu.Items.Add(new MenuFlyoutSeparator());
         _clearItem = AddMenuItem(Segoe.Eraser, Model.Clear);
         Lanes.SizeChanged += (_, size) =>
@@ -569,6 +573,7 @@ public sealed partial class OperationsPage : UserControl
         SetMenuText(_moveUpItem, Strings.Get("operations", "move_up"), Strings.ShortcutText(VirtualKey.Up, VirtualKeyModifiers.Menu));
         SetMenuText(_moveDownItem, Strings.Get("operations", "move_down"), Strings.ShortcutText(VirtualKey.Down, VirtualKeyModifiers.Menu));
         SetMenuText(_runNowItem, Strings.Get("operations", "run_now"), Strings.ShortcutText(VirtualKey.Enter, VirtualKeyModifiers.Control));
+        _atOnceItem.Text = Strings.Get("drive_cards", "files_at_once");
         SetMenuText(_clearItem, Strings.Get("operations", "clear"), Strings.ShortcutText(VirtualKey.Delete, VirtualKeyModifiers.Control));
 
         foreach (var table in new[] { TransfersTable, DeletesTable })

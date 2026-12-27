@@ -1048,7 +1048,10 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   two drives give the numbers, and the slower drive decides. Only for a share,
   and for a disk that does not tell what it is, the engine measures: it starts
   at 16 and keeps another number only when that one is 10 % faster twice.
-  `drives.json` in the recovery directory keeps that number and the highest
+  The person can set another number for a drive, or let the engine measure it
+  again, in the menu Files at once of the drive's card and of an operation. A
+  running copy follows at once. That number is for files that are not large.
+  `drives.json` in the recovery directory keeps the numbers and the highest
   speed and IOPS of each drive for the next session.
 - **The list of files that were not done survives a restart.** When pSyCo
   closes, `left.json` in the recovery directory gets the files that an ended
@@ -1134,9 +1137,9 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   administrator. To the queue it is a retry like any other: the window's engine
   holds the drives and settles the report. Only the other process opens the
   folders, because Windows can refuse them to the window, and it does the work
-  with the same engine. After a No the files stay listed as they were. A share,
-  a mapped letter and a substituted folder are left out, because administrator
-  rights do not help there.
+  with the same engine. It gets the drive letters of the person's session that
+  the paths need. After a No the files stay listed as they were. What a server
+  denied is left out, because it decides by its own rules.
 - **A refused folder does not end the operation.** When Windows refuses a source
   folder or the destination, or does not find it, the run lists each selected
   entry as one that failed, so Retry does it once the person gave the rights or

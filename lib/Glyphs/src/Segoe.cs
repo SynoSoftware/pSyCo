@@ -105,6 +105,7 @@ public static class Segoe
     public const string Settings = "\uE713";
     public const string Shield = "\uEA18";
     public const string SlidersHorizontal = "\uE9E9";
+    public const string SolidStateDrive = "\uE964";
     public const string Square = "\uE739";
     public const string SquareCheck = "\uE73A";
     public const string Star = "\uE734";

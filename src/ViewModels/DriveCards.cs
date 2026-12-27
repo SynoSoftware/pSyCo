@@ -50,6 +50,10 @@ internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
             card.Show();
     }
 
+    /// <summary>The drives of an operation whose number of files at once the person can choose.</summary>
+    internal ImmutableArray<DriveCard> Of(OperationId operation) => _uses.TryGetValue(operation, out var uses)
+        ? [.. Cards.Where(card => card.AtOnce is not null && uses.Any(use => use.Device == card.Device))] : [];
+
     private void OnOperationsChanged(object? sender, PropertyChangedEventArgs change)
     {
         if (change.PropertyName == nameof(Operations.Queue))
@@ -97,7 +101,7 @@ internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
             {
                 var card = cards.Find(known => known.Device == use.Device);
                 if (card is null)
-                    cards.Add(card = new(use.Device));
+                    cards.Add(card = new(use.Device, operations));
                 card.Add(operation, use, operation.Turn switch
                 {
                     null => operation.Unreachable is { } location && card.Holds(location) ? DriveNeed.Silent : DriveNeed.Awaited,
@@ -154,8 +158,9 @@ internal sealed record DriveFace(string Title, string Letters, string Glyph, str
     DriveLine? Requests, bool IsLimitedByRequests, string ToolTip);
 
 /// <summary>One drive or server.</summary>
-internal sealed class DriveCard(DeviceId device) : INotifyPropertyChanged
+internal sealed class DriveCard(DeviceId device, Operations operations) : INotifyPropertyChanged
 {
+    private static readonly ImmutableArray<int> Offered = [1, 2, 4, 8, 16, 32];
     // Windows answers within milliseconds, so a disk that has not answered after this many seconds hangs.
     private const int PatientSeconds = 3;
     private readonly List<string> _users = [];
@@ -176,6 +181,22 @@ internal sealed class DriveCard(DeviceId device) : INotifyPropertyChanged
 
     /// <summary>The operations only wait for the drive, or did so when they last needed it.</summary>
     internal bool IsAwaited { get; private set; }
+
+    /// <summary>The drive's name with its letters.</summary>
+    internal string Name => $"{Face.Title} {Face.Letters}".Trim();
+
+    /// <summary>How many files the drive copies at once; null when no copy uses it, as for a drive that only a Delete uses.</summary>
+    internal AtOnce? AtOnce => operations.ReadAtOnce(device);
+
+    /// <summary>The numbers that the person can choose, with the one in use and the default.</summary>
+    internal static ImmutableArray<int> Choices(AtOnce now) => [.. Offered.Append(now.Number).Append(now.Default ?? now.Number).Distinct().Order()];
+
+    /// <param name="files">Null finds the fastest number again.</param>
+    internal async Task ChooseAsync(int? files)
+    {
+        await operations.SetAtOnceAsync(device, files);
+        Show();
+    }
 
     /// <summary>Such as "C: G:".</summary>
     internal string Letters => _description is { } drive ? string.Join(' ', drive.Letters.Select(static letter => letter + ":")) : string.Empty;
@@ -301,7 +322,13 @@ internal sealed class DriveCard(DeviceId device) : INotifyPropertyChanged
     };
 
     private string Glyph() => device.Server is not null ? Segoe.Network
-        : _description is null ? string.Empty : _description.Kind == DeviceKind.Usb ? Segoe.Usb : Segoe.HardDrive;
+        : _description?.Kind switch
+        {
+            null => string.Empty,
+            DeviceKind.Ssd => Segoe.SolidStateDrive,
+            DeviceKind.Usb => Segoe.Usb,
+            _ => Segoe.HardDrive
+        };
 
     private string ToolTip(string title, string letters, bool isSilent, bool isUsed, DriveLoad? load)
     {
@@ -316,6 +343,16 @@ internal sealed class DriveCard(DeviceId device) : INotifyPropertyChanged
             lines.Add(OfPeak(load is { } speed ? Speed(speed.Bytes) : null, Speed(peak.Bytes), SpeedUnit));
         if (peak.Requests > 0)
             lines.Add(OfPeak(load is { Requests: { } requests } ? Count(requests) : null, Count(peak.Requests), RequestUnit));
+        if (AtOnce is { } atOnce)
+        {
+            var files = Strings.FormatCount("drive_cards", "at_once", atOnce.Number);
+            lines.Add(atOnce.Origin switch
+            {
+                AtOnceOrigin.Detected => Strings.Format("drive_cards", "detected", files),
+                AtOnceOrigin.Detecting => Strings.Format("drive_cards", "detecting", files),
+                _ => files
+            });
+        }
         lines.AddRange(_users);
         return string.Join('\n', lines);
 

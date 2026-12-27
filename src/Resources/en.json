@@ -970,6 +970,13 @@
     "of_peak": "{0} of {1} {2}",
     "peak": "Peak {0} {1}",
     "more": "+{0} more",
+    "at_once_one": "{0} file at once",
+    "at_once_other": "{0} files at once",
+    "detected": "{0}, detected",
+    "detecting": "{0}, detecting",
+    "files_at_once": "Files at once",
+    "default_number": "{0} (default)",
+    "detect": "Detect",
     "name": "Drives"
   },
   "transfer": {

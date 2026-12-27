@@ -26,36 +26,36 @@
         </Style>
     </UserControl.Resources>
     <Border Style="{StaticResource CardStyle}" Padding="12,6">
-        <!-- The rows have fixed heights, so a card keeps its size while its numbers come and go. -->
-        <Grid ColumnSpacing="8">
+        <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" MinWidth="40" />
+                <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="24" />
-                <RowDefinition Height="20" />
-                <RowDefinition x:Name="SecondRow" Height="20" />
-            </Grid.RowDefinitions>
-            <Grid Grid.ColumnSpan="2" ColumnSpacing="8">
+            <!-- The drive's picture stands beside all the lines, so the person finds a kind of drive without reading. -->
+            <FontIcon x:Name="Badge" Margin="0,0,12,0" Style="{StaticResource InlineIconStyle}" FontSize="{StaticResource BadgeIconSize}" />
+            <!-- The rows have fixed heights, so a card keeps its size while its numbers come and go. -->
+            <Grid Grid.Column="1" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" MinWidth="40" />
                 </Grid.ColumnDefinitions>
-                <FontIcon x:Name="Kind" Style="{StaticResource InlineIconStyle}" />
-                <TextBlock x:Name="Title" Grid.Column="1" Style="{StaticResource IdentityTextStyle}" />
-                <TextBlock x:Name="Letters" Grid.Column="2" Style="{StaticResource SecondaryTextStyle}" />
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="24" />
+                    <RowDefinition Height="20" />
+                    <RowDefinition x:Name="SecondRow" Height="20" />
+                </Grid.RowDefinitions>
+                <!-- One text, so that a long server name trims before the letters push it out of the card. -->
+                <TextBlock Grid.ColumnSpan="2" Style="{StaticResource IdentityTextStyle}"><Run x:Name="Title" /><Run x:Name="Letters" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>
+                <controls:StatusIcon x:Name="Arrow" Grid.Column="2" HorizontalAlignment="Right" FontSize="16" />
+                <TextBlock x:Name="Word" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource SecondaryTextStyle}" />
+                <TextBlock x:Name="FirstNumber" Grid.Row="1" Style="{StaticResource NumberStyle}" />
+                <TextBlock x:Name="FirstUnit" Grid.Row="1" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
+                <TextBlock x:Name="FirstShare" Grid.Row="1" Grid.Column="2" Style="{StaticResource ShareStyle}" />
+                <TextBlock x:Name="SecondNumber" Grid.Row="2" Style="{StaticResource NumberStyle}" />
+                <TextBlock x:Name="SecondUnit" Grid.Row="2" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
+                <TextBlock x:Name="SecondShare" Grid.Row="2" Grid.Column="2" Style="{StaticResource ShareStyle}" />
             </Grid>
-            <controls:StatusIcon x:Name="Arrow" Grid.Column="2" HorizontalAlignment="Right" FontSize="16" />
-            <TextBlock x:Name="Word" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource BodyTextStyle}" />
-            <TextBlock x:Name="FirstNumber" Grid.Row="1" Style="{StaticResource NumberStyle}" />
-            <TextBlock x:Name="FirstUnit" Grid.Row="1" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
-            <TextBlock x:Name="FirstShare" Grid.Row="1" Grid.Column="2" Style="{StaticResource ShareStyle}" />
-            <TextBlock x:Name="SecondNumber" Grid.Row="2" Style="{StaticResource NumberStyle}" />
-            <TextBlock x:Name="SecondUnit" Grid.Row="2" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
-            <TextBlock x:Name="SecondShare" Grid.Row="2" Grid.Column="2" Style="{StaticResource ShareStyle}" />
         </Grid>
     </Border>
 </UserControl>

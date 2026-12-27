@@ -167,6 +167,20 @@ internal static class CopySpeedChecks
         Check(drives.Find(Name("Share"), CopyLane.Small) is null && drives.Find(Name("to"), CopyLane.Small) is null,
             "A copy between two slow drives kept a number for one of them.");
 
+        // The person's number holds at once in a copy that runs, and it limits the copy where the other end is the slow one.
+        drives = new();
+        var running = Pace(StorageClass.Ssd, StorageClass.HardDisk, drives);
+        Check(running.First(CopyLane.Small) == 4 && running.Ended(CopyLane.Small, 1, 1) == 4, "A hard disk did not start with 4 files at once.");
+        drives.Choose(new("to"), 16);
+        Check(running.Ended(CopyLane.Small, 1, 2) == 16 && running.Ended(CopyLane.Large, 1, 2) == 1,
+            "A copy that runs did not follow the person's number.");
+        drives.Choose(new("Ssd"), 2);
+        Check(running.Ended(CopyLane.Small, 1, 3) == 2, "The number of the faster drive did not limit the copy.");
+        drives.Choose(new("Ssd"), CopyNumbers.SmallOf(StorageClass.Ssd));
+        drives.Detect(new("to"));
+        Check(Copied(running, CopyLane.Small, MiB, OneIsBest) == 1 && drives.AtOnceOf(new("to")) == new AtOnce(1, 4, AtOnceOrigin.Detected),
+            "Detect did not measure the drive in the copy that runs.");
+
         // Small files are slower beside a large one, which made a higher number look faster.
         drives = new();
         var pace = Pace(StorageClass.Ssd, StorageClass.Share, drives);

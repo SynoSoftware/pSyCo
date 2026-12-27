@@ -33,21 +33,27 @@ internal readonly record struct CopyNumbers(int Small, int Large, long LargeFrom
             StorageClass.Share or StorageClass.Ssd => 2,
             _ => 1
         };
-        var small = slower switch
-        {
-            StorageClass.Ssd => Math.Clamp(Environment.ProcessorCount, 1, CopyPace.Most),
-            StorageClass.Usb => 2,
-            StorageClass.HardDisk => 4,
-            _ => 16
-        };
+        var small = SmallOf(slower);
         if (faster == StorageClass.Usb)
-            small = Math.Min(small, 2);
+            small = Math.Min(small, SmallOf(faster));
         var isShare = slower == StorageClass.Share;
         return new(small, large, LargeFrom: isShare || MaySeek(slower) ? LargeOnSlowDrive : Big, LargeAlone: seeks,
-            IsSearched: slower is StorageClass.Unknown or StorageClass.Share, HasShare: isShare,
+            IsSearched: IsSearchedOn(slower), HasShare: isShare,
             Flushes: to == StorageClass.Share ? small : LocalFlushes, FlushesLargeAlone: MaySeek(to), PastCacheFrom: isShare ? null : Big,
             InOneSeekingDisk: MaySeek(slower) && sources.Any(source => source.Devices.Intersect(destination.Devices).Any()));
     }
+
+    /// <summary>How many files that are not large a drive copies at once when nobody chose or found another number.</summary>
+    internal static int SmallOf(StorageClass storage) => storage switch
+    {
+        StorageClass.Ssd => Math.Clamp(Environment.ProcessorCount, 1, CopyPace.Most),
+        StorageClass.Usb => 2,
+        StorageClass.HardDisk => 4,
+        _ => 16
+    };
+
+    /// <summary>Whether the drive does not say what it is, so a copy looks for its number.</summary>
+    internal static bool IsSearchedOn(StorageClass storage) => storage is StorageClass.Unknown or StorageClass.Share;
 
     private static bool MaySeek(StorageClass storage) => storage is StorageClass.HardDisk or StorageClass.Unknown;
 

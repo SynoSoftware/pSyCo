@@ -83,6 +83,31 @@ internal static class DriveChecks
             Check(memory.Find(kept, CopyLane.Small) == 32 && memory.Find(kept, CopyLane.Large) is null && memory.PeakOf(kept) == new DrivePeak(400 * MiB, 9000) &&
                   memory.Find(other, CopyLane.Small) is null, "The next session did not know a drive, or took one without a serial number for another one.");
 
+            // The person's number holds in the next session, the default is not kept, and Detect forgets what was found.
+            var ssd = new OperationVolume(new("x"), [Disk], storage: StorageClass.Ssd);
+            var usual = CopyNumbers.SmallOf(StorageClass.Ssd);
+            memory.Choose(Disk, 3);
+            Check(memory.AtOnceOf(Disk) is null, "A drive that no copy uses got a number.");
+            var disk = memory.Meet([ssd])[0].Name;
+            Check(memory.AtOnceOf(Disk) == new AtOnce(usual, usual, AtOnceOrigin.Set), "A drive did not start with the number of its kind.");
+            memory.Choose(Disk, 3);
+            memory.Keep(disk, CopyLane.Small, 12);
+            Check(memory.AtOnceOf(Disk) == new AtOnce(3, usual, AtOnceOrigin.Set) && memory.IsChosen(disk), "A copy replaced the person's number.");
+            memory.Choose(Disk, usual);
+            Check(memory.Find(disk, CopyLane.Small) is null, "The default was kept as the person's number.");
+            memory.Detect(Disk);
+            Check(memory.AtOnceOf(Disk) is { Origin: AtOnceOrigin.Detecting } && memory.IsWanted(disk), "Detect did not ask for a measurement.");
+            memory.Keep(disk, CopyLane.Small, 12);
+            Check(memory.AtOnceOf(Disk) == new AtOnce(12, usual, AtOnceOrigin.Detected), "The number that a copy found does not show.");
+
+            File.WriteAllText(file, """{"Disk X 42A": {"small": 8, "chosen": true}, "Disk Y": {"wanted": true}}""");
+            memory = DriveMemory.Load(file);
+            memory.Keep(kept, new DrivePeak(1, 1));
+            memory.Save();
+            memory = DriveMemory.Load(file);
+            Check(memory.IsChosen(kept) && memory.Find(kept, CopyLane.Small) == 8 && memory.IsWanted(new("Disk Y", IsLasting: true)),
+                "The next session forgot what the person chose.");
+
             File.WriteAllText(file, """{"Bad": 3, "Disk X 42A": {"small": 900, "large": 2, "bytesPerSecond": -1, "requestsPerSecond": "x"}}""");
             memory = DriveMemory.Load(file);
             Check(memory.Find(kept, CopyLane.Small) is null && memory.Find(kept, CopyLane.Large) == 2 && memory.PeakOf(kept) == default,

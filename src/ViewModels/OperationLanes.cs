@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
@@ -110,6 +111,8 @@ public sealed class OperationLanes : INotifyPropertyChanged
     public UnlockOffer Unlock { get; }
     /// <summary>How busy the drives are that the operations need.</summary>
     internal DriveCards Drives { get; }
+    /// <summary>The drives of the one selected operation whose number of files at once the person can choose.</summary>
+    internal ImmutableArray<DriveCard> SelectedDrives => _selection is [OperationRow row] ? Drives.Of(row.Activity.Id) : [];
 
     public OperationCommand Pause { get; }
     /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>

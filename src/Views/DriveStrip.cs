@@ -85,7 +85,7 @@ public sealed partial class DriveStrip : UserControl
         if (shown < cards.Length)
         {
             _moreText.Text = Strings.Format("drive_cards", "more", cards.Length - shown);
-            var names = string.Join('\n', cards.Skip(shown).Select(static card => $"{card.Face.Title} {card.Face.Letters}".Trim()));
+            var names = string.Join('\n', cards.Skip(shown).Select(static card => card.Name));
             ToolTipService.SetToolTip(_more, names);
             AutomationProperties.SetName(_more, $"{_moreText.Text}, {names.Replace("\n", ", ", StringComparison.Ordinal)}");
             wanted.Add(_more);

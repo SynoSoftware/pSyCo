@@ -79,6 +79,21 @@ public sealed class FileOperations
     public DriveMeter Meter(DeviceId device, DeviceDescription description) =>
         new(device, description.Kind == DeviceKind.HardDisk, Devices.NameOf(device, description.Model, description.Serial), _drives);
 
+    /// <summary>How many files a drive copies at once.</summary>
+    /// <returns>Null when no copy of this session uses the drive.</returns>
+    public AtOnce? ReadAtOnce(DeviceId device) => _drives.AtOnceOf(device);
+
+    /// <summary>Sets how many files a drive copies at once. The copies that run follow, and the next sessions keep it.</summary>
+    /// <param name="files">Null finds the fastest number again: the copy that runs, or the next one, measures it.</param>
+    public Task SetAtOnceAsync(DeviceId device, int? files) => Task.Run(() =>
+    {
+        if (files is { } number)
+            _drives.Choose(device, number);
+        else
+            _drives.Detect(device);
+        _drives.Save();
+    });
+
     /// <summary>Finds the programs that use the files and folders or what lies below them, in one search for all of them.</summary>
     /// <param name="paths">Full paths. One that is gone has no users.</param>
     /// <remarks>Call it after an operation met files in use, or when a person asks; never before an operation.</remarks>

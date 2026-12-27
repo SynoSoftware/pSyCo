@@ -1,8 +1,10 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 
 namespace Syno.Files;
 
-/// <summary>Finds how many files at once are fastest on a drive that does not say what it is. The copy itself is the
+/// <summary>Decides how many files one copy copies at once, by the kinds of its drives and by the numbers that the person chose for
+/// them. For a drive that does not say what it is, and when the person asks, it finds the fastest number. The copy itself is the
 /// measurement: a lane copies for a second with its first number, then with twice as many on a share, and with fewer when
 /// more are not faster. The number is kept for the drive, so the next copy starts with it.</summary>
 /// <remarks>From goz, at_once.rs. Every lower number is tried, because a hard disk is as slow with 2 large files as with 16 and
@@ -18,16 +20,23 @@ internal sealed class CopyPace
     private static readonly long Gap = 3 * Stopwatch.Frequency;
     // A number wins only by this much, so chance does not decide.
     private const double Faster = 1.1;
+    // The least that a search begins with when the person asked for one.
+    private const int WantedFrom = 16;
     // The drive gains from more files at once, so the numbers left are not worth a try.
     private const double MuchFaster = 1.5;
     private readonly Lock _gate = new();
     private readonly CopyNumbers _numbers;
     private readonly DriveMemory _drives;
-    private readonly DriveName[] _all;
+    private readonly ImmutableArray<CopyDrive> _all;
     // The drives that the numbers belong to. Empty when either end can be the slow one: then they hold for this copy alone.
     private readonly DriveName[] _judged;
+    // Null for a lane whose number is not questioned.
     private Search? _small;
     private Search? _large;
+    private long _requests;
+    // The numbers while neither lane is searched, so that a file then costs no lock.
+    private volatile FixedNumbers? _fixed;
+    private (int Number, AtOnceOrigin Origin) _shown;
     private long? _smallEnded;
     private bool _besideLarge;
 
@@ -35,20 +44,43 @@ internal sealed class CopyPace
     {
         _numbers = numbers;
         _drives = drives;
-        DriveName[] from = [.. sources.SelectMany(static source => source.Devices).Distinct().Select(Devices.NameOf)];
-        DriveName[] to = [.. destination.Devices.Select(Devices.NameOf)];
-        _all = [.. from, .. to];
-        _judged = from.Intersect(to).Any() || sources.All(static source => source.Storage == StorageClass.Ssd) ? to
-            : destination.Storage == StorageClass.Ssd ? from : [];
-        _small = NewSearch(CopyLane.Small);
-        _large = NewSearch(CopyLane.Large);
+        _all = drives.Meet([.. sources, destination]);
+        var isWithinOne = sources.SelectMany(static source => source.Devices).Intersect(destination.Devices).Any();
+        _judged = isWithinOne || sources.All(static source => source.Storage == StorageClass.Ssd) ? NamesOf(destination.Devices)
+            : destination.Storage == StorageClass.Ssd ? NamesOf(sources.SelectMany(static source => source.Devices)) : [];
+        Begin();
+
+        DriveName[] NamesOf(IEnumerable<DeviceId> devices) =>
+            [.. _all.Where(drive => devices.Contains(drive.Device)).Select(static drive => drive.Name)];
     }
+
+    private sealed record FixedNumbers(long Version, int Small, int Large);
 
     /// <summary>The number that a lane starts with.</summary>
     internal int First(CopyLane lane)
     {
         lock (_gate)
-            return Known(lane) ?? SearchOf(lane)!.Number;
+            return NumberOf(lane);
+    }
+
+    private int NumberOf(CopyLane lane) => Known(lane) ?? SearchOf(lane)?.Number ?? Limit(lane, Usual(lane));
+
+    private int Usual(CopyLane lane) => lane == CopyLane.Small ? _numbers.Small : _numbers.Large;
+
+    /// <summary>Takes up what the person chose, and starts the searches that are needed.</summary>
+    private void Begin()
+    {
+        _requests = _drives.RequestsOf(_all);
+        _small = _numbers.IsSearched || _all.Any(Detects) ? NewSearch(CopyLane.Small) : null;
+        _large = _numbers.IsSearched ? NewSearch(CopyLane.Large) : null;
+        _smallEnded = null;
+        Fix();
+    }
+
+    private void Fix()
+    {
+        var version = _drives.Version;
+        _fixed = _small is null && _large is null ? new(version, NumberOf(CopyLane.Small), NumberOf(CopyLane.Large)) : null;
     }
 
     /// <summary>Counts a file that a lane finished.</summary>
@@ -56,10 +88,18 @@ internal sealed class CopyPace
     /// <returns>How many files the lane copies at once from here on.</returns>
     internal int Ended(CopyLane lane, long bytes, long now)
     {
+        if (_fixed is { } numbers && numbers.Version == _drives.Version)
+            return lane == CopyLane.Small ? numbers.Small : numbers.Large;
         lock (_gate)
         {
+            if (_drives.RequestsOf(_all) != _requests)
+                Begin();
+            else if (_fixed is not null)
+                Fix();
             if (Known(lane) is { } known)
                 return known;
+            if (SearchOf(lane) is null)
+                return NumberOf(lane);
             if (lane == CopyLane.Small)
                 _smallEnded = now;
             // Small files whose number changes disturb the measurement of the large ones.
@@ -71,6 +111,8 @@ internal sealed class CopyPace
                 foreach (var drive in _judged)
                     _drives.Keep(drive, lane, found);
             }
+            if (lane == CopyLane.Small)
+                Show(search.Number, search.Found is null ? AtOnceOrigin.Detecting : AtOnceOrigin.Detected);
             return search.Number;
         }
     }
@@ -90,28 +132,57 @@ internal sealed class CopyPace
 
     private Search? SearchOf(CopyLane lane) => lane == CopyLane.Small ? _small : _large;
 
+    private void Show(int number, AtOnceOrigin origin)
+    {
+        if (_shown == (number, origin))
+            return;
+        _shown = (number, origin);
+        foreach (var drive in _all.Where(Decides))
+            _drives.Show(drive.Device, number, origin);
+    }
+
+    /// <summary>Whether the drive is of the slower kind of the two ends, whose number the copy uses. The other end's number only
+    /// limits the copy.</summary>
+    private bool Decides(CopyDrive drive) => _all.All(other => other.Storage <= drive.Storage);
+
+    /// <summary>Whether the person asked to detect the number of the drive, and this copy can: the other end must not be the slow
+    /// one.</summary>
+    private bool Detects(CopyDrive drive) => _judged.Contains(drive.Name) && _drives.IsWanted(drive.Name);
+
+    /// <summary>Whether the number that is kept for the drive is this copy's number. A copy found it where the drive alone could be
+    /// the slow one, so it holds only for such a copy: the 64 files that a share takes from an SSD would all seek on a hard disk. The
+    /// person's number always holds.</summary>
+    private bool Holds(CopyDrive drive, CopyLane lane) => _judged.Contains(drive.Name) || lane == CopyLane.Small && _drives.IsChosen(drive.Name);
+
     private int? Known(CopyLane lane)
     {
+        if (_all.Any(Detects))
+            return null;
         int? least = null;
-        foreach (var drive in _judged)
+        foreach (var drive in _all)
         {
-            if (_drives.Find(drive, lane) is { } number)
+            if (Decides(drive) && Holds(drive, lane) && _drives.Find(drive.Name, lane) is { } number)
                 least = Math.Min(least ?? number, number);
         }
         return least is { } found ? Limit(lane, found) : null;
     }
 
-    /// <summary>A number that is kept for a drive is the most that it takes, also where the other end is the slow one.</summary>
+    /// <summary>A number that is kept for a drive is the most that it takes, also where the other end is the slow one. A USB drive at
+    /// the faster end takes no more than its kind does.</summary>
     private int Limit(CopyLane lane, int number)
     {
         foreach (var drive in _all)
-            number = Math.Min(number, _drives.Find(drive, lane) ?? number);
+        {
+            var usual = lane == CopyLane.Small && drive.Storage == StorageClass.Usb && !Decides(drive) ? CopyNumbers.SmallOf(drive.Storage) : number;
+            number = Math.Min(number, _drives.Find(drive.Name, lane) ?? usual);
+        }
         return number;
     }
 
     private Search NewSearch(CopyLane lane)
     {
-        var start = Limit(lane, lane == CopyLane.Small ? _numbers.Small : _numbers.Large);
+        var usual = Usual(lane);
+        var start = Limit(lane, lane == CopyLane.Small && _all.Any(Detects) ? Math.Max(usual, WantedFrom) : usual);
         // Only the drive that decides the speed may get more files than it starts with.
         var most = lane == CopyLane.Small && _numbers.HasShare && _judged.Length != 0 ? Math.Max(Limit(lane, Most), start) : start;
         return new(start, most);

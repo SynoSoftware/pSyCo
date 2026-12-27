@@ -970,6 +970,13 @@
     "of_peak": "{0} / {1} {2}",
     "peak": "En yüksek {0} {1}",
     "more": "+{0} tane daha",
+    "at_once_one": "Aynı anda {0} dosya",
+    "at_once_other": "Aynı anda {0} dosya",
+    "detected": "{0}, algılandı",
+    "detecting": "{0}, algılanıyor",
+    "files_at_once": "Aynı anda dosya sayısı",
+    "default_number": "{0} (varsayılan)",
+    "detect": "Algıla",
     "name": "Sürücüler"
   },
   "transfer": {
