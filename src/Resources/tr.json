@@ -968,6 +968,7 @@
     "at_requests": "{0}, en yüksek IOPS değerinin {1} kadarı",
     "limited": "{0}, IOPS ile sınırlı: en yüksek IOPS değerinin {1} kadarı, en yüksek hızının {2} kadarı",
     "of_peak": "{0} / {1} {2}",
+    "share_of_peak": "{0} (en yükseğe göre)",
     "peak": "En yüksek {0} {1}",
     "more": "+{0} tane daha",
     "at_once_one": "Aynı anda {0} dosya",

@@ -46,15 +46,17 @@
                     <RowDefinition x:Name="SecondRow" />
                 </Grid.RowDefinitions>
                 <!-- One text, so that a long server name trims before the letters push it out of the card. -->
-                <TextBlock Grid.ColumnSpan="2" Style="{StaticResource IdentityTextStyle}"><Run x:Name="Title" /><Run x:Name="Letters" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>
-                <controls:StatusIcon x:Name="Arrow" Grid.Column="2" HorizontalAlignment="Right" FontSize="16" />
+                <!-- The name has the card's whole width less the arrow, so the words after a share take no room from it. -->
+                <TextBlock Grid.ColumnSpan="3" Margin="0,0,24,0" Style="{StaticResource IdentityTextStyle}"><Run x:Name="Title" /><Run x:Name="Letters" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>
+                <controls:StatusIcon x:Name="Arrow" Grid.ColumnSpan="3" HorizontalAlignment="Right" FontSize="16" />
                 <TextBlock x:Name="Word" Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource SecondaryTextStyle}" />
                 <TextBlock x:Name="FirstNumber" Grid.Row="1" Style="{StaticResource NumberStyle}" />
                 <TextBlock x:Name="FirstUnit" Grid.Row="1" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
-                <TextBlock x:Name="FirstShare" Grid.Row="1" Grid.Column="2" Style="{StaticResource ShareStyle}" />
+                <!-- A share says what it is a share of, "7% of peak". The words are quiet, and only the number takes the style of the line. -->
+                <TextBlock x:Name="FirstShare" Grid.Row="1" Grid.Column="2" Style="{StaticResource ShareStyle}"><Run x:Name="FirstShareBefore" FontWeight="Normal" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Run x:Name="FirstShareValue" /><Run x:Name="FirstShareAfter" FontWeight="Normal" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /></TextBlock>
                 <TextBlock x:Name="SecondNumber" Grid.Row="2" Style="{StaticResource NumberStyle}" />
                 <TextBlock x:Name="SecondUnit" Grid.Row="2" Grid.Column="1" Style="{StaticResource SecondaryTextStyle}" />
-                <TextBlock x:Name="SecondShare" Grid.Row="2" Grid.Column="2" Style="{StaticResource ShareStyle}" />
+                <TextBlock x:Name="SecondShare" Grid.Row="2" Grid.Column="2" Style="{StaticResource ShareStyle}"><Run x:Name="SecondShareBefore" FontWeight="Normal" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /><Run x:Name="SecondShareValue" /><Run x:Name="SecondShareAfter" FontWeight="Normal" Foreground="{ThemeResource TextFillColorTertiaryBrush}" /></TextBlock>
             </Grid>
         </Grid>
     </Border>

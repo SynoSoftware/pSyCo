@@ -968,6 +968,7 @@
     "at_requests": "{0} al {1} de su máximo de IOPS",
     "limited": "{0}, limitado por IOPS: {1} de su máximo de IOPS, {2} de su velocidad máxima",
     "of_peak": "{0} de {1} {2}",
+    "share_of_peak": "{0} del máximo",
     "peak": "Máximo {0} {1}",
     "more": "+{0} más",
     "at_once_one": "{0} archivo a la vez",

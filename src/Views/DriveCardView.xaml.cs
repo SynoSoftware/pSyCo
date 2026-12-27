@@ -13,10 +13,18 @@ public sealed partial class DriveCardView : UserControl
 {
     // A narrower card has room for the numbers or for the picture, and the name already says what the drive is.
     private const double LeastWidthWithBadge = 203;
+    // A narrower card has no room for the words after a share.
+    private const double LeastWidthWithPeakWords = 180;
     // One tooltip that stays while its words change, so it is readable while the drive works.
     private readonly ToolTip _tip = new();
     private double _textScale = 1;
     private bool _isLow;
+    private bool _showsPeakWords = true;
+    // The catalogue's words around a share, "{0} of peak", and their parts before and after the number: a language may
+    // put the words first. The parts are read again only when the catalogue's text is another one.
+    private string _peakWords = string.Empty;
+    private string _beforeShare = string.Empty;
+    private string _afterShare = string.Empty;
 
     internal DriveCardView(DriveCard card)
     {
@@ -26,7 +34,12 @@ public sealed partial class DriveCardView : UserControl
         FitRows();
         // The strip shows a view as long as the page has its card, so the two live as long as each other.
         card.PropertyChanged += (_, _) => Show();
-        SizeChanged += (_, _) => ShowBadge();
+        SizeChanged += (_, _) =>
+        {
+            ShowBadge();
+            if (_showsPeakWords != HasRoomForPeakWords)
+                Show();
+        };
         Tapped += (_, args) =>
         {
             args.Handled = true;
@@ -76,8 +89,12 @@ public sealed partial class DriveCardView : UserControl
             _textScale = value;
             FitRows();
             ShowBadge();
+            Show();
         }
     }
+
+    // Before the first layout the card has no width yet, and the words show.
+    private bool HasRoomForPeakWords => ActualWidth == 0 || ActualWidth >= LeastWidthWithPeakWords * _textScale;
 
     private void FitRows()
     {
@@ -101,27 +118,35 @@ public sealed partial class DriveCardView : UserControl
         Word.Text = face.Word;
         var limit = (Style)Resources[face.Tone switch { Tone.Success => "FullStyle", Tone.Critical => "OverloadedStyle", _ => "LimitStyle" }];
         var share = (Style)Resources["ShareStyle"];
-        if (_isLow)
+        _showsPeakWords = HasRoomForPeakWords;
+        var words = Strings.Get("drive_cards", "share_of_peak");
+        if (!ReferenceEquals(words, _peakWords))
         {
-            Show(face.IsLimitedByRequests ? face.Requests : face.Speed, limit, FirstNumber, FirstUnit, FirstShare);
-            Show(null, share, SecondNumber, SecondUnit, SecondShare);
+            _peakWords = words;
+            var number = words.IndexOf("{0}", StringComparison.Ordinal);
+            (_beforeShare, _afterShare) = number < 0 ? (string.Empty, string.Empty) : (words[..number], words[(number + 3)..]);
         }
-        else
-        {
-            Show(face.Speed, face.IsLimitedByRequests ? share : limit, FirstNumber, FirstUnit, FirstShare);
-            Show(face.Requests, face.IsLimitedByRequests ? limit : share, SecondNumber, SecondUnit, SecondShare);
-        }
+        var first = _isLow ? face.IsLimitedByRequests ? face.Requests : face.Speed : face.Speed;
+        var firstStyle = _isLow || !face.IsLimitedByRequests ? limit : share;
+        Show(first, firstStyle, FirstNumber, FirstUnit, FirstShare, FirstShareBefore, FirstShareValue, FirstShareAfter);
+        Show(_isLow ? null : face.Requests, !_isLow && face.IsLimitedByRequests ? limit : share,
+            SecondNumber, SecondUnit, SecondShare, SecondShareBefore, SecondShareValue, SecondShareAfter);
         if (_tip.Content as string == face.ToolTip)
             return;
         _tip.Content = face.ToolTip;
         AutomationProperties.SetName(this, face.ToolTip.Replace("\n", ", ", StringComparison.Ordinal));
     }
 
-    private static void Show(DriveLine? line, Style style, TextBlock number, TextBlock unit, TextBlock share)
+    private void Show(DriveLine? line, Style style, TextBlock number, TextBlock unit, TextBlock share,
+        Microsoft.UI.Xaml.Documents.Run before, Microsoft.UI.Xaml.Documents.Run value, Microsoft.UI.Xaml.Documents.Run after)
     {
         number.Text = line?.Number ?? string.Empty;
         unit.Text = line?.Unit ?? string.Empty;
-        share.Text = line?.Share ?? string.Empty;
+        var text = line?.Share ?? string.Empty;
+        var hasWords = text.Length != 0 && _showsPeakWords;
+        before.Text = hasWords ? _beforeShare : string.Empty;
+        value.Text = text;
+        after.Text = hasWords ? _afterShare : string.Empty;
         share.Style = style;
     }
 }

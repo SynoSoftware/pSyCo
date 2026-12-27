@@ -968,6 +968,7 @@
     "at_requests": "{0} op {1} van de piek-IOPS",
     "limited": "{0}, beperkt door IOPS: {1} van de piek-IOPS, {2} van de pieksnelheid",
     "of_peak": "{0} van {1} {2}",
+    "share_of_peak": "{0} van piek",
     "peak": "Piek {0} {1}",
     "more": "+{0} meer",
     "at_once_one": "{0} bestand tegelijk",
