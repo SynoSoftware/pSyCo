@@ -13,12 +13,17 @@ public sealed partial class DriveCardView : UserControl
 {
     // A narrower card has room for the numbers or for the picture, and the name already says what the drive is.
     private const double LeastWidthWithBadge = 203;
+    // One tooltip that stays while its words change, so it is readable while the drive works.
+    private readonly ToolTip _tip = new();
+    private double _textScale = 1;
     private bool _isLow;
 
     internal DriveCardView(DriveCard card)
     {
         Card = card;
         InitializeComponent();
+        ToolTipService.SetToolTip(this, _tip);
+        FitRows();
         // The strip shows a view as long as the page has its card, so the two live as long as each other.
         card.PropertyChanged += (_, _) => Show();
         SizeChanged += (_, _) => ShowBadge();
@@ -55,13 +60,34 @@ public sealed partial class DriveCardView : UserControl
             if (_isLow == value)
                 return;
             _isLow = value;
-            SecondRow.Height = new GridLength(value ? 0 : 20);
+            FitRows();
             Show();
         }
     }
 
+    /// <summary>The Windows text size, 1 for 100%.</summary>
+    internal double TextScale
+    {
+        get => _textScale;
+        set
+        {
+            if (_textScale == value)
+                return;
+            _textScale = value;
+            FitRows();
+            ShowBadge();
+        }
+    }
+
+    private void FitRows()
+    {
+        TitleRow.Height = new GridLength(24 * _textScale);
+        FirstRow.Height = new GridLength(20 * _textScale);
+        SecondRow.Height = new GridLength(_isLow ? 0 : 20 * _textScale);
+    }
+
     private void ShowBadge() =>
-        Badge.Visibility = Card.Face.Glyph.Length != 0 && ActualWidth >= LeastWidthWithBadge ? Visibility.Visible : Visibility.Collapsed;
+        Badge.Visibility = Card.Face.Glyph.Length != 0 && ActualWidth >= LeastWidthWithBadge * _textScale ? Visibility.Visible : Visibility.Collapsed;
 
     private void Show()
     {
@@ -85,9 +111,9 @@ public sealed partial class DriveCardView : UserControl
             Show(face.Speed, face.IsLimitedByRequests ? share : limit, FirstNumber, FirstUnit, FirstShare);
             Show(face.Requests, face.IsLimitedByRequests ? limit : share, SecondNumber, SecondUnit, SecondShare);
         }
-        if (ToolTipService.GetToolTip(this) as string == face.ToolTip)
+        if (_tip.Content as string == face.ToolTip)
             return;
-        ToolTipService.SetToolTip(this, face.ToolTip);
+        _tip.Content = face.ToolTip;
         AutomationProperties.SetName(this, face.ToolTip.Replace("\n", ", ", StringComparison.Ordinal));
     }
 

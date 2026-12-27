@@ -433,11 +433,12 @@ internal sealed class Problems
         AnnounceRemaining(run);
     }
 
+    // A file that a rule of the person kept is listed, but it needs no answer.
     private void AnnounceRemaining(Run run)
     {
-        if (run.HasAnnounced || run.Activity.IsRestored || !ReferenceEquals(run, run.First) ||
+        if (run.Activity is not (TransferActivity or ExtractActivity) || run.HasAnnounced || run.Activity.IsRestored || !ReferenceEquals(run, run.First) ||
             !(run.Activity.HasEnded || run.Activity.Turn is { Mode: TurnMode.SetAside, StalledTransfer: null }) ||
-            !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && problem.Pressed is null))
+            !_left.Values.Any(problem => ReferenceEquals(problem.Owner, run.Activity) && problem is { Pressed: null, Failure: not { Kept: not null } }))
             return;
         run.HasAnnounced = true;
         Remained?.Invoke();

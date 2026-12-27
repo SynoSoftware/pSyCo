@@ -85,6 +85,8 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     internal bool HasProgress => ProgressText is not null;
     internal bool HasEnded { get; private set; }
     internal OperationTurn? Turn { get; private set; }
+    /// <summary>The drives of the last turn that named them. An operation whose drive went away has no turn until it is back.</summary>
+    internal ImmutableArray<DriveUse> Drives { get; private set; } = [];
     /// <summary>The one word for the operation's status. The lanes show it, and the status line is worded from it.</summary>
     internal OperationState State { get; private set; } = OperationState.Preparing;
     /// <summary>
@@ -260,6 +262,8 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
         if (!HasEnded && Turn != turn)
         {
             Turn = turn;
+            if (turn is { Drives.IsDefaultOrEmpty: false } placed)
+                Drives = placed.Drives;
             PublishMessage();
             OnTurnChanged();
             Notify(nameof(Turn));

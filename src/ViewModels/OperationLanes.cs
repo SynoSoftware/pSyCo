@@ -74,6 +74,11 @@ public sealed class OperationLanes : INotifyPropertyChanged
         StopDeletes = new(() => StopLane(OperationLane.Deletes), () => IsQueued(OperationLane.Deletes));
         _commands = [Pause, Resume, PauseOrResume, Stop, Clear, Remove, MoveUp, MoveDown, RunNow, Edit, Retry, ShowFiles, Open,
             StopTransfers, StopDeletes];
+        operations.Replacing += (old, changed) =>
+        {
+            if (_rows.TryGetValue(old, out var oldRow) && _rows.TryGetValue(changed, out var row))
+                Replacing?.Invoke(oldRow, row);
+        };
         shell.PropertyChanged += OnShellChanged;
         FollowVisiblePage();
     }
@@ -112,7 +117,7 @@ public sealed class OperationLanes : INotifyPropertyChanged
     /// <summary>How busy the drives are that the operations need.</summary>
     internal DriveCards Drives { get; }
     /// <summary>The drives of the one selected operation whose number of files at once the person can choose.</summary>
-    internal ImmutableArray<DriveCard> SelectedDrives => _selection is [OperationRow row] ? Drives.Of(row.Activity.Id) : [];
+    internal ImmutableArray<DriveCard> SelectedDrives => _selection is [OperationRow row] ? Drives.Of(row.Activity) : [];
 
     public OperationCommand Pause { get; }
     /// <summary>Resumes the paused operations of the selection and continues its interrupted ones.</summary>
@@ -159,6 +164,9 @@ public sealed class OperationLanes : INotifyPropertyChanged
 
     /// <summary>Raised before Clear removes rows, so the view can apply the removal at once.</summary>
     internal event Action<IReadOnlyList<OperationRow>>? Clearing;
+
+    /// <summary>Raised before Edit removes a row, with the row that has its place, so the view can select that one.</summary>
+    internal event Action<OperationRow, OperationRow>? Replacing;
 
     /// <summary>
     /// Raised with the rows of a lane whose place in the queue, state, progress or speed changed. A sorted table reads

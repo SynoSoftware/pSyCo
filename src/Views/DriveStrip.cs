@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Syno.SyCo.ViewModels;
+using Windows.UI.ViewManagement;
 
 namespace Syno.SyCo.Views;
 
@@ -10,9 +11,11 @@ namespace Syno.SyCo.Views;
 /// the last place says how many more there are, and its tooltip which. The row is one Tab stop with the arrow keys inside.</summary>
 public sealed partial class DriveStrip : UserControl
 {
-    // A wider card would pull a name and its numbers apart.
+    // Shared by every instance, because Windows has one text size.
+    private static readonly UISettings Display = new();
+    // The widths at 100% Windows text size. A wider card would pull a name and its numbers apart, and a narrower one cuts a speed.
     private const double MostWidth = 212;
-    private const double LeastWidth = 138;
+    private const double LeastWidth = 152;
     private const double Gap = 12;
     private readonly StackPanel _row = new()
     {
@@ -34,6 +37,12 @@ public sealed partial class DriveStrip : UserControl
             if (change.NewSize.Width != change.PreviousSize.Width)
                 Fit();
         };
+        Loaded += (_, _) =>
+        {
+            Display.TextScaleFactorChanged += OnTextScale;
+            Fit();
+        };
+        Unloaded += (_, _) => Display.TextScaleFactorChanged -= OnTextScale;
     }
 
     /// <summary>The cards to show. Set it once.</summary>
@@ -65,6 +74,9 @@ public sealed partial class DriveStrip : UserControl
         Fit();
     }
 
+    // UISettings raises its events off the UI thread.
+    private void OnTextScale(UISettings sender, object args) => DispatcherQueue.TryEnqueue(Fit);
+
     private void Fit()
     {
         var cards = _cards?.Cards ?? [];
@@ -75,10 +87,11 @@ public sealed partial class DriveStrip : UserControl
         }
         if (ActualWidth == 0)
             return;
-        var places = Math.Max(1, (int)((ActualWidth + Gap) / (LeastWidth + Gap)));
+        var scale = Display.TextScaleFactor;
+        var places = Math.Max(1, (int)((ActualWidth + Gap) / (LeastWidth * scale + Gap)));
         var shown = cards.Length <= places ? cards.Length : places - 1;
         var count = shown == cards.Length ? shown : shown + 1;
-        var width = Math.Min(MostWidth, Math.Floor((ActualWidth - Gap * (count - 1)) / count));
+        var width = Math.Min(MostWidth * scale, Math.Floor((ActualWidth - Gap * (count - 1)) / count));
 
         var views = _row.Children.OfType<DriveCardView>().ToDictionary(static view => view.Card);
         List<FrameworkElement> wanted = [.. cards.Take(shown).Select(card => views.GetValueOrDefault(card) ?? new DriveCardView(card) { IsLow = _isLow })];
@@ -95,6 +108,8 @@ public sealed partial class DriveStrip : UserControl
             _row.Children.Remove(gone);
         for (var place = 0; place < wanted.Count; place++)
         {
+            if (wanted[place] is DriveCardView view)
+                view.TextScale = scale;
             wanted[place].Width = width;
             var now = _row.Children.IndexOf(wanted[place]);
             if (now < 0)

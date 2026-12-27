@@ -124,6 +124,7 @@ static class ProblemsChecks
             lanes.Retry.Execute(null);
             await WaitAsync(() => problems.Left.Count == 0);
             Check(!File.Exists(busy), "A file counted as deleted, but the retry left it.");
+            Check(remained == 1, "A Delete that left a file opened the page.");
         }
         finally
         {

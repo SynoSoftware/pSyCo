@@ -33,7 +33,7 @@
             </Grid.ColumnDefinitions>
             <!-- The drive's picture stands beside all the lines, so the person finds a kind of drive without reading. -->
             <FontIcon x:Name="Badge" Margin="0,0,12,0" Style="{StaticResource InlineIconStyle}" FontSize="{StaticResource BadgeIconSize}" />
-            <!-- The rows have fixed heights, so a card keeps its size while its numbers come and go. -->
+            <!-- The rows have fixed heights, which grow with the Windows text size only, so a card keeps its size while its numbers come and go. -->
             <Grid Grid.Column="1" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -41,9 +41,9 @@
                     <ColumnDefinition Width="Auto" MinWidth="40" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="24" />
-                    <RowDefinition Height="20" />
-                    <RowDefinition x:Name="SecondRow" Height="20" />
+                    <RowDefinition x:Name="TitleRow" />
+                    <RowDefinition x:Name="FirstRow" />
+                    <RowDefinition x:Name="SecondRow" />
                 </Grid.RowDefinitions>
                 <!-- One text, so that a long server name trims before the letters push it out of the card. -->
                 <TextBlock Grid.ColumnSpan="2" Style="{StaticResource IdentityTextStyle}"><Run x:Name="Title" /><Run x:Name="Letters" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>

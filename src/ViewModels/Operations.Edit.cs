@@ -8,6 +8,9 @@ namespace Syno.SyCo.ViewModels;
 /// <summary>What the Copy and Move dialog asks while it is open, Run now, and the change of an operation that has not started.</summary>
 internal sealed partial class Operations
 {
+    /// <summary>Raised before an operation that Edit changed leaves the list, with the one that has its place.</summary>
+    internal event Action<OperationActivity, OperationActivity>? Replacing;
+
     /// <summary>Asks the question of a Copy or Move again, with its settings. Save starts the changed operation in the place of
     /// the old one, which then leaves the list.</summary>
     internal async Task EditAsync(TransferActivity activity)
@@ -71,7 +74,10 @@ internal sealed partial class Operations
             return;
         }
         if (activity.HasEnded)
+        {
+            Replacing?.Invoke(activity, changed);
             Clear(activity);
+        }
         if (runsNow)
             await RunFirstAsync(changed);
     }

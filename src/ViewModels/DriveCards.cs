@@ -14,7 +14,6 @@ namespace Syno.SyCo.ViewModels;
 internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
 {
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
-    private readonly Dictionary<OperationId, ImmutableArray<DriveUse>> _uses = [];
     private ReadCancellation? _reading;
 
     /// <summary>The drives in use, then those that an operation waits for, each group by letter. A drive that nothing uses any more
@@ -40,7 +39,6 @@ internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
         operations.PropertyChanged -= OnOperationsChanged;
         reading.Cancel();
         _reading = null;
-        _uses.Clear();
         Publish([]);
     }
 
@@ -51,8 +49,8 @@ internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
     }
 
     /// <summary>The drives of an operation whose number of files at once the person can choose.</summary>
-    internal ImmutableArray<DriveCard> Of(OperationId operation) => _uses.TryGetValue(operation, out var uses)
-        ? [.. Cards.Where(card => card.AtOnce is not null && uses.Any(use => use.Device == card.Device))] : [];
+    internal ImmutableArray<DriveCard> Of(OperationActivity operation) => operation.HasEnded ? []
+        : [.. Cards.Where(card => card.AtOnce is not null && operation.Drives.Any(use => use.Device == card.Device))];
 
     private void OnOperationsChanged(object? sender, PropertyChangedEventArgs change)
     {
@@ -87,15 +85,8 @@ internal sealed class DriveCards(Operations operations) : INotifyPropertyChanged
         foreach (var operation in operations.Items)
         {
             if (operation.HasEnded)
-            {
-                _uses.Remove(operation.Id);
                 continue;
-            }
-            // An operation whose drive went away has no turn until it is back.
-            if (operation.Turn is { Drives.IsDefaultOrEmpty: false } turn)
-                _uses[operation.Id] = turn.Drives;
-            if (!_uses.TryGetValue(operation.Id, out var uses))
-                continue;
+            var uses = operation.Drives;
             var hasServer = uses.Any(static use => use.Device.Server is not null);
             foreach (var use in uses)
             {

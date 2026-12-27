@@ -162,6 +162,20 @@ public sealed partial class OperationsPage : UserControl
             if (FocusIn(OpenTable) is { } state)
                 DispatcherQueue.TryEnqueue(() => OpenTable.FocusRows(state));
         };
+        Model.Replacing += (old, row) =>
+        {
+            if (TransfersTable.Selection.Items is not [var only] || !ReferenceEquals(only, old))
+                return;
+            TransfersTable.Selection = new Selection([row], row);
+            if (FocusIn(TransfersTable) is { } state)
+                DispatcherQueue.TryEnqueue(() => TransfersTable.FocusRows(state));
+        };
+        // Edit is off once its operation ended, and a button that is off can't keep the focus.
+        EditButton.IsEnabledChanged += (_, _) =>
+        {
+            if (!EditButton.IsEnabled && EditButton.FocusState != FocusState.Unfocused)
+                OpenTable.FocusRows(FocusState.Programmatic);
+        };
         Model.SortKeysChanged += (lane, rows) =>
         {
             var table = lane == OperationLane.Deletes ? DeletesTable : TransfersTable;

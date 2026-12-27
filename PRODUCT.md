@@ -55,7 +55,8 @@ copy, fast delete, Mirror and Sync (owner rulings, 2026-11-01).
   operations page lists the files that were not done on two tabs, by reason
   and by folder. When only such files of a Copy, Move or Unpack are left, the
   page opens once on Not done by reason, and it stays open after the last file
-  is settled. It does not open while the person types, has a menu or dialog
+  is settled. Files that a rule of the person kept are listed and do not open the
+  page. It does not open while the person types, has a menu or dialog
   open, or is on another page; the status bar then shows the number of files.
 - **The index is the first read source.** Folder browsing and name search
   prefer gozlerd. The same folder can open through the filesystem when the

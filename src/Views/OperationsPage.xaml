@@ -90,7 +90,7 @@
                                        Command="{x:Bind Model.RunNow, Mode=OneTime}"
                                        ToolTipService.ToolTip="{x:Bind Model.RunNowTip, Mode=OneWay}" />
                 <!-- A delete has nothing to edit, so Unlock stands in the place of Edit on its tab. -->
-                <controls:ActionButton Text="{x:Bind Catalogue.Text.Get('commands', 'edit'), Mode=OneWay}"
+                <controls:ActionButton x:Name="EditButton" Text="{x:Bind Catalogue.Text.Get('commands', 'edit'), Mode=OneWay}"
                                        Glyph="{x:Bind icons:Segoe.Pencil, Mode=OneTime}"
                                        Visibility="{x:Bind Model.ShowsTransfers, Mode=OneWay}"
                                        Command="{x:Bind Model.Edit, Mode=OneTime}"
