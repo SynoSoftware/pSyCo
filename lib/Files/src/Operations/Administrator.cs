@@ -113,7 +113,12 @@ public static partial class Administrator
             if (Convert.ToHexString(SHA256.HashData(bytes)) != key[NameLength..])
                 return InvalidData;
             var orders = Messages.Parse<AdministratorOrders>(bytes);
-            using var letters = SessionLetter.Define(orders.Letters);
+            using var letters = SessionLetter.Define(orders.Letters, out var refused);
+            if (refused is not null)
+            {
+                await Messages.SendAsync(pipe, AdministratorUpdate.Refuse(orders, refused)).ConfigureAwait(false);
+                return 0;
+            }
             await new FileOperations().ServeAsync(orders, pipe).ConfigureAwait(false);
             return 0;
         }
@@ -505,7 +510,7 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
         {
             TransferSource.Selection[] parts = [.. Sources.Select(static part => new TransferSource.Selection(part.Path, part.Entries, part.Identity)
             {
-                Filter = part.Filter is { } filter ? NameMask.Parse(filter) : null, RelativeBase = part.RelativeBase, Verify = part.Verify
+                Filter = part.Filter is { } filter ? NameMask.Parse(filter) : null, RelativeBase = part.RelativeBase, Verify = part.Verify, Match = part.Match
             })];
             TransferSource source = parts is [var only] ? only : new TransferSource.Selections([.. parts]);
             var names = new SelectedNames(source);
@@ -515,14 +520,14 @@ internal sealed record AdministratorOrders(AdministratorOrders.TransferPart? Tra
     }
 
     internal sealed record Selection(string Path, FileIdentity? Identity, ImmutableArray<FolderEntry> Entries, string? Filter, string? RelativeBase,
-        bool Verify);
+        bool Verify, FileMatch Match);
 
     internal sealed record DeletePart(ImmutableArray<SourceFolder> Folders, ImmutableArray<BlockedEntry> Entries);
 
     internal static AdministratorOrders For(AcceptedTransfer rest, IReadOnlyCollection<TransferItem> items)
     {
         TransferSource.Selection[] parts = [.. rest.Source.Parts.Cast<TransferSource.Selection>()];
-        return new(new([.. parts.Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify))],
+        return new(new([.. parts.Select(static part => new Selection(part.Path, part.Identity, part.Entries, part.Filter?.Text, part.RelativeBase, part.Verify, part.Match))],
             rest.Destination, rest.Name, rest.Policy, rest.Action, [.. items.Select(static item => item.Source)], [.. items], rest.Names), null)
         {
             Letters = SessionLetter.Of(parts.Select(static part => part.Path).Append(rest.Destination))
@@ -548,6 +553,11 @@ internal sealed record AdministratorUpdate
     public DeleteEnd? EndedDelete { get; init; }
 
     internal bool HasEnded => EndedTransfer is not null || EndedDelete is not null;
+
+    /// <summary>The end of orders that the process cannot begin.</summary>
+    internal static AdministratorUpdate Refuse(AdministratorOrders orders, EntryEditOutcome failure) => orders.Delete is not null
+        ? new() { EndedDelete = new(0, 0, Stopped: false, [], failure, []) }
+        : new() { EndedTransfer = new([], Stopped: false, failure, default, null, [], [], TransferChange.From(default, 0, 0)) };
 
     internal readonly record struct Failed(TransferItem Item, long? Size);
 

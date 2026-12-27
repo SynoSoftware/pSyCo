@@ -10,6 +10,7 @@ internal static class LeftChecks
         var token = deadline.Token;
         try
         {
+            await CheckRecordedAsync(root.CreateSubdirectory("recorded").FullName, token);
             var from = root.CreateSubdirectory("from").FullName;
             var to = root.CreateSubdirectory("to").FullName;
             var recovery = Path.Join(root.FullName, "recovery");
@@ -60,6 +61,33 @@ internal static class LeftChecks
             root.Delete(recursive: true);
         }
         Console.WriteLine("PASS: the files that a rule kept are listed again after a restart, and can still be replaced.");
+    }
+
+    // The recovery record names only the folder that the copy could use. The list keeps the files of the other one.
+    private static async Task CheckRecordedAsync(string root, CancellationToken token)
+    {
+        var from = Directory.CreateDirectory(Path.Join(root, "from")).FullName;
+        var missing = Path.Join(root, "missing");
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        var recovery = Path.Join(root, "recovery");
+        File.WriteAllText(Path.Join(from, "a.txt"), "a");
+        var session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        TransferRun copy;
+        using (new FileStream(Path.Join(from, "a.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            copy = session.Operations.StartCopy(new TransferSelection([new(new FolderReference(from), [Entry("a.txt")]), new(new FolderReference(missing), [Entry("b.txt")])],
+                new TransferDestination.Folder(to), ExistingFiles.Ask), token);
+            await copy.Completion.WaitAsync(token);
+        }
+        Check(copy.ReadProgress().Progress.Failures.Count == 2, "The copy did not list the open file and the one in the missing folder.");
+        await session.Operations.ShutdownAsync();
+        session.Operations.SaveLeft([new(copy, static _ => true)]);
+
+        session = await FileOperations.OpenAsync(recovery, cancellationToken: token);
+        var listed = session.Left.IsEmpty ? null : session.Left[0].Run;
+        Check(session.Interrupted.Operations.Length == 1 && session.Left.Length == 1 && listed!.ReadProgress().Progress.Failures is [var left] &&
+              left.Item.Source == Path.Join(missing, "b.txt"), "The next session lost the files of a folder that the record does not name.");
+        await session.Operations.ShutdownAsync();
     }
 
     private static bool IsFirst(string source) => source.EndsWith("a.txt", StringComparison.Ordinal);

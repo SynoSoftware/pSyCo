@@ -436,6 +436,11 @@ internal sealed class SelectedNames(TransferSource source)
 
     internal void Release(string path, string source) => _taken.TryRemove(new(path, new(path, source)));
 
+    /// <summary>Gives an entry the name that it wants before its run starts, so no other run gives the name away meanwhile.</summary>
+    /// <returns>False when another entry has the name, or no other one wants it.</returns>
+    internal bool Claim(string path, string source) => _first.Value.TryGetValue(Path.GetFileName(path), out var first) && first.IsShared &&
+        FindHolder(path) is null && _taken.TryAdd(path, new(path, source));
+
     internal bool IsTakenByAnother(string path, string source, bool ignoreCase) =>
         FindHolder(path) is { } holder && holder.Source != source && (ignoreCase || holder.Path == path);
 

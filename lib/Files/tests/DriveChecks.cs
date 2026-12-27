@@ -86,18 +86,22 @@ internal static class DriveChecks
             // The person's number holds in the next session, the default is not kept, and Detect forgets what was found.
             var ssd = new OperationVolume(new("x"), [Disk], storage: StorageClass.Ssd);
             var usual = CopyNumbers.SmallOf(StorageClass.Ssd);
-            memory.Choose(Disk, 3);
+            var chosen = usual == 3 ? 5 : 3;
+            memory.Choose(Disk, chosen);
             Check(memory.AtOnceOf(Disk) is null, "A drive that no copy uses got a number.");
-            var disk = memory.Meet([ssd])[0].Name;
+            var drives = memory.Meet([ssd]);
+            var disk = drives[0].Name;
             Check(memory.AtOnceOf(Disk) == new AtOnce(usual, usual, AtOnceOrigin.Set), "A drive did not start with the number of its kind.");
-            memory.Choose(Disk, 3);
+            memory.Choose(Disk, chosen);
             memory.Keep(disk, CopyLane.Small, 12);
-            Check(memory.AtOnceOf(Disk) == new AtOnce(3, usual, AtOnceOrigin.Set) && memory.IsChosen(disk), "A copy replaced the person's number.");
+            Check(memory.AtOnceOf(Disk) == new AtOnce(chosen, usual, AtOnceOrigin.Set) && memory.IsChosen(disk), "A copy replaced the person's number.");
             memory.Choose(Disk, usual);
             Check(memory.Find(disk, CopyLane.Small) is null, "The default was kept as the person's number.");
+            var before = memory.RequestsOf(drives);
             memory.Detect(Disk);
-            Check(memory.AtOnceOf(Disk) is { Origin: AtOnceOrigin.Detecting } && memory.IsWanted(disk), "Detect did not ask for a measurement.");
-            memory.Keep(disk, CopyLane.Small, 12);
+            memory.KeepFound([disk], CopyLane.Small, 12, drives, before);
+            Check(memory.AtOnceOf(Disk) is { Origin: AtOnceOrigin.Detecting } && memory.IsWanted(disk), "Detect did not ask for a measurement, or took the number of an earlier one.");
+            memory.KeepFound([disk], CopyLane.Small, 12, drives, memory.RequestsOf(drives));
             Check(memory.AtOnceOf(Disk) == new AtOnce(12, usual, AtOnceOrigin.Detected), "The number that a copy found does not show.");
 
             File.WriteAllText(file, """{"Disk X 42A": {"small": 8, "chosen": true}, "Disk Y": {"wanted": true}}""");

@@ -12,7 +12,7 @@ namespace Syno.SyCo.Views;
 public sealed partial class DriveCardView : UserControl
 {
     // A narrower card has room for the numbers or for the picture, and the name already says what the drive is.
-    private const double LeastWidthWithBadge = 186;
+    private const double LeastWidthWithBadge = 203;
     private bool _isLow;
 
     internal DriveCardView(DriveCard card)

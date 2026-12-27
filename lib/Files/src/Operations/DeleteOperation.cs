@@ -90,6 +90,8 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 };
         }
         await using var process = administrator;
+        if (selection.Leftovers is not null)
+            operation.SetRecoveryRecord(true);
 
         // A folder that cannot be read is reported, and the other folders still run.
         List<PreparedFolder> prepared = [];
@@ -119,8 +121,6 @@ internal sealed class DeleteOperation(OperationQueue queue, int workers, Operati
                 HeldChildren = review?.SaveChildren(prepared[0].Roots, cancellationToken)
             }, cancellationToken);
             record?.ObserveRecord(operation.SetRecoveryRecord);
-            if (selection.Leftovers is not null)
-                operation.SetRecoveryRecord(true);
             var report = await RunAsync(prepared, review, restored: null, selection.Unfinished, continues: false, operation, record,
                 cancellationToken).ConfigureAwait(false);
             report = WithIssues(report, issues);

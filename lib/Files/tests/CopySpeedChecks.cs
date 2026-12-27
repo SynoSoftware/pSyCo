@@ -174,8 +174,10 @@ internal static class CopySpeedChecks
         drives.Choose(new("to"), 16);
         Check(running.Ended(CopyLane.Small, 1, 2) == 16 && running.Ended(CopyLane.Large, 1, 2) == 1,
             "A copy that runs did not follow the person's number.");
-        drives.Choose(new("Ssd"), 2);
-        Check(running.Ended(CopyLane.Small, 1, 3) == 2, "The number of the faster drive did not limit the copy.");
+        // Another number than the usual one, which is not kept.
+        var fewer = CopyNumbers.SmallOf(StorageClass.Ssd) == 2 ? 3 : 2;
+        drives.Choose(new("Ssd"), fewer);
+        Check(running.Passed(CopyLane.Small) == fewer, "The number of the faster drive did not limit the copy, or only once a file was copied.");
         drives.Choose(new("Ssd"), CopyNumbers.SmallOf(StorageClass.Ssd));
         drives.Detect(new("to"));
         Check(Copied(running, CopyLane.Small, MiB, OneIsBest) == 1 && drives.AtOnceOf(new("to")) == new AtOnce(1, 4, AtOnceOrigin.Detected),

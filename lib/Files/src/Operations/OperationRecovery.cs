@@ -39,7 +39,7 @@ internal sealed class OperationRecovery(string directory)
     private const int FoldersTransferFormat = 9;
     // A Delete of entries from several folders; it holds no entry for a transfer.
     private const int FoldersDeleteFormat = 10;
-    // A Copy or Move that keeps folder paths or verifies its copies, from one folder or several.
+    // A Copy or Move that keeps folder paths, verifies its copies or follows the rule of a Sync, from one folder or several.
     private const int OptionsTransferFormat = 11;
     // A Sync or Mirror that compares by content or ignores dates; a record without it compares sizes and dates. Its runs
     // append the outputs they leave cut off, then an end marker when every such output is named.
@@ -48,6 +48,9 @@ internal sealed class OperationRecovery(string directory)
     private const int MaskedExtractFormat = 13;
     private const byte VerifiesCopies = 1;
     private const byte KeepsFolderPaths = 2;
+    // The rule of the Sync or Mirror whose failures a Copy does again.
+    private const byte ComparesCopiedContent = 4;
+    private const byte IgnoresCopiedDates = 8;
     private const byte ComparesContent = 1;
     private const byte IgnoresDates = 2;
     private const int MaxPathLength = 32_767;
@@ -69,7 +72,7 @@ internal sealed class OperationRecovery(string directory)
             Filter = scope.Source.CopyFilter,
             RelativeBase = scope.Source.KeptFoldersBase,
             Verify = scope.Source.Verifies,
-            Match = (scope.Source as TransferSource.Folder)?.Match ?? default
+            Match = scope.Source.MatchRule
         };
         return new(this, id, saved, token, completion: completion);
     }
@@ -471,7 +474,7 @@ internal sealed class OperationRecovery(string directory)
             throw new InvalidDataException("Invalid destination name in the transfer record.");
         var filter = ReadText(reader, stream, allowEmpty: true);
         var options = reader.ReadByte();
-        if ((options & ~(VerifiesCopies | KeepsFolderPaths)) != 0 || options == 0)
+        if ((options & ~(VerifiesCopies | KeepsFolderPaths | ComparesCopiedContent | IgnoresCopiedDates)) != 0 || options == 0)
             throw new InvalidDataException("Unknown transfer options in the transfer record.");
         saved = saved with
         {
@@ -479,6 +482,7 @@ internal sealed class OperationRecovery(string directory)
             Filter = filter.Length == 0 ? null
                 : NameMask.Parse(filter) ?? throw new InvalidDataException("Invalid copy filter in the transfer record."),
             Verify = (options & VerifiesCopies) != 0,
+            Match = new((options & ComparesCopiedContent) != 0, (options & IgnoresCopiedDates) != 0),
             RelativeBase = (options & KeepsFolderPaths) != 0 ? ReadText(reader, stream) : null
         };
         var policy = (ExistingFiles)reader.ReadByte();
@@ -954,6 +958,9 @@ internal sealed class OperationRecovery(string directory)
             internal string? RelativeBase { get; init; }
             internal bool Verify { get; init; }
             internal FileMatch Match { get; init; }
+            internal bool HasMatch => Match.ByContent || Match.IgnoreDate;
+            /// <summary>What a Copy or Move saves in <see cref="OptionsTransferFormat"/>.</summary>
+            internal bool HasOptions => RelativeBase is not null || Verify || HasMatch && Kind is FileOperationKind.Copy or FileOperationKind.Move;
             internal string DestinationPath => DestinationName is { } name ? Path.Join(Destination.Path, name) : Destination.Path;
             internal override string DisplayPath => DescribeSource().Path;
 
@@ -973,7 +980,8 @@ internal sealed class OperationRecovery(string directory)
                 {
                     Filter = Filter,
                     RelativeBase = RelativeBase,
-                    Verify = Verify
+                    Verify = Verify,
+                    Match = Match
                 };
             }
         }
@@ -1223,8 +1231,8 @@ internal sealed class OperationRecovery(string directory)
                             Saved.Delete { Folders.Length: > 1 } => FoldersDeleteFormat,
                             Saved.Delete { HeldChildren.Count: > 0 } => HeldChildrenFormat,
                             Saved.Delete { Holds.Count: > 0 } => HeldDeleteFormat,
-                            Saved.Transfer { Match: { ByContent: true } or { IgnoreDate: true } } => MatchedSyncFormat,
-                            Saved.Transfer { RelativeBase: not null } or Saved.Transfer { Verify: true } => OptionsTransferFormat,
+                            Saved.Transfer { HasOptions: true } => OptionsTransferFormat,
+                            Saved.Transfer { HasMatch: true } => MatchedSyncFormat,
                             Saved.Transfer { Sources.Length: > 1 } => FoldersTransferFormat,
                             Saved.Transfer { Filter: not null } => FilteredTransferFormat,
                             Saved.Transfer { DestinationName: not null } => NamedTransferFormat,
@@ -1307,16 +1315,17 @@ internal sealed class OperationRecovery(string directory)
             {
                 WriteRoot(writer, transfer.Destination);
                 WriteText(writer, transfer.DestinationVolume.Value);
-                if (transfer.Match is { ByContent: true } or { IgnoreDate: true })
+                if (transfer is { HasMatch: true, HasOptions: false })
                 {
                     writer.Write((byte)((transfer.Match.ByContent ? ComparesContent : 0) | (transfer.Match.IgnoreDate ? IgnoresDates : 0)));
                     return;
                 }
-                if (transfer.RelativeBase is not null || transfer.Verify)
+                if (transfer.HasOptions)
                 {
                     WriteText(writer, transfer.DestinationName ?? string.Empty, allowEmpty: true);
                     WriteText(writer, transfer.Filter?.Text ?? string.Empty, allowEmpty: true);
-                    writer.Write((byte)((transfer.Verify ? VerifiesCopies : 0) | (transfer.RelativeBase is null ? 0 : KeepsFolderPaths)));
+                    writer.Write((byte)((transfer.Verify ? VerifiesCopies : 0) | (transfer.RelativeBase is null ? 0 : KeepsFolderPaths) |
+                        (transfer.Match.ByContent ? ComparesCopiedContent : 0) | (transfer.Match.IgnoreDate ? IgnoresCopiedDates : 0)));
                     if (transfer.RelativeBase is { } relativeBase)
                         WriteText(writer, relativeBase);
                     writer.Write((byte)transfer.Policy);

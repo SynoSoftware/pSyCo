@@ -70,17 +70,42 @@ internal sealed class CopyPace
     /// <summary>Takes up what the person chose, and starts the searches that are needed.</summary>
     private void Begin()
     {
+        // Read first, so what the person asks meanwhile still changes it.
+        var version = _drives.Version;
         _requests = _drives.RequestsOf(_all);
         _small = _numbers.IsSearched || _all.Any(Detects) ? NewSearch(CopyLane.Small) : null;
         _large = _numbers.IsSearched ? NewSearch(CopyLane.Large) : null;
         _smallEnded = null;
-        Fix();
+        _shown = default;
+        Fix(version);
     }
 
-    private void Fix()
+    private void Fix(long version) =>
+        _fixed = _small is null && _large is null ? new(version, NumberOf(CopyLane.Small), NumberOf(CopyLane.Large)) : null;
+
+    // Runs inside the gate.
+    private void Follow()
     {
         var version = _drives.Version;
-        _fixed = _small is null && _large is null ? new(version, NumberOf(CopyLane.Small), NumberOf(CopyLane.Large)) : null;
+        if (_drives.RequestsOf(_all) != _requests)
+            Begin();
+        else if (_fixed is not null)
+            Fix(version);
+    }
+
+    private int? FixedNumber(CopyLane lane) => _fixed is { } numbers && numbers.Version == _drives.Version
+        ? lane == CopyLane.Small ? numbers.Small : numbers.Large : null;
+
+    /// <summary>How many files the lane copies at once, after a file that does not count.</summary>
+    internal int Passed(CopyLane lane)
+    {
+        if (FixedNumber(lane) is { } number)
+            return number;
+        lock (_gate)
+        {
+            Follow();
+            return NumberOf(lane);
+        }
     }
 
     /// <summary>Counts a file that a lane finished.</summary>
@@ -88,14 +113,11 @@ internal sealed class CopyPace
     /// <returns>How many files the lane copies at once from here on.</returns>
     internal int Ended(CopyLane lane, long bytes, long now)
     {
-        if (_fixed is { } numbers && numbers.Version == _drives.Version)
-            return lane == CopyLane.Small ? numbers.Small : numbers.Large;
+        if (FixedNumber(lane) is { } number)
+            return number;
         lock (_gate)
         {
-            if (_drives.RequestsOf(_all) != _requests)
-                Begin();
-            else if (_fixed is not null)
-                Fix();
+            Follow();
             if (Known(lane) is { } known)
                 return known;
             if (SearchOf(lane) is null)
@@ -107,10 +129,7 @@ internal sealed class CopyPace
                 _large = NewSearch(lane);
             var search = SearchOf(lane)!;
             if (search.Found is null && search.Ended(bytes, now) is { } found)
-            {
-                foreach (var drive in _judged)
-                    _drives.Keep(drive, lane, found);
-            }
+                _drives.KeepFound(_judged, lane, found, _all, _requests);
             if (lane == CopyLane.Small)
                 Show(search.Number, search.Found is null ? AtOnceOrigin.Detecting : AtOnceOrigin.Detected);
             return search.Number;
@@ -120,6 +139,8 @@ internal sealed class CopyPace
     /// <summary>Small files are slower beside a large one, so their search starts again when that changes.</summary>
     internal void RunsBesideLarge(bool isBeside)
     {
+        if (_fixed is not null)
+            return;
         lock (_gate)
         {
             if (_besideLarge == isBeside)

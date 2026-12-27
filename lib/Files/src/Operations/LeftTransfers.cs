@@ -50,12 +50,12 @@ internal static class LeftTransfers
 
     private static Saved? Read(IGrouping<TransferRun, LeftFiles> left)
     {
-        if (left.Key is not { Accepted: { } accepted, LeavesRecord: false } run)
+        if (left.Key is not { Accepted: { } accepted } run)
             return null;
-        var parts = left.Where(static part => part.Retry is not { LeavesRecord: true }).Select(static part =>
-            (part.Lists, Done: part.Retry?.ReadProgress().Progress.Handled.ToHashSet(StringComparer.OrdinalIgnoreCase))).ToArray();
-        TransferFailure[] files = [.. run.ReadProgress().Progress.Failures.Where(failure =>
-            Array.Exists(parts, part => part.Lists(failure.Item.Source) && part.Done?.Contains(failure.Item.Source) != true))];
+        var parts = left.Select(static part =>
+            (part.Lists, part.Retry, Done: part.Retry?.ReadProgress().Progress.Handled.ToHashSet(StringComparer.OrdinalIgnoreCase))).ToArray();
+        TransferFailure[] files = [.. run.ReadProgress().Progress.Failures.Where(failure => failure.Item.Source is var source && !run.Records(source) &&
+            Array.Exists(parts, part => part.Lists(source) && part.Retry?.Records(source) != true && part.Done?.Contains(source) != true))];
         if (files.Length == 0)
             return null;
         TransferItem[] items = [.. files.Select(static failure => failure.Item)];

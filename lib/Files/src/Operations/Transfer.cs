@@ -134,6 +134,8 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
     private readonly Lock _gate = new();
     // The entries that nobody needs from this run any more: another run took them over, or the person skipped them.
     private readonly HashSet<string> _released = new(StringComparer.OrdinalIgnoreCase);
+    // The entries of the source folders that the run could not use, which its recovery record does not name.
+    private readonly HashSet<string> _unrecorded = new(StringComparer.OrdinalIgnoreCase);
     private TransferReport? _ended;
     private volatile AcceptedTransfer? _accepted;
 
@@ -174,16 +176,19 @@ public class TransferRun : Operation<TransferProgress, TransferReport>
         }
     }
 
-    /// <summary>Whether the next session offers to continue this run, which then lists its files again.</summary>
-    internal bool LeavesRecord
+    internal void NoteUnrecorded(IEnumerable<string> sources)
     {
-        get
-        {
-            if (RecordOwner is { } owner)
-                return owner.LeavesRecord;
-            lock (_gate)
-                return _ended is { } report ? report.RecoveryId is not null : HasRecoveryRecord;
-        }
+        lock (_gate)
+            _unrecorded.UnionWith(sources);
+    }
+
+    /// <summary>Whether the next session offers to continue this run, and then lists the file again.</summary>
+    internal bool Records(string source)
+    {
+        if (RecordOwner is { } owner)
+            return owner.Records(source);
+        lock (_gate)
+            return (_ended is { } report ? report.RecoveryId is not null : HasRecoveryRecord) && !_unrecorded.Contains(source);
     }
 
     private Guid? TakeUnneededRecord()

@@ -17,6 +17,7 @@ internal static class TreeComparisonChecks
         await CheckUnreadableContentAsync();
         await CheckComparedSyncAsync();
         await CheckLeftSourceAsync();
+        await CheckRetryByContentAsync();
         await CheckContinuedMatchAsync();
         await CheckContinuedCutOffAsync();
         await CheckFailedCopyOutputAsync();
@@ -196,6 +197,42 @@ internal static class TreeComparisonChecks
                   File.ReadAllBytes(Path.Join(to, "seen.bin")) is [8] &&
                   File.ReadAllBytes(Path.Join(to, "late.bin")) is [7, 7],
                 "Sync did not copy exactly the files its comparison listed, or did not compare again and count a file that changed after it.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>A retry of a file that a Sync by content could not copy still compares the content, also after Continue.</summary>
+    private static async Task CheckRetryByContentAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonRetry-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var from = root.CreateSubdirectory("source").FullName;
+            var to = root.CreateSubdirectory("destination").FullName;
+            WriteBoth(from, to, "bytes.bin", [1, 2, 3], [1, 9, 3], Time);
+            var operations = (await FileOperations.OpenAsync(root.CreateSubdirectory("recovery").FullName, cancellationToken: deadline.Token)).Operations;
+            var match = new FileMatch(ByContent: true);
+            var (entries, _) = await CompareAsync(operations, from, to, listSame: false, deadline.Token, match);
+            TransferRun sync, again;
+            using (File.Open(Path.Join(from, "bytes.bin"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                sync = operations.StartSync(new FolderReference(from), to, new ComparedTrees(match, entries), deadline.Token);
+                await sync.Completion.WaitAsync(deadline.Token);
+                again = operations.Retry(sync, [sync.ReadProgress().Progress.Failures.Single().Item], deadline.Token);
+                await again.Completion.WaitAsync(deadline.Token);
+            }
+            Check(again.ReadProgress().Progress.Failures.Count == 1, "The retry did not list the file that was still open.");
+            var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+            await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+            Check(File.ReadAllBytes(Path.Join(to, "bytes.bin")) is [1, 2, 3], "Continue called a file with other bytes the same.");
+
+            WriteBoth(from, to, "bytes.bin", [1, 2, 3], [1, 9, 3], Time);
+            await operations.Retry(sync, [sync.ReadProgress().Progress.Failures.Single().Item], deadline.Token).Completion.WaitAsync(deadline.Token);
+            Check(File.ReadAllBytes(Path.Join(to, "bytes.bin")) is [1, 2, 3], "A retry called a file with other bytes the same.");
         }
         finally
         {

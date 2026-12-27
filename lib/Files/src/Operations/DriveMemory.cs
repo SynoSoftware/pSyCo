@@ -139,6 +139,8 @@ internal sealed class DriveMemory(string? file = null)
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            lock (_gate)
+                _isSaved = false;
             Trace.TraceWarning("Could not save what the copies showed of the drives: {0}", error.Message);
         }
     }
@@ -240,6 +242,20 @@ internal sealed class DriveMemory(string? file = null)
         {
             var entry = _drives.GetValueOrDefault(drive);
             return (lane == CopyLane.Small ? entry.Small : entry.Large) is var number and not 0 ? number : null;
+        }
+    }
+
+    /// <summary>Keeps the number that a copy found for each of the drives that it judged.</summary>
+    /// <param name="drives">All drives of the copy. When the person has asked something of them since the copy counted
+    /// <paramref name="requests"/>, the number is not an answer to that.</param>
+    internal void KeepFound(DriveName[] judged, CopyLane lane, int number, ImmutableArray<CopyDrive> drives, long requests)
+    {
+        lock (_gate)
+        {
+            if (RequestsOf(drives) != requests)
+                return;
+            foreach (var drive in judged)
+                Keep(drive, lane, number);
         }
     }
 

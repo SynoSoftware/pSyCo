@@ -21,6 +21,7 @@ internal static class AdministratorChecks
         {
             await CheckCopyAsync(root.CreateSubdirectory("copy").FullName, deadline.Token);
             await CheckMoveAsync(root.CreateSubdirectory("move").FullName, deadline.Token);
+            await CheckSameNamesAsync(root.CreateSubdirectory("names").FullName, deadline.Token);
             await CheckRecordAsync(root.CreateSubdirectory("record").FullName, deadline.Token);
             await CheckRefusedAsync(root.CreateSubdirectory("refused").FullName, deadline.Token);
             await CheckDeleteAsync(root.CreateSubdirectory("delete").FullName, deadline.Token);
@@ -126,6 +127,34 @@ internal static class AdministratorChecks
         var report = await retry.Completion.WaitAsync(token);
         Check(report is { Stopped: false, Counts.Completed: files } && names.All(name => File.ReadAllText(Path.Join(to, name)) == "new " + name) &&
               !Directory.EnumerateFileSystemEntries(from).Any(), "A Move as administrator did not move its files after the answers.");
+    }
+
+    // Two entries want one name. The second one goes first, as administrator, and the other one then finds it there.
+    private static async Task CheckSameNamesAsync(string root, CancellationToken token)
+    {
+        var folders = new[] { "first", "second" }.Select(name => Directory.CreateDirectory(Path.Join(root, name)).FullName).ToArray();
+        var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
+        foreach (var folder in folders)
+            File.WriteAllText(Path.Join(folder, "same.txt"), Path.GetFileName(folder));
+        var operations = new FileOperations();
+        TransferRun move;
+        using (Hold(folders[0], "same.txt"))
+        using (Hold(folders[1], "same.txt"))
+        {
+            move = operations.StartMove(new TransferSelection([.. folders.Select(static folder => new SourceFolder(new FolderReference(folder), [Entry("same.txt")]))],
+                new TransferDestination.Folder(to), ExistingFiles.UpdateChanged), token);
+            await move.Completion.WaitAsync(token);
+        }
+        var failures = move.ReadProgress().Progress.Failures;
+        Check(failures.Count == 2, "The fixture did not leave both files.");
+        TransferItem Of(string folder) => failures.Single(failure => failure.Item.Source == Path.Join(folder, "same.txt")).Item;
+        var refused = await operations.Retry(move, [Of(folders[1])], token, asAdministrator: static _ => null).Completion.WaitAsync(token);
+        Check(refused.PreparationFailure is not null && File.Exists(Path.Join(folders[1], "same.txt")), "A process that did not start moved a file.");
+        await operations.Retry(move, [Of(folders[1])], token, asAdministrator: Serve).Completion.WaitAsync(token);
+        Check(File.ReadAllText(Path.Join(to, "same.txt")) == "second", "The Move as administrator did not give its file the free name.");
+        await operations.Retry(move, [Of(folders[0])], token).Completion.WaitAsync(token);
+        Check(File.ReadAllText(Path.Join(to, "same.txt")) == "second" && File.ReadAllText(Path.Join(to, "same (2).txt")) == "first",
+            "A retry replaced the only copy of a file that a Move as administrator brought.");
     }
 
     // The retry has no recovery record, so the one of the copy says what is left of both.

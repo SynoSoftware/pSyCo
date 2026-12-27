@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Syno.Files;
@@ -8,7 +7,7 @@ namespace Syno.Files;
 /// own and does not see it, so the window names it in the orders.</summary>
 /// <param name="Letter">Such as "Z:".</param>
 /// <param name="Target">The share or the folder.</param>
-internal sealed partial record SessionLetter(string Letter, string Target, bool IsShare)
+internal sealed partial record SessionLetter(string Letter, string Target)
 {
     /// <summary>The letters that the paths need.</summary>
     internal static ImmutableArray<SessionLetter> Of(IEnumerable<string> paths)
@@ -28,8 +27,8 @@ internal sealed partial record SessionLetter(string Letter, string Target, bool 
     private static SessionLetter? Read(string letter)
     {
         if (OperationVolume.ReadRemote(letter) is { } share)
-            return new(letter, share, IsShare: true);
-        return ReadFolder(letter) is { } folder ? new(letter, folder, IsShare: false) : null;
+            return new(letter, share);
+        return ReadFolder(letter) is { } folder ? new(letter, folder) : null;
     }
 
     /// <returns>The folder that a letter stands for, as after subst; null when it stands for something else.</returns>
@@ -50,43 +49,36 @@ internal sealed partial record SessionLetter(string Letter, string Target, bool 
         return QueryDosDeviceW(letter, target, targetUnits) != 0 ? new string(target) : null;
     }
 
-    /// <summary>Gives this process the letters. One that it already has stays as it is.</summary>
+    /// <summary>Gives this process the letters.</summary>
+    /// <remarks>Every administrator process of the person shares them. Windows keeps one definition above the other, so each process
+    /// makes its own and takes away only that one.</remarks>
+    /// <param name="refused">The letter that this process cannot have; then no path of the orders may be used.</param>
     /// <returns>Takes them away again.</returns>
-    internal static IDisposable Define(ImmutableArray<SessionLetter> letters)
+    internal static IDisposable Define(ImmutableArray<SessionLetter> letters, out EntryEditOutcome.Refused? refused)
     {
+        const int alreadyAssigned = 85;
+        refused = null;
         var defined = new Definitions();
         foreach (var letter in letters)
         {
-            if (ReadDevice(letter.Letter) is not null)
-                continue;
-            var error = letter.IsShare ? Connect(letter) : DefineDosDeviceW(0, letter.Letter, letter.Target) != 0 ? 0 : Marshal.GetLastPInvokeError();
-            if (error == 0)
-                defined.Add(letter);
-            else
-                Trace.TraceWarning("Could not define the drive {0} for the administrator process: Windows error {1}", letter.Letter, error);
+            // The letter can be another folder here, and the files would go there.
+            var error = ReadDevice(letter.Letter) is not null &&
+                !letter.Target.Equals(Read(letter.Letter)?.Target, StringComparison.OrdinalIgnoreCase) ? alreadyAssigned
+                : DefineDosDeviceW(0, letter.Letter, letter.Target) != 0 ? 0 : Marshal.GetLastPInvokeError();
+            if (error != 0)
+            {
+                refused = new(letter.Letter, error);
+                break;
+            }
+            defined.Add(letter);
         }
         return defined;
-    }
-
-    private static unsafe int Connect(SessionLetter letter)
-    {
-        const uint disk = 1;
-        const uint temporary = 4;
-        fixed (char* local = letter.Letter)
-        fixed (char* remote = letter.Target)
-        {
-            var resource = new NETRESOURCEW { Type = disk, LocalName = local, RemoteName = remote };
-            return (int)WNetAddConnection2W(&resource, null, null, temporary);
-        }
     }
 
     private void Remove()
     {
         const uint removeExactly = 2 | 4;
-        if (IsShare)
-            _ = WNetCancelConnection2W(Letter, 0, 1);
-        else
-            _ = DefineDosDeviceW(removeExactly, Letter, Target);
+        _ = DefineDosDeviceW(removeExactly, Letter, Target);
     }
 
     private sealed class Definitions : List<SessionLetter>, IDisposable
@@ -98,28 +90,9 @@ internal sealed partial record SessionLetter(string Letter, string Target, bool 
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct NETRESOURCEW
-    {
-        internal uint Scope;
-        internal uint Type;
-        internal uint DisplayType;
-        internal uint Usage;
-        internal char* LocalName;
-        internal char* RemoteName;
-        internal char* Comment;
-        internal char* Provider;
-    }
-
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static unsafe partial uint QueryDosDeviceW(string lpDeviceName, char* lpTargetPath, uint ucchMax);
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial int DefineDosDeviceW(uint dwFlags, string lpDeviceName, string lpTargetPath);
-
-    [LibraryImport("mpr.dll")]
-    private static unsafe partial uint WNetAddConnection2W(NETRESOURCEW* lpNetResource, char* lpPassword, char* lpUserName, uint dwFlags);
-
-    [LibraryImport("mpr.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint WNetCancelConnection2W(string lpName, uint dwFlags, int fForce);
 }

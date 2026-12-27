@@ -40,14 +40,17 @@ internal static class DeniedFolderChecks
     {
         var free = Enumerable.Range('D', 'Z' - 'D' + 1).Select(static letter => $"{(char)letter}:").Last(static letter => SessionLetter.ReadDevice(letter) is null);
         ImmutableArray<SessionLetter> letters;
-        using (SessionLetter.Define([new(free, root, IsShare: false)]))
+        using (SessionLetter.Define([new(free, root)], out var refused))
         {
             letters = SessionLetter.Of([Path.Join(free, "a.txt"), root, @"\\server\share\b.txt"]);
-            Check(Directory.Exists(free + @"\") && letters is [{ IsShare: false } only] && only.Letter == free && only.Target == root &&
+            Check(refused is null && Directory.Exists(free + @"\") && letters is [var only] && only.Letter == free && only.Target == root &&
                   Administrator.Reaches(free + @"\a.txt"), "The letter of a folder was not found, or a drive's own letter was.");
-            // This process has the letter already, so nothing takes it away.
-            SessionLetter.Define(letters).Dispose();
-            Check(Directory.Exists(free + @"\"), "The letter that the process had was taken away.");
+            // Another process gives the letter to itself and takes it away again.
+            SessionLetter.Define(letters, out refused).Dispose();
+            Check(refused is null && Directory.Exists(free + @"\"), "The letter that another process uses was taken away.");
+            SessionLetter.Define([new(free, Path.GetTempPath())], out refused).Dispose();
+            Check(refused is { WindowsError: 85 } && refused.Path == free && Directory.Exists(free + @"\") && SessionLetter.ReadFolder(free) == root,
+                "A letter that is another folder here was used.");
         }
         Check(SessionLetter.ReadDevice(free) is null && !Administrator.Reaches(@"\\server\share\b.txt"), "A letter stayed after the work.");
     }
@@ -117,6 +120,8 @@ internal static class DeniedFolderChecks
             var failures = move.ReadProgress().Progress.Failures;
             Check(move.CanRetry && failures.Count == 2 && failures.All(static failure => failure is { IsDenied: true, CanRetry: true }),
                 "The files of a denied folder were not listed as denied.");
+            // The window holds the drive for the second process, and it still has no rights itself.
+            Check(FolderPlace.Find(from) is { ResolvedPath: not null }, "The drive of a denied folder was not found.");
             var retry = operations.Retry(move, [.. failures.Select(static failure => failure.Item)], token, asAdministrator: Serve(allow));
             var report = await retry.Completion.WaitAsync(token);
             Check(report is { PreparationFailure: null, Counts.Completed: 2 } && File.ReadAllText(Path.Join(to, "a.txt")) == "a" &&

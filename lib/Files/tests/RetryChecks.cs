@@ -138,6 +138,7 @@ internal static class RetryChecks
         var first = Directory.CreateDirectory(Path.Join(root, "first")).FullName;
         var second = Directory.CreateDirectory(Path.Join(root, "second")).FullName;
         var missing = Path.Join(root, "missing");
+        var late = Path.Join(missing, "same.txt");
         var to = Directory.CreateDirectory(Path.Join(root, "to")).FullName;
         File.WriteAllText(Path.Join(first, "same.txt"), "first");
         var held = Path.Join(second, "same.txt");
@@ -153,12 +154,12 @@ internal static class RetryChecks
             await move.Completion.WaitAsync(token);
         }
         var failures = move.ReadProgress().Progress.Failures;
-        Check(failures.Select(static failure => failure.Item.Source).Order().SequenceEqual(new[] { missing, held }.Order()) &&
-              File.ReadAllText(Path.Join(to, "same.txt")) == "first", "The Move did not name the open file and the missing folder.");
+        Check(failures.Select(static failure => failure.Item.Source).Order().SequenceEqual(new[] { late, held }.Order()) &&
+              File.ReadAllText(Path.Join(to, "same.txt")) == "first", "The Move did not name the open file and the one in the missing folder.");
 
         Directory.CreateDirectory(missing);
-        File.WriteAllText(Path.Join(missing, "same.txt"), "the third file");
-        foreach (var source in new[] { held, missing })
+        File.WriteAllText(late, "the third file");
+        foreach (var source in new[] { held, late })
         {
             var item = failures.Single(failure => failure.Item.Source == source).Item;
             await operations.Retry(move, [item], token).Completion.WaitAsync(token);

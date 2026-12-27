@@ -1138,13 +1138,17 @@ what it must do ([ADR 0003](adr/0003-copy-and-delete-lanes.md)):
   holds the drives and settles the report. Only the other process opens the
   folders, because Windows can refuse them to the window, and it does the work
   with the same engine. It gets the drive letters of the person's session that
-  the paths need. After a No the files stay listed as they were. What a server
+  the paths need, and ends before it changes a file when a letter is another
+  folder for it. Before it starts, the window's engine gives its entries their
+  names at the destination, so no other retry of the request replaces them.
+  After a No the files stay listed as they were. What a server
   denied is left out, because it decides by its own rules.
 - **A refused folder does not end the operation.** When Windows refuses a source
   folder or the destination, or does not find it, the run lists each selected
   entry as one that failed, so Retry does it once the person gave the rights or
   brought the drive back. A Sync lists its folder. What a Sync or Mirror could
-  not do later is listed too, and its retry is a Copy with Update changed.
+  not do later is listed too, and its retry is a Copy with Update changed that
+  compares files by the rule of the Sync, also after Continue.
   Only Continue ends with an error, because its record names the folders that it
   must find.
 - **The administrator process gives the person's other programs nothing.**

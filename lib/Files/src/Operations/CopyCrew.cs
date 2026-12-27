@@ -129,8 +129,6 @@ internal sealed class CopyCrew(CopyNumbers numbers, CopyPace? pace = null) : IDi
                 {
                     var work = lane.Lane == CopyLane.Large ? _largeFiles.Dequeue() : _smallFiles.Dequeue();
                     lane.Busy++;
-                    if (lane == _large && lane.Busy == 1)
-                        pace?.RunsBesideLarge(true);
                     Wake();
                     return work;
                 }
@@ -153,16 +151,9 @@ internal sealed class CopyCrew(CopyNumbers numbers, CopyPace? pace = null) : IDi
             if (turn.IsHandedOn)
                 turn.Lane.HandedOn--;
             else
-                Release(turn.Lane);
+                turn.Lane.Busy--;
             Wake();
         }
-    }
-
-    private void Release(Threads lane)
-    {
-        lane.Busy--;
-        if (lane == _large && lane.Busy == 0)
-            pace?.RunsBesideLarge(false);
     }
 
     /// <summary>Counts a file for the search of the fastest number, and follows what it finds.</summary>
@@ -170,7 +161,21 @@ internal sealed class CopyCrew(CopyNumbers numbers, CopyPace? pace = null) : IDi
     {
         if (pace is null)
             return;
-        var number = pace.Ended(turn.Lane.Lane, bytes, Stopwatch.GetTimestamp());
+        // Asked here and not when a large file begins or ends, so a large file between two small ones changes nothing.
+        if (turn.Lane == _small)
+            pace.RunsBesideLarge(_large.Busy != 0);
+        Follow(turn, pace.Ended(turn.Lane.Lane, bytes, Stopwatch.GetTimestamp()));
+    }
+
+    /// <summary>Follows the number after a file that was not copied, which is no measurement.</summary>
+    internal void Passed(CopyTurn turn)
+    {
+        if (pace is not null)
+            Follow(turn, pace.Passed(turn.Lane.Lane));
+    }
+
+    private void Follow(CopyTurn turn, int number)
+    {
         lock (_gate)
         {
             if (turn.Lane.Limit == number)
@@ -191,7 +196,7 @@ internal sealed class CopyCrew(CopyNumbers numbers, CopyPace? pace = null) : IDi
                 {
                     turn.IsHandedOn = true;
                     _large.HandedOn++;
-                    Release(_large);
+                    _large.Busy--;
                     Wake();
                 }
             }
@@ -241,6 +246,8 @@ internal sealed class CopyTurn(CopyCrew crew, CopyCrew.Threads lane)
     internal bool IsHandedOn { get; set; }
 
     internal void Copied(long bytes) => crew.Copied(this, bytes);
+
+    internal void Passed() => crew.Passed(this);
 
     internal int Flush(long size, Func<int> flush) => crew.Flush(this, size, flush);
 }
