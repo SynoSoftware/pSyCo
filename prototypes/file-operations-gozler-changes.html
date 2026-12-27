@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>pSyCo sketch: File operations page, today and with gozler's changes</title>
+<!-- Who and when: a person whose copy, move or delete runs, or has just left files, opens File operations to see whether
+     it goes well and when it is done, and to finish the files that were not done. "Today" is the page as it is built,
+     from file-operations-page-and-copy-dialog.html. "After" brings in the changes of gozler's page, approved there on
+     2026-12-27 (goz, crates/gozler-ui/prototypes/file-operations-page.html and deletes-tab.html). -->
+</head>
+<body style="margin:0">
+<style>
+.fo-root{--fo-font:"Segoe UI Variable Text","Segoe UI",sans-serif;--fo-disp:"Segoe UI Variable Display","Segoe UI",sans-serif;--fo-ico:"Segoe Fluent Icons","Segoe MDL2 Assets";font:400 14px/20px var(--fo-font);padding:8px 0}
+.fo-root *{box-sizing:border-box}
+.fo-pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px;font:400 13px/18px var(--fo-font);color:var(--text-secondary,#666)}
+.fo-pick b{font-weight:600;margin-right:2px}
+.fo-pick button{all:unset!important;font:400 13px/18px var(--fo-font)!important;padding:3px 9px!important;border:1px solid rgba(128,128,128,.45)!important;border-radius:4px!important;cursor:pointer!important;color:inherit!important;background:transparent!important}
+.fo-pick button[aria-pressed="true"]{background:rgba(128,128,128,.28)!important;font-weight:600!important}
+.fo-pick button:focus-visible{outline:2px solid #4cc2ff!important}
+.fo-stage{position:relative;overflow:hidden;border-radius:8px}
+.fo-win{position:absolute;left:0;top:0;transform-origin:0 0;display:flex;flex-direction:column;overflow:hidden;border-radius:8px;border:1px solid rgba(117,117,117,.4);cursor:default;user-select:none;color:var(--tp);background:var(--base);font:400 14px/20px var(--fo-font)}
+.fo-win[data-t="dark"]{--tp:#fff;--ts:rgba(255,255,255,.786);--tt:rgba(255,255,255,.544);--td:rgba(255,255,255,.363);--base:#202020;--card:rgba(255,255,255,.051);--cardst:rgba(0,0,0,.1);--ctl:rgba(255,255,255,.061);--ctlst:rgba(255,255,255,.093);--ctld:rgba(255,255,255,.042);--div:rgba(255,255,255,.084);--sub:rgba(255,255,255,.061);--head:rgba(255,255,255,.042);--acc:#4cc2ff;--onacc:#000;--acct:#99ebff;--ok:#6ccb5f;--warn:#fce100;--bad:#ff99a4;--track:rgba(255,255,255,.544);--dlg:#2b2b2b;--dlgfoot:#202020;--smoke:rgba(0,0,0,.3);--input:rgba(255,255,255,.061)}
+.fo-win[data-t="light"]{--tp:rgba(0,0,0,.894);--ts:rgba(0,0,0,.62);--tt:rgba(0,0,0,.447);--td:rgba(0,0,0,.361);--base:#f3f3f3;--card:rgba(255,255,255,.7);--cardst:rgba(0,0,0,.058);--ctl:rgba(255,255,255,.7);--ctlst:rgba(0,0,0,.162);--ctld:rgba(249,249,249,.3);--div:rgba(0,0,0,.058);--sub:rgba(0,0,0,.037);--head:rgba(0,0,0,.058);--acc:#005fb8;--onacc:#fff;--acct:#003e92;--ok:#0f7b0f;--warn:#9d5d00;--bad:#c42b1c;--track:rgba(0,0,0,.447);--dlg:#fff;--dlgfoot:#f3f3f3;--smoke:rgba(0,0,0,.3);--input:rgba(255,255,255,.7)}
+.fo-i{font-family:var(--fo-ico);font-size:20px;line-height:20px;font-style:normal;font-weight:400;flex:none}
+.fo-i.s16{font-size:16px;line-height:16px}.fo-i.s12{font-size:12px;line-height:12px}.fo-i.s24{font-size:24px;line-height:24px}.fo-i.s32{font-size:32px;line-height:32px}.fo-i.s40{font-size:40px;line-height:40px}
+.fo-ok{color:var(--ok)}.fo-warn{color:var(--warn)}.fo-bad{color:var(--bad)}
+.fo-link{color:var(--acct)}.fo-sec{color:var(--ts)}.fo-ter{color:var(--tt)}.fo-b{font-weight:600}.fo-r{text-align:right}
+.fo-trim{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fo-rel{position:relative}.fo-tp{color:var(--tp)}
+.fo-grp{display:flex;align-items:center;gap:16px;height:32px;flex:none}
+.fo-cap{height:48px;flex:none;display:flex;align-items:center;gap:4px;padding:0 0 0 12px}
+.fo-cap .fo-logo{width:20px;height:20px;border-radius:4px;background:var(--acc);margin-right:10px}
+.fo-cap span.m{padding:0 12px}.fo-cap .fo-sp{flex:1}.fo-cap .cb{width:46px;text-align:center}
+.fo-page{flex:1;min-height:0;display:flex;flex-direction:column;padding:8px 24px 12px;gap:12px}
+.fo-head{display:flex;align-items:center;gap:12px;min-height:40px;flex:none}
+.fo-title{font:600 28px/36px var(--fo-disp);white-space:nowrap}
+.fo-grow{flex:1;min-width:0}
+.fo-btns{display:flex;gap:8px;flex:none;align-items:center}
+.fo-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:32px;padding:0 11px;min-width:116px;border-radius:4px;background:var(--ctl);border:1px solid var(--ctlst);white-space:nowrap}
+.fo-btn.off{background:var(--ctld);color:var(--td);border-color:transparent}
+.fo-btn.acc{background:var(--acc);color:var(--onacc);border-color:transparent}
+.fo-btns.ico .fo-btn{min-width:32px;width:32px;padding:0;background:transparent;border-color:transparent}.fo-btns.ico .fo-btn span{display:none}
+.fo-drives{display:flex;gap:12px;flex:none}
+.fo-drv{width:212px;min-width:138px;flex:0 1 212px;background:var(--card);border:1px solid var(--cardst);border-radius:4px;padding:6px 12px;display:grid;grid-template-columns:1fr auto auto;column-gap:8px;row-gap:0;align-items:center}
+.fo-drv .nm{grid-column:1/3;display:flex;gap:8px;align-items:center;min-width:0;white-space:nowrap}
+.fo-drv .ar{justify-self:end}
+.fo-drv .v{text-align:right;font-variant-numeric:tabular-nums}.fo-drv .u{color:var(--ts)}.fo-drv .p{text-align:right;min-width:40px;font-variant-numeric:tabular-nums}
+.fo-now{display:grid;grid-template-columns:minmax(320px,350px) minmax(80px,480px) 44px 150px max-content;justify-content:start;column-gap:16px;row-gap:4px;align-items:center;flex:none}
+.fo-pc{display:inline-block;width:32px}
+.fo-qfull{flex:1;min-height:0;align-content:center}
+.fo-tabs.sm .fo-tab{padding:0 8px}.fo-tabs.sm .fo-tab.on::after{left:8px;right:8px}.fo-tabs.sm>div.fo-tab:first-of-type{margin-left:-8px}
+.fo-work{display:flex;align-items:center;gap:8px;flex:1 1 0;min-width:0}
+.fo-panels{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.fo-panel{display:flex;flex-direction:column;gap:4px;min-height:0}
+.fo-bar{height:4px;border-radius:2px;background:linear-gradient(var(--track),var(--track)) center/100% 1px no-repeat;position:relative}
+.fo-bar>i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--acc)}
+.fo-num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.fo-tabs{display:flex;align-items:center;gap:4px;height:40px;flex:none;margin-bottom:-4px}
+.fo-tab{position:relative;padding:0 12px;height:40px;display:flex;align-items:center;gap:8px;color:var(--ts);border-radius:4px;white-space:nowrap;cursor:pointer}
+.fo-tabs>div.fo-tab:first-of-type{margin-left:-12px}
+.fo-tab.on{color:var(--tp)}.fo-tab.on::after{content:"";position:absolute;left:12px;right:12px;bottom:4px;height:3px;border-radius:2px;background:var(--acc)}
+.fo-find{width:320px;height:32px;border-radius:4px;background:var(--input);border:1px solid var(--ctlst);border-bottom-color:var(--track);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--ts)}
+/* Syno.TableView, as the design gallery draws it: a 32 high header strip inset 4, 16 high dividers, rows 40 high,
+   a neutral fill for the selection, no hover fill and no accent bar. */
+.fo-tv{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--ctlst);border-radius:4px;background:var(--card);background-clip:padding-box;overflow:hidden}
+.fo-th{position:relative;z-index:0;display:grid;grid-template-columns:var(--c);flex:none;min-height:33px;padding-bottom:1px}
+.fo-th::before{content:"";position:absolute;inset:0 4px 1px;z-index:-1;border-radius:4px;background:var(--head)}
+.fo-th::after{content:"";position:absolute;left:4px;right:4px;bottom:0;height:1px;background:var(--div)}
+.fo-hc{position:relative;display:flex;align-items:center;min-width:0;padding:0 12px;color:var(--ts);white-space:nowrap}
+.fo-hc.r{justify-content:flex-end}
+.fo-hc::after{content:"";position:absolute;right:0;top:50%;width:1px;height:16px;margin-top:-8px;background:var(--div)}
+.fo-hc:last-child::after{display:none}
+.fo-hc .fo-i{margin-left:4px;color:var(--tp)}
+.fo-tb{position:relative;flex:1;min-height:0;overflow:hidden}
+.fo-rw{position:relative;z-index:0;display:grid;grid-template-columns:var(--c);align-items:center;height:40px}
+.fo-rw::before{content:"";position:absolute;inset:2px 4px;border-radius:4px;z-index:-1}
+.fo-rw.sel::before{background:var(--sub)}
+.fo-rw.no{color:var(--ts)}
+.fo-c{min-width:0;padding:0 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fo-c.r{text-align:right;font-variant-numeric:tabular-nums}
+.fo-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.fo-sb{position:absolute;right:3px;top:6px;width:2px;height:38%;border-radius:1px;background:var(--tt)}
+.fo-st{display:flex;align-items:center;gap:8px;min-width:0}
+.fo-facts{display:grid;grid-template-columns:1.2fr 1.1fr 1fr;column-gap:24px;flex:none;max-width:1100px}
+.fo-fc{display:grid;grid-template-columns:var(--l) minmax(0,1fr);row-gap:2px;column-gap:12px;align-content:start}
+.fo-foot{display:flex;align-items:center;gap:20px;height:32px;flex:none}
+.fo-fl{display:flex;align-items:center;gap:20px;flex:1;min-width:0;overflow:hidden;white-space:nowrap}
+.fo-bot{height:44px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px 8px}
+.fo-key{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:4px;background:var(--ctl);border:1px solid var(--ctlst);white-space:nowrap}
+.fo-q{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--cardst);border-radius:4px;padding:8px 12px;flex:none}
+.fo-q .fo-btn{min-width:136px}
+.fo-bbar .fo-btn{min-width:136px}
+.fo-bbar.cnt .fo-btn{min-width:52px;padding:0 8px;gap:6px;background:transparent;border-color:transparent}
+.fo-smoke{position:absolute;inset:0;background:var(--smoke);display:flex;align-items:center;justify-content:center}
+.fo-dlg{width:548px;max-width:calc(100% - 48px);max-height:calc(100% - 16px);background:var(--dlg);border:1px solid rgba(117,117,117,.4);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.fo-dbody{position:relative;flex:1;min-height:0;overflow:hidden;padding:24px 24px 20px;display:grid;grid-template-columns:152px minmax(0,1fr);column-gap:12px;row-gap:8px;align-items:center;align-content:start}
+.fo-dbody .w{grid-column:1/3}
+.fo-dfoot{flex:none;background:var(--dlgfoot);border-top:1px solid var(--div);padding:16px 24px;display:flex;align-items:center;gap:8px}
+.fo-dfoot .fo-btn{min-width:120px}
+.fo-in{height:32px;border-radius:4px;background:var(--input);border:1px solid var(--ctlst);border-bottom-color:var(--track);display:flex;align-items:center;padding:0 10px;gap:8px;min-width:0}
+.fo-chk{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.fo-box{width:18px;height:18px;border-radius:3px;border:1px solid var(--track);flex:none;display:inline-flex;align-items:center;justify-content:center}
+.fo-box.on{background:var(--acc);border-color:var(--acc);color:var(--onacc)}
+.fo-rad{width:18px;height:18px;border-radius:50%;border:1px solid var(--track);flex:none}.fo-rad.on{border:5px solid var(--acc)}
+.fo-n{position:absolute;left:-21px;top:1px;display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:#c2410c;color:#fff;font:600 11px/18px var(--fo-font)}
+.fo-win[data-w="600"] .fo-n{display:none}
+.fo-notes{font:400 13px/19px var(--fo-font);color:var(--text-primary,#222);margin-top:12px}
+.fo-notes p{margin:0 0 6px}.fo-notes ol{margin:0 0 8px;padding-left:20px}.fo-notes li{margin:0 0 3px}
+</style>
+<div class="fo-root">
+<div class="fo-pick" id="fo-pv"><b>Version</b></div>
+<div class="fo-pick" id="fo-ps"><b>Screen</b></div>
+<div class="fo-pick"><span id="fo-pw" style="display:contents"><b>Window</b></span><span id="fo-pt" style="display:contents"><b style="margin-left:10px">Theme</b></span><button id="fo-open" style="margin-left:auto!important">Open in browser ↗</button></div>
+<div class="fo-stage" id="fo-stage"><div class="fo-win" id="fo-win"></div></div>
+<div class="fo-notes">
+<p><b>Who and when.</b> A person whose copy, move or delete runs, or has just left files, opens File operations to see whether it goes well and when it is done, and to finish the files that were not done. <b>Today</b> is the page as it is built. <b>After</b> has the changes of gozler's page. The tabs and Group by can be clicked.</p>
+<p><b>Changes, numbered as in the After drawing.</b></p>
+<ol>
+<li><b>One Not done tab.</b> Today there are two, by reason and by folder. After: one tab, last in the row, only while files are listed. Group by Reason or Folder stands in the tab, on one line with Find, so both choices are in sight. pSyCo keeps the last choice. The line costs one row of the list: at 600 × 400 the list shows 2 rows where today it shows 3. In gozler the owner rejected two tabs for failed files on 26 December.</li>
+<li><b>No row is selected when the page opens.</b> Today the first row is selected, so one press on Stop ends a copy that the person did not pick. After: the facts show the operation that matters most (one that runs, else one that waits, else one that was interrupted, else the one that ended last), and their first label says which: Running, Waiting, Interrupted or Ended. With no row selected, Pause, Retry and Clear act on every operation of the open tab that they can act on, and the tooltip says how many: "Pause all 2 running transfers". Run now, Edit and Stop need a selected row, and their tooltip says so while they are off. With a selected row the buttons act on it and the label is Selected, as today.</li>
+<li><b>The first progress line is the answer.</b> Its percent and its time are bold. When a drive does not answer, the time counts the other operations and names the drive that it leaves out, "7 min left without \\nas"; today the line then has no time. The 600 px window keeps the speed alone there, because the name of the drive does not fit. When the queue has ended, the line says the result, "Finished · 1 move, 76 failed, 156 kept", and it stays until the next queue starts; today it says "Finished" and is lost when the page opens again. The bar stays below 100% while a file is not done, as today.</li>
+<li><b>A drive card says what its percent is of:</b> "7% of peak". The words go when the cards get narrower than 180 px.</li>
+<li><b>Retry and Skip keep the places of Retry and Clear</b> on the Not done tab, second from the right and last. Today Retry is second from the left there.</li>
+<li><b>The line of all deletes counts items.</b> Today it has a percent and no amount. After: "18,204 of 63,000 items" with the percent, or, while one delete has no total yet, a moving bar, "18,204 items" and "1 total unknown". The tab then shows the number of unfinished deletes in the place of the percent.</li>
+</ol>
+<p><b>Changes without a new layout,</b> which go straight to code after this sketch is approved.</p>
+<ul>
+<li>While something still runs, pSyCo never changes the tab. When nothing goes on by itself any more, it opens Not done once, after 2 seconds without a key, a click or a movement of the mouse.</li>
+<li>Retry asks "Permanently delete 2 files?" only when the files in sight include one that it does not delete. It does not ask on Deletes, because the person confirmed that delete before.</li>
+<li>Retry starts at the press with the files that no program holds. Unlock is only about the others.</li>
+<li>The menu of a file on Not done gets Copy path, beside Show.</li>
+<li>Tooltips: Pause, Retry and Clear say how many operations they take. A button that is off says what it needs, "Select an operation to stop it". Run now says that Alt+Up and dragging do the same. "Couldn’t be read" says that a second failure can mean a bad drive.</li>
+</ul>
+<p><b>Already in pSyCo, so not drawn:</b> the Deletes tab with Pause, a failed file listed while its copy runs, the percent in a tab's name, the reason "Kept, destination is newer", the warning and the operations count in the status bar that open their tab, one spacing scale, and the icon of a row's status. Esc empties Find and never leaves the page (owner decision of 2026-11-01); Alt+Left goes back.</p>
+<p><b>Not taken from gozler:</b> its buttons under the list, its Windows tab control and its grey page with white cards. pSyCo keeps its buttons beside the title, its SelectorBar and its cards, which are the Fluent forms of the same things. The tab keeps the name Not done, because in pSyCo it also lists files that wait for an answer. With no row selected, gozler's buttons act on the one operation that its box shows, because they stand beside that box. pSyCo's buttons stand beside the title, far from the facts, so they act on all: a Pause that leaves a second copy running would surprise.</p>
+<p><b>Ideas not chosen.</b> Group by on the line of the tabs: it saves 40 px of height, but at 600 px it does not fit beside the tabs, and a second place for it in a narrow window would be a second layout. The result beside the title, as in gozler: pSyCo's buttons stand there. A row selected at opening with a question before Stop: it asks also when the person meant it.</p>
+</div>
+</div>
+<script>
+(function(){
+var G={copy:'\uE8C8',move:'\uE8DE',del:'\uE74D',pause:'\uE769',play:'\uE768',stop:'\uE71A',clear:'\uE75C',edit:'\uE70F',retry:'\uE72C',up:'\uE74A',down:'\uE74B',warn:'\uE7BA',ok:'\uE73E',clock:'\uE917',find:'\uE721',back:'\uE72B',cr:'\uE76C',cd:'\uE70D',cu:'\uE70E',shield:'\uEA18',lock:'\uE72E',drive:'\uEDA2',sync:'\uE895',x:'\uE711',skip:'\uE733',undo:'\uE7A7',swap:'\uE8AB',both:'\uE8E5',unlock:'\uE785',net:'\uE968',doc:'\uE8A5',usb:'\uE88E',sun:'\uE706',min:'\uE921',max:'\uE922',close:'\uE8BB',list:'\uE9D5',first:'\uE898',big:'\uE740',q:'\uE9CE',chk:'\uE73E',box:'\uE7B8',folder:'\uE8B7',cmp:'\uE89A',loc:'\uE81D',gone:'\uE773',run:'\uE9D9',exists:'\uEC50',test:'\uF012',bad:'\uEA39',done:'\uE930',hist:'\uE81C',turn:'\uE8FD',cal:'\uE787',view:'\uE890',newf:'\uE8F4'};
+function ic(n,c){return '<i class="fo-i '+(c||'')+'">'+G[n]+'</i>';}
+// A change's number, in the After version only.
+function n(k,s){return S.v==='a'&&k?'<span class="fo-n"'+(s?' style="'+s+'"':'')+'>'+k+'</span>':'';}
+// A bar for work whose total is not known.
+function ind(){return '<div class="fo-bar"><i style="left:32%;width:24%"></i></div>';}
+function btn(icn,word,st){return '<span class="fo-btn '+(st||'')+'" title="'+word+'">'+ic(icn)+'<span>'+word+'</span></span>';}
+function bar(p){return '<div class="fo-bar"><i style="width:'+p+'%"></i></div>';}
+function st(icn,tone,text){return '<span class="fo-st">'+ic(icn,tone||'fo-sec')+'<span class="fo-trim">'+text+'</span></span>';}
+var S={s:'queue',w:1084,t:'dark',tab:'',v:'a'};
+var q=new URLSearchParams(location.search);
+if(q.get('v'))S.v=q.get('v');if(q.get('s'))S.s=q.get('s');if(q.get('w'))S.w=+q.get('w');if(q.get('t'))S.t=q.get('t');if(q.get('tab'))S.tab=q.get('tab');
+var SCREENS=[['queue','Copies run'],['trouble','A drive is silent'],['ended','Queue ended'],['del','Deletes'],['reason','Not done, by reason'],['folder','Not done, by folder']];
+// A screen is a data state, a tab, a dialog and a selection.
+var PRE={ended:['finished','queue','',''],queue:['copying','queue','',''],wait:['copying','queue','','wait'],trouble:['trouble','queue','',''],reason:['finished','reason','',''],file:['finished','reason','','file'],fail:['finished','reason','','fail'],folder:['finished','folder','',''],empty:['empty','queue','',''],dlg1:['copying','queue','dlg1',''],dlg3:['copying','queue','dlg3',''],dlg4:['copying','queue','dlg4',''],dlg5:['copying','queue','dlg5',''],dlg2:['copying','queue','dlg2',''],edit:['copying','queue','edit','wait'],del:['copying','del','',''],delleft:['trouble','del','',''],cmd:['copying','queue','','cmd']};
+var WIDTHS=[[600,'600 × 400'],[1084,'1084 × 671'],[1600,'1600 × 900']];
+function H(w){return w===600?400:w===1084?671:900;}
+// A TableView table. head: [title, 'r' right | 'u' sorted up | 'd' sorted down]. rows: {c: cells, sel, no}.
+function tv(cols,head,rows,o){
+  o=o||{};
+  var h='<div class="fo-tv" style="--c:'+cols+(o.style?';'+o.style:'')+'"><div class="fo-th">'+head.map(function(x){var f=x[1]||'';return '<div class="fo-hc'+(f.indexOf('r')>=0?' r':'')+'"><span class="fo-trim">'+x[0]+'</span>'+(f.indexOf('u')>=0?ic('cu','s12'):f.indexOf('d')>=0?ic('cd','s12'):'')+'</div>';}).join('')+'</div><div class="fo-tb">';
+  rows.forEach(function(r){h+='<div class="fo-rw'+(r.sel?' sel':'')+(r.no?' no':'')+'">'+r.c.map(function(x,i){return '<div class="fo-c'+((head[i][1]||'').indexOf('r')>=0?' r':'')+'">'+x+'</div>';}).join('')+'</div>';});
+  return h+(o.ph?'<div class="fo-ph">'+o.ph+'</div>':'')+(o.sb?'<div class="fo-sb"></div>':'')+'</div></div>';
+}
+// A path: where it does not fit, fitPaths drops folders after its drive and keeps its end, as today's PathText does.
+function pth(text,cls){return '<span class="fo-path fo-trim'+(cls?' '+cls:'')+'" style="display:block">'+text+'</span>';}
+function fitPaths(win){win.querySelectorAll('.fo-path').forEach(function(el){
+  var full=el.textContent;el.title=full;
+  if(el.scrollWidth<=el.clientWidth)return;
+  var unc=full.indexOf('\\\\')===0,parts=full.split('\\').filter(function(x){return x;});
+  var root=(unc?'\\\\':'')+parts[0],rest=parts.slice(1);
+  for(var k=rest.length-1;k>=1;k--){el.textContent=root+'\\…\\'+rest.slice(-k).join('\\');if(el.scrollWidth<=el.clientWidth)return;}
+});}
+function node(level,state,inner){return '<span class="fo-st" style="padding-left:'+(level*20)+'px">'+(state?ic(state==='o'?'cd':'cr','s12 fo-sec'):'<span style="width:12px;flex:none"></span>')+inner+'</span>';}
+function drv(kind,icn,letters,mb,mp,io,ip,arrow,tone,lim,low){
+  var top='<div class="nm">'+ic(icn)+'<span class="fo-b">'+kind+'</span><span class="fo-sec fo-trim">'+letters+'</span></div>';
+  if(tone==='fo-warn')return '<div class="fo-drv">'+top+'<div class="ar">'+ic('warn','s16 fo-warn')+'</div><div style="grid-column:1/4">No answer</div>'+(low?'':'<div style="grid-column:1/4">&nbsp;</div>')+'</div>';
+  var hi=lim||(parseFloat(ip)>parseFloat(mp)?2:1),c1=hi===1?' fo-b '+tone:' fo-ter',c2=hi===2?' fo-b '+tone:' fo-ter';
+  var pk=S.v==='a'?'<span class="fo-ter" style="font-weight:400"> of peak</span>':'';
+  var a='<div class="v">'+mb+'</div><div class="u">MiB/s</div><div class="p'+c1+'">'+mp+pk+'</div>',b='<div class="v">'+io+'</div><div class="u">IOPS</div><div class="p'+c2+'">'+ip+pk+'</div>';
+  // After: the arrow stands in the line of the name, so the longer percent takes no room from the letters.
+  var arw=ic(arrow,'s16 '+tone),first=pk?top.replace('class="nm"','class="nm" style="grid-column:1/4"').replace(/<\/div>$/,'<span style="margin-left:auto;display:flex">'+arw+'</span></div>'):top+'<div class="ar">'+arw+'</div>';
+  return '<div class="fo-drv">'+first+(low?(hi===2?b:a):a+b)+'</div>';
+}
+// What works now in the queue of the open tab, in one form (name, bar, percent, amount, speed): the queue, the operation
+// that works, its file. The smallest window has room for one line: the queue.
+// After: the first line is the answer, so its percent and its time are bold. A row's `a` holds what After says instead;
+// `ae` is its speed and its time.
+function now(rows,small,mk){
+  var A=S.v==='a';
+  var o='<div class="fo-now fo-rel"'+(small?' style="grid-template-columns:minmax(0,1fr) 96px 40px auto"':'')+'>'+n(mk);
+  rows.forEach(function(r,i){ if(small&&i>0)return;
+    if(A&&r.a)r=Object.assign({},r,r.a);
+    var lead=A&&i===0,e=A&&r.ae,end=(small?r.t:r.end)||'';
+    if(e&&small&&r.sm)end=r.sm;
+    else if(e)end=(small&&e[1]?'':e[0])+(e[0]&&e[1]&&!small?' · ':'')+(e[1]?(lead?'<span class="fo-b fo-tp">'+e[1]+'</span>':e[1]):'');
+    o+='<div class="fo-trim '+(r.c||'')+'">'+r.name+'</div>'+(r.p==null?(r.ind?ind():'<div></div>')+'<div></div>':bar(r.p)+'<div class="fo-num fo-r'+(lead?' fo-b':'')+'">'+r.p+'%</div>')+(small?'':'<div class="fo-num fo-sec">'+(r.amt||'')+'</div>')+'<div class="fo-num fo-sec">'+end+'</div>';});
+  return o+'</div>';
+}
+// One form in every window that has room for it: three columns. From and To are whole where they fit.
+function facts(f,label){
+  function row(label,value,cls){return '<div class="fo-sec">'+label+'</div><div class="fo-trim'+(cls?' '+cls:'')+'">'+value+'</div>';}
+  return '<div class="fo-facts fo-rel">'+n(2)+
+   '<div class="fo-fc" style="--l:60px">'+row(label||'Selected','<span class="fo-b">'+f.name+'</span> <span class="fo-sec">· '+f.items+'</span>')+row('From',pth(f.from))+row('To',pth(f.to))+'</div>'+
+   '<div class="fo-fc" style="--l:92px">'+row('Existing files',f.rule)+row('Replaces',f.rep)+row('Waits for',f.wait||'—')+'</div>'+
+   '<div class="fo-fc" style="--l:48px">'+row('Uses',f.uses,'fo-num')+row('Done',f.done,'fo-num')+row('Result',f.result||'—')+'</div></div>';
+}
+function chrome(body,status,key,cmd){
+  return '<div class="fo-cap"><div class="fo-logo"></div>'+(cmd?'':ic('back','s16'))+'<span class="m" style="margin-left:8px">File</span><span class="m">View</span><span class="m">Go</span><div class="fo-sp"></div><span class="cb">'+ic('sun','s16')+'</span><span class="cb">'+ic('min','s12')+'</span><span class="cb">'+ic('max','s12')+'</span><span class="cb">'+ic('close','s12')+'</span></div>'+body+
+  '<div class="fo-bot">'+status+'</div>';
+}
+function head(buttons,small,mk){return '<div class="fo-head"><div class="fo-title">File operations</div><div class="fo-grow"></div><div class="fo-btns fo-rel'+(small||S.w<1000?' ico':'')+'">'+n(mk,'left:-26px;top:7px')+buttons+'</div></div>';}
+// Transfers and Deletes are a queue each. A tab says how far its queue is; the number keeps its place when nothing runs,
+// so no tab moves. A narrow window has today's short names for the two Not done tabs.
+function tabs(on,d,right,small){
+  // After: one Not done tab, last, and only while files are listed. Its grouping stands in the tab.
+  var A=S.v==='a',t=[['queue','Transfers','',d.tp,d.q?'q':''],['del','Deletes','',(A&&d.adp)||d.dp,'']];
+  if(!A)t.push(['reason',small?'Reasons':'Not done by reason',d.cnt,null,d.cnt?'warn':''],['folder',small?'Folders':'Not done by folder','',null,'']);
+  else{if(d.cnt)t.push(['reason','Not done',d.cnt,null,'warn']);if(on==='folder')on='reason';}
+  return '<div class="fo-tabs fo-rel'+(small?' sm':'')+'">'+n(1,'top:11px')+t.map(function(x){return '<div class="fo-tab'+(x[0]===on?' on':'')+'" data-tab="'+x[0]+'">'+(x[4]?ic(x[4],'fo-warn'):'')+x[1]+(x[3]!=null?' <span class="fo-sec fo-num fo-pc">'+x[3]+'</span>':x[2]?' <span class="fo-sec">'+x[2]+'</span>':'')+'</div>';}).join('')+'<div class="fo-grow"></div>'+right+'</div>';
+}
+function op(k,name,flt){return '<span class="fo-st">'+ic(k)+'<span class="fo-trim fo-b">'+name+(flt?'<span class="fo-sec" style="font-weight:400"> · '+flt+'</span>':'')+'</span></span>';}
+// The states of the two queues. A row: place in its queue, operation, from, to (for a delete: its items), status, left,
+// speed, time left.
+var D={
+ copying:{cnt:'3',live:1,ft:[388,368],fo:584,
+  cards:function(low){return drv('SSD 1','drive','C: G:','59.4','7%','250','1%','up','fo-sec',0,low)+drv('HDD 1','drive','D: H:','59.4','37%','250','100%','down','fo-bad',2,low)+drv('USB 1','usb','E:','56.4','66%','56','3%','up','fo-sec',0,low)+drv('USB 2','usb','F:','56.4','94%','56','8%','down','fo-ok',1,low);},
+  now:[{name:'2 running · 2 waiting',c:'fo-b',p:10,amt:'6.4 GiB of 64.0 GiB',end:'115.8 MiB/s · 9 min left',t:'9 min left',a:{ae:['115.8 MiB/s','9 min left']}},{name:'Copying Projects to D:\\Backup',c:'fo-b',p:25,amt:'2.8 GiB of 11.2 GiB',end:'59.4 MiB/s · 2 min left'},{name:'Document 13116.docx',c:'fo-sec',p:20,amt:'49.0 KiB of 244.0 KiB'}],
+  dnow:[{name:'1 running · 1 waiting',c:'fo-b',p:44,amt:'',end:'3,120 items/s · 7 s left',t:'7 s left',a:{p:null,ind:1,amt:'18,204 items',t:'3,120 items/s',ae:['1 total unknown · 3,120 items/s','']}},{name:'Deleting node_modules in C:\\Dev',c:'fo-b',p:44,amt:'18,204 of 41,372 items',end:'',a:{ae:['','7 s left']}}],tp:'10%',dp:'44%',adp:'2',
+  rows:[{c:['1',op('copy','Copy Projects'),'C:\\Users\\user','D:\\Backup',st('run','','Copying 25%'),'8.4 GiB','59.4 MiB/s','2 min'],sel:1},{c:['2',op('copy','Copy 100CANON'),'E:\\DCIM','F:\\',st('warn','fo-warn','Copying 11% · 3 failed'),'28.6 GiB','56.4 MiB/s','9 min']},{c:['3',op('move','Move Quarterly reports and board presentations 2019 to 2026 (final, reviewed)'),'C:\\Users\\user\\Documents\\Projects\\Atlas\\Deliverables\\2026','D:\\Backup\\Documents\\Projects\\Atlas\\Deliverables\\2026',st('turn','','Waits for #1'),'12.6 GiB','','']},{c:['4',op('copy','Copy Music'),'C:\\Users\\user','D:\\Backup',st('turn','','Waits for #1'),'8.1 GiB','','']}],
+  dels:[{c:['1',op('del','Delete node_modules'),'C:\\Dev','18,204 of 41,372',st('run','','Deleting 44%'),'','3,120 items/s','7 s'],sel:1},{c:['2',op('del','Delete bin and 3 more'),'C:\\Dev\\Atlas','—',st('turn','','Waits for #1'),'','','']}],
+  btns:[1,0,0,1,0,0],
+  facts:{name:'Copy Projects',items:'48,210 items',from:'C:\\Users\\user',to:'D:\\Backup',wait:'',rule:'Replace older files',rep:'82 older files, 6 newer stay',uses:'11.2 GiB, 1% of D:',done:'2.8 GiB, 25% of 11.2 GiB'},
+  wait:{sel:3,btns:[1,1,1,1,0,0],facts:{name:'Copy Music',items:'9,480 items',from:'C:\\Users\\user',to:'D:\\Backup',wait:'Copy Projects',rule:'Replace older files',rep:'82 older files, 6 newer stay',uses:'8.1 GiB, &lt;1% of D:',done:'—'}},
+  dbtns:[1,0,0,1,0,0],sb:{work:[['copy','Copying Projects · Document 13116.docx · 59.4 MiB/s',25],['del','Deleting node_modules · 18,204 removed · 3,120 items/s',44]],btns:[['warn','3 not done']],open:'6 operations'}},
+ trouble:{cnt:'275',live:1,ft:[184,152],
+  cards:function(low){return drv('SSD 1','drive','C: G:','12.1','1%','310','1%','up','fo-sec',0,low)+drv('HDD 1','drive','D: H:','12.1','8%','310','100%','down','fo-bad',2,low)+drv('USB 1','usb','E:','86.7','92%','71','4%','up','fo-ok',1,low)+drv('USB 2','usb','F:','86.7','94%','71','9%','down','fo-ok',1,low)+drv('\\\\nas','net','Y: Z:','','','','','','fo-warn',0,low);},
+  now:[{name:'2 running · 2 waiting · 4 questions · 1 interrupted',c:'fo-b',p:24,amt:'33.4 GiB of 139.1 GiB',end:'98.8 MiB/s',t:'98.8 MiB/s',a:{ae:['98.8 MiB/s','7 min left without \\\\nas'],sm:'98.8 MiB/s'}},{name:'Copying 100CANON to F:\\',c:'fo-b',p:34,amt:'15.7 GiB of 45.3 GiB',end:'86.7 MiB/s · 6 min left'},{name:'IMG 1631.CR3',c:'fo-sec',p:27,amt:'7.1 MiB of 25.5 MiB'}],
+  afacts:{name:'Copy 100CANON',items:'3,412 items',from:'E:\\DCIM',to:'F:\\',wait:'',rule:'Replace older files',rep:'Nothing',uses:'45.3 GiB, 71% of F:',done:'15.7 GiB, 34% of 45.3 GiB'},
+  dnow:[{name:'Finished',c:'fo-b',p:97,amt:'1,174 of 1,204 items',end:'',t:'',a:{name:'Finished · 1 delete, 30 failed'}},{name:'Delete Drivers and 2 more in C:\\',c:'fo-sec',p:null,amt:''}],tp:'24%',dp:'',q:1,
+  rows:[{c:['1',op('copy','Copy 100CANON'),'E:\\DCIM','F:\\',st('warn','fo-warn','Copying 34% · 12 failed'),'29.6 GiB','86.7 MiB/s','6 min']},{c:['2',op('copy','Copy Invoices'),'C:\\Users\\user\\Downloads','D:\\Invoices',st('q','fo-warn','Copying 62% · 3 questions'),'0.4 GiB','12.1 MiB/s','1 min']},{c:['3',op('copy','Copy Offers and 2 more'),'C:\\Users\\user','\\\\nas\\Archive\\2025',st('clock','','Drive isn’t answering'),'32.9 GiB','',''],sel:1},{c:['4',op('copy','Copy Films'),'C:\\Users\\user\\Videos','F:\\',st('warn','fo-warn','Doesn’t fit on F:'),'41.7 GiB','','']},{c:['5',op('sync','Mirror Work'),'C:\\Users\\user\\Work','D:\\Backup\\Work',st('q','fo-warn','Waits for your answer'),'1.2 GiB','','']},{c:['',op('move','Move Photos','only *.jpg'),'C:\\Users\\user\\Pictures','D:\\Photos',st('hist','fo-warn','Interrupted'),'','','']},{c:['',op('copy','Copy Documents and 2 more'),'C:\\Users\\user','D:\\Backup',st('warn','fo-warn','71 failed · 156 kept'),'','','']},{c:['',op('test','Test Backup 2025.7z'),'D:\\Archive','—',st('warn','fo-warn','3 damaged'),'','','']}],
+  dels:[{c:['',op('del','Delete Drivers and 2 more'),'C:\\','1,174 of 1,204',st('warn','fo-warn','30 failed'),'','',''],sel:1}],
+  btns:[1,0,0,1,0,0],
+  facts:{name:'Copy Offers and 2 more',items:'6,200 items',from:'C:\\Users\\user',to:'\\\\nas\\Archive\\2025',wait:'\\\\nas to answer',rule:'Replace older files',rep:'Older files, number not known',uses:'Up to 49.8 GiB, 4% of \\\\nas\\Archive',done:'17.0 GiB, 34% of 49.8 GiB'},
+  dbtns:[0,0,1,0,1,1]},
+ finished:{cnt:'232',cards:null,live:0,ft:[120,112],
+  now:[{name:'Finished',c:'fo-b',p:97,amt:'48.4 GiB of 49.8 GiB',end:'',t:'',a:{name:'Finished · 1 move, 76 failed, 156 kept'}},{name:'Move Documents and 2 more to D:\\Backup',c:'fo-sec',p:null,amt:'5,968 of 6,200 items'}],
+  dnow:[{name:'Finished',c:'fo-b',p:100,amt:'1,204 of 1,204 items',end:'',t:'',a:{name:'Finished · 1 delete, none failed'}},{name:'Delete Drivers and 2 more in C:\\',c:'fo-sec',p:null,amt:''}],tp:'',dp:'',
+  rows:[{c:['',op('move','Move Documents and 2 more'),'C:\\Users\\user','D:\\Backup',st('warn','fo-warn','76 failed · 156 kept'),'1.5 GiB','',''],sel:1}],
+  dels:[{c:['',op('del','Delete Drivers and 2 more'),'C:\\','1,204 of 1,204',st('done','fo-ok','Done'),'','',''],sel:1}],
+  btns:[0,0,0,0,2,1],
+  facts:{name:'Move Documents and 2 more',items:'6,200 items',from:'C:\\Users\\user',to:'D:\\Backup',wait:'',rule:'Replace older files',rep:'410 older files, 150 newer stay',uses:'49.8 GiB, 5% of D:',done:'48.4 GiB, 97% of 49.8 GiB',result:'5,968 completed · 76 failed · 156 kept'},
+  dbtns:[0,0,0,0,0,1]},
+ empty:{cnt:'',cards:null,now:null,dnow:null,tp:'',dp:'',live:0,ft:[120,112],rows:[],dels:[],btns:[0,0,0,0,0,0],dbtns:[0,0,0,0,0,0],facts:null}
+};
+// A delete has nothing to edit, so on the Deletes tab Unlock stands in the place of Edit.
+function queueButtons(b,del){var w=[['pause','Pause'],['first','Run now'],del?['unlock','Unlock']:['edit','Edit'],['stop','Stop'],['retry','Retry'],['clear','Clear']];
+  return w.map(function(x,i){return btn(x[0],x[1],b[i]?'':'off');}).join('');}
+// The count stands first, so a change of its width moves no button.
+function failedButtons(text,b){
+  // After: Retry stands where the queue tabs have it, second from the right, and Skip in the place of Clear.
+  var retry=btn('retry','Retry',b[0]?'':'off'),rest=btn('both','Keep both',b[1]?'':'off')+btn('swap','Replace',b[2]?'':'off');
+  return '<span class="fo-sec" style="white-space:nowrap;padding:0 4px">'+text+'</span>'+btn('undo','Undo','off')+(S.v==='a'?rest+retry:retry+rest)+btn('skip','Skip',b[3]?'':'off');}
+function reasonRow(icn,title,count,size,open,sel,again){return {c:[node(0,open?'o':'c',ic(icn)+'<span class="fo-trim fo-b">'+title+'</span>'),'<span class="fo-sec">'+count+'</span>','',again?st('warn','fo-warn',again):'',size],sel:sel};}
+// A file: name, folder, size, "Failed again" after a retry, operation, and whether the source is newer or older than the
+// existing file. The last two facts share the Detail column, as on today's page.
+function fileRow(f,sel){return {sel:sel,c:[node(1,'','<span class="fo-trim">'+f[0]+'</span>'),pth(f[1],'fo-sec'),'<span class="fo-sec">'+(f[4]||'')+'</span>',f[3]?st('warn','fo-warn',f[3]):(f[5]||''),f[2]]};}
+function reasonTable(state,small,low,variant){
+  var many=state==='trouble',retried=state==='finished',rows=[];
+  // Name and Folder give way. A narrow window keeps Name, Folder and Detail; the size of the chosen files is under the table.
+  var cols=small?'minmax(0,1.6fr) minmax(0,1fr) 144px':'minmax(150px,2fr) minmax(150px,1.6fr) '+(many?'minmax(120px,1fr) ':'')+'minmax(120px,1fr) 96px';
+  var hd=small?[['Name'],['Folder'],['Detail']]:[['Name'],['Folder']].concat(many?[['Operation']]:[]).concat([['Detail'],['Size','r']]);
+  function fit(r){var c=r.c;r.c=small?[c[0],c[1],c[3]]:[c[0],c[1]].concat(many?[c[2]]:[]).concat([c[3],c[4]]);return r;}
+  // One order of the reasons on every tab and in the counts, today's: In use, Access denied, Already exists with the kept
+  // files after it, Couldn't be read, No longer there; then the reasons of other kinds of operation.
+  function put(icn,title,count,size,open,sel,again,files,pick){rows.push(reasonRow(icn,title,count,size,open,sel,again));if(open)files.forEach(function(f,i){rows.push(fileRow(f,i===pick));});}
+  var inUse=[['Outlook 1001.pst','Mail\\Archive','6.4 MiB',''],['Forecast 2026.xlsx','Work\\2026','3.1 MiB',''],['Outlook 1029.pst','Mail\\Archive','1.9 MiB','Failed again'],['Cash flow.xlsx','Work\\2026\\Reports','1.2 MiB','Failed again'],['Budget 2026.xlsx','Work\\2026','96.0 KiB',''],['Offers.xlsx','Work','84.0 KiB',''],['Minutes, long name of a meeting that went on.xlsx','Work\\2026\\Reports','60.0 KiB',''],['Parts list.xlsx','Projects\\Atlas\\src','48.0 KiB',''],['Prices.xlsx','Photos','12.0 KiB','']];
+  var kept=[['Atlas plan.docx','Projects\\Atlas\\docs','48.0 KiB','','',''],['Budget 2025.xlsx','Work\\2025','96.0 KiB','','',''],['Plan 2025.xlsx','Work\\2025','212.0 KiB','','',''],['index.js','Projects\\Atlas\\node_modules\\ansi','2.0 KiB','','',''],['LICENSE','Projects\\Atlas\\node_modules\\ansi','1.0 KiB','','',''],['package.json','Projects\\Atlas\\node_modules\\ansi','1.0 KiB','','','']];
+  var unread=[['vendor.tar','Projects\\Atlas\\node_modules\\cache','512.0 MiB',''],['chromium.zip','Projects\\Atlas\\node_modules\\puppeteer','412.0 MiB',''],['core.wasm','Projects\\Atlas\\node_modules\\sharp','96.0 MiB',''],['icu.dat','Projects\\Atlas\\node_modules\\sharp','28.0 MiB',''],['index.js','Projects\\Atlas\\node_modules\\ansi','2.0 KiB',''],['index.js','Projects\\Atlas\\node_modules\\chalk','2.0 KiB','']];
+  var asks=[['Invoice 2026-031.pdf','Invoices\\2026','412.0 KiB','','Copy Invoices','Source newer'],['Invoice 2026-032.pdf','Invoices\\2026','388.0 KiB','','Copy Invoices','Source newer'],['Statement December.pdf','Invoices\\2026','296.0 KiB','','Copy Invoices','Source older']];
+  if(retried){
+    var one=variant==='file',bad=variant==='fail',grp=!one&&!bad;
+    put('lock','In use by another program','9 files','12.9 MiB',grp,grp,'2 failed again',inUse,-1);
+    put('shield','Access denied','48 files','310.0 MiB');
+    put('cal','Kept, destination is newer','150 files','86.2 MiB',one,0,'',kept,1);
+    put('doc','Kept, another size','6 files','2.4 MiB');
+    put('drive','Couldn’t be read','14 files','1.1 GiB',bad,0,'',unread,1);
+    put('gone','No longer there','5 files','1.2 MiB');
+    // A narrow window is low: the table is drawn scrolled to the open reason.
+    if(small)rows=rows.slice(one?2:bad?4:0);
+  }else if(many){
+    put('lock','In use by another program','31 files','58.0 MiB');
+    put('shield','Access denied','52 files','420.0 MiB');
+    put('exists','Already exists','3 files','1.1 MiB',1,1,'',asks,-1);
+    put('cal','Kept, destination is newer','150 files','86.2 MiB');
+    put('doc','Kept, another size','6 files','2.4 MiB');
+    put('drive','Couldn’t be read','30 files','1.6 GiB');
+    put('bad','Damaged','3 files','41.0 MiB');
+    if(small)rows=rows.slice(2);
+  }else if(state==='copying'){
+    put('drive','Couldn’t be read','3 files','75.3 MiB',1,0,'',[['IMG 1630.CR3','100CANON','25.1 MiB',''],['IMG 1634.CR3','100CANON','25.1 MiB',''],['IMG 1702.CR3','100CANON','25.1 MiB','']],-1);
+  }
+  return tv(cols,hd,rows.map(fit),{ph:rows.length?'':'No files',sb:low&&(retried||many)});
+}
+// One column for each reason that is present, so a row's numbers add up to its Files. A narrow window has two: Failed and Exists.
+function folderTable(state,small){
+  var names=state==='finished'?['In use','Denied','Exists','Unreadable','Missing']:state==='trouble'?['In use','Denied','Exists','Unreadable','Damaged']:state==='copying'?['Unreadable']:[];
+  var data=state==='finished'?[['C:\\Users\\user',0,'o',[9,48,156,14,5,232],[76,156,232]],['Projects\\Atlas',1,'o',[1,43,134,14,'',192],[58,134,192]],['node_modules',2,'c',['',40,130,14,'',184],[54,130,184]],['docs',2,'c',['',2,2,'','',4],[2,2,4]],['src',2,'c',[1,1,2,'','',4],[2,2,4]],['Work',1,'c',[5,1,16,'',5,27],[11,16,27]],['Photos',1,'c',[1,3,4,'','',8],[4,4,8]],['Mail\\Archive',1,'c',[2,1,2,'','',5],[3,2,5]]]:
+    state==='trouble'?[['C:\\',0,'o',[31,52,159,18,'',260],[101,159,260]],['Users\\user',1,'c',[23,30,159,18,'',230],[71,159,230]],['Drivers',1,'c',[8,22,'','','',30],[30,'',30]],['E:\\DCIM\\100CANON',0,'c',['','','',12,'',12],[12,'',12]],['D:\\Archive\\Backup 2025.7z',0,'c',['','','','',3,3],[3,'',3]]]:
+    state==='copying'?[['E:\\DCIM\\100CANON',0,'c',[3,3],[3,'',3]]]:[];
+  var cols=small?'minmax(0,1fr) 72px 72px 72px':'minmax(0,1fr) '+names.map(function(){return '96px ';}).join('')+'112px';
+  var hd=[['Folder']].concat((small?['Failed','Exists']:names).map(function(x){return [x,'r'];})).concat([['Files','rd']]);
+  var total=data.reduce(function(t,r){return t+(r[1]?0:r[3][r[3].length-1]);},0);
+  // Files keeps today's bar for the folder's share of all files: neutral, without a track, and none for a folder that holds
+  // every file. A narrow window shows the number alone.
+  function share(v){return '<span style="display:flex;justify-content:flex-end;align-items:center;gap:8px"><span style="display:block;width:44px">'+(v===total?'':'<i style="display:block;height:6px;min-width:2px;border-radius:2px;background:var(--track);width:'+Math.round(v*100/total)+'%"></i>')+'</span><span style="min-width:28px;text-align:right">'+v+'</span></span>';}
+  var rows=data.map(function(r,i){var vals=small?r[4]:r[3];return {sel:state==='finished'&&i===1,c:[node(r[1],r[2],'<span class="fo-trim'+(r[1]?'':' fo-b')+'">'+r[0]+'</span>')].concat(vals.map(function(v,k){return v===''?'':!small&&k===vals.length-1?share(v):String(v);}))};});
+  return tv(cols,hd,rows,{ph:rows.length?'':'No files'});
+}
+function page(state,tab,small,low,variant){
+  var d=D[state],b,tbl,under,right,line='',grp='',A=S.v==='a';
+  var top=d.cards&&!small?'<div class="fo-drives fo-rel">'+n(4,'top:6px')+d.cards(low)+'</div>':'';
+  // The question stands under the table: the tabs and the rows keep their place when it comes and goes.
+  // It is on the Transfers tab only, where its operation is. On the other tabs the Transfers tab has the question icon.
+  // Its text wraps and is never cut, because it asks about a permanent deletion; the table gives the room. In the 600 x 400
+  // window it takes the place of the list until it is answered, because less than one row would stay.
+  var qn=state==='trouble'&&tab==='queue'?'<div class="fo-q fo-rel"'+(small?' style="flex-wrap:wrap;row-gap:6px;padding:6px 8px"':'')+'>'+ic('q','s40 fo-warn')+'<div class="fo-grow" style="overflow-wrap:anywhere'+(small?';flex-basis:calc(100% - 52px)':'')+'"><div><span class="fo-b">Mirror Work</span> deletes from D:\\Backup\\Work what C:\\Users\\user\\Work doesn’t have</div><div class="fo-sec">1,240 files and 85 folders (3.2 GiB), permanently. Some are read-only.</div></div><div class="fo-btns"'+(small?' style="margin-left:auto"':' style="margin-left:8px"')+'>'+btn('del','Delete them')+btn('stop','Cancel Mirror')+btn('shield','Keep them')+'</div></div>':'';
+  var find='<div class="fo-find"'+(small?' style="width:140px"':'')+'>'+ic('find')+'<span class="fo-grow">Find</span></div>';
+  if(tab==='queue'){
+    var v=variant==='wait'&&d.wait?d.wait:null;
+    // After: no row is selected when the page opens. Pause, Retry and Clear then act on every operation of the tab;
+    // Run now, Edit and Stop need a selected row.
+    b=queueButtons(v?v.btns:A&&d.live?[1,0,0,0,0,0]:d.btns);right=btn('stop','Stop all',d.live?'':'off');line=d.now?now(d.now,small,3):'';
+    // TableView's own fill: From and To have the width of their longest path and never grow past it. When the three
+    // flexible columns do not fit, one factor narrows them together; each stops at 150, the least that the fill leaves a column with
+    // content. No column declares a MinWidth, so a person can drag any of them narrower. Status, Speed and Time left have the width of their longest text, which is short by rule, and never shrink.
+    var room=S.w-48-12-452,fit=[d.fo||240,d.ft[0],d.ft[1]],min=[150,Math.min(150,d.ft[0]),Math.min(150,d.ft[1])],wd=fit.slice();
+    if(fit[0]+fit[1]+fit[2]>room){
+      var free=[0,1,2],left=room,held=true;
+      while(held){
+        held=false;
+        var fs=free.reduce(function(t,i){return t+fit[i];},0);
+        for(var j=0;j<free.length;j++){var i=free[j];if(fit[i]*left/fs<min[i]){wd[i]=min[i];left-=min[i];free.splice(j,1);held=true;break;}}
+        if(!held)free.forEach(function(i){wd[i]=Math.floor(fit[i]*left/fs);});
+      }
+    }
+    var fw=wd[1],tw=wd[2];
+    // The page shows From and To from a window of 1084 on, where the seven columns have room above their least widths,
+    // and Speed and Time left from 662 on. TableView has no such step of its own; the page sets which columns show.
+    var tblw=S.w-60,mode=S.w>=1084&&tblw>=52+min[0]+min[1]+min[2]+400?2:tblw>=602?1:0;
+    var cols=mode===0?'52px minmax(0,1fr) 220px':mode===1?'52px minmax(0,1fr) 220px 100px 80px':'52px minmax(0,1fr) '+fw+'px '+tw+'px 220px 100px 80px';
+    var hd=mode===0?[['#','ru'],['Operation'],['Status']]:mode===1?[['#','ru'],['Operation'],['Status'],['Speed','r'],['Time left','r']]:[['#','ru'],['Operation'],['From'],['To'],['Status'],['Speed','r'],['Time left','r']];
+    var rows=d.rows.map(function(r,i){var c=r.c,num='<span class="fo-sec">'+c[0]+'</span>';return {sel:A?0:v?i===v.sel:r.sel,c:mode===0?[num,c[1],c[4]]:mode===1?[num,c[1],c[4],c[6],c[7]]:[num,c[1],pth(c[2],'fo-sec'),pth(c[3],'fo-sec'),c[4],c[6],c[7]]};});
+    tbl=tv(cols,hd,rows,{ph:rows.length?'':'No transfers',sb:(low&&rows.length>3)||rows.length>8});
+    under=d.facts&&!small?facts(v?v.facts:(A&&d.afacts)||d.facts,A?(d.live?'Running':'Ended'):''):'';
+  }else if(tab==='del'){
+    b=queueButtons(A&&d.dp?[1,0,0,0,0,0]:d.dbtns,1);right=btn('stop','Stop all',d.dp?'':'off');line=d.dnow?now(d.dnow,small,6):'';
+    // The Deletes table has the columns that a delete has: Items in the place of To. A delete's row and the lines above it
+    // say all of it, so no facts stand under this table. From and Items show from a window of 1084 on, Speed and Time left where they fit.
+    var dm=S.w>=1084?2:S.w-60>=626?1:0;
+    var dcols=dm===0?'52px minmax(0,1fr) 220px':dm===1?'52px minmax(0,1fr) 220px 124px 80px':'52px minmax(0,1.2fr) minmax(0,1fr) 150px 220px 124px 80px';
+    var dhd=dm===0?[['#','ru'],['Operation'],['Status']]:dm===1?[['#','ru'],['Operation'],['Status'],['Speed','r'],['Time left','r']]:[['#','ru'],['Operation'],['From'],['Items','r'],['Status'],['Speed','r'],['Time left','r']];
+    tbl=tv(dcols,dhd,d.dels.map(function(r){var c=r.c,num='<span class="fo-sec">'+c[0]+'</span>';return {sel:A?0:r.sel,c:dm===0?[num,c[1],c[4]]:dm===1?[num,c[1],c[4],c[6],c[7]]:[num,c[1],pth(c[2],'fo-sec'),c[3],c[4],c[6],c[7]]};}),{ph:d.dels.length?'':'No deletes'});
+    under='';
+  }else{
+    var all='Nothing chosen',folderSel=tab==='folder'&&state==='finished';
+    var onReason=tab==='reason'&&state==='finished',fileSel=onReason&&variant==='file',failSel=onReason&&variant==='fail',groupSel=onReason&&!fileSel&&!failSel,askSel=tab==='reason'&&state==='trouble';
+    b=failedButtons(fileSel||failSel?'1 chosen':groupSel?'9 chosen':askSel?'3 chosen':folderSel?'192 chosen':all,fileSel||askSel?[0,1,1,1]:groupSel||failSel?[1,0,0,1]:folderSel?[1,1,1,1]:[0,0,0,0]);right=A?'':find;
+    // After: the grouping and Find stand in the tab, above its list. A press on a choice changes the groups.
+    function choice(id,word){return '<span class="fo-chk" data-tab="'+id+'" style="cursor:pointer"><span class="fo-rad'+(tab===id?' on':'')+'"></span>'+word+'</span>';}
+    if(A)grp='<div class="fo-grp"><span class="fo-sec">Group by</span>'+choice('reason','Reason')+choice('folder','Folder')+'<div class="fo-grow"></div>'+find+'</div>';
+    tbl=tab==='reason'?reasonTable(state,small,low,variant):folderTable(state,small);
+    // The line under the table is today's: a label with its value, or parts that a press selects, which look like links.
+    function fact(label,value){return '<span><span class="fo-sec">'+label+'</span>&nbsp; '+value+'</span>';}
+    function parts(list){return list.map(function(x){return '<span class="fo-link">'+x+'</span>';}).join(' · ');}
+    var left=state==='empty'?'':fileSel?fact('Source','96.0 KiB · 3 Nov 10:12')+fact('Existing','104.0 KiB · 19 Dec 08:40'):failSel?fact('Reason','Data error (cyclic redundancy check)')+fact('Size','412.0 MiB'):groupSel?fact('Open in',parts(['Outlook 2','Excel 7']))+'<span class="fo-btns'+(small?' ico':'')+'">'+btn('unlock','Unlock')+'</span>':askSel?fact('Source is',parts(['2 newer','1 older'])):folderSel?'<span>'+parts(['1 in use','43 denied','134 exist','14 unreadable'])+'</span>':'<span>'+(state==='finished'?parts(['9 in use','48 denied','156 exist','14 unreadable','5 missing']):state==='trouble'?parts(['31 in use','52 denied','159 exist','30 unreadable','3 damaged']):'<span class="fo-sec">3 unreadable</span>')+'</span>';
+    // The size of the chosen files, or of all when none is chosen. One file has its size among its facts.
+    var sum=fileSel||failSel?'':groupSel?'9 files, 12.9 MiB':askSel?'3 files, 1.1 MiB':folderSel?'192 files, 1.4 GiB':state==='finished'?'232 files, 1.5 GiB':state==='trouble'?'275 files, 2.2 GiB':state==='copying'?'3 files, 75.3 MiB':'';
+    if(small)sum=sum.replace(/^.*, /,'');
+    under='<div class="fo-foot fo-rel"><div class="fo-fl">'+left+'</div><span class="fo-sec fo-num">'+sum+'</span><div class="fo-btns'+(small?' ico':'')+'">'+btn('cmp','Compare',fileSel?'':'off')+btn('loc','Show',fileSel||failSel?'':'off')+'</div></div>';
+  }
+  return '<div class="fo-page">'+head(b,small,tab==='reason'||tab==='folder'?5:0)+top+tabs(tab,d,right,small)+line+grp+(qn&&small&&low?qn.replace('class="fo-q fo-rel"','class="fo-q fo-rel fo-qfull"'):tbl+qn)+under+'</div>';
+}
+function entry(icn,text,p,withBar,whole){return '<div class="fo-work" title="'+text+'">'+ic(icn)+'<span class="fo-trim fo-num fo-grow">'+(whole?text:text.split(' · ')[0])+'</span>'+(withBar?'<div style="width:80px;flex:none">'+bar(p)+'</div>':'')+'<span class="fo-num fo-sec" style="min-width:32px;text-align:right">'+p+'%</span><span class="fo-btns ico">'+btn('stop','Stop')+'</span></div>';}
+// The Commander page, to show the status bar beside the keys.
+function commander(small){
+  function panel(path,rows,sel){return '<div class="fo-panel"><div class="fo-in"><span class="fo-trim">'+path+'</span></div>'+tv(small?'minmax(0,1fr) 88px':'minmax(0,1fr) 100px 150px',small?[['Name'],['Size','r']]:[['Name'],['Size','r'],['Date']],rows.map(function(r,i){var o=[st(r[0],'',r[1]),r[2],'<span class="fo-sec">'+r[3]+'</span>'];return {sel:i===sel,c:small?o.slice(0,2):o};}))+'</div>';}
+  return '<div class="fo-page" style="padding:4px 10px 8px;gap:8px"><div class="fo-panels">'+panel('C:\\Dev',[['folder','Atlas','1.4 GiB','24 Dec 16:02'],['folder','Tools','212.0 MiB','3 Dec 09:14'],['doc','build.ps1','4.0 KiB','24 Dec 15:58'],['doc','package.json','2.0 KiB','22 Dec 11:20'],['doc','readme.md','6.0 KiB','19 Dec 08:40']],0)+panel('D:\\Backup',[['folder','Documents','38.2 GiB','21 Dec 20:11'],['folder','Projects','2.8 GiB','26 Dec 01:40'],['doc','index.txt','12.0 KiB','21 Dec 20:12']],-1)+'</div><div style="display:flex;gap:8px;align-items:center;flex:none"><span class="fo-sec">C:\\Dev</span><div class="fo-in fo-grow"></div></div></div>';
+}
+function draw(){
+  var win=document.getElementById('fo-win'),stage=document.getElementById('fo-stage');
+  var w=S.w,hh=H(w),small=w<900,low=hh<700,p=PRE[S.s]||PRE.queue,tab=S.tab||p[1],d=D[p[0]];
+  // On this page the status bar shows nothing of the operations, because the page shows all of it: the Back key stays.
+  // On the other pages it is today's, with one entry for the transfer that works and one for the delete that works; today
+  // it shows one operation. Today's rule gives the room (FitKeyBar): the keys lose their words first, then the buttons
+  // lose theirs, and in the narrowest window the entries take the keys' place. Two things are new: the room that the rule
+  // keeps is 320 for one entry and 240 for each of two, so a name is not cut to nothing; and a button without its word
+  // keeps its number.
+  var cmd=p[3]==='cmd',status='<span class="fo-key">'+ic('back')+'<span class="fo-sec">Alt+Left</span> Back</span><div class="fo-grow"></div>';
+  if(cmd){
+    var B=d.sb,nb=B.btns.length+1,room=w-20,msg=Math.max(320,240*B.work.length),bw=nb*136+(nb-1)*8+8,bs=nb*52+(nb-1)*8+8,keyW=730,keyS=390;
+    var keyWords=keyW+msg+bw<=room,yields=keyS+msg+bs>room,words=yields?msg+bw<=room:keyS+msg+bw<=room;
+    function sbtn(icn,word){return words?btn(icn,word):'<span class="fo-btn" title="'+word+'">'+ic(icn)+parseInt(word,10)+'</span>';}
+    var each=(room-(yields?0:keyWords?keyW:keyS)-(words?bw:bs)-16)/B.work.length;
+    status=(yields?'':'<div style="display:flex;gap:6px;flex:none">'+[['view','F3','View'],['edit','F4','Edit'],['copy','F5','Copy'],['move','F6','Move'],['newf','F7','New folder'],['del','F8','Delete']].map(function(k){return '<span class="fo-key" style="padding:0 '+(keyWords?12:8)+'px" title="'+k[2]+'">'+ic(k[0])+'<span class="fo-sec">'+k[1]+'</span>'+(keyWords?k[2]:'')+'</span>';}).join('')+'</div>')+
+      '<div class="fo-grow" style="display:flex;align-items:center;gap:16px;min-width:0">'+B.work.map(function(x){return entry(x[0],x[1],x[2],each>=300,each>=480);}).join('')+'</div><div class="fo-btns fo-bbar'+(words?'':' cnt')+'">'+B.btns.map(function(x){return sbtn(x[0],x[1]);}).join('')+sbtn('list',B.open)+'</div>';
+  }
+  win.dataset.t=S.t;win.dataset.w=String(w);win.style.width=w+'px';win.style.height=hh+'px';
+  win.innerHTML=chrome(cmd?commander(small):page(p[0],tab,small,low,p[3]),status,2,cmd);
+  fitPaths(win);
+  if(small&&!cmd){var pg=win.querySelector('.fo-page');pg.style.padding='4px 16px 8px';pg.style.gap='8px';win.querySelector('.fo-title').style.font='600 20px/28px var(--fo-disp)';win.querySelector('.fo-head').style.minHeight='32px';}
+  var sc=Math.min(1,stage.clientWidth/w);win.style.transform='scale('+sc+')';stage.style.height=Math.ceil(hh*sc)+'px';
+  mark('fo-pv',S.v);mark('fo-ps',S.s);mark('fo-pw',String(S.w));mark('fo-pt',S.t);
+}
+function mark(id,v){document.querySelectorAll('#'+id+' button').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.v===v?'true':'false');});}
+function add(id,list,key){var host=document.getElementById(id);list.forEach(function(x){var b=document.createElement('button');b.textContent=x[1];b.dataset.v=String(x[0]);b.addEventListener('click',function(){S[key]=key==='w'?+x[0]:x[0];if(key==='s')S.tab='';draw();});host.appendChild(b);});}
+add('fo-pv',[['t','Today'],['a','After']],'v');add('fo-ps',SCREENS,'s');add('fo-pw',WIDTHS,'w');add('fo-pt',[['dark','Dark'],['light','Light']],'t');
+document.getElementById('fo-win').addEventListener('click',function(e){var t=e.target.closest('[data-tab]');if(t&&!PRE[S.s][2]){S.tab=t.dataset.tab;draw();}});
+document.getElementById('fo-open').addEventListener('click',function(){if(typeof sendPrompt==='function')sendPrompt('Open the sketch prototypes/file-operations-gozler-changes.html in the browser pane.');});
+draw();
+var seen=0;new ResizeObserver(function(){var cw=document.getElementById('fo-stage').clientWidth;if(cw!==seen){seen=cw;draw();}}).observe(document.getElementById('fo-stage'));
+})();
+</script>
+</body>
+</html>
