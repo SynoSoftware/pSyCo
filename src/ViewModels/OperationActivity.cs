@@ -119,6 +119,19 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
     /// are not done. Null while no total is known.
     /// </summary>
     internal OperationAmount? Reached => HasEnded ? _endedAmount : Amount;
+    /// <summary>
+    /// What the operation did so far, also while its total is unknown, so a sum over several operations can say the
+    /// part that is known. Null where nothing counts the work before the total is known.
+    /// </summary>
+    internal virtual (ProgressUnit Unit, UInt128 Done)? Counted => Reached is { } amount ? (amount.Unit, amount.Done) : null;
+    /// <summary>The queue that the operation belongs to: Deletes for a Delete, Transfers for every other kind.</summary>
+    internal OperationLane Lane => LaneOf(Kind);
+    /// <summary>
+    /// The run of its lane that the operation started in. <see cref="Operations"/> counts a new run each time a lane
+    /// that stood still starts to work, so the operations of one run are those that worked together. 0 for an
+    /// operation that came back from an earlier session.
+    /// </summary>
+    internal int LaneRun { get; set; }
     /// <summary>The work's word, such as "Copying".</summary>
     internal string Verb => Running;
     /// <summary>How fast the operation works now; null while it stands still, and for a kind that measures no speed.</summary>
@@ -171,6 +184,9 @@ internal abstract class OperationActivity(FileOperationKind kind, OperationId id
 
     /// <summary>Gives every listed question the same answer in one worker call; a question already answered is skipped.</summary>
     internal virtual Task AnswerAsync(IReadOnlyList<TransferQuestionId> questions, TransferDecision decision) => Task.CompletedTask;
+
+    internal static OperationLane LaneOf(FileOperationKind kind) =>
+        kind == FileOperationKind.Delete ? OperationLane.Deletes : OperationLane.Transfers;
 
     protected abstract string Running { get; }
     protected abstract string? ProgressText { get; }
@@ -447,6 +463,9 @@ internal sealed class DeleteActivity(Operation<DeleteProgress, DeleteReport> ope
     internal override bool AwaitsPermission => !HasEnded && Progress.AwaitsPermission;
     protected override OperationAmount? Amount => Progress.EstimatedItems is { } total
         ? OperationAmount.Read(ProgressUnit.Items, Progress.Items, total) : null;
+    // A delete starts before its items are counted, and it counts what it removes from the start.
+    internal override (ProgressUnit Unit, UInt128 Done)? Counted =>
+        HasEnded ? base.Counted : (ProgressUnit.Items, (UInt128)Progress.Items);
     protected override string Running => Strings.Get("operations", "deleting");
     protected override string? ProgressText
     {

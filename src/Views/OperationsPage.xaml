@@ -227,18 +227,21 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock MinHeight="20" Text="{x:Bind Model.Now.Queue.Name, Mode=OneWay}"
                                    Style="{StaticResource IdentityTextStyle}" controls:Trimming.ShowsToolTip="True" />
+                        <!-- The bar moves without a share while a total is unknown. -->
                         <ProgressBar Grid.Column="1" Maximum="1" VerticalAlignment="Center"
                                      Value="{x:Bind Model.Now.Queue.Fraction, Mode=OneWay}"
+                                     IsIndeterminate="{x:Bind Model.Now.Queue.IsBusy, Mode=OneWay}"
                                      Visibility="{x:Bind Model.Now.Queue.HasBar, Mode=OneWay}"
                                      AutomationProperties.Name="{x:Bind Catalogue.Text.Get('operations', 'overall_progress'), Mode=OneWay}" />
+                        <!-- The percent and the time left answer "how far" and "how long", so they are the line's strong words. -->
                         <TextBlock Grid.Column="2" Text="{x:Bind Model.Now.Queue.Percent, Mode=OneWay}"
-                                   Style="{StaticResource BodyTextStyle}" TextAlignment="Right" />
+                                   Style="{StaticResource IdentityTextStyle}" TextAlignment="Right" />
                         <TextBlock x:Name="QueueAmount" Grid.Column="3" Text="{x:Bind Model.Now.Queue.Amount, Mode=OneWay}"
                                    Style="{StaticResource SecondaryTextStyle}" />
-                        <TextBlock x:Name="QueueEnd" Grid.Column="4" Text="{x:Bind Model.Now.Queue.End, Mode=OneWay}"
-                                   Style="{StaticResource SecondaryTextStyle}" />
+                        <TextBlock x:Name="QueueEnd" Grid.Column="4" Style="{StaticResource SecondaryTextStyle}"
+                                   controls:Trimming.ShowsToolTip="True"><Run Text="{x:Bind Model.Now.Queue.Lead, Mode=OneWay}" /><Run Text="{x:Bind Model.Now.Queue.Left, Mode=OneWay}" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" /></TextBlock>
                         <TextBlock x:Name="QueueBrief" Grid.Column="4" Visibility="Collapsed"
-                                   Text="{x:Bind Model.Now.Queue.Brief, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                                   Style="{StaticResource SecondaryTextStyle}"><Run Text="{x:Bind Model.Now.Queue.Brief, Mode=OneWay}" /><Run Text="{x:Bind Model.Now.Queue.BriefLeft, Mode=OneWay}" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" /></TextBlock>
                     </Grid>
                     <Grid x:Name="WorkLines" ColumnSpacing="16" RowSpacing="4">
                         <Grid.ColumnDefinitions>

@@ -237,8 +237,15 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
     private Task? _shutdown;
     private Task? _queueObserver;
     private bool _taskbarPending;
+    // How many times each lane started to work after it stood still, by OperationLane.
+    private readonly int[] _laneRuns = new int[2];
 
     internal ObservableCollection<OperationActivity> Items { get; } = [];
+    /// <summary>
+    /// The run of a lane that works now or worked last; 0 before its first. The operations with this
+    /// <see cref="OperationActivity.LaneRun"/> are those that worked together since the lane last stood still.
+    /// </summary>
+    internal int LaneRun(OperationLane lane) => _laneRuns[(int)lane];
     internal OperationQueueSnapshot Queue { get; private set; } = new(0, []);
     internal OperationRecoverySnapshot? Recovery { get; private set; }
     internal TaskbarProgress? Taskbar { get; private set; }
@@ -902,6 +909,15 @@ internal sealed partial class Operations(Commander commander, Task<OpenedFileOpe
                 activity.PublishTurn(turn);
             if (activity.IsAdvancing && _advancing.Add(activity))
                 ScheduleTaskbar();
+            // An operation that starts in a lane that stands still starts a run of that lane; one that starts beside
+            // others joins theirs. An operation of an earlier session worked in none.
+            if (!activity.IsRestored)
+            {
+                var lane = activity.Lane;
+                if (!Items.Any(other => !other.HasEnded && other.Lane == lane))
+                    _laneRuns[(int)lane]++;
+                activity.LaneRun = _laneRuns[(int)lane];
+            }
             Items.Add(activity);
             _queueObserver ??= Work.ObserveAsync(ObserveQueueAsync(session, token));
             await Task.WhenAll(PublishTakenAsync(), activity.ObserveAsync(token));
