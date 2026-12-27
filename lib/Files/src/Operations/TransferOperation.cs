@@ -3772,6 +3772,14 @@ internal sealed partial class TransferOperation(OperationQueue queue, IndexClien
             {
                 var failure = OpenFolderTarget(folders, sourceFolder, capture.Identity, root, isSelected: containing is null,
                     placement, out var opened);
+                // The destination was listed some time ago, and the folder can be gone since.
+                if (placement is Placement.Merge &&
+                    failure is TransferItem.Edit { Outcome: EntryEditOutcome.Refused { WindowsError: 2 or 3 } })
+                {
+                    placement = new Placement.Create(name);
+                    failure = OpenFolderTarget(folders, sourceFolder, capture.Identity, root, isSelected: containing is null,
+                        placement, out opened);
+                }
                 if (failure is not null)
                     return failure;
                 target = opened;

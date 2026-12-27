@@ -20,6 +20,7 @@ internal static class TreeComparisonChecks
         await CheckRetryByContentAsync();
         await CheckContinuedMatchAsync();
         await CheckContinuedCutOffAsync();
+        await CheckFolderGoneAfterListingAsync();
         await CheckFailedCopyOutputAsync();
         await CheckDestinationReadFailureAsync();
         await CheckFolderAfterComparisonAsync();
@@ -315,6 +316,41 @@ internal static class TreeComparisonChecks
         }
         finally
         {
+            root.Delete(recursive: true);
+        }
+    }
+
+    // The destination is listed once, so a folder can go away before the Sync reaches it.
+    private static async Task CheckFolderGoneAfterListingAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("pSyCo-TreeComparisonGone-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var from = root.CreateSubdirectory("source");
+            var to = root.CreateSubdirectory("destination");
+            var storage = root.CreateSubdirectory("recovery").FullName;
+            var operations = (await FileOperations.OpenAsync(storage, cancellationToken: deadline.Token)).Operations;
+            foreach (var name in new[] { "a", "b" })
+            {
+                Write(from.CreateSubdirectory(name), "file.bin", [1, 2], Time);
+                Write(to.CreateSubdirectory(name), "file.bin", [8, 8], Time.AddHours(1));
+            }
+            FileTransfer.ContentCompareStarting = _ =>
+            {
+                if (Directory.Exists(Path.Join(to.FullName, "b")))
+                    Directory.Delete(Path.Join(to.FullName, "b"), recursive: true);
+            };
+            SaveInterruptedSync(new OperationRecovery(storage), from.FullName, to.FullName, new(IgnoreDate: true), deadline.Token);
+            var saved = (await operations.ReadInterruptedOperationsAsync(deadline.Token)).Operations.Single();
+            var report = await operations.ContinueTransfer(saved, deadline.Token).Completion.WaitAsync(deadline.Token);
+            Check(report is { Stopped: false, Details.IsEmpty: true, Counts.Completed: 2 } &&
+                  File.ReadAllBytes(Path.Join(to.FullName, "b", "file.bin")) is [1, 2],
+                "A Sync did not make a destination folder again that was deleted after it was listed.");
+        }
+        finally
+        {
+            FileTransfer.ContentCompareStarting = null;
             root.Delete(recursive: true);
         }
     }

@@ -226,12 +226,18 @@ internal static partial class FileCopy
         }
 
         /// <summary>The output that a stopped or failed copy left behind; null when Windows deleted it.</summary>
+        /// <remarks>A drive that went away cannot tell, and then the output counts as left.</remarks>
         internal EntryIdentity? ReadLeftOutput()
         {
-            if (_output is not { } output || destination.Parent.OpenChild(destination.Name, EntryAccess.Inspect) is not EntryOpen.Opened opened)
+            // Windows denies access to a file that it is deleting.
+            const int fileNotFound = 2, pathNotFound = 3, accessDenied = 5;
+            if (_output is null)
                 return null;
-            using var entry = opened.Entry;
-            return entry.ReadIdentity(out var left) == 0 && left == output ? output : null;
+            var opened = destination.Parent.OpenChild(destination.Name, EntryAccess.Inspect);
+            if (opened is EntryOpen.Failed { WindowsError: fileNotFound or pathNotFound or accessDenied })
+                return null;
+            using var entry = (opened as EntryOpen.Opened)?.Entry;
+            return entry?.ReadIdentity(out var left) == 0 && left != _output ? null : _output;
         }
 
         internal FileCopyOutcome TakeOutcome() =>
